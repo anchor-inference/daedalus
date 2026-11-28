@@ -22,6 +22,7 @@ import math
 import mimetypes
 import re
 import secrets
+import struct
 import time
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -1996,6 +1997,106 @@ class AtlasStore:
     async def get_lint_issue(self, issue_id: str) -> dict[str, Any] | None:
         row = await self.db.fetchone("SELECT * FROM atlas_lint_issues WHERE id = ?", (issue_id,))
         return _lint_from_row(row) if row is not None else None
+
+    async def embedding_vectors(self, model: str, *, include_sensitive: bool = False) -> dict[str, list[float]]:
+        """Every live page's vector of ``model``, the sensitive ones only when asked for, in SQL."""
+        shield = "" if include_sensitive else " AND n.sensitivity != 'sensitive'"
+        rows = await self.db.fetchall(
+            f"""SELECT e.node_slug, e.dimension, e.vector FROM atlas_embeddings e
+                JOIN atlas_nodes n ON n.slug = e.node_slug WHERE n.deleted_at IS NULL AND e.model = ?{shield}""",
+            (model,),
+        )
+        out: dict[str, list[float]] = {}
+        for row in rows:
+            blob, dimension = bytes(row["vector"]), int(row["dimension"])
+            if dimension and len(blob) == dimension * 4:
+                out[str(row["node_slug"])] = list(struct.unpack(f"<{dimension}f", blob))
+        return out
+
+    async def search_any(self, terms: Sequence[str], *, include_sensitive: bool = False, limit: int = 24) -> list[str]:
+        """Pages matching any of ``terms`` (each a prefix), best first. :meth:`search_nodes` requires every
+        word, which is right for a search box and finds nothing for a paragraph."""
+        clean = [t.replace('"', "") for t in terms if t.replace('"', "").strip()]
+        if not clean:
+            return []
+        match = " OR ".join(f'"{t}"*' for t in clean)
+        shield = "" if include_sensitive else " AND n.sensitivity != 'sensitive'"
+        rows = await self.db.fetchall(
+            f"""SELECT n.slug, bm25(atlas_nodes_fts, 0.0, 4.0, 3.0, 2.0, 1.0) AS rank
+                FROM atlas_nodes_fts f JOIN atlas_nodes n ON n.slug = f.slug
+                WHERE atlas_nodes_fts MATCH ? AND n.deleted_at IS NULL{shield}
+                ORDER BY rank ASC, n.slug ASC LIMIT ?""",
+            (match, limit),
+        )
+        return [str(r["slug"]) for r in rows]
+
+    async def earlier_drop_of_raw(self, raw_id: str, drop_id: str) -> str | None:
+        """The earliest other finished drop of the same raw item that made pages."""
+        row = await self.db.fetchone(
+            """SELECT id FROM atlas_drops WHERE raw_id = ? AND id != ? AND status = 'done' AND created_nodes_json != '[]'
+               ORDER BY created_at ASC LIMIT 1""",
+            (raw_id, drop_id),
+        )
+        return str(row["id"]) if row is not None else None
+
+    async def edge_exists(self, from_slug: str, to_slug: str, relation: str) -> bool:
+        row = await self.db.fetchone(
+            "SELECT 1 FROM atlas_edges WHERE from_slug = ? AND to_slug = ? AND relation = ?", (from_slug, to_slug, relation)
+        )
+        return row is not None
+
+    async def graph_rows(self, *, include_sensitive: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Every live page (slug, kind, title, summary, sensitivity, cluster_id, updated_at) and every edge
+        between two live pages, the sensitive ones only when asked for, in SQL."""
+        shield = "" if include_sensitive else " AND sensitivity != 'sensitive'"
+        nodes = await self.db.fetchall(
+            f"SELECT slug, kind, title, summary, sensitivity, cluster_id, updated_at FROM atlas_nodes WHERE deleted_at IS NULL{shield}"
+        )
+        edge_shield = "" if include_sensitive else " AND nf.sensitivity != 'sensitive' AND nt.sensitivity != 'sensitive'"
+        edges = await self.db.fetchall(
+            f"""SELECT e.id, e.from_slug, e.to_slug, e.relation, e.why, e.confidence FROM atlas_edges e
+                JOIN atlas_nodes nf ON nf.slug = e.from_slug JOIN atlas_nodes nt ON nt.slug = e.to_slug
+                WHERE nf.deleted_at IS NULL AND nt.deleted_at IS NULL{edge_shield} ORDER BY e.id"""
+        )
+        return [dict(r) for r in nodes], [dict(r) for r in edges]
+
+    async def graph_totals(self) -> tuple[int, int]:
+        """``(edges, clusters)`` in all, for an ``atlas.graph.changed`` announcement."""
+        edges = await self.db.fetchone("SELECT COUNT(*) AS c FROM atlas_edges")
+        clusters = await self.db.fetchone("SELECT COUNT(*) AS c FROM atlas_clusters")
+        return (int(edges["c"]) if edges else 0, int(clusters["c"]) if clusters else 0)
+
+    async def lint_pages(self) -> dict[str, dict[str, Any]]:
+        """Every live page with its body and aliases, for the hygiene checks."""
+        rows = await self.db.fetchall(
+            "SELECT slug, kind, title, summary, body_md, aliases_json, sensitivity, updated_at FROM atlas_nodes WHERE deleted_at IS NULL"
+        )
+        pages: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            page = dict(row)
+            aliases = _json_loads(page.pop("aliases_json"), [])
+            page["aliases"] = [str(a) for a in aliases if isinstance(a, str)] if isinstance(aliases, list) else []
+            pages[str(row["slug"])] = page
+        return pages
+
+    async def date_reminders(self) -> list[tuple[str, str]]:
+        """``(page, date)`` of every date reminder still standing (active, pending or fired)."""
+        rows = await self.db.fetchall(
+            "SELECT node_slug, trigger_value FROM atlas_reminders WHERE trigger_kind = 'date' AND status IN ('active', 'pending', 'fired')"
+        )
+        return [(str(r["node_slug"]), str(r["trigger_value"])) for r in rows]
+
+    async def known_lint_issues(self) -> list[dict[str, Any]]:
+        """Open and dismissed issues as raw rows (``payload_json`` undecoded), for deduplicating a lint pass."""
+        rows = await self.db.fetchall(
+            "SELECT id, kind, primary_slug, secondary_slug, status, payload_json FROM atlas_lint_issues WHERE status IN ('open', 'dismissed')"
+        )
+        return [dict(r) for r in rows]
+
+    async def open_lint_counts(self) -> dict[str, int]:
+        """Open issues per kind."""
+        rows = await self.db.fetchall("SELECT kind, COUNT(*) AS c FROM atlas_lint_issues WHERE status = 'open' GROUP BY kind")
+        return {str(r["kind"]): int(r["c"]) for r in rows}
 
     async def put_embedding(
         self, slug: str, vector: Sequence[float], *, model: str, content_hash: str = ""

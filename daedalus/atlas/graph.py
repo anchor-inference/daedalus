@@ -49,24 +49,8 @@ class Graph:
 
 async def load_graph(store: AtlasStore, *, include_sensitive: bool = False) -> Graph:
     """Every live page and every edge between two live pages; sensitive ones only when asked for, in SQL."""
-    shield = "" if include_sensitive else " AND sensitivity != 'sensitive'"
-    node_rows = await store.db.fetchall(
-        f"SELECT slug, kind, title, summary, sensitivity, cluster_id, updated_at FROM atlas_nodes WHERE deleted_at IS NULL{shield}"
-    )
-    edge_shield = "" if include_sensitive else " AND nf.sensitivity != 'sensitive' AND nt.sensitivity != 'sensitive'"
-    edge_rows = await store.db.fetchall(
-        f"""
-        SELECT e.id, e.from_slug, e.to_slug, e.relation, e.why, e.confidence
-        FROM atlas_edges e
-        JOIN atlas_nodes nf ON nf.slug = e.from_slug
-        JOIN atlas_nodes nt ON nt.slug = e.to_slug
-        WHERE nf.deleted_at IS NULL AND nt.deleted_at IS NULL{edge_shield}
-        ORDER BY e.id
-        """
-    )
-    nodes = {str(r["slug"]): dict(r) for r in node_rows}
-    edges = [dict(r) for r in edge_rows]
-    return Graph(nodes, edges)
+    nodes, edges = await store.graph_rows(include_sensitive=include_sensitive)
+    return Graph({str(n["slug"]): n for n in nodes}, edges)
 
 
 async def neighbourhood(
@@ -283,12 +267,8 @@ async def unlink(store: AtlasStore, from_slug: str, to_slug: str, relation: str)
         raise AtlasError(f"Unknown relation: {relation}")
     removed = await store.unlink_nodes(from_slug, to_slug, relation)
     if removed:
-        edge_row = await store.db.fetchone("SELECT COUNT(*) AS c FROM atlas_edges")
-        cluster_row = await store.db.fetchone("SELECT COUNT(*) AS c FROM atlas_clusters")
-        await store._announce(
-            "atlas.graph.changed",
-            {"edge_count": int(edge_row["c"]) if edge_row else 0, "cluster_count": int(cluster_row["c"]) if cluster_row else 0, "reason": f"unlink:{relation}"},
-        )
+        edge_count, cluster_count = await store.graph_totals()
+        await store._announce("atlas.graph.changed", {"edge_count": edge_count, "cluster_count": cluster_count, "reason": f"unlink:{relation}"})
     return removed
 
 
