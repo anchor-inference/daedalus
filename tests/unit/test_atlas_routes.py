@@ -372,3 +372,70 @@ def test_no_door_reaches_an_atlas_route(method: str, path: str) -> None:
     assert path not in OWN_PATHS
     assert not any(m == method and rx.fullmatch(path) for m, rx in (*FORWARDED, *OWN))
     assert not any(rx.fullmatch(path) for _, rx, *_ in ROUTES)
+
+
+async def issue(service: AtlasService, kind: str, primary: str, secondary: str | None = None, **payload: Any) -> str:
+    made = await service.store.create_lint_issue(kind=kind, primary_slug=primary, secondary_slug=secondary, payload=payload)
+    return str(made["id"])
+
+
+async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undone(service: AtlasService, client: httpx.AsyncClient) -> None:
+    store = service.store
+    old = await store.create_node(title="Поездка в Токио осенью 2026", body_md="Едем осенью 2026, сезон момидзи.")
+    new = await store.create_node(title="Поездка в Токио весной 2027", body_md="План: весна 2027.")
+    await store.link_nodes(old["slug"], new["slug"], "contradicts", "разные сезоны")
+
+    def resolve(issue_id: str, **body: Any) -> Any:
+        return client.post(f"/api/atlas/lint/{issue_id}/resolve", json=body)
+
+    # Keep A over B: the contradiction becomes "A supersedes B".
+    first = await issue(service, "conflict", old["slug"], new["slug"], source="edge", why="разные сезоны")
+    view = (await client.get("/api/atlas/lint")).json()["items"]
+    shown = next(i for i in view if i["id"] == first)
+    assert shown["payload"]["claim_a"] is not None and "claim_b" in shown["payload"]
+    answer = (await resolve(first, action="keep_old", status="resolved")).json()
+    assert answer["issue"]["status"] == "resolved" and answer["changed"][0]["action"] == "linked"
+    back, out = await store.edges_touching(old["slug"], include_sensitive=True)
+    assert [e["relation"] for e in out] == ["supersedes"]
+    assert (await resolve(first, action="keep_old")).status_code == 409
+
+    # Accept the new sentence a drop brought: it takes the old one's place, and Undo puts it back.
+    claim = await issue(service, "conflict", old["slug"], None, source="compiler", existing="Едем осенью 2026", incoming="Едем весной 2027")
+    changed = (await resolve(claim, action="accept_new")).json()["changed"]
+    assert changed[0]["action"] == "updated"
+    assert "весной 2027" in (await store.get_node(old["slug"]))["body_md"]  # type: ignore[index]
+    await client.post(f"/api/atlas/nodes/{old['slug']}/undo", json={"revision_id": None})
+    assert "осенью 2026" in (await store.get_node(old["slug"]))["body_md"]  # type: ignore[index]
+
+    # Keep both: each page is marked disputed with the other.
+    both = await issue(service, "conflict", old["slug"], new["slug"], source="edge")
+    assert len((await resolve(both, action="keep_both")).json()["changed"]) == 2
+    assert (await store.get_node(new["slug"]))["frontmatter"]["disputed"] == [old["slug"]]  # type: ignore[index]
+
+    # Still true and archive stamp the stale page; link and delete act on an orphan; merge folds a twin.
+    stale = await issue(service, "stale", new["slug"], None, reason="date passed")
+    await resolve(stale, action="confirm")
+    assert (await store.get_node(new["slug"]))["frontmatter"]["verified"]  # type: ignore[index]
+    gone = await issue(service, "stale", new["slug"], None, reason="old")
+    await resolve(gone, action="archive")
+    assert (await store.get_node(new["slug"]))["frontmatter"]["archived"] is True  # type: ignore[index]
+    lonely = await store.create_node(title="Рамэн Afuri в Сибуе", body_md="Посоветовал Алекс.")
+    orphan = await issue(service, "orphan", lonely["slug"], None, reason="no edges")
+    linked = (await resolve(orphan, action="link", target=new["slug"], relation="part_of", why="место из поездки")).json()
+    assert linked["changed"][0]["action"] == "linked"
+    assert any(e["to_slug"] == new["slug"] for e in (await store.edges_touching(lonely["slug"], include_sensitive=True))[1])
+    alone = await store.create_node(title="Пустая заметка", body_md="")
+    deleting = await issue(service, "orphan", alone["slug"], None)
+    await resolve(deleting, action="delete")
+    assert await store.get_node(alone["slug"]) is None
+    twin = await store.create_node(title="Рамэн Afuri (Сибуя)", body_md="Тот же бар.")
+    dup = await issue(service, "duplicate", lonely["slug"], twin["slug"], reason="titles alike")
+    merged = (await resolve(dup, action="merge", target=lonely["slug"])).json()
+    assert "changed" in merged, merged
+    assert merged["changed"][0] == {"slug": lonely["slug"], "action": "merged", "version": merged["changed"][0]["version"]}
+    assert await store.get_node(twin["slug"]) is None
+    dismissed = await issue(service, "orphan", new["slug"], None)
+    assert (await resolve(dismissed, action="dismiss", status="dismissed")).json()["issue"]["status"] == "dismissed"
+    lint = (await client.get("/api/atlas/lint", params={"status": "all"})).json()
+    assert lint["run"]["running"] is False and "last_trigger" in lint["run"]
+    assert (await client.post("/api/atlas/vault/reindex")).status_code == 202
