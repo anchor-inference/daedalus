@@ -27,8 +27,8 @@
     {
       "id": "desktop", "group": "general", "icon": "apps",
       "title": { "en": "Desktop app", "ru": "Настольное приложение" },
-      "about": { "en": "Only inside the desktop app: the Quick Chat and appshot shortcuts, and whether closing the window hides it to the tray.", "ru": "Только в настольном приложении: горячие клавиши Quick Chat и снимка экрана, сворачивание окна в трей при закрытии." },
-      "synonyms": ["desktop", "shortcut", "hotkey", "global shortcut", "quick chat", "appshot", "screenshot", "tray", "горячая клавиша", "горячие клавиши", "быстрый чат", "снимок экрана", "скриншот", "трей"]
+      "about": { "en": "Only inside the desktop app: the Quick Chat, Quick Drop and appshot shortcuts, and whether closing the window hides it to the tray.", "ru": "Только в настольном приложении: горячие клавиши Quick Chat, быстрого дропа и снимка экрана, сворачивание окна в трей при закрытии." },
+      "synonyms": ["desktop", "shortcut", "hotkey", "global shortcut", "quick chat", "quick drop", "appshot", "screenshot", "tray", "горячая клавиша", "горячие клавиши", "быстрый чат", "быстрый дроп", "снимок экрана", "скриншот", "трей"]
     },
     {
       "id": "voice", "group": "voice", "icon": "headset",
@@ -1315,6 +1315,12 @@
       "title": { "en": "Appshot shortcut", "ru": "Клавиша снимка экрана" },
       "about": { "en": "The system-wide key that captures the screen under the pointer and attaches it to a message.", "ru": "Общесистемная клавиша, которая снимает экран под курсором и прикладывает снимок к сообщению." },
       "synonyms": ["appshot", "screenshot", "screen capture", "снимок экрана", "скриншот"]
+    },
+    {
+      "section": "desktop", "anchor": "desktop.quickDrop", "config": null,
+      "title": { "en": "Quick Drop shortcut", "ru": "Клавиша быстрого дропа" },
+      "about": { "en": "The system-wide key that opens a small box over any app to drop text, the clipboard or an area of the screen into Atlas.", "ru": "Общесистемная клавиша, которая открывает маленькое окно поверх любого приложения, чтобы бросить в Атлас текст, буфер обмена или область экрана." },
+      "synonyms": ["quick drop", "drop", "atlas", "capture", "hotkey", "global shortcut", "Alt+Shift+D", "быстрый дроп", "дроп", "атлас", "захват", "горячая клавиша"]
     },
     {
       "section": "desktop", "anchor": "desktop.background", "config": null,

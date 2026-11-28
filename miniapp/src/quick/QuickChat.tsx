@@ -6,7 +6,9 @@
 // recognition. `@` attaches a conversation, a project or a file as context, `$` asks for a skill,
 // the chip at the top picks where Enter sends. Esc hides the window; the draft stays for next time.
 // The shell's voice shortcut opens the box already dictating, and its area appshot attaches a
-// rectangle dragged on the screen.
+// rectangle dragged on the screen. The window is shared with Quick Drop (QuickWindow.tsx), which
+// shows this box `hidden` while it is the one in front: nothing here may then take the keyboard, the
+// window's height or its Esc.
 //
 // The Computer chip, offered where this computer can be driven, turns the request into on-screen
 // work: the scope picker opens inline, and Enter starts a new conversation of kind 'computer', gives
@@ -16,7 +18,6 @@
 // leave an empty chat behind for every refusal.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { applyAppearance } from "../appearance";
 import { api, ApiError, type AsrStatus, type Project, type SessionList, type SkillEntry } from "../api";
 import { Icon } from "../icons";
 import { t, useLang } from "../i18n";
@@ -57,7 +58,7 @@ type Picker = "target" | "windows" | null;
 
 const bridge = () => window.daedalus?.quick;
 
-export function QuickChat() {
+export function QuickChat({ active = true }: { active?: boolean }) {
   useLang();
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [text, setText] = useState("");
@@ -100,24 +101,14 @@ export function QuickChat() {
   const last = useMemo(() => lastSession(list, companion?.session_id ?? ""), [list, companion]);
   const shown: TargetKind = target ?? DEFAULT_TARGET;
 
-  // The window is painted as the operator set the app up: until this was here it was always dark,
-  // whatever their scheme, because only the main app's shell applied the appearance. A change made in
-  // the main window reaches this one as a storage event, the system's switch as the media query.
-  useEffect(() => {
-    const apply = () => applyAppearance();
-    apply();
-    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
-    mq?.addEventListener("change", apply);
-    window.addEventListener("storage", apply);
-    return () => {
-      mq?.removeEventListener("change", apply);
-      window.removeEventListener("storage", apply);
-    };
-  }, []);
-
-  useEffect(() => {
+  const checkAuth = useCallback(() => {
     api.get("/api/auth/me").then(() => setAuthed(true)).catch((e) => setAuthed(e instanceof ApiError && (e.status === 401 || e.status === 403) ? false : true));
   }, []);
+  useEffect(checkAuth, [checkAuth]);
+  // The window is made before the operator has used it, possibly before they signed in; a press that
+  // shows it again asks once more while the answer was no, or the box would say so for good.
+  const authedNow = useRef(authed);
+  authedNow.current = authed;
 
   // An installation without the companion answers 404, and the companion is then no target at all.
   const loadCompanion = useCallback(() => {
@@ -155,13 +146,21 @@ export function QuickChat() {
     void quick.voice?.().then((asked) => { if (asked) setVoiceWanted((n) => n + 1); }).catch(() => undefined);
   }, []);
 
-  const focus = () => window.setTimeout(() => field.current?.focus(), 0);
+  // The field takes the caret only while this box is the one in front: its focus() moves the page's
+  // selection into itself, and doing that from a box that is `hidden` left Quick Drop's field focused
+  // but deaf to typing. The box asks for its caret again when it is put in front (below).
+  const inFront = useRef(active);
+  inFront.current = active;
+  const focus = () => window.setTimeout(() => { if (inFront.current) field.current?.focus(); }, 0);
   useEffect(() => {
     const quick = bridge();
     if (!quick) return;
     void quick.pending().then(take).catch(() => undefined);
     collectVoice(quick);
-    return quick.onShown(() => {
+    return quick.onShown((detail) => {
+      // Quick Drop's press is not this box's: it must not take the pictures or the voice request.
+      if (detail.mode === "drop") return;
+      if (authedNow.current === false) checkAuth();
       setSent(null);
       invalidate("/api/sessions");
       invalidate(COMPUTER);
@@ -170,14 +169,19 @@ export function QuickChat() {
       collectVoice(quick);
       focus();
     });
-  }, [take, loadCompanion, collectVoice]);
+  }, [take, loadCompanion, collectVoice, checkAuth]);
   useEffect(() => void focus(), [authed]);
+  // Put in front again by Quick Chat's shortcut, the box is shown a moment after the event that
+  // asked for the caret: the caret goes in when it is shown.
+  useEffect(() => {
+    if (active) focus();
+  }, [active]);
 
   // The window is as tall as what it shows: the box alone, or the box with a list open.
   useLayoutEffect(() => {
     const quick = bridge();
     const el = root.current;
-    if (!quick || !el || typeof ResizeObserver === "undefined") return;
+    if (!active || !quick || !el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => quick.resize(Math.ceil(el.getBoundingClientRect().height)));
     observer.observe(el);
     return () => observer.disconnect();
@@ -299,6 +303,7 @@ export function QuickChat() {
 
   // Esc closes what is open first — a list, the large preview — and hides the window last.
   useEffect(() => {
+    if (!active) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       e.preventDefault();
@@ -490,7 +495,7 @@ export function QuickChat() {
 
   if (authed === false) {
     return (
-      <div className="quick" ref={root}>
+      <div className="quick" ref={root} hidden={!active}>
         <div className="quick-signedout" role="alert">
           <span>{t("quick.signedout")}</span>
           <button type="button" className="btn small primary" onClick={() => open("/app/")}>{t("quick.open.app")}</button>
@@ -505,7 +510,7 @@ export function QuickChat() {
   const hasRegion = !!bridge()?.region;
 
   return (
-    <div className="quick" ref={root}>
+    <div className="quick" ref={root} hidden={!active}>
       <div className="quick-top">
         <button type="button" className="quick-target" aria-haspopup="listbox" aria-expanded={picker === "target"} onClick={() => setPicker(picker === "target" ? null : "target")}
           title={t("quick.target.title")} disabled={computer}>

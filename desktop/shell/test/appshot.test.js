@@ -190,3 +190,42 @@ test('the cut is clamped to the picture, rounded outwards, and follows a drag in
   assert.equal(appshot.selectionOnDisplay({ x: 'a', y: 0, width: 1, height: 1 }, { x: 0, y: 0 }), null);
   assert.equal(appshot.selectionOnDisplay({ x: 0, y: 0, width: 1, height: 1 }, null), null);
 });
+
+function clipboardOf({ text = '', picture = null, throws = false } = {}) {
+  return {
+    readText: () => {
+      if (throws) throw new Error('the clipboard is locked');
+      return text;
+    },
+    readImage: () => picture || { isEmpty: () => true },
+  };
+}
+
+test('the clipboard gives its text, its picture, or both, and says when there is neither', () => {
+  const now = () => new Date(2026, 10, 28, 9, 5, 7);
+  assert.deepEqual(appshot.readClipboard({ clipboard: clipboardOf(), now }), { ok: false, error: 'empty', detail: '' });
+  assert.deepEqual(appshot.readClipboard({ clipboard: clipboardOf({ text: '  \n ' }), now }), { ok: false, error: 'empty', detail: '' }, 'blank is nothing');
+  assert.deepEqual(appshot.readClipboard({ clipboard: clipboardOf({ text: 'see you at 7' }), now }), { ok: true, text: 'see you at 7', picture: null });
+  const both = appshot.readClipboard({ clipboard: clipboardOf({ text: 'caption', picture: image('copied', { width: 40, height: 30 }) }), now });
+  assert.equal(both.ok, true);
+  assert.equal(both.text, 'caption');
+  assert.equal(both.picture.name, 'clipboard-20261128-090507.png');
+  assert.equal(both.picture.type, 'image/png');
+  assert.equal(Buffer.from(both.picture.bytes).toString(), 'png:copied');
+  assert.deepEqual([both.picture.width, both.picture.height], [40, 30]);
+  const only = appshot.readClipboard({ clipboard: clipboardOf({ picture: image('copied') }), now });
+  assert.equal(only.text, '');
+  assert.equal(only.picture.ok, true);
+});
+
+test('a clipboard that cannot be read is reported, and a picture too large to send is refused without losing the text beside it', () => {
+  const failed = appshot.readClipboard({ clipboard: clipboardOf({ throws: true }) });
+  assert.deepEqual(failed, { ok: false, error: 'failed', detail: 'the clipboard is locked' });
+  const huge = { isEmpty: () => false, getSize: () => ({ width: 9000, height: 9000 }), toPNG: () => Buffer.alloc(appshot.CLIPBOARD_PICTURE_LIMIT + 1) };
+  assert.deepEqual(appshot.readClipboard({ clipboard: clipboardOf({ text: 'kept', picture: huge }) }), { ok: true, text: 'kept', picture: { ok: false, error: 'large', detail: '' } });
+});
+
+test('the file name of a picture says where it came from', () => {
+  assert.equal(appshot.fileName(new Date(2026, 0, 2, 3, 4, 5)), 'appshot-20260102-030405.png');
+  assert.equal(appshot.fileName(new Date(2026, 0, 2, 3, 4, 5), 'clipboard'), 'clipboard-20260102-030405.png');
+});

@@ -97,6 +97,9 @@ export type Clarification = {
 
 export type DropStatus = "queued" | "processing" | "done" | "needs_clarification" | "failed";
 
+/** Where a drop was made: the app's own stream, the quick capture, or the desktop's Quick Drop window (the `source` field of `POST /api/atlas/drops`). */
+export type DropSource = "app" | "quick" | "desk";
+
 export type DropNode = { slug: string; title: string; kind: Kind; action: "created" | "patched"; version: number; deleted?: boolean };
 
 export type Drop = {
