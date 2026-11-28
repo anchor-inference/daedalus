@@ -1582,6 +1582,12 @@ class AtlasConfig(BaseModel):
     """The personal wiki: how something dropped into it becomes pages and links (:mod:`daedalus.atlas.ingest`),
     and the nightly pass that keeps it tidy (:mod:`daedalus.atlas.lint`)."""
 
+    enabled: bool = True
+    """The mode at all. Off, the host starts no watcher, queue or nightly pass, answers 404 on every Atlas
+    route and offers no Atlas tool; the vault and the database rows stay as they were."""
+    concurrent_drops: int = Field(default=2, ge=1, le=8)
+    """Drops compiled at the same time. An import of thousands of messages queues them all and still
+    makes at most this many model calls at once."""
     compile_preset: str = ""
     """Preset id of the model that reads a drop and decides which pages it is about, which to write and how
     they link. Empty = the helper preset the next-message guess uses, a middle one of the table; with no
