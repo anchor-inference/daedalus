@@ -23,7 +23,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from daedalus.model_capabilities import known_image_input
@@ -249,6 +249,10 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     bench_state_dir: Path | None = None
     """State directory the Harbor adapter uses (``BENCH_STATE_DIR``): its own config.toml and database, never the bot's."""
+    atlas_tg_api_id: str = Field(default="", validation_alias=AliasChoices("DAEDALUS_TG_API_ID", "TELEGRAM_API_ID"))
+    """The Telegram application Atlas reads the operator's account as (my.telegram.org); Telegram's usual
+    variable names are accepted second, so an existing setup needs no renaming."""
+    atlas_tg_api_hash: str = Field(default="", repr=False, validation_alias=AliasChoices("DAEDALUS_TG_API_HASH", "TELEGRAM_API_HASH"))
     telegram_api_base: str = "https://api.telegram.org"
     telegram_local_mode: bool = False
     """True when ``telegram_api_base`` points at a local Bot API server (``--local``)."""

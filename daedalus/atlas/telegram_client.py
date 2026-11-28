@@ -31,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
@@ -873,9 +872,10 @@ class ApiCredentials:
 
 
 def api_credentials(api_id: int | None = None, api_hash: str | None = None, env: Mapping[str, str] | None = None) -> ApiCredentials:
-    """The application's api_id and api_hash: the request's override when it gives both, else the
-    environment (``DAEDALUS_TG_*`` first, Telegram's usual ``TELEGRAM_*`` names second)."""
-    source = os.environ if env is None else env
+    """The application's api_id and api_hash: the request's override when it gives both, else ``env``, which
+    the host fills from ``Settings.atlas_tg_api_id`` / ``atlas_tg_api_hash`` (``DAEDALUS_TG_*`` first,
+    Telegram's usual ``TELEGRAM_*`` names second)."""
+    source = env or {}
     if api_id and api_hash:
         return ApiCredentials(int(api_id), str(api_hash).strip())
     raw_id = source.get("DAEDALUS_TG_API_ID") or source.get("TELEGRAM_API_ID") or ""

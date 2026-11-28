@@ -56,7 +56,8 @@ def telegram_services(app: Application) -> AtlasTelegram:
         await bus.publish(event_type, payload)
 
     store = AtlasStore(app.db, app.settings.atlas_dir, publish=publish)
-    account = TelegramAccount(store, AtlasCipher(key_path_for(app.settings.secrets_dir)), publish=publish)
+    env = {"DAEDALUS_TG_API_ID": app.settings.atlas_tg_api_id, "DAEDALUS_TG_API_HASH": app.settings.atlas_tg_api_hash}
+    account = TelegramAccount(store, AtlasCipher(key_path_for(app.settings.secrets_dir)), publish=publish, env=env)
     fallback = queued_drop_submit(store)
 
     async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str:
