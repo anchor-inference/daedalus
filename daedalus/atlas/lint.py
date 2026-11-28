@@ -35,8 +35,13 @@ logger = logging.getLogger(__name__)
 
 TITLE_RATIO = 0.92
 """Two titles this alike (difflib's ratio) on pages of the same kind are reported as duplicates."""
-VECTOR_TWINS = 0.93
-"""Two page vectors this close are reported as duplicates whatever their titles say."""
+VECTOR_TWINS = 0.85
+"""Two page vectors this close are reported as duplicates whatever their titles say. Measured on the
+installation's encoder (rubert-mini-frida) over page-shaped texts: the same page written twice in one
+language scored 0.82 to 0.94, pages on related subjects 0.39 to 0.54, unrelated ones at most 0.22. The
+first value, 0.93, missed most rewordings; a duplicate is only reported for the operator to decide, so
+the bar sits well above the related pages rather than at the top of the duplicates. The same page in
+two languages scored 0.72 and is left to the titles and aliases."""
 VECTOR_SCAN_PAGES = 1500
 """Above this many pages the pairwise vector scan is skipped without numpy: it is quadratic in pure Python."""
 

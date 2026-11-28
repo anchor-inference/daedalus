@@ -810,7 +810,12 @@ def part_quick(page: Page, host: Host) -> None:
     made = next(d for d in (listed["items"] if isinstance(listed, dict) else listed) if "MARK-capture" in d["author_input"])
     raw = host.call(lambda app: app.extensions["atlas"].store.get_raw_item(made["raw_id"], include_sensitive=True))
     assert raw.source_ref == "quick", f"the capture box's drop does not say it came from the capture box: {raw.source_kind} {raw.source_ref}"
-    assert capture["slug"] in made["created_nodes"]
+    # The page is written a moment before its drop is marked done: read the drop until it is.
+    end = time.monotonic() + 15
+    while time.monotonic() < end and capture["slug"] not in made["created_nodes"]:
+        time.sleep(0.2)
+        made = ok(host.api.get(f"/api/atlas/drops/{made['id']}"))
+    assert capture["slug"] in made["created_nodes"], made
     # The desktop shell's preload, as the Quick Drop check binds it, around the real host's page.
     from check_quick_drop import BRIDGE  # Lazy: that module opens nothing at import, but loads the stubs
 
