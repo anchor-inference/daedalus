@@ -1547,7 +1547,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         calendar_stop = asyncio.Event()
         calendar_db = getattr(app, "db", None)
-        calendar_task = asyncio.create_task(sync_loop(CalendarStore(calendar_db), calendar_stop)) if isinstance(calendar_db, Database) else None
+        calendar_task = asyncio.create_task(sync_loop(CalendarStore(calendar_db), calendar_stop, getattr(getattr(app, "settings", None), "secrets_dir", None))) if isinstance(calendar_db, Database) else None
         try:
             yield
         finally:

@@ -21,6 +21,7 @@ import logging
 import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,6 +31,7 @@ from defusedxml import ElementTree as SafeXML
 from icalendar import Calendar, Event
 from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
 
+from daedalus.extensions.calendar_google_session import GoogleCalendars
 from daedalus.stores import calendar_blocks as entries
 from daedalus.stores import recurrence
 from daedalus.stores.calendar import SYNCING, CalendarStore, announce, instant, now
@@ -341,8 +343,11 @@ def _ical(master: Any, overrides: list[Any]) -> bytes:
 
 
 class CalendarSync:
-    def __init__(self, store: CalendarStore) -> None:
+    def __init__(self, store: CalendarStore, secrets_dir: Path | None = None, google: GoogleCalendars | None = None) -> None:
         self.store = store
+        self.google = google or (GoogleCalendars(store, secrets_dir) if secrets_dir is not None else None)
+        """The sealed side of Google: a secret iCal address and a signed-in session are unsealed here,
+        so a sync without the secrets directory cannot read them and says so."""
 
     @property
     def db(self) -> Any:
@@ -362,18 +367,24 @@ class CalendarSync:
             SYNCING.add(account_id)
             try:
                 async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
+                    problem = ""
                     if account["provider"] == "caldav":
                         changed = await self._caldav(client, account)
                     elif account["provider"] == "ics":
                         changed = await self._ics(client, account)
+                    elif account["provider"] == "google_session":
+                        changed, problem = await self._sealed().sync(self, client, account)
                     else:
                         token = await self._token(client, account)
                         changed = await self._json_provider(client, account, token)
                 at = datetime.now(UTC)
                 interval = ICS_SECONDS if account["provider"] == "ics" else SYNC_SECONDS
+                # A signed-in account whose session expired still reads (its feeds need no session),
+                # so a good read keeps the request to sign in again instead of clearing it.
                 await self.db.execute(
-                    "UPDATE calendar_accounts SET last_sync_at=?,sync_error='',failures=0,next_sync_at=? WHERE id=?",
-                    (at.isoformat(), (at + timedelta(seconds=interval)).isoformat(), account_id),
+                    "UPDATE calendar_accounts SET last_sync_at=?,sync_error=?,failures=0,next_sync_at=?,"
+                    " status=CASE WHEN status='reauth_required' THEN status ELSE 'ok' END WHERE id=?",
+                    (at.isoformat(), problem, (at + timedelta(seconds=interval)).isoformat(), account_id),
                 )
                 conflicts = await self.db.fetchone("SELECT count(*) AS n FROM calendar_events WHERE account_id=? AND conflict!=''", (account_id,))
                 if changed:
@@ -383,7 +394,8 @@ class CalendarSync:
                 failures = int(account["failures"] or 0) + 1
                 retry = datetime.now(UTC) + timedelta(seconds=backoff(failures))
                 await self.db.execute(
-                    "UPDATE calendar_accounts SET sync_error=?,failures=?,next_sync_at=? WHERE id=?",
+                    "UPDATE calendar_accounts SET sync_error=?,failures=?,next_sync_at=?,"
+                    " status=CASE WHEN status='reauth_required' THEN status ELSE 'error' END WHERE id=?",
                     (describe(exc), failures, retry.isoformat(), account_id),
                 )
                 if isinstance(exc, httpx.HTTPError):
@@ -393,6 +405,11 @@ class CalendarSync:
                 raise
             finally:
                 SYNCING.discard(account_id)
+
+    def _sealed(self) -> GoogleCalendars:
+        if self.google is None:
+            raise RuntimeError("this sync was started without the secrets directory, so it cannot read a sealed calendar address")
+        return self.google
 
     async def resolve(self, event_id: str, choice: str) -> dict[str, Any]:
         if choice not in ("local", "remote"):
@@ -467,8 +484,9 @@ class CalendarSync:
 
     # -- storing what a provider said ----------------------------------------------------------
 
-    async def _apply(self, account_id: str, remote_id: str, data: dict[str, Any] | None) -> Any:
-        """Store one series or single event a provider sent; returns its row. A pending local edit wins."""
+    async def _apply(self, account_id: str, remote_id: str, data: dict[str, Any] | None, calendar_id: str | None = None) -> Any:
+        """Store one series or single event a provider sent; returns its row. A pending local edit wins.
+        ``calendar_id`` names the calendar a new event goes to when the account has several."""
         row = await self.db.fetchone("SELECT * FROM calendar_events WHERE account_id=? AND remote_id=? AND series_id IS NULL", (account_id, remote_id))
         if row is not None and row["dirty"]:
             return row
@@ -501,7 +519,7 @@ class CalendarSync:
             await self.db.execute(
                 "INSERT INTO calendar_events(id,calendar_id,account_id,remote_id,title,description,start_at,end_at,timezone,all_day,location,recurrence,etag,blocks_json,synced_description,"
                 "exdates,remote_uid,recurrence_end,dirty,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)",
-                (event_id, await self._calendar_id(account_id), account_id, remote_id, *values, exdates, data.get("remote_uid") or "", _series_end(data), now()),
+                (event_id, calendar_id or await self._calendar_id(account_id), account_id, remote_id, *values, exdates, data.get("remote_uid") or "", _series_end(data), now()),
             )
         return await self.db.fetchone("SELECT * FROM calendar_events WHERE id=?", (event_id,))
 
@@ -531,7 +549,7 @@ class CalendarSync:
             (uuid.uuid4().hex, master["calendar_id"], master["account_id"], remote_id, master["id"], original, *values, now()),
         )
 
-    async def _apply_resource(self, account_id: str, remote_id: str, etag: str, components: list[Any]) -> bool:
+    async def _apply_resource(self, account_id: str, remote_id: str, etag: str, components: list[Any], calendar_id: str | None = None) -> bool:
         """Store one iCalendar object (CalDAV resource or one UID of a feed): its series and exceptions."""
         master_component = next((item for item in components if "RECURRENCE-ID" not in item), None)
         if master_component is None:
@@ -547,7 +565,7 @@ class CalendarSync:
                 data["exdates"].append(original)
             else:
                 exceptions[original] = _vevent(item)
-        master = await self._apply(account_id, remote_id, data)
+        master = await self._apply(account_id, remote_id, data, calendar_id)
         if master is None or master["dirty"]:
             return True
         for original, override in exceptions.items():
@@ -558,12 +576,15 @@ class CalendarSync:
                 await self.db.execute("DELETE FROM calendar_events WHERE id=? AND dirty=''", (row["id"],))
         return True
 
-    async def _forget_unseen(self, account_id: str, seen: set[str]) -> int:
+    async def _forget_unseen(self, account_id: str, seen: set[str], calendar_id: str | None = None) -> int:
         """After a complete read, remove clean rows the provider no longer has. A cancelled occurrence
         stays: some providers leave cancelled instances out of a full listing, and dropping the row
         would bring the occurrence back."""
         gone = 0
-        for row in await self.db.fetchall("SELECT id,remote_id,cancelled FROM calendar_events WHERE account_id=? AND remote_id IS NOT NULL AND dirty=''", (account_id,)):
+        query = "SELECT id,remote_id,cancelled FROM calendar_events WHERE account_id=? AND remote_id IS NOT NULL AND dirty=''"
+        if calendar_id is not None:
+            query += " AND calendar_id=?"
+        for row in await self.db.fetchall(query, (account_id,) if calendar_id is None else (account_id, calendar_id)):
             if row["remote_id"] not in seen and not row["cancelled"]:
                 await self.db.execute("DELETE FROM calendar_events WHERE id=? AND dirty=''", (row["id"],))
                 gone += 1
@@ -967,7 +988,8 @@ class CalendarSync:
     async def _ics(self, client: httpx.AsyncClient, account: Any) -> int:
         credentials = json.loads(account["credentials_json"])
         cursor = json.loads(account["cursor"] or "{}")
-        body, cursor = await self._fetch_feed(client, credentials["url"], cursor)
+        address = self._sealed().address(credentials) if credentials.get("sealed_url") else credentials["url"]
+        body, cursor = await self._fetch_feed(client, address, cursor)
         if body is None:
             return 0
         parsed = Calendar.from_ical(body)
@@ -998,8 +1020,8 @@ async def sync_due(sync: CalendarSync) -> None:
             logger.warning("calendar sync failed for %s: %s", row["id"], describe(exc))
 
 
-async def sync_loop(store: CalendarStore, stopping: asyncio.Event) -> None:
-    sync = CalendarSync(store)
+async def sync_loop(store: CalendarStore, stopping: asyncio.Event, secrets_dir: Path | None = None) -> None:
+    sync = CalendarSync(store, secrets_dir)
     while not stopping.is_set():
         await store.db.execute("DELETE FROM kv WHERE key LIKE 'calendar_oauth:%' AND json_extract(value, '$.expires_at') < ?", (now(),))
         await sync_due(sync)

@@ -258,6 +258,16 @@ class CalendarStub:
              "sync_error": "the server refused the change: 412 Precondition Failed", "status": "error", "conflicts": 1, "failures": 1, "next_sync_at": None},
             # A subscription shows only the feed's host: its address often carries a private token.
             {"id": "acc-ics", "provider": "ics", "name": "Праздники" if ru else "Public holidays", "remote_calendar_id": "primary", "host": "calendar.example.org", "calendar_id": "cal-holidays", "last_sync_at": self.calendars[5]["sync"]["last_sync_at"], "sync_error": "", "status": "ok", "conflicts": 0, "failures": 0, "next_sync_at": None},
+            # Google by its secret iCal address: a subscription whose host is Google's.
+            {"id": "acc-gquick", "provider": "ics", "name": "Google — личный" if ru else "Google — personal", "remote_calendar_id": "primary", "host": "calendar.google.com", "calendar_id": None, "last_sync_at": self.calendars[5]["sync"]["last_sync_at"], "sync_error": "", "status": "ok", "conflicts": 0, "failures": 0, "next_sync_at": None},
+            # Google signed in: three calendars, writes on, a session Google wants renewed and two writes waiting for it.
+            {"id": "acc-session", "provider": "google_session", "name": "Google · someone@example.org", "remote_calendar_id": "someone@example.org", "calendar_id": None, "last_sync_at": self.calendars[3]["sync"]["last_sync_at"],
+             "sync_error": "Google asks to sign in again", "status": "reauth_required", "conflicts": 0, "failures": 0, "next_sync_at": None, "writes": True, "pending_writes": 2,
+             "calendars": [
+                 {"id": "cal-gs-1", "name": "Личный календарь" if ru else "Personal calendar", "color": "#039be5", "remote_calendar_id": "someone@example.org", "writable": True},
+                 {"id": "cal-gs-2", "name": "Команда · планирование релизов и встреч с заказчиком" if ru else "Team · release planning and client meetings", "color": "#33b679", "remote_calendar_id": "team@group.calendar.google.com", "writable": True},
+                 {"id": "cal-gs-3", "name": "Праздники России" if ru else "Holidays in Russia", "color": "#0b8043", "remote_calendar_id": "holidays", "writable": False},
+             ]},
         ]
         d = self.today
 
@@ -1073,6 +1083,29 @@ class CalendarStub:
             self.accounts.append(row)
             self.calendars.append({"id": calendar_id, "name": row["name"], "color": body.get("color", "#34a853"), "kind": "ics", "account_id": row["id"], "visible": True, "writable": False, "position": len(self.calendars), "default_reminders": [], "sync": {"last_sync_at": None, "error": "", "status": "never"}})
             return 201, row
+        if path == "/api/calendar/google/ical" and method == "POST":
+            calendar_id = self._id("cal")
+            row = {"id": self._id("acc"), "provider": "ics", "name": body.get("name", ""), "remote_calendar_id": "primary", "host": "calendar.google.com", "calendar_id": calendar_id, "last_sync_at": "2026-11-28T09:00:00Z", "sync_error": "", "status": "ok", "conflicts": 0, "failures": 0, "next_sync_at": None, "calendars": []}
+            self.accounts.append(row)
+            self.calendars.append({"id": calendar_id, "name": row["name"], "color": "#34a853", "kind": "ics", "account_id": row["id"], "visible": True, "writable": False, "position": len(self.calendars), "default_reminders": [], "sync": {"last_sync_at": row["last_sync_at"], "error": "", "status": "ok"}})
+            return 201, {"account": row, "events": 241}
+        if path.startswith("/api/calendar/google-session/"):
+            # Signing in finishes at once here; the host waits for the operator in a real browser.
+            if path == "/api/calendar/google-session/start" or path.endswith("/reauth"):
+                return 202, {"id": "sign-1", "status": "waiting", "account": None, "error": ""}
+            if path.startswith("/api/calendar/google-session/sign-ins/"):
+                return 200, {"id": parts[-1], "status": "done", "account": {"id": "acc-session", "provider": "google_session", "name": "Google Calendar", "status": "never", "last_sync_at": None, "sync_error": ""}, "error": ""}
+            if path.endswith("/calendars"):
+                return 200, [
+                    {"remote_calendar_id": "someone@example.org", "name": "Личный", "color": "#039be5", "writable": True, "primary": True, "selected": True},
+                    {"remote_calendar_id": "team@group.calendar.google.com", "name": "Команда · планирование релизов", "color": "#33b679", "writable": True, "primary": False, "selected": False},
+                    {"remote_calendar_id": "holidays", "name": "Праздники России", "color": "#0b8043", "writable": False, "primary": False, "selected": False},
+                ]
+            if path.endswith("/check"):
+                return 200, {"ok": False, "markup_version": "stub", "steps": [{"step": "open", "ok": True, "detail": ""}, {"step": "secret_address", "ok": False, "detail": "the settings page shows no secret iCal address"}]}
+            if path.endswith("/writes"):
+                return 200, {}
+            return 404, {"detail": "no such route"}
         if path == "/api/calendar/oauth/start" and method == "POST":
             # Somewhere the browser can go without leaving the harness: the app itself.
             return 200, {"url": "/app/calendar?linked=1"}
