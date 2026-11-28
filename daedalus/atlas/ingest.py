@@ -35,8 +35,16 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from daedalus.atlas.embeddings import Embedder, nearest_pages, refresh_page
-from daedalus.atlas.extract import Extracted, ExtractionError, Extractors, describe
+from daedalus.atlas.embeddings import Embedder, SearchIndexEmbedder, nearest_pages, refresh_page
+from daedalus.atlas.extract import (
+    Extracted,
+    ExtractionError,
+    Extractors,
+    HostSpeech,
+    HostVision,
+    PublicWebFetcher,
+    describe,
+)
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
 from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
 
@@ -594,11 +602,11 @@ def host_ask(manager: Any) -> Ask | None:
     """The compiling model as the host makes any one-off helper call: ``[atlas] compile_preset`` (else the
     helper preset), its effort, JSON asked for; ``None`` when the table has no model at all."""
     from protocore.contracts.llm import LLMObservabilityContext, LLMRequest  # Lazy: the contracts load with the host
-    from protocore.contracts.types import Message, MessageRole, TextBlock
+    from protocore.contracts.types import Message, MessageRole, TextBlock  # Lazy: as the line above
 
-    from daedalus.host import task_effort
-    from daedalus.host.engine_factory import TENANT
-    from daedalus.host.predict import helper_preset
+    from daedalus.host import task_effort  # Lazy: the host loads only where a model is called
+    from daedalus.host.engine_factory import TENANT  # Lazy: the host loads only where a model is called
+    from daedalus.host.predict import helper_preset  # Lazy: the host loads only where a model is called
 
     preset = helper_preset(manager, manager.config.atlas.compile_preset)
     if not preset:
@@ -847,9 +855,6 @@ class AtlasIngest:
     def for_host(cls, store: AtlasStore, manager: Any, *, speech: Any = None, search: Any = None) -> AtlasIngest:
         """The pipeline as the running host builds it: the host's vision model, its transcriber, WebFetch's
         guard and settings, the conversation index's encoder, and the compiling model of ``[atlas]``."""
-        from daedalus.atlas.embeddings import SearchIndexEmbedder
-        from daedalus.atlas.extract import HostSpeech, HostVision, PublicWebFetcher
-
         config = manager.config
         atlas, web = config.atlas, config.tools.web
         ask = host_ask(manager)

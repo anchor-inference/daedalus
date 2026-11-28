@@ -423,7 +423,7 @@ def pdf_text(data: bytes, max_pages: int) -> tuple[str, dict[str, Any]]:
     A scanned PDF has pages with no text layer; they come back empty and the meta says how many,
     so the operator learns the scan was kept but not read."""
     from pypdf import PdfReader  # Lazy: only a dropped PDF needs the reader
-    from pypdf.errors import PdfReadError
+    from pypdf.errors import PdfReadError  # Lazy: as the reader above
 
     try:
         reader = PdfReader(io.BytesIO(data))
