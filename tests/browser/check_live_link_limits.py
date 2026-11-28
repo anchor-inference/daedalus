@@ -42,10 +42,10 @@ PASSWORD = "plum-river-42"
 
 WORDS = {
     "en": {"actions": "Session actions", "share": "Share…", "create": "Create live link", "set": "From a set", "high": "High", "low": "Low", "medium": "Medium", "save": "Save", "change": "Change",
-           "agent": "The agent may start subagents on", "set4": "From a set (4)",
+           "agent": "The agent may start subagents on", "set4": "From a set (4)", "account": "Account", "accounts": "Accounts",
            "wrong": "That password is not right.", "spent": "The limit the owner set for this link is reached."},
     "ru": {"actions": "Действия с сессией", "share": "Поделиться…", "create": "Создать живую ссылку", "set": "Из набора", "high": "Высокое", "low": "Низкое", "medium": "Среднее", "save": "Сохранить", "change": "Сменить",
-           "agent": "Агент может запускать субагентов на", "set4": "Из набора (4)",
+           "agent": "Агент может запускать субагентов на", "set4": "Из набора (4)", "account": "Аккаунт", "accounts": "Аккаунты",
            "wrong": "Пароль неверный.", "spent": "Лимит, который владелец задал для этой ссылки, исчерпан."},
 }
 
@@ -157,14 +157,15 @@ def expected_create(words: dict[str, str]) -> dict:
 
     The conversation stays on its own model with Low and Medium added to its High (the value's own effort,
     which stays in) and all of Codex beside it. The subagents keep the session's present list but for
-    DeepSeek, with GPT-6 Codex narrowed to High; the quick agent keeps its list, where the value's own
+    DeepSeek, with GPT-6 Codex narrowed to High and Opus held to one account (the last one pressed: a helper's
+    model takes one); the quick agent keeps its list, where the value's own
     preset adds nothing to the value and so is not written."""
     options = live_options()
     roles = {role["id"]: {key: role["current"][key] for key in ("preset", "effort", "account")} | {"allowed": []} for role in options["roles"]}
     codex = [p["id"] for p in options["roles"][0]["presets"] if p["provider"] == "codex"]
     roles["main"]["allowed"] = [{"preset": "claude-opus-5", "accounts": ["acc-100"], "efforts": ["high", "low", "medium"]}] + [
         {"preset": pid, "accounts": [], "efforts": ["high"] if pid == "gpt-6-codex" else []} for pid in codex]
-    roles["subagents"]["allowed"] = [{"preset": "claude-sonnet-5", "accounts": ["acc-100"], "efforts": []}, {"preset": "claude-opus-5", "accounts": [], "efforts": []},
+    roles["subagents"]["allowed"] = [{"preset": "claude-sonnet-5", "accounts": ["acc-100"], "efforts": []}, {"preset": "claude-opus-5", "accounts": ["acc-team"], "efforts": []},
                                      {"preset": "gpt-6-codex", "accounts": [], "efforts": ["high"]}]
     roles["quick"]["allowed"] = [{"preset": "gem-3-flash", "accounts": [], "efforts": []}]
     return {"expires_hours": 24, "label": "Анна — меню", "password": PASSWORD, "policy": {"roles": roles, "budget_usd": 5, "budget_weekly_pct": 3, "terminals": "none"}}
@@ -211,6 +212,21 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
     press(helpers.locator(".live-allowed-row[data-preset='or-deepseek-v4'] .live-allowed-main input"))
     press(helpers.locator(".live-allowed-prov[data-prov='codex']"))
     press(helpers.locator(".live-allowed-row[data-preset='gpt-6-codex'] .live-chipbtn", has_text=words["high"]))
+    # A helper's model runs on one account, as the agent never chooses one: a single choice, "Any" first, and
+    # the value's own preset offers none (it runs on the value's account). The conversation keeps several.
+    press(helpers.locator(".live-allowed-prov[data-prov='claude']"))
+    opus = helpers.locator(".live-allowed-row[data-preset='claude-opus-5']")
+    accounts = opus.get_by_role("radiogroup", name=words["account"])
+    expect(accounts.get_by_role("radio").first).to_have_attribute("aria-checked", "true")
+    press(accounts.get_by_role("radio", name="$200", exact=True))
+    press(accounts.get_by_role("radio", name="$200 команда", exact=True))
+    checked = accounts.locator("[role=radio][aria-checked=true]").all_inner_texts()
+    if checked != ["$200 команда"]:
+        problems.append(f"a helper's model holds several accounts: {checked}")
+    if helpers.locator(".live-allowed-row[data-preset='claude-sonnet-5'] .live-chips[aria-label]").filter(has_text="$100").count():
+        problems.append("the value's own preset of a helper role offers accounts")
+    if main.locator(".live-allowed-row[data-preset='claude-opus-5']").get_by_role("group", name=words["accounts"]).count() != 1:
+        problems.append("the conversation's own model lost its several accounts")
     if window.locator(".live-role[data-role='vision'] .live-allowed").count():
         problems.append("the role nobody chooses in offers a set")
     window.locator("#live-limit-usd").fill("5")

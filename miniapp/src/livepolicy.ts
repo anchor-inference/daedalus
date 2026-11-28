@@ -93,20 +93,31 @@ export function revalue(form: RoleForm, next: RoleValue, role: ShareRole): RoleF
   return withOwn({ ...form, ...next, allowed });
 }
 
+/** The accounts an entry of a role the agent chooses in may hold: one at most. The agent names a model
+ *  and an effort and never an account, so a helper runs on the first account listed and a list of several
+ *  promised what only its first could keep. On the value's own preset it is the value's account. A link
+ *  saved with several is read as its first, which is the one its helpers have been running on. */
+function agentAccounts(role: ShareRole, value: RoleValue, entry: AllowedEntry): string[] {
+  if (role.chooser !== "agent") return [...entry.accounts];
+  if (entry.preset === value.preset) return value.account ? [value.account] : [];
+  return entry.accounts.slice(0, 1);
+}
+
 /** The set a role's policy keeps: none when no one chooses in it or it is "only this", and without the
  *  value's own entry when that entry adds nothing to the value. */
 export function keptSet(role: ShareRole, form: RoleForm | undefined): AllowedEntry[] {
   if (!form || role.chooser === "none" || form.mode !== "set") return [];
   const preset = role.presets.find((item) => item.id === form.preset);
   return withOwn(form).allowed
-    .filter((entry) => entry.preset && !onlyValue(entry, form, preset))
-    .map((entry) => ({ preset: entry.preset, accounts: [...entry.accounts], efforts: [...entry.efforts] }));
+    .map((entry) => ({ preset: entry.preset, accounts: agentAccounts(role, form, entry), efforts: [...entry.efforts] }))
+    .filter((entry) => entry.preset && !onlyValue(entry, form, preset));
 }
 
 /** A role's form from a value and a stored set: "only this" when the set is empty, which is what every
  *  link made before sets could hold the value's own preset still carries. */
-function roleForm(value: RoleValue, allowed: AllowedEntry[]): RoleForm {
-  return withOwn({ ...value, mode: allowed.length ? "set" : "locked", allowed: allowed.map((entry) => ({ preset: entry.preset, accounts: [...(entry.accounts ?? [])], efforts: [...(entry.efforts ?? [])] })) });
+function roleForm(role: ShareRole, value: RoleValue, allowed: AllowedEntry[]): RoleForm {
+  const entries = allowed.map((entry) => ({ preset: entry.preset, accounts: [...(entry.accounts ?? [])], efforts: [...(entry.efforts ?? [])] }));
+  return withOwn({ ...value, mode: allowed.length ? "set" : "locked", allowed: entries.map((entry) => ({ ...entry, accounts: agentAccounts(role, value, entry) })) });
 }
 
 /** A form for a new link. A role the visitor would choose in is locked to what the session uses now, the
@@ -114,7 +125,7 @@ function roleForm(value: RoleValue, allowed: AllowedEntry[]): RoleForm {
  *  are started from today, so a new link does not quietly take models away from the agent. */
 export function freshForm(options: LiveOptions): LiveForm {
   const roles: Record<string, RoleForm> = {};
-  for (const role of options.roles) roles[role.id] = roleForm(valueOf(role), role.chooser === "agent" ? role.current.allowed ?? [] : []);
+  for (const role of options.roles) roles[role.id] = roleForm(role, valueOf(role), role.chooser === "agent" ? role.current.allowed ?? [] : []);
   const terminals: Terminals = options.terminals.includes("none") ? "none" : options.terminals[0] ?? "none";
   return { roles, budgetUsd: "", budgetPct: "", terminals };
 }
@@ -124,8 +135,9 @@ export function freshForm(options: LiveOptions): LiveForm {
 export function formOf(policy: LivePolicy | undefined, options: LiveOptions): LiveForm {
   const form = freshForm(options);
   for (const [id, kept] of Object.entries(policy?.roles ?? {})) {
-    if (!form.roles[id]) continue;
-    form.roles[id] = roleForm({ preset: kept.preset, effort: kept.effort ?? "", account: kept.account ?? "" }, kept.allowed ?? []);
+    const role = options.roles.find((item) => item.id === id);
+    if (!form.roles[id] || !role) continue;
+    form.roles[id] = roleForm(role, { preset: kept.preset, effort: kept.effort ?? "", account: kept.account ?? "" }, kept.allowed ?? []);
   }
   form.budgetUsd = policy?.budget_usd != null ? String(policy.budget_usd) : "";
   form.budgetPct = policy?.budget_weekly_pct != null ? String(policy.budget_weekly_pct) : "";

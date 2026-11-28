@@ -103,6 +103,28 @@ describe("a live link's policy", () => {
     expect(buildPolicy(lockAll(form, options), options).roles?.subagents.allowed).toEqual([]);
   });
 
+  it("gives each model of a role the agent chooses in one account, and reads a link saved with several as its first", () => {
+    const helpers = {
+      id: "subagents", label: "Subagents", pickable: false, chooser: "agent" as const, presets: PRESETS,
+      current: { preset: "flash", effort: "", account: "", allowed: [] },
+    };
+    const options: LiveOptions = { ...OPTIONS, roles: [...OPTIONS.roles, helpers] };
+    // Saved before the window offered one account: both ticked, of which helpers only ever used the first.
+    const saved = { roles: {
+      subagents: { preset: "flash", effort: "", account: "", allowed: [{ preset: "opus", accounts: ["work", "home"], efforts: [] }] },
+      main: { preset: "opus", effort: "high", account: "work", allowed: [{ preset: "opus", accounts: ["work", "home"], efforts: ["high"] }] },
+    } };
+    const form = formOf(saved, options);
+    expect(form.roles.subagents.allowed.find((entry) => entry.preset === "opus")?.accounts).toEqual(["work"]);
+    const policy = buildPolicy(form, options);
+    expect(policy.roles?.subagents.allowed).toEqual([{ preset: "opus", accounts: ["work"], efforts: [] }]);
+    // The conversation keeps several: there the visitor does choose.
+    expect(policy.roles?.main.allowed).toEqual([{ preset: "opus", accounts: ["work", "home"], efforts: ["high"] }]);
+    // The value's own preset in an agent's role runs on the value's account, whatever its entry listed.
+    const own = { roles: { subagents: { preset: "opus", effort: "high", account: "home", allowed: [{ preset: "opus", accounts: ["work", "home"], efforts: ["high", "low"] }] } } };
+    expect(buildPolicy(formOf(own, options), options).roles?.subagents.allowed).toEqual([{ preset: "opus", accounts: ["home"], efforts: ["high", "low"] }]);
+  });
+
   it("reads typed limits with a comma and refuses what is not a positive number", () => {
     expect(amount("")).toBeNull();
     expect(amount("7,5")).toBe(7.5);
