@@ -24,7 +24,7 @@ export type NodeRow = {
   version: number;
   created_at: string;
   updated_at: string;
-  /** Search answers only: bm25 (lower is better) and the matched words in brackets. */
+  /** Search answers only: the host's fused rank (higher is better) and the matched words in brackets. */
   score?: number;
   snippet?: string;
 };

@@ -207,3 +207,6 @@ body:has(.quick) #root { min-height: 0; }
 .quick-drop-field { box-sizing: border-box; width: 100%; resize: none; field-sizing: content; overflow-y: auto; }
 /* A failed drop says why and that the draft is kept: a sentence or two, not a line cut short. */
 .quick-drop .quick-status-text { white-space: normal; }
+
+/* The Quick window while hidden: see QuickWindow, which lifts this as the next mode is drawn. */
+html.quick-veiled body { visibility: hidden; }

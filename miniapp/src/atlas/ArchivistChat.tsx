@@ -93,7 +93,7 @@ export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
   const [tools, setTools] = useState(false);
   const wide = useMedia("(min-width: 1280px)");
   const { index } = useLinks();
-  const [at, over, out] = usePreview();
+  const [at, over, out, keys] = usePreview();
   const sessionId = data?.session_id || opening || "";
   useEffect(() => {
     if (!data || data.session_id || opening !== null) return;
@@ -130,12 +130,13 @@ export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
   return (
     <>
       <div className="screen page-full atlas-chat" data-atlas-view="chat">
-        <div className="atlas-chat-main" onMouseOver={over} onMouseLeave={out} onClick={(e) => {
+        <div className="atlas-chat-main" onMouseOver={over} onMouseLeave={out} onFocus={keys.onFocus} onBlur={keys.onBlur} onPointerDown={keys.onPointerDown} onClick={(e) => {
           // A wikilink in an answer opens the page through the router, as the wiki's own links do.
           const link = (e.target as Element).closest?.("a[href^='/app/atlas/']") as HTMLAnchorElement | null;
           if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
           e.preventDefault();
           e.stopPropagation();
+          if (keys.tapped(e)) return;
           out();
           navigate(link.getAttribute("href")!);
         }}>

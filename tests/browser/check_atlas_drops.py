@@ -25,7 +25,9 @@ def main() -> int:
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas?token=t&lang=ru")
         page.wait_for_selector(".atlas-drop")
-        assert page.locator(".atlas-drop").count() == 30, page.locator(".atlas-drop").count()
+        # Thirty drops in the first page, windowed: a screenful of cards is in the page, the rest are spacers.
+        drawn = page.locator(".atlas-drop").count()
+        assert 2 < drawn < 30, drawn
         # What was dropped is drawn by what it is: a picture decodes, a voice note has its player.
         page.wait_for_function("() => [...document.querySelectorAll('.atlas-thumb img')].some(i => i.complete && i.naturalWidth > 0)")
         assert page.locator(".atlas-audio").count() >= 1

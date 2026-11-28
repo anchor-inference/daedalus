@@ -690,6 +690,10 @@ SETTINGS = {
     # The rescue left to the host as well, which names the model on another route it would ask.
     "translation": {"operator_language": "ru", "agent_language": "en", "preset": "", "effort": "", "fallback_preset": "", "blocking_timeout_seconds": 30, "timeout_seconds": 120,
                     "suggested": "deepseek-flash", "fallback_suggested": "gpt-5.6-luna"},
+    # Settings → Atlas: the host's defaults, with the compiling model chosen and the pass moved to four.
+    "atlas": {"enabled": True, "concurrent_drops": 2, "compile_preset": "deepseek-flash", "compile_effort": "", "vision_preset": "", "vision_effort": "",
+              "max_file_mb": 25, "max_drop_mb": 100, "max_pdf_pages": 300, "max_page_mb": 5, "picture_edge": 2048, "clarify_below": 0.8,
+              "nightly": True, "nightly_hour": 4, "stale_days": 180, "serendipity_count": 2},
     # Settings → Models: nothing known about any model's health yet, so no mark (check_model_health.py draws them).
     "model_health": {},
     # Settings → Navigation: the layout the app ships with.

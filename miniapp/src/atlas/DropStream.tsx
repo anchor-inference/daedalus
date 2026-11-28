@@ -7,7 +7,8 @@
 // and the host's copy replaces it when the answer lands; after that its trace fills in from events
 // (or a short poll while the event stream is down, see api.ts).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { WindowedRows } from "../virtual";
 import { api } from "../api";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
@@ -17,7 +18,7 @@ import { go, Page, PageHeader, useMedia } from "../shell";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton } from "../ui/primitives";
 import { recordingName, clock } from "../voicenote";
-import { firstUrl, invalidateAll, postDrop, primeDrop, rawKind, useDrops } from "./api";
+import { byId, firstUrl, invalidateAll, postDrop, primeDrop, rawKind, useDrops } from "./api";
 import { RawList } from "./raws";
 import { openQuickCapture } from "./QuickCaptureModal";
 import { QUICK_KEY } from "./AtlasShell";
@@ -205,7 +206,7 @@ function Clarify({ drop, onDrop, toast }: { drop: Drop; onDrop: (d: Drop) => voi
       <div className="atlas-clarify-q"><Icon name="ask" size={16} /><span>{c.question}</span></div>
       <div className="atlas-clarify-opts">
         {c.options.map((o) => (
-          <Button key={o.id} variant={o.id === c.default ? "primary" : "default"} size="sm" disabled={busy} onClick={() => void answer(o.id, "")} data-option={o.id}>{o.label}</Button>
+          <Button key={o.id} variant={o.id === c.default ? "primary" : "default"} size="sm" disabled={busy} onClick={() => void answer(o.id, "")} data-option={o.id}>{byId("atlas.clarify.option", o.id, o.label)}</Button>
         ))}
       </div>
       {c.free_text && (
@@ -214,6 +215,18 @@ function Clarify({ drop, onDrop, toast }: { drop: Drop; onDrop: (d: Drop) => voi
           <button type="submit" className="iconbtn flat" disabled={busy || !words.trim()} aria-label={t("atlas.drop.answer")}><Icon name="up" size={16} /></button>
         </form>
       )}
+    </div>
+  );
+}
+
+/** The stream, windowed: an import of thousands of drops keeps a screenful of cards in the page. A
+ *  card's height varies (pictures, a trace, a question), so each is measured as it is drawn. */
+function DropRows({ drops, focus, toast }: { drops: Drop[]; focus: string | null; toast: (text: string) => void }) {
+  const host = useRef<HTMLDivElement>(null);
+  const keys = useMemo(() => drops.map((d) => d.id), [drops]);
+  return (
+    <div ref={host} className="atlas-stream">
+      <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-drop" estimate={180} overscan={1200} pin={focus ? keys.indexOf(focus) : -1} render={(i) => <DropCard key={drops[i].id} drop={drops[i]} focused={focus === drops[i].id} toast={toast} />} />
     </div>
   );
 }
@@ -271,7 +284,8 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
                 <li key={i} className={`atlas-step st-${s.status}`} data-step={s.step}>
                   <span className="atlas-step-mark" aria-hidden>{s.status === "running" ? <span className="atlas-spin" /> : s.status === "failed" ? <Icon name="close" size={12} /> : <Icon name="check" size={12} />}</span>
                   {s.tool && <code className="atlas-tool">{s.tool}</code>}
-                  <span className="atlas-step-text">{s.text}</span>
+                  {/* The host writes each step's sentence in English; its step names it in the reader's language. */}
+                  <span className="atlas-step-text">{s.slug ? s.text : byId("atlas.trace", s.step === "clarify" && !s.tool ? "answered" : s.step, s.text)}</span>
                 </li>
               ))}
             </ol>
@@ -324,9 +338,7 @@ export function DropStream({ focus, toast }: { focus: string | null; toast: (tex
       {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.drop.loadError")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
       {loading && <RowSkeleton rows={5} lead="square" />}
       {data && all.length === 0 && <EmptyState icon="download" title={t("atlas.drop.empty")} body={t("atlas.drop.emptyBody")} />}
-      <div className="atlas-stream">
-        {all.map((d) => <DropCard key={d.id} drop={d} focused={focus === d.id} toast={toast} />)}
-      </div>
+      <DropRows drops={all} focus={focus} toast={toast} />
       {cursor && <div className="atlas-more"><Button onClick={() => void more()}>{t("atlas.drop.older")}</Button></div>}
       </Page>
     </>

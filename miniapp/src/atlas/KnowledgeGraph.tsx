@@ -17,7 +17,7 @@ import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, confirmDialog, EmptyState, IconButton, Segmented, Select, Sheet } from "../ui/primitives";
 import { clusterColour, foldTitle, STATUS_KEY } from "./api";
-import { ForceSim, clusterAnchor, filterGraph, fitView, hitEdge, hitNode, labelBudget, placeLabels, radiusOf, seedPositions, toWorld, zoomAt, type GraphEdge, type LabelCandidate, type SimLink, type SimNode, type View } from "./graphlayout";
+import { ForceSim, clusterAnchor, filterGraph, fitView, hitEdge, hitNode, labelsPerCluster, placeLabels, radiusOf, seedPositions, toWorld, zoomAt, type GraphEdge, type LabelCandidate, type SimLink, type SimNode, type View } from "./graphlayout";
 import { KINDS, RELATIONS, type Cluster, type Edge, type GraphAnswer, type GraphNode, type Kind, type NodePreview, type NodeRow, type Relation } from "./types";
 
 export const GRAPH_CAP = 3000;
@@ -59,6 +59,8 @@ type Stage = {
   edges: GraphEdge[];
   index: Map<string, number>;
   neighbours: Set<number>[];
+  /** When this layout began, so the canvas can say how long it took to settle. */
+  born: number;
 };
 
 type CanvasProps = {
@@ -127,7 +129,8 @@ function GraphCanvas({ nodes, edges, clusters, layout, selection, flyTo, onSelec
     const sim = new ForceSim(simNodes, links, { layout, anchors });
     // Mostly the same nodes as before (a filter narrowed): a gentle settle, not a new explosion.
     if (known > simNodes.length * 0.8) sim.alpha = 0.3;
-    stage.current = { sim, nodes, edges, index, neighbours };
+    stage.current = { sim, nodes, edges, index, neighbours, born: performance.now() };
+    if (canvas.current) canvas.current.dataset.settled = "0";
     palette.current = readPalette(clusters);
     if (known < simNodes.length * 0.5) fitted.current = false;
     dirty.current = true;
@@ -209,6 +212,9 @@ function GraphCanvas({ nodes, edges, clusters, layout, selection, flyTo, onSelec
         dirty.current = true;
         if (!fitted.current && size.current.width > 0) view.current = fitView(st.sim.nodes, size.current.width, size.current.height);
         if (st.sim.settled) {
+          // Said on the element for the checks that measure the settle, and harmless to anyone else.
+          c.dataset.settled = "1";
+          c.dataset.settleMs = String(Math.round(performance.now() - st.born));
           fitted.current = true;
           for (const n of st.sim.nodes) places.current.set(n.slug, { x: n.x, y: n.y });
         }
@@ -363,6 +369,24 @@ function onScreen(st: Stage, view: View, size: { width: number; height: number }
   return out.slice(0, 400).map((x) => x.slug);
 }
 
+/** A direction mark at the target end of an edge, just outside the target's dot. */
+function arrow(ctx: CanvasRenderingContext2D, ax: number, ay: number, bx: number, by: number, gap: number, size: number): void {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < gap + size * 2) return;
+  const ux = dx / len;
+  const uy = dy / len;
+  const tx = bx - ux * gap;
+  const ty = by - uy * gap;
+  ctx.beginPath();
+  ctx.moveTo(tx, ty);
+  ctx.lineTo(tx - ux * size - uy * size * 0.55, ty - uy * size + ux * size * 0.55);
+  ctx.lineTo(tx - ux * size + uy * size * 0.55, ty - uy * size - ux * size * 0.55);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function draw(c: HTMLCanvasElement, st: Stage, view: View, size: { width: number; height: number }, pal: ReturnType<typeof readPalette> | null, selection: Selection, hover: number, layout: "force" | "cluster", clusters: Cluster[]): void {
   const ctx = c.getContext("2d");
   if (!ctx || !pal) return;
@@ -372,14 +396,15 @@ function draw(c: HTMLCanvasElement, st: Stage, view: View, size: { width: number
   const nodes = st.sim.nodes;
   const sx = (x: number) => x * view.k + view.x;
   const sy = (y: number) => y * view.k + view.y;
+  const radius = (i: number) => Math.max(1.5, nodes[i].r * Math.min(1.6, Math.max(0.45, view.k)));
   const chosen = selection?.type === "node" ? st.index.get(selection.slug) ?? -1 : -1;
   const chosenEdge = selection?.type === "edge" ? st.edges.find((e) => e.id === selection.id) : undefined;
   const lit = chosen >= 0 ? chosen : hover;
   const near = lit >= 0 ? st.neighbours[lit] : null;
-  // Edges: faint when there are thousands, the contradictions always in the warning colour, the
-  // chosen node's own links drawn last and bright.
-  ctx.lineWidth = 1;
-  ctx.globalAlpha = near ? 0.12 : st.edges.length > 1500 ? 0.22 : 0.38;
+  // Edges: thin and quiet by default, quieter still when there are thousands; the contradictions in
+  // the warning colour and the chosen node's own links bright, both drawn after the rest.
+  ctx.lineWidth = 0.6;
+  ctx.globalAlpha = near ? 0.05 : st.edges.length > 1500 ? 0.07 : 0.12;
   ctx.strokeStyle = pal.line;
   ctx.beginPath();
   const contradictions: [number, number][] = [];
@@ -400,9 +425,12 @@ function draw(c: HTMLCanvasElement, st: Stage, view: View, size: { width: number
     ctx.lineTo(sx(nodes[b].x), sy(nodes[b].y));
   }
   ctx.stroke();
-  ctx.globalAlpha = 0.85;
+  // In the contradictions view they are the whole picture and drawn strong; beside everything else a
+  // hundred of them would be the loudest thing on the canvas, so they stay visible but quiet.
+  const onlyContradictions = contradictions.length > 0 && contradictions.length === st.edges.length;
+  ctx.globalAlpha = onlyContradictions ? 0.85 : 0.28;
   ctx.strokeStyle = pal.warn;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = onlyContradictions ? 1.4 : 0.9;
   ctx.setLineDash([5, 4]);
   ctx.beginPath();
   for (const [a, b] of contradictions) {
@@ -413,34 +441,43 @@ function draw(c: HTMLCanvasElement, st: Stage, view: View, size: { width: number
   ctx.setLineDash([]);
   ctx.globalAlpha = 0.9;
   ctx.strokeStyle = pal.accent;
+  ctx.fillStyle = pal.accent;
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
   for (const [a, b] of own) {
     ctx.moveTo(sx(nodes[a].x), sy(nodes[a].y));
     ctx.lineTo(sx(nodes[b].x), sy(nodes[b].y));
   }
   ctx.stroke();
+  // The chosen node's links are directed: a small mark at each target end says which way each goes.
+  for (const [a, b] of own) arrow(ctx, sx(nodes[a].x), sy(nodes[a].y), sx(nodes[b].x), sy(nodes[b].y), radius(b) + 2, 6);
   if (chosenEdge) {
     const a = st.index.get(chosenEdge.from_slug);
     const b = st.index.get(chosenEdge.to_slug);
     if (a !== undefined && b !== undefined) {
+      const colour = chosenEdge.relation === "contradicts" ? pal.warn : pal.accent;
       ctx.globalAlpha = 1;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = chosenEdge.relation === "contradicts" ? pal.warn : pal.accent;
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = colour;
+      ctx.fillStyle = colour;
       ctx.beginPath();
       ctx.moveTo(sx(nodes[a].x), sy(nodes[a].y));
       ctx.lineTo(sx(nodes[b].x), sy(nodes[b].y));
       ctx.stroke();
+      arrow(ctx, sx(nodes[a].x), sy(nodes[a].y), sx(nodes[b].x), sy(nodes[b].y), radius(b) + 3, 10);
     }
   }
   // Nodes.
   const margin = 20;
+  const shown: number[] = [];
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
     const x = sx(n.x);
     const y = sy(n.y);
     if (x < -margin || y < -margin || x > size.width + margin || y > size.height + margin) continue;
-    const r = Math.max(1.5, n.r * Math.min(1.6, Math.max(0.45, view.k)));
-    const dim = near && i !== lit && !near.has(i);
+    shown.push(i);
+    const r = radius(i);
+    const dim = (near && i !== lit && !near.has(i)) || (chosenEdge && n.slug !== chosenEdge.from_slug && n.slug !== chosenEdge.to_slug);
     ctx.globalAlpha = dim ? 0.25 : 1;
     ctx.fillStyle = pal.clusters.get(st.nodes[i].cluster_id ?? "") ?? pal.none;
     ctx.beginPath();
@@ -455,13 +492,23 @@ function draw(c: HTMLCanvasElement, st: Stage, view: View, size: { width: number
       ctx.stroke();
     }
   }
-  // Cluster names over their groups in the cluster layout, as a map names its regions.
+  // Every label has a halo of the canvas's own colour, so an edge behind it never strikes the text through.
+  const label = (text: string, x: number, y: number, fill: string) => {
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = pal.wash;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fill;
+    ctx.fillText(text, x, y);
+  };
   ctx.globalAlpha = 1;
   ctx.textBaseline = "middle";
-  if (layout === "cluster" && clusters.length) {
+  // Cluster names over their groups, in either layout, as a map names its regions; small groups go
+  // unnamed until the reader zooms in. They take part in the same overlap rule as the node names, ahead
+  // of all of them, so a page's name never runs through a region's.
+  const regions: { text: string; x: number; y: number; width: number }[] = [];
+  if (clusters.length) {
     ctx.font = `600 12px ${pal.font}`;
-    ctx.fillStyle = pal.fg2;
-    ctx.textAlign = "center";
     const order = [...clusters].sort((a, b) => b.node_count - a.node_count);
     const sums = new Map<number, { x: number; y: number; top: number; n: number }>();
     for (const n of nodes) {
@@ -474,37 +521,60 @@ function draw(c: HTMLCanvasElement, st: Stage, view: View, size: { width: number
     }
     order.forEach((c, i) => {
       const s = sums.get(i);
-      if (!s) return;
-      ctx.fillText(c.name.toUpperCase(), sx(s.x / s.n), sy(s.top) - 14);
+      if (!s || (layout === "force" && s.n < Math.max(3, nodes.length / 60) && view.k < 1)) return;
+      const text = c.name.toUpperCase();
+      const width = ctx.measureText(text).width + 6;
+      // Kept inside the canvas: a region at the edge is named where its name can be read whole.
+      const x = Math.min(Math.max(sx(s.x / s.n), width / 2 + 4), size.width - width / 2 - 4);
+      regions.push({ text, x, y: Math.max(12, sy(s.top) - 14), width });
     });
   }
-  // Labels: the hubs first, the chosen node and its neighbours before everyone, none overlapping.
+  // Node names: the hubs of each cluster first, a few per cluster at the default zoom and more as the
+  // reader zooms in; the chosen node and its neighbours always. None overlaps another or a bigger dot.
   ctx.font = `12px ${pal.font}`;
   ctx.textAlign = "left";
-  const budget = labelBudget(view.k, nodes.length);
-  const order: number[] = [];
-  for (let i = 0; i < nodes.length; i++) {
-    const x = sx(nodes[i].x);
-    const y = sy(nodes[i].y);
-    if (x < 0 || y < 0 || x > size.width || y > size.height) continue;
-    order.push(i);
-  }
+  const quota = labelsPerCluster(view.k);
   const priority = (i: number) => (i === lit ? 1e9 : near?.has(i) ? 1e6 + st.nodes[i].degree : st.nodes[i].degree);
-  order.sort((a, b) => priority(b) - priority(a));
+  const byGroup = new Map<number, number[]>();
+  for (const i of shown) {
+    const list = byGroup.get(nodes[i].group);
+    if (list) list.push(i);
+    else byGroup.set(nodes[i].group, [i]);
+  }
+  const chosenSet = new Set<number>();
+  for (const list of byGroup.values()) {
+    list.sort((a, b) => st.nodes[b].degree - st.nodes[a].degree);
+    for (const i of list.slice(0, quota === Infinity ? list.length : quota)) chosenSet.add(i);
+  }
+  if (lit >= 0) chosenSet.add(lit);
+  if (near) for (const i of near) chosenSet.add(i);
   const candidates: LabelCandidate[] = [];
-  for (const i of order.slice(0, Math.max(budget, near ? near.size + 1 : 0))) {
+  const leftOf = new Map<number, boolean>();
+  for (const i of chosenSet) {
     const text = shortTitle(st.nodes[i].title);
     const width = ctx.measureText(text).width;
-    const r = Math.max(1.5, nodes[i].r * Math.min(1.6, Math.max(0.45, view.k)));
-    candidates.push({ index: i, x: sx(nodes[i].x) + r + 4, y: sy(nodes[i].y) - 8, width: width + 4, height: 16, priority: priority(i) });
+    // A name that would run past the canvas's right edge is written on the node's left instead.
+    const right = sx(nodes[i].x) + radius(i) + 3;
+    const x = right + width + 4 > size.width ? sx(nodes[i].x) - radius(i) - 3 - width - 4 : right;
+    if (x < 0) continue;
+    leftOf.set(i, x < sx(nodes[i].x));
+    candidates.push({ index: i, x, y: sy(nodes[i].y) - 8, width: width + 4, height: 16, priority: priority(i) });
   }
-  const placed = placeLabels(candidates);
+  regions.forEach((r, k) => candidates.push({ index: -1 - k, x: r.x - r.width / 2, y: r.y - 8, width: r.width, height: 16, priority: 2e9 - k }));
+  const obstacles = shown.map((i) => ({ index: i, x: sx(nodes[i].x), y: sy(nodes[i].y), r: radius(i) + 1, priority: priority(i) }));
+  const placed = placeLabels(candidates, obstacles);
+  ctx.font = `600 12px ${pal.font}`;
+  ctx.textAlign = "center";
+  for (const i of placed) if (i < 0) label(regions[-1 - i].text, regions[-1 - i].x, regions[-1 - i].y, pal.fg2);
+  ctx.font = `12px ${pal.font}`;
+  ctx.textAlign = "left";
   for (const i of placed) {
-    const r = Math.max(1.5, nodes[i].r * Math.min(1.6, Math.max(0.45, view.k)));
+    if (i < 0) continue;
     const dim = near && i !== lit && !near.has(i);
-    ctx.globalAlpha = dim ? 0.35 : 1;
-    ctx.fillStyle = i === lit ? pal.fg : pal.fg2;
-    ctx.fillText(shortTitle(st.nodes[i].title), sx(nodes[i].x) + r + 4, sy(nodes[i].y));
+    ctx.globalAlpha = dim ? 0.4 : 1;
+    const left = leftOf.get(i);
+    ctx.textAlign = left ? "right" : "left";
+    label(shortTitle(st.nodes[i].title), left ? sx(nodes[i].x) - radius(i) - 4 : sx(nodes[i].x) + radius(i) + 4, sy(nodes[i].y), i === lit ? pal.fg : pal.fg2);
   }
   ctx.globalAlpha = 1;
 }
@@ -754,6 +824,9 @@ export function KnowledgeGraph({ focus: focusSlug, toast }: { focus: string | nu
   const [mode, setMode] = useState<"all" | "contradictions">("all");
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [showFilters, setShowFilters] = useState(false);
+  // Folded by default: open, a dozen rows cover a corner of the graph they explain, and the groups are
+  // already named on the canvas itself.
+  const [legendOpen, setLegendOpen] = useState(false);
   const [listView, setListView] = useState(false);
   const [selection, setSelection] = useState<Selection>(focusSlug ? { type: "node", slug: focusSlug } : null);
   const [adding, setAdding] = useState(false);
@@ -872,7 +945,10 @@ export function KnowledgeGraph({ focus: focusSlug, toast }: { focus: string | nu
         {data?.truncated && !focusSlug && <div className="atlas-graph-note" role="note">{t("atlas.graph.truncated", { shown: data.nodes.length, total: data.total_nodes })}</div>}
         <div className={`atlas-graph-body ${inspector && wide ? "has-insp" : ""}`}>
           <div className="atlas-graph-stage">
-            {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.graph.error")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
+            {error && !data && (focusSlug
+              // A neighbourhood of a page that is not there (a stale link, a deleted page): the host answers 404.
+              ? <EmptyState icon="graph" title={t("atlas.graph.noSuchPage")} body={t("atlas.graph.noSuchPageBody", { slug: focusSlug })} action={<a className="btn small" href={atlasPath("graph")} onClick={(e) => go(e, atlasPath("graph"))} data-action="whole-graph">{t("atlas.graph.whole")}</a>} />
+              : <EmptyState icon="alert" tone="bad" title={t("atlas.graph.error")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />)}
             {!data && !error && <div className="atlas-graph-loading" role="status">{loading ? t("atlas.graph.loading") : ""}</div>}
             {data && shown.nodes.length === 0 && (
               <EmptyState icon="graph" title={mode === "contradictions" ? t("atlas.graph.noContradictions") : data.nodes.length ? t("atlas.graph.filteredOut") : t("atlas.graph.empty")}
@@ -882,16 +958,25 @@ export function KnowledgeGraph({ focus: focusSlug, toast }: { focus: string | nu
               <GraphCanvas nodes={shown.nodes} edges={shown.edges} clusters={clusters} layout={layout} selection={selection} flyTo={flyTo} onSelect={select} onVisible={setVisible} />
             )}
             {data && shown.nodes.length > 0 && (
-              <div className="atlas-graph-legend" role="group" aria-label={t("atlas.graph.legend")}>
-                {clusters.filter((c) => clusterCounts.get(c.id)).map((c) => (
-                  <button key={c.id} type="button" className={`atlas-legend-row ${filters.clusters.has(c.id) ? "on" : ""}`} aria-pressed={filters.clusters.has(c.id)} title={c.summary || c.name} data-cluster={c.id}
-                    onClick={() => setFilters({ ...filters, clusters: toggle(filters.clusters, c.id) })}>
-                    <span className="atlas-swatch" style={{ background: clusterColour(c) }} aria-hidden />
-                    <span className="atlas-legend-t">{c.name}</span>
-                    <span className="num">{clusterCounts.get(c.id)}</span>
-                  </button>
-                ))}
-                {mode === "contradictions" && <span className="atlas-legend-row"><span className="atlas-legend-dash" aria-hidden />{t("atlas.rel.contradicts")}</span>}
+              <div className={`atlas-graph-legend ${legendOpen ? "open" : ""}`} role="group" aria-label={t("atlas.graph.legend")}>
+                <button type="button" className="atlas-legend-head" aria-expanded={legendOpen} onClick={() => setLegendOpen((v) => !v)} data-action="legend">
+                  <span className="atlas-chev" aria-hidden><Icon name="chevron" size={12} /></span>
+                  <span>{t("atlas.graph.legend")}</span>
+                  <span className="num">{filters.clusters.size ? `${filters.clusters.size}/${clusterCounts.size}` : clusterCounts.size}</span>
+                </button>
+                {legendOpen && <div className="atlas-legend-rows">
+                  {clusters.filter((c) => clusterCounts.get(c.id) || filters.clusters.has(c.id)).map((c) => (
+                    // A click isolates the cluster (and a second click on the only one shown brings all
+                    // back); Shift or Ctrl adds it to those shown, as a list's multiple choice does.
+                    <button key={c.id} type="button" className={`atlas-legend-row ${filters.clusters.has(c.id) ? "on" : ""}`} aria-pressed={filters.clusters.has(c.id)} title={c.summary || c.name} data-cluster={c.id}
+                      onClick={(e) => setFilters({ ...filters, clusters: e.shiftKey || e.ctrlKey || e.metaKey ? toggle(filters.clusters, c.id) : filters.clusters.size === 1 && filters.clusters.has(c.id) ? new Set() : new Set([c.id]) })}>
+                      <span className="atlas-swatch" style={{ background: clusterColour(c) }} aria-hidden />
+                      <span className="atlas-legend-t">{c.name}</span>
+                      <span className="num">{clusterCounts.get(c.id) ?? 0}</span>
+                    </button>
+                  ))}
+                  {mode === "contradictions" && <span className="atlas-legend-row"><span className="atlas-legend-dash" aria-hidden />{t("atlas.rel.contradicts")}</span>}
+                </div>}
               </div>
             )}
             {listView && data && (
