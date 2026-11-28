@@ -138,6 +138,7 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("POST", _S + f"/services/{_PART}/share", SESSION),
         ("GET", _S + "/agent-talks", SESSION),
         ("GET", _S + "/subagent-models", SESSION),
+        ("GET", _S + "/quick-models", SESSION),
         ("GET", _S + "/mcp", SESSION),
         ("GET", _S + "/policy/standing", SESSION),
         ("GET", _S + f"/tool-results/{_PART}", SESSION),
