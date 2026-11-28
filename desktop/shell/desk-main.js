@@ -1,18 +1,21 @@
 'use strict';
 
-// Quick Chat, the appshot and the tray: the parts of the desktop application that work while its
-// window is out of sight. The decisions are in desk.js and appshot.js; this file is the Electron
-// around them.
+// Quick Chat, Quick Drop, the appshot and the tray: the parts of the desktop application that work
+// while its window is out of sight. The decisions are in desk.js and appshot.js; this file is the
+// Electron around them.
 //
 // Quick Chat is the app's own page /app/quick in a small frameless window of the app's origin, so it
 // is signed in by the same cookie as the main window and uses the app's own requests, attachment
 // upload and dictation: nothing here talks to the API, and no credential passes through this
-// process. The tray learns what is running from the app in the main window (desk:status), which
+// process. Quick Drop is the same window and page in its other mode: a second window would be a
+// second renderer of the whole app held in memory, with its own copy of the capture hand-off, for a
+// box that has one text field. The shortcut that opened the window says which mode it shows.
+// The tray learns what is running from the app in the main window (desk:status), which
 // already follows the event stream; when the app is not loaded the tray simply says nothing runs.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { BrowserWindow, Menu, Tray, desktopCapturer, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, shell, systemPreferences } = require('electron');
+const { BrowserWindow, Menu, Tray, clipboard, desktopCapturer, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, shell, systemPreferences } = require('electron');
 const desk = require('./desk');
 const appshot = require('./appshot');
 const policy = require('./policy');
@@ -26,6 +29,11 @@ const HIDE_SETTLE_MS = 250;
 // refused until the application restarts.
 const REGION_READY_MS = 10000;
 
+// How long after the app's address is known the hidden Quick window is created and its page loaded,
+// so that the first press of a shortcut shows a page that is already drawn instead of waiting for the
+// renderer to start. Not at once: the launcher is busy starting the agent in those seconds.
+const WARM_MS = 4000;
+
 module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, guard, language, stopComputer }) {
   const settingsFile = path.join(app.getPath('userData'), 'desk.json');
   let settings = desk.normaliseSettings(readJSON(settingsFile));
@@ -35,6 +43,10 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
   let quick = null;
   let quickOrigin = null;
   let quickHeight = desk.QUICK_MIN_HEIGHT;
+  // Which mode the window is in, kept for the page to collect: a page loaded by this very press has
+  // not yet registered for quick:shown when the event is sent.
+  let quickMode = 'chat';
+  let warmTimer = null;
   let capturing = false;
   // Pictures taken by the appshot shortcut before the page could hear of them: it asks on load.
   let pending = [];
@@ -49,10 +61,11 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
   // The agent's hold on the screen, as computer-main.js last said it: { active, paused, chord }.
   let computer = { active: false, chord: '' };
   const env = process.env;
-  const deps = { screen, desktopCapturer, systemPreferences, platform: process.platform };
+  const deps = { screen, desktopCapturer, systemPreferences, clipboard, platform: process.platform };
   const actions = {
     open: () => showMain(),
     quickChat: () => showQuick(),
+    quickDrop: () => showQuick({ mode: 'drop' }),
     appshot: () => void appshotNow(),
     region: () => void regionNow(),
     voice: () => voiceNow(),
@@ -78,7 +91,7 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
   }
 
   function register() {
-    report = desk.registerShortcuts(globalShortcut, settings, { quickChat: toggleQuick, appshot: actions.appshot, region: actions.region, voice: actions.voice }, held);
+    report = desk.registerShortcuts(globalShortcut, settings, { quickChat: () => toggleQuick('chat'), appshot: actions.appshot, region: actions.region, voice: actions.voice, quickDrop: () => toggleQuick('drop') }, held);
   }
 
   function fromMain(event) {
@@ -99,7 +112,22 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
   // moved the app) drops the Quick Chat page of the old one; the next shortcut loads the new.
   function noteAddress(url) {
     const found = desk.appOrigin(url);
-    if (found) origin = found;
+    if (!found) return;
+    const changed = found !== origin;
+    origin = found;
+    if (changed) warm();
+  }
+
+  // The window is made hidden once the app is known, which is the difference between a press that
+  // shows the box and one that shows an empty frame while a renderer starts. unref: a timer must
+  // not be what keeps the process alive.
+  function warm() {
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      warmTimer = null;
+      if (origin) ensureQuick();
+    }, WARM_MS);
+    if (warmTimer.unref) warmTimer.unref();
   }
 
   function ensureQuick() {
@@ -146,17 +174,20 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
       showMain();
       return;
     }
+    quickMode = desk.quickMode(extra && extra.mode);
     place(window);
     // A Mac does not hand the keyboard to a window of a program that is not the active one.
     if (process.platform === 'darwin') app.focus({ steal: true });
     window.show();
     window.focus();
-    window.webContents.send('quick:shown', extra || {});
+    window.webContents.send('quick:shown', { ...extra, mode: quickMode });
   }
 
-  function toggleQuick() {
-    if (quick && !quick.isDestroyed() && quick.isVisible() && quick.isFocused()) quick.hide();
-    else showQuick();
+  // A shortcut pressed over its own open window closes it; pressed over the other mode's, it turns
+  // the window into its own, which is what the operator meant by pressing it.
+  function toggleQuick(mode) {
+    if (quick && !quick.isDestroyed() && quick.isVisible() && quick.isFocused() && quickMode === mode) quick.hide();
+    else showQuick({ mode });
   }
 
   function settle() {
@@ -435,6 +466,8 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
     bringBackQuick();
     return result;
   });
+  ipcMain.handle('quick:mode', (event) => (fromQuick(event) ? quickMode : 'chat'));
+  ipcMain.handle('quick:clipboard', (event) => (fromQuick(event) ? appshot.readClipboard(deps) : null));
   ipcMain.handle('quick:voice', (event) => {
     if (!fromQuick(event)) return false;
     const asked = voiceAsked;
@@ -466,6 +499,7 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
   });
 
   app.on('will-quit', () => {
+    clearTimeout(warmTimer);
     for (const accelerator of held) {
       try {
         globalShortcut.unregister(accelerator);

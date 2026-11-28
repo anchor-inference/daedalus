@@ -166,6 +166,13 @@ class AtlasService:
         """Queue the drops left ``queued`` or ``processing`` (a restart cut them off). Returns how many."""
         rows = await self.store.list_interrupted_drops()
         for drop_id in rows:
+            drop = await self.store.get_drop(drop_id)
+            if drop is not None and drop["status"] == "processing":
+                # The pipeline takes up only a queued or failed drop (so two workers never compile one
+                # twice); a drop a restart cut off mid-compile is put back in the queue first, or it
+                # would stay "processing" for ever.
+                trace = [*drop["trace"], {"step": "retry", "reason": "restart", "at": datetime.now(UTC).isoformat(timespec="milliseconds")}]
+                await self.store.update_drop(drop_id, status="queued", step="queued", trace=trace)
             self._enqueue(drop_id)
         return len(rows)
 
@@ -420,6 +427,32 @@ class AtlasService:
         result = await atlas_lint.run_lint(self.store, stale_days=self.config.stale_days, embedder=self.ingest.embedder)
         await self.store._announce("atlas.lint.ready", await atlas_lint.open_counts(self.store))
         return result
+
+    async def resolve_issue(self, issue_id: str, *, action: str = "dismiss", status: str = "resolved") -> dict[str, Any]:
+        """Act on a hygiene issue and close it: ``merge`` folds the second page into the first, ``link``
+        writes the suggested edge, ``accept_new``/``keep_both``/``dismiss`` only close it. Returns
+        ``{"issue", "changed": [{slug, action, version}]}``; the changes are ordinary revisions."""
+        issue = await self.store.get_lint_issue(issue_id)
+        if issue is None:
+            raise AtlasNotFound(f"Lint issue not found: {issue_id}")
+        changed: list[dict[str, Any]] = []
+        primary, secondary = issue["primary_slug"], issue["secondary_slug"]
+        if action == "merge":
+            if not secondary:
+                raise AtlasError("this issue names one page; there is nothing to merge")
+            target = await self.store.merge_nodes(secondary, primary, f"merged from hygiene issue {issue_id}", actor="operator")
+            changed.append({"slug": target["slug"], "action": "merged", "version": target["version"]})
+        elif action == "link":
+            suggested = [s for s in (issue["payload"].get("suggested") or []) if isinstance(s, Mapping)]
+            to_slug = secondary or (str(suggested[0].get("slug")) if suggested else "")
+            if not to_slug:
+                raise AtlasError("this issue suggests no page to link to")
+            relation = str(suggested[0].get("relation") or "mentions") if suggested else "mentions"
+            why = str(suggested[0].get("why") or "") if suggested else ""
+            edge = await self.store.link_nodes(primary, to_slug, relation, why or "Linked by the operator from the hygiene screen.")
+            changed.append({"slug": edge["from_slug"], "action": "linked", "version": 0})
+        resolved = await self.store.resolve_lint_issue(issue_id, status="dismissed" if action == "dismiss" else status)
+        return {"issue": resolved, "changed": changed}
 
     async def serendipity(self, *, include_sensitive: bool, count: int = 2) -> list[dict[str, Any]]:
         """Forgotten pages worth seeing again, each with why."""

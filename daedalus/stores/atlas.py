@@ -38,6 +38,7 @@ from daedalus.atlas.markdown import (
     VALID_KINDS,
     VALID_RELATIONS,
     VALID_SENSITIVITIES,
+    MarkdownError,
     VaultPaths,
     append_log_entry,
     content_sha256,
@@ -810,12 +811,25 @@ class AtlasStore:
         async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 if slug is not None:
-                    safe_slug = validate_slug(slug)
+                    try:
+                        safe_slug = validate_slug(slug)
+                    except MarkdownError as exc:
+                        # A malformed slug is the caller's mistake like any other refused field, and an
+                        # API maps AtlasError to 400; a bare MarkdownError surfaced as a 500.
+                        raise AtlasError(str(exc)) from None
                     existing = await (
-                        await conn.execute("SELECT 1 FROM atlas_nodes WHERE slug = ?", (safe_slug,))
+                        await conn.execute("SELECT id, deleted_at FROM atlas_nodes WHERE slug = ?", (safe_slug,))
                     ).fetchone()
-                    if existing is not None:
+                    if existing is not None and existing["deleted_at"] is None:
                         raise AtlasConflict(f"Atlas node slug already exists: {safe_slug}")
+                    if existing is not None:
+                        # The slug belongs to a deleted page: the dead row steps aside under a name of its
+                        # own (its revisions and edges follow by ON UPDATE CASCADE), so a page can be made
+                        # again under the name it once had. Refusing left the name taken for ever.
+                        await conn.execute(
+                            "UPDATE atlas_nodes SET slug = ? WHERE id = ?",
+                            (f"{safe_slug[:48].rstrip('-')}-deleted-{str(existing['id'])[:8]}", existing["id"]),
+                        )
                 else:
                     safe_slug = await self._unique_slug_conn(conn, clean_title)
 
@@ -1731,6 +1745,257 @@ class AtlasStore:
             node["score"] = float(row["rank"])
             results.append(node)
         return results
+
+    # -- listings the mode's pages read ------------------------------------------------------------
+
+    async def list_node_page(
+        self,
+        *,
+        kinds: Sequence[str] | None = None,
+        cluster_id: str | None = None,
+        sensitivity: str | None = None,
+        title_filter: str = "",
+        since: str | None = None,
+        sort: str = "updated",
+        include_sensitive: bool = False,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """One page of live nodes and the count of all that match. ``cluster_id="none"`` is the nodes
+        without a cluster; ``title_filter`` is a case-insensitive substring of the title or an alias."""
+        clauses = ["n.deleted_at IS NULL"]
+        params: list[Any] = []
+        if not include_sensitive:
+            clauses.append("n.sensitivity != 'sensitive'")
+        if kinds:
+            clauses.append(f"n.kind IN ({', '.join('?' for _ in kinds)})")
+            params.extend(kinds)
+        if cluster_id == "none":
+            clauses.append("n.cluster_id IS NULL")
+        elif cluster_id:
+            clauses.append("n.cluster_id = ?")
+            params.append(cluster_id)
+        if sensitivity:
+            clauses.append("n.sensitivity = ?")
+            params.append(sensitivity)
+        if since:
+            clauses.append("n.updated_at >= ?")
+            params.append(since)
+        # The title filter is matched in Python: SQLite's lower() folds ASCII only, so a Cyrillic title
+        # typed in another case, or with ё for е, would not be found by LIKE.
+        needle = title_filter.strip().lower().replace("ё", "е")
+        where_sql = " AND ".join(clauses)
+        order = "n.title COLLATE NOCASE ASC, n.slug ASC" if sort == "title" else "n.updated_at DESC, n.slug ASC"
+        rows = await self.db.fetchall(f"SELECT n.* FROM atlas_nodes n WHERE {where_sql} ORDER BY {order}", params)
+        nodes = [_node_from_row(r) for r in rows]
+        if needle:
+            def folded(text: str) -> str:
+                return text.lower().replace("ё", "е")
+
+            nodes = [n for n in nodes if needle in folded(n["title"]) or any(needle in folded(a) for a in n["aliases"])]
+        return nodes[offset: offset + limit], len(nodes)
+
+    async def edges_touching(self, slug: str, *, include_sensitive: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """``(backlinks, outgoing)`` of a page: edges whose other end is a live page the caller may see."""
+        shield = "" if include_sensitive else "AND o.sensitivity != 'sensitive'"
+        back = await self.db.fetchall(
+            f"""SELECT e.* FROM atlas_edges e JOIN atlas_nodes o ON o.slug = e.from_slug
+                WHERE e.to_slug = ? AND o.deleted_at IS NULL {shield} ORDER BY e.created_at DESC""",
+            (slug,),
+        )
+        out = await self.db.fetchall(
+            f"""SELECT e.* FROM atlas_edges e JOIN atlas_nodes o ON o.slug = e.to_slug
+                WHERE e.from_slug = ? AND o.deleted_at IS NULL {shield} ORDER BY e.created_at DESC""",
+            (slug,),
+        )
+        return [_edge_from_row(r) for r in back], [_edge_from_row(r) for r in out]
+
+    async def get_edge(self, edge_id: str) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM atlas_edges WHERE id = ?", (edge_id,))
+        return _edge_from_row(row) if row is not None else None
+
+    async def node_lites(self, slugs: Sequence[str], *, include_sensitive: bool = False) -> dict[str, dict[str, Any]]:
+        """``{slug: {slug, title, kind, sensitivity, updated_at}}`` for the live pages among ``slugs``."""
+        if not slugs:
+            return {}
+        shield = "" if include_sensitive else "AND sensitivity != 'sensitive'"
+        found: dict[str, dict[str, Any]] = {}
+        unique = list(dict.fromkeys(slugs))
+        for start in range(0, len(unique), 500):
+            chunk = unique[start: start + 500]
+            rows = await self.db.fetchall(
+                f"""SELECT slug, title, kind, sensitivity, updated_at FROM atlas_nodes
+                    WHERE slug IN ({', '.join('?' for _ in chunk)}) AND deleted_at IS NULL {shield}""",
+                tuple(chunk),
+            )
+            found.update({str(r["slug"]): {k: r[k] for k in ("slug", "title", "kind", "sensitivity", "updated_at")} for r in rows})
+        return found
+
+    async def link_targets(self, *, include_sensitive: bool = False) -> list[dict[str, Any]]:
+        """Every live page, small: ``{slug, title, aliases, kind, sensitivity, updated_at}``, for resolving
+        wikilinks and for the candidate search's alias hits."""
+        shield = "" if include_sensitive else "AND sensitivity != 'sensitive'"
+        rows = await self.db.fetchall(
+            f"SELECT slug, title, aliases_json, kind, sensitivity, updated_at FROM atlas_nodes WHERE deleted_at IS NULL {shield} ORDER BY slug"
+        )
+        return [
+            {"slug": str(r["slug"]), "title": str(r["title"]), "aliases": [str(a) for a in _json_loads(r["aliases_json"], [])],
+             "kind": str(r["kind"]), "sensitivity": str(r["sensitivity"]), "updated_at": str(r["updated_at"])}
+            for r in rows
+        ]
+
+    async def graph_view(
+        self,
+        *,
+        kinds: Sequence[str] | None = None,
+        cluster_id: str | None = None,
+        relations: Sequence[str] | None = None,
+        only: Sequence[str] | None = None,
+        include_sensitive: bool = False,
+        limit: int = 1500,
+    ) -> dict[str, Any]:
+        """The graph as the map draws it: the ``limit`` live pages of highest degree (or the pages in
+        ``only``), each with its degree, and the edges whose both ends are in the answer."""
+        shield = "" if include_sensitive else "AND n.sensitivity != 'sensitive'"
+        relation_sql = ""
+        relation_params: list[Any] = []
+        if relations:
+            relation_sql = f"AND e.relation IN ({', '.join('?' for _ in relations)})"
+            relation_params = list(relations)
+        live_edges_sql = f"""
+            SELECT e.* FROM atlas_edges e
+            JOIN atlas_nodes a ON a.slug = e.from_slug AND a.deleted_at IS NULL {shield.replace('n.', 'a.')}
+            JOIN atlas_nodes b ON b.slug = e.to_slug AND b.deleted_at IS NULL {shield.replace('n.', 'b.')}
+            WHERE 1 {relation_sql}
+        """
+        edges = [_edge_from_row(r) for r in await self.db.fetchall(live_edges_sql, relation_params)]
+        degree: dict[str, int] = {}
+        for edge in edges:
+            degree[edge["from_slug"]] = degree.get(edge["from_slug"], 0) + 1
+            degree[edge["to_slug"]] = degree.get(edge["to_slug"], 0) + 1
+        clauses = ["n.deleted_at IS NULL"]
+        params: list[Any] = []
+        if not include_sensitive:
+            clauses.append("n.sensitivity != 'sensitive'")
+        if kinds:
+            clauses.append(f"n.kind IN ({', '.join('?' for _ in kinds)})")
+            params.extend(kinds)
+        if cluster_id:
+            clauses.append("n.cluster_id = ?")
+            params.append(cluster_id)
+        rows = await self.db.fetchall(
+            f"SELECT n.slug, n.title, n.kind, n.cluster_id, n.sensitivity, n.updated_at FROM atlas_nodes n WHERE {' AND '.join(clauses)}",
+            params,
+        )
+        total_nodes = len(rows)
+        pool = [dict(r) | {"degree": degree.get(str(r["slug"]), 0)} for r in rows]
+        if only is not None:
+            order = {slug: i for i, slug in enumerate(only)}
+            pool = sorted((n for n in pool if n["slug"] in order), key=lambda n: order[n["slug"]])
+        else:
+            pool.sort(key=lambda n: (-n["degree"], n["slug"]))
+        chosen = pool[:limit]
+        names = {n["slug"] for n in chosen}
+        kept = [e for e in edges if e["from_slug"] in names and e["to_slug"] in names]
+        return {"nodes": chosen, "edges": kept, "total_nodes": total_nodes, "total_edges": len(edges), "truncated": len(chosen) < len(pool)}
+
+    async def counts(self, *, include_sensitive: bool = False) -> dict[str, Any]:
+        """``{nodes, edges, raws, clusters, kinds: {kind: n}}`` over what the caller may see."""
+        shield = "" if include_sensitive else "AND sensitivity != 'sensitive'"
+        kinds = {str(r["kind"]): int(r["n"]) for r in await self.db.fetchall(
+            f"SELECT kind, COUNT(*) AS n FROM atlas_nodes WHERE deleted_at IS NULL {shield} GROUP BY kind")}
+        edge_shield = "" if include_sensitive else "AND a.sensitivity != 'sensitive' AND b.sensitivity != 'sensitive'"
+        edges = await self.db.fetchone(
+            f"""SELECT COUNT(*) AS n FROM atlas_edges e JOIN atlas_nodes a ON a.slug = e.from_slug JOIN atlas_nodes b ON b.slug = e.to_slug
+                WHERE a.deleted_at IS NULL AND b.deleted_at IS NULL {edge_shield}"""
+        )
+        raw_where = "" if include_sensitive else f"WHERE NOT ({_SENSITIVE_RAW_SQL})"
+        raws = await self.db.fetchone(f"SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM atlas_raw_items r {raw_where}")
+        clusters = await self.db.fetchone("SELECT COUNT(*) AS n FROM atlas_clusters")
+        return {
+            "nodes": sum(kinds.values()), "edges": int(edges["n"]) if edges else 0, "raws": int(raws["n"]) if raws else 0,
+            "raw_bytes": int(raws["bytes"]) if raws else 0, "clusters": int(clusters["n"]) if clusters else 0,
+            "kinds": {kind: kinds.get(kind, 0) for kind in VALID_KINDS},
+        }
+
+    async def list_raw_page(
+        self, *, source_kind: str | None = None, mime_group: str | None = None, include_sensitive: bool = False,
+        limit: int = 60, offset: int = 0,
+    ) -> tuple[list[RawItemResult], int]:
+        """Raw items newest first, one page and the count. ``mime_group`` is image, audio, pdf or other."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source_kind:
+            clauses.append("r.source_kind = ?")
+            params.append(source_kind)
+        if mime_group in ("image", "audio"):
+            clauses.append("r.mime LIKE ?")
+            params.append(f"{mime_group}/%")
+        elif mime_group == "pdf":
+            clauses.append("r.mime = 'application/pdf'")
+        elif mime_group == "other":
+            clauses.append("r.mime NOT LIKE 'image/%' AND r.mime NOT LIKE 'audio/%' AND r.mime != 'application/pdf'")
+        if not include_sensitive:
+            clauses.append(f"NOT ({_SENSITIVE_RAW_SQL})")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        total = await self.db.fetchone(f"SELECT COUNT(*) AS n FROM atlas_raw_items r {where_sql}", params)
+        rows = await self.db.fetchall(
+            f"SELECT * FROM atlas_raw_items r {where_sql} ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        )
+        return [_raw_from_row(r) for r in rows], int(total["n"]) if total else 0
+
+    async def raw_by_ref(self, ref: str, *, include_sensitive: bool = False) -> RawItemResult | None:
+        """A raw item named the way a page's ``raw_refs`` names it: by id or by vault path."""
+        found = await self.get_raw_item(ref, include_sensitive=include_sensitive)
+        if found is not None:
+            return found
+        row = await self.db.fetchone("SELECT id FROM atlas_raw_items WHERE path = ?", (ref,))
+        return await self.get_raw_item(str(row["id"]), include_sensitive=include_sensitive) if row is not None else None
+
+    async def nodes_citing_raw(self, raw: RawItemResult, *, include_sensitive: bool = False) -> list[dict[str, Any]]:
+        """``{slug, title, kind, sensitivity}`` of the live pages that cite a raw item by id or path."""
+        shield = "" if include_sensitive else "AND n.sensitivity != 'sensitive'"
+        rows = await self.db.fetchall(
+            f"""SELECT DISTINCT n.slug, n.title, n.kind, n.sensitivity FROM atlas_nodes n, json_each(n.raw_refs_json) ref
+                WHERE n.deleted_at IS NULL {shield} AND (ref.value = ? OR ref.value = ?) ORDER BY n.title""",
+            (raw.id, raw.path),
+        )
+        return [dict(r) for r in rows]
+
+    async def raw_is_sensitive_only(self, raw_id: str) -> bool:
+        """True when every page standing on the raw item is sensitive (the bytes are then never cached)."""
+        row = await self.db.fetchone(f"SELECT 1 FROM atlas_raw_items r WHERE r.id = ? AND {_SENSITIVE_RAW_SQL}", (raw_id,))
+        return row is not None
+
+    async def list_lint_page(self, *, status: str | None = "open", kind: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Lint issues with the titles of the pages they name (``primary_title``, ``secondary_title``)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("i.status = ?")
+            params.append(status)
+        if kind:
+            clauses.append("i.kind = ?")
+            params.append(kind)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = await self.db.fetchall(
+            f"""SELECT i.*, a.title AS primary_title, b.title AS secondary_title FROM atlas_lint_issues i
+                LEFT JOIN atlas_nodes a ON a.slug = i.primary_slug LEFT JOIN atlas_nodes b ON b.slug = i.secondary_slug
+                {where_sql} ORDER BY i.created_at DESC LIMIT ?""",
+            (*params, limit),
+        )
+        out = []
+        for row in rows:
+            issue = _lint_from_row(row)
+            issue["primary_title"] = row["primary_title"] or issue["primary_slug"]
+            issue["secondary_title"] = row["secondary_title"] if issue["secondary_slug"] else None
+            out.append(issue)
+        return out
+
+    async def get_lint_issue(self, issue_id: str) -> dict[str, Any] | None:
+        row = await self.db.fetchone("SELECT * FROM atlas_lint_issues WHERE id = ?", (issue_id,))
+        return _lint_from_row(row) if row is not None else None
 
     async def put_embedding(
         self, slug: str, vector: Sequence[float], *, model: str, content_hash: str = ""

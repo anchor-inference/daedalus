@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -14,6 +16,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from daedalus.extensions.calendar_google_session import AddressRefused, GoogleCalendars
+from daedalus.extensions.calendar_google_web import SessionExpired, SessionUnavailable, StepFailed
 from daedalus.extensions.calendar_sync import CalendarSync, describe
 from daedalus.stores.calendar import OPERATOR, CalendarStore
 from daedalus.stores.planner import PlannerStore
@@ -118,6 +122,26 @@ class SubscriptionBody(BaseModel):
     color: str = ""
 
 
+class GoogleAddressBody(BaseModel):
+    name: str = ""
+    url: str
+    color: str = ""
+    other_host: bool = False
+    """The operator confirmed an address that is not on Google's calendar host."""
+
+
+class GoogleSignInBody(BaseModel):
+    name: str = ""
+
+
+class GoogleChoiceBody(BaseModel):
+    remote_calendar_ids: list[str]
+
+
+class GoogleWritesBody(BaseModel):
+    on: bool
+
+
 class OAuthBody(BaseModel):
     provider: str
     name: str
@@ -175,7 +199,27 @@ def zone_hint(app: Application | Any) -> Callable[[], str]:
 def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     calendar = CalendarStore(app.db, zone_hint(app))
     planner = PlannerStore(app.db)
-    sync = CalendarSync(calendar)
+    secrets_dir = getattr(getattr(app, "settings", None), "secrets_dir", None)
+    google = GoogleCalendars(calendar, secrets_dir) if secrets_dir is not None else None
+    sync = CalendarSync(calendar, google=google)
+    sign_ins: dict[str, dict[str, Any]] = {}
+    """Sign-ins in progress, by id: the operator signs in by hand, which takes minutes, so the route
+    answers at once and the app asks how it went."""
+    sign_in_tasks: set[asyncio.Task[None]] = set()
+
+    def sealed() -> GoogleCalendars:
+        if google is None:
+            raise HTTPException(503, "this host has no secrets directory to keep a Google calendar's address in")
+        return google
+
+    def session_refused(exc: Exception) -> HTTPException:
+        if isinstance(exc, SessionExpired):
+            return HTTPException(409, "Google asks to sign in again")
+        if isinstance(exc, SessionUnavailable):
+            return HTTPException(503, str(exc))
+        if isinstance(exc, StepFailed):
+            return HTTPException(502, f"Google's page changed at the step “{exc.step}”: {exc.detail}")
+        return refused(exc)
 
     # -- calendars -------------------------------------------------------------------------------
 
@@ -423,6 +467,85 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         try:
             return await calendar.subscribe(body.name, body.url, body.color)
         except ValueError as exc:
+            raise refused(exc) from exc
+
+    @api.post("/api/calendar/google/ical", status_code=201)
+    async def google_address(body: GoogleAddressBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        try:
+            return await sealed().quick(sync, body.name, body.url, color=body.color, other_host=body.other_host)
+        except AddressRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except ValueError as exc:
+            # The feed itself was refused (too large, not iCalendar); its text names no address.
+            raise HTTPException(400, describe(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"the calendar could not be read: {describe(exc)}") from exc
+
+    def begin(run: Callable[[], Any]) -> dict[str, Any]:
+        sign_id = uuid.uuid4().hex
+        sign_ins[sign_id] = {"id": sign_id, "status": "waiting", "account": None, "error": ""}
+
+        async def wait() -> None:
+            try:
+                sign_ins[sign_id].update(status="done", account=await run())
+            except Exception as exc:
+                status = "unavailable" if isinstance(exc, SessionUnavailable) else "failed"
+                sign_ins[sign_id].update(status=status, error=describe(exc))
+
+        task = asyncio.create_task(wait())
+        sign_in_tasks.add(task)
+        task.add_done_callback(sign_in_tasks.discard)
+        return sign_ins[sign_id]
+
+    @api.post("/api/calendar/google-session/start", status_code=202)
+    async def google_sign_in(body: GoogleSignInBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        service = sealed()
+        return begin(lambda: service.sign_in(body.name))
+
+    @api.get("/api/calendar/google-session/sign-ins/{sign_id}")
+    async def google_sign_in_state(sign_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        if sign_id not in sign_ins:
+            raise HTTPException(404, "not found")
+        return sign_ins[sign_id]
+
+    @api.post("/api/calendar/google-session/{account_id}/reauth", status_code=202)
+    async def google_reauth(account_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        service = sealed()
+        if await calendar.account(account_id) is None:
+            raise HTTPException(404, "not found")
+        return begin(lambda: service.reauth(account_id))
+
+    @api.get("/api/calendar/google-session/{account_id}/calendars")
+    async def google_calendars(account_id: str, _: dict[str, Any] = Depends(auth)) -> list[dict[str, Any]]:
+        try:
+            return await sealed().discover(account_id)
+        except (SessionExpired, SessionUnavailable, StepFailed, KeyError, ValueError) as exc:
+            raise session_refused(exc) from exc
+
+    @api.put("/api/calendar/google-session/{account_id}/calendars")
+    async def google_choose(account_id: str, body: GoogleChoiceBody, _: dict[str, Any] = Depends(auth)) -> list[dict[str, Any]]:
+        try:
+            chosen = await sealed().select(account_id, body.remote_calendar_ids)
+        except (SessionExpired, SessionUnavailable, StepFailed, KeyError, ValueError) as exc:
+            raise session_refused(exc) from exc
+        try:
+            await sync.sync(account_id)
+        except Exception as exc:
+            raise HTTPException(502, f"the calendars were kept but could not be read yet: {describe(exc)}") from exc
+        return chosen
+
+    @api.put("/api/calendar/google-session/{account_id}/writes")
+    async def google_writes(account_id: str, body: GoogleWritesBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        try:
+            return await sealed().set_writes(account_id, body.on)
+        except KeyError as exc:
+            raise refused(exc) from exc
+
+    @api.post("/api/calendar/google-session/{account_id}/check")
+    async def google_check(account_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        try:
+            return await sealed().check(account_id)
+        except KeyError as exc:
             raise refused(exc) from exc
 
     @api.post("/api/calendar/oauth/start")
