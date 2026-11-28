@@ -54,6 +54,16 @@ export type NoteRender = { file: (id: string) => NoteFileInfo | null };
  *  helper below reads it without the option being threaded through each of them. */
 let noteCtx: (NoteRender & { slugs: Map<string, number> }) | null = null;
 
+/** A screen that knows a wiki's pages (Atlas's Archivist chat) resolves `[[wikilinks]]` in the text it
+ *  renders into links of the app while it is mounted. The generation keys the render cache, so an answer
+ *  rendered before the pages were known is rendered again once they are, rather than staying plain. */
+let wikilinks: ((text: string) => string) | null = null;
+let wikilinkGeneration = 0;
+export function setWikilinkResolver(resolve: ((text: string) => string) | null): void {
+  wikilinks = resolve;
+  wikilinkGeneration += 1;
+}
+
 /** The mark `renderNote` puts after a task's box in the source, carrying the task's line number: the
  *  rendered box then names the very line it toggles. Counting boxes in order instead drifted the moment
  *  the renderer and a separate scan disagreed about one line (a list inside a card, a continuation
@@ -160,6 +170,9 @@ function inline(s: string): string {
     s = s.replace(REMOTE_IMAGE_RE, (_, label: string, url: string) => stash(`<a class="note-remote" href="${escape(url)}" target="_blank" rel="noreferrer">${iconSvg("image", 13)}<span>${escape(unescapeLabel(label) || siteOf(url))}</span></a>`));
     s = s.replace(ANCHOR_LINK_RE, (_, label: string, slug: string) => stash(`<a href="#${escape(slug)}" data-note-anchor="${escape(slug)}">${escape(unescapeLabel(label))}</a>`));
   }
+  // After the code stash, so a `[[name]]` quoted as code stays code; it becomes `[label](/app/…)`,
+  // which the app-link rule below draws as a link the router opens.
+  if (wikilinks) s = wikilinks(s);
   s = s.replace(TASK_MARK_RE, "");
   // After the code stash, so a tag quoted in backticks stays quoted, and before the escape, so the
   // tag itself never reaches the reader as markup.
@@ -347,7 +360,7 @@ const rendered = new Map<string, { text: string; html: string }>();
 const RENDER_CACHE_MAX = 400;
 
 export function renderCached(key: string, text: string): string {
-  const k = `${key}:${text.length}`;
+  const k = `${key}:${text.length}:${wikilinks ? wikilinkGeneration : 0}`;
   const hit = rendered.get(k);
   if (hit && hit.text === text) return hit.html;
   const html = renderMarkdown(text);

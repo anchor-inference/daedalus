@@ -19,6 +19,10 @@ import "./atlas.css";
 const DropStream = lazy(retried(() => import("./DropStream"), (m) => ({ default: m.DropStream })));
 const WikiView = lazy(retried(() => import("./WikiView"), (m) => ({ default: m.WikiView })));
 const EntityGallery = lazy(retried(() => import("./EntityGallery"), (m) => ({ default: m.EntityGallery })));
+const KnowledgeGraph = lazy(retried(() => import("./KnowledgeGraph"), (m) => ({ default: m.KnowledgeGraph })));
+const ArchivistChat = lazy(retried(() => import("./ArchivistChat"), (m) => ({ default: m.ArchivistChat })));
+const SourcesView = lazy(retried(() => import("./SourcesView"), (m) => ({ default: m.SourcesView })));
+const LintDashboard = lazy(retried(() => import("./LintDashboard"), (m) => ({ default: m.LintDashboard })));
 
 export const VIEW_ICONS: Record<AtlasView, IconName> = { drop: "download", wiki: "book", kinds: "shapes", graph: "graph", chat: "chat", sources: "plug", lint: "broom" };
 
@@ -121,19 +125,6 @@ export function AtlasSidebar({ view }: { view: string | null }) {
   );
 }
 
-/** A destination the second half of the mode fills: routed already, so a link to it works today. */
-function Placeholder({ view }: { view: AtlasView }) {
-  return (
-    <div className="screen page-list atlas-placeholder" data-atlas-view={view}>
-      <div className="empty">
-        <Icon name={VIEW_ICONS[view]} size={24} />
-        <b>{t(`atlas.view.${view}`)}</b>
-        <div>{t("atlas.placeholder")}</div>
-      </div>
-    </div>
-  );
-}
-
 /** The centre of the mode: the destination the address names. */
 export function AtlasScreen({ route, toast }: { route: Route; toast: (text: string) => void }) {
   useAtlasEvents();
@@ -143,7 +134,10 @@ export function AtlasScreen({ route, toast }: { route: Route; toast: (text: stri
       {view === "drop" && <DropStream focus={route.inner} toast={toast} />}
       {view === "wiki" && <WikiView slug={route.inner} query={route.query} toast={toast} />}
       {view === "kinds" && <EntityGallery kind={route.inner} query={route.query} toast={toast} />}
-      {(view === "graph" || view === "chat" || view === "sources" || view === "lint") && <Placeholder view={view} />}
+      {view === "graph" && <KnowledgeGraph focus={route.query.get("focus")} toast={toast} />}
+      {view === "chat" && <ArchivistChat toast={toast} />}
+      {view === "sources" && <SourcesView toast={toast} />}
+      {view === "lint" && <LintDashboard toast={toast} />}
     </Suspense>
   );
 }

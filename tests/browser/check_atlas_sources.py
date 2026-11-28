@@ -1,0 +1,102 @@
+"""Sources: a Telegram sign-in by phone with a wrong code and then the cloud password, a log out, a
+sign-in by QR that turns into the password step once scanned, the chats where Saved Messages is on and
+a private chat is ticked, an import that meets Telegram's flood wait and is paused and resumed, and the
+other sources as cards with a way to the calendar's own connections."""
+from __future__ import annotations
+
+import os
+
+from api_stub import ATLAS, DEFAULT_APP, expect_app
+from playwright.sync_api import sync_playwright
+from screenshots import UNHANDLED, stub
+
+BASE = os.environ.get("APP_URL", DEFAULT_APP)
+CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
+
+
+def main() -> int:
+    expect_app(BASE)
+    tg = ATLAS.telegram
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROMIUM, headless=True, args=["--no-sandbox"])
+        context = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
+        page = context.new_page()
+        page.route("**/api/**", stub)
+        page.goto(f"{BASE}/atlas/sources?token=t&lang=ru")
+        page.wait_for_selector(".atlas-tg-signin[data-step='choose']")
+        # By phone: a number that is not one, a wrong code, then the cloud password (wrong, then right).
+        page.locator(".atlas-tg-signin [role='radio']").nth(1).click()
+        page.locator(".atlas-tg-signin input[type='tel']").fill("+7 999 1234")
+        page.locator("[data-action='tg-send']").click()
+        page.wait_for_selector(".atlas-tg-error[data-error='phone_invalid']")
+        page.locator(".atlas-tg-signin input[type='tel']").fill("+7 999 123-45-34")
+        page.locator("[data-action='tg-send']").click()
+        page.wait_for_selector(".atlas-tg-signin[data-step='code']")
+        page.locator(".atlas-tg-code").fill("11111")
+        page.locator("[data-action='tg-verify']").click()
+        page.wait_for_selector(".atlas-tg-error[data-error='code_invalid']")
+        page.locator(".atlas-tg-code").fill(tg.CODE)
+        page.locator("[data-action='tg-verify']").click()
+        page.wait_for_selector(".atlas-tg-signin[data-step='password']")
+        assert page.locator(".atlas-tg-stepper li.on").inner_text().startswith("3")
+        page.locator(".atlas-tg-signin input[type='password']").fill("wrong")
+        page.locator("[data-action='tg-password']").click()
+        page.wait_for_selector(".atlas-tg-error[data-error='password_invalid']")
+        page.locator(".atlas-tg-signin input[type='password']").fill(tg.PASSWORD)
+        page.locator("[data-action='tg-password']").click()
+        page.wait_for_selector(".atlas-tg-account")
+        assert "+7•••••••34" in page.locator(".atlas-tg-account").inner_text()
+        # Log out asks first.
+        page.locator("[data-action='tg-logout']").click()
+        page.locator("[role='alertdialog'] .btn.danger, .confirm .btn.danger").last.click()
+        page.wait_for_selector(".atlas-tg-signin[data-step='choose']")
+        assert not tg.logged_in
+        # By QR: the picture, then the password step once the phone has scanned it.
+        page.locator("[data-action='tg-qr']").click()
+        page.wait_for_selector(".atlas-tg-qrbox img")
+        page.wait_for_selector(".atlas-tg-signin[data-step='password']", timeout=10000)
+        page.locator(".atlas-tg-signin input[type='password']").fill(tg.PASSWORD)
+        page.locator("[data-action='tg-password']").click()
+        page.wait_for_selector(".atlas-tg-account")
+        # Chats: reading only, Saved Messages on, a private chat off until ticked.
+        page.wait_for_selector(".atlas-tg-chat[data-chat='saved'].on")
+        assert page.locator(".atlas-tg-chat[data-chat='1000001'].on").count() == 0
+        page.locator(".atlas-tg-chat[data-chat='1000001'] [role='switch']").click()
+        page.wait_for_selector(".atlas-tg-chat[data-chat='1000001'].on")
+        assert "1000001" in tg.policy["allowlist"]
+        # The importer: a flood wait counted down, a pause, a resume.
+        page.locator("[data-action='tg-import']").click()
+        page.wait_for_selector(".atlas-tg-job[data-status='running']")
+        page.wait_for_selector(".atlas-tg-flood", timeout=15000)
+        left = int(page.locator(".atlas-tg-flood").get_attribute("data-flood"))
+        assert 0 < left <= 12, left
+        page.locator("[data-action='tg-pause']").click()
+        page.wait_for_selector(".atlas-tg-job[data-status='paused']")
+        page.locator("[data-action='tg-resume']").click()
+        page.wait_for_selector(".atlas-tg-job[data-status='running']")
+        assert page.locator(".atlas-tg-past li").count() >= 2
+        # The other sources, and the calendar's connections reached rather than redrawn.
+        assert page.locator(".atlas-src-card[data-source='vault'] .atlas-src-path").inner_text().strip()
+        page.locator("[data-action='reindex']").click()
+        page.wait_for_timeout(200)
+        href = page.locator("[data-action='calendar']").get_attribute("href")
+        assert href and "connections" in href
+        context.close()
+        context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
+        page = context.new_page()
+        page.route("**/api/**", stub)
+        page.goto(f"{BASE}/atlas/sources?token=t&lang=ru")
+        page.wait_for_selector(".atlas-tg-account")
+        assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+        for selector in (".atlas-src-card", ".atlas-tg-chatlist"):
+            box = page.locator(selector).first.bounding_box()
+            assert box and box["x"] >= 8 and box["x"] + box["width"] <= 390 - 8, (selector, box)
+        context.close()
+        browser.close()
+    assert ATLAS.reindexed >= 1
+    print("Sources: phone sign-in with a wrong code and a cloud password, log out, QR sign-in, read-only chats ticked, an import through a flood wait paused and resumed, other sources")
+    return UNHANDLED.report()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

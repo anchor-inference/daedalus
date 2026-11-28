@@ -100,7 +100,7 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
 
 /** The hover card of a wikilink: the page's kind, title and first lines, read once per slug. */
 const previews = new Map<string, Promise<NodePreview>>();
-function usePreview(): [{ slug: string; x: number; y: number } | null, (e: React.MouseEvent) => void, () => void] {
+export function usePreview(): [{ slug: string; x: number; y: number } | null, (e: React.MouseEvent) => void, () => void] {
   const [at, setAt] = useState<{ slug: string; x: number; y: number } | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const over = (e: React.MouseEvent) => {
@@ -118,7 +118,7 @@ function usePreview(): [{ slug: string; x: number; y: number } | null, (e: React
   return [at, over, out];
 }
 
-function PreviewCard({ at }: { at: { slug: string; x: number; y: number } }) {
+export function PreviewCard({ at }: { at: { slug: string; x: number; y: number } }) {
   const [card, setCard] = useState<NodePreview | null>(null);
   useEffect(() => {
     let alive = true;

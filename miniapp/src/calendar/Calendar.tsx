@@ -127,7 +127,9 @@ export function CalendarScreen({ toast, query }: { toast: (message: string) => v
   const tight = room < ROOMY;
   const [quick, setQuick] = useState<{ draft: QuickDraft; anchor: Anchor | null; side: "right" | "left" | "bottom" } | null>(null);
   const [searching, setSearching] = useState(false);
-  const [sheet, setSheet] = useState<"settings" | "connections" | "drawer" | "keys" | "filters" | "types" | null>(null);
+  // `?connections=1` opens the connections at once: another screen (Atlas's sources) sends the operator
+  // here to connect Google rather than drawing the same connections a second time.
+  const [sheet, setSheet] = useState<"settings" | "connections" | "drawer" | "keys" | "filters" | "types" | null>(() => new URLSearchParams(window.location.search).has("connections") ? "connections" : null);
   const createButton = useRef<HTMLElement | null>(null);
   const [filters, setFiltersState] = useState<Filters>(storedFilters);
   const setFilters = (next: Filters) => { setFiltersState(next); storeFilters(next); };
