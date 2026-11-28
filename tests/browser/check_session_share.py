@@ -419,11 +419,13 @@ def main() -> None:
         host.provider.started.clear()
         visit.locator(".composer .composer-field").fill(word("And the prices?", "А цены?"))
         visit.locator(".composer .roundbtn.primary").click()
-        assert host.provider.started.wait(30), f"the visitor's second turn never reached the model; the sends answered {[r.status for r in sends]}"
-        deadline = time.monotonic() + 10
-        while not sends and time.monotonic() < deadline:
-            visit.wait_for_timeout(50)
-        assert [r.status for r in sends] == [200], [r.status for r in sends]
+        # Waited for with the page's events still read, so a refused send is seen with its answer.
+        deadline = time.monotonic() + 30
+        while not host.provider.started.is_set() and time.monotonic() < deadline:
+            visit.wait_for_timeout(100)
+        answered = [(r.status, r.text()[:200] if r.status != 200 else "") for r in sends]
+        assert host.provider.started.is_set(), f"the visitor's second turn never reached the model; the sends answered {answered}"
+        assert [status for status, _ in answered] == [200], answered
         expect(visit.locator(".answer").last).to_contain_text("coffee two.", timeout=20000)
         assert len(host.provider.requests) > asked_before and host.provider.requests[-1].extra.get("reasoning_effort") == "low", host.provider.requests[-1].extra
         assert api("GET", f"/api/sessions/{mine}").get("reasoning_effort") in (None, "", "high"), "the visitor's pick reached the operator's model"
