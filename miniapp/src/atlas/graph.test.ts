@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ForceSim, clusterAnchor, filterGraph, fitView, hitNode, labelBudget, placeLabels, radiusOf, seedPositions, zoomAt, type GraphEdge, type SimNode } from "./graphlayout";
+import { ForceSim, clusterAnchor, filterGraph, fitView, hitNode, labelsPerCluster, placeLabels, radiusOf, seedPositions, zoomAt, type GraphEdge, type SimNode } from "./graphlayout";
 import { wordDiff } from "./lintmodel";
 import { applyProgress, importProgress, phoneStage, skippedSummary, tgErrorKey, wizardStep, type TgJob, type TgLogin } from "./telegram";
 import { atlasToolDetail, ATLAS_TOOLS, suggestedActions } from "./tools";
@@ -119,9 +119,15 @@ describe("the labels", () => {
     ]);
     expect(placed).toEqual([1, 2]);
   });
-  it("draws few labels zoomed out and all of them zoomed in", () => {
-    expect(labelBudget(0.2, 3000)).toBeLessThan(100);
-    expect(labelBudget(2, 3000)).toBe(3000);
+  it("never writes a label over a node more important than its own", () => {
+    const candidate = { index: 0, x: 0, y: 0, width: 100, height: 16, priority: 1 };
+    expect(placeLabels([candidate], [{ index: 1, x: 50, y: 8, r: 6, priority: 9 }])).toEqual([]);
+    expect(placeLabels([candidate], [{ index: 1, x: 50, y: 8, r: 6, priority: 0 }])).toEqual([0]);
+    expect(placeLabels([candidate], [{ index: 0, x: 50, y: 8, r: 6, priority: 9 }])).toEqual([0]);
+  });
+  it("names a few hubs per cluster zoomed out and every node zoomed in", () => {
+    expect(labelsPerCluster(0.3)).toBeLessThanOrEqual(3);
+    expect(labelsPerCluster(3)).toBe(Infinity);
   });
 });
 

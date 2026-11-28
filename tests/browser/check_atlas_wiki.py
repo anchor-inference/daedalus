@@ -23,7 +23,9 @@ def main() -> int:
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas/wiki/llm-wiki-pattern?token=t&lang=ru")
         page.wait_for_selector(".atlas-article[data-slug='llm-wiki-pattern']")
-        assert page.locator(".atlas-tree-row[data-slug]").count() >= 250, "the tree holds the whole wiki"
+        # The tree holds the whole wiki, windowed: its groups count every page, the page draws a screenful.
+        assert sum(int(x) for x in page.locator(".atlas-tree-head .num").all_inner_texts()) == 300, "the tree holds the whole wiki"
+        assert 10 < page.locator(".atlas-tree-row[data-slug]").count() < 250, "the tree is windowed"
         assert page.locator(".atlas-tree-row.on[data-slug='llm-wiki-pattern']").count() == 1
         # A long title wraps to two lines in the tree rather than being cut to its first words.
         assert page.locator(".atlas-tree-row[data-slug] .atlas-tree-t").first.evaluate("e => getComputedStyle(e).webkitLineClamp") == "2"
@@ -36,6 +38,10 @@ def main() -> int:
         page.wait_for_selector(".atlas-tree-group[data-group='thought']")
         # A wikilink previews on hover and goes to its page on a click.
         link = page.locator(".atlas-md a[href='/app/atlas/wiki/graphify']").first
+        link.focus()
+        page.wait_for_selector(".atlas-preview")
+        page.locator(".atlas-tree-filter").focus()
+        page.wait_for_selector(".atlas-preview", state="detached")
         link.hover()
         page.wait_for_selector(".atlas-preview")
         assert "Graphify" in page.locator(".atlas-preview").inner_text()
@@ -89,10 +95,23 @@ def main() -> int:
         page.goto(f"{BASE}/atlas/wiki?token=t&lang=ru")
         page.wait_for_selector(".atlas-tree-row[data-slug]")
         assert page.locator(".atlas-article").count() == 0
+        # A long tree is windowed on a phone too: the page is found by the filter, as a reader would.
+        page.locator(".atlas-tree-filter").fill("Токио весной")
         page.locator(".atlas-tree-row[data-slug='tokyo-trip-2027']").click()
         page.wait_for_selector(".atlas-article[data-slug='tokyo-trip-2027']")
         assert page.locator(".atlas-tree").count() == 0, "on a phone the page is a detail of the tree"
         assert page.evaluate("document.querySelector('.main').scrollWidth") <= 390
+        # On touch a wikilink's first tap opens its preview and the second follows it.
+        link = page.locator(".atlas-md a[href^='/app/atlas/wiki/']").first
+        if link.count():
+            target = link.get_attribute("href")
+            link.tap()
+            page.wait_for_selector(".atlas-preview")
+            assert page.url.split("?")[0].endswith("/atlas/wiki/tokyo-trip-2027")
+            link.tap()
+            page.wait_for_function(f"() => location.pathname === '{target}'")
+            page.go_back()
+            page.wait_for_selector(".atlas-article[data-slug='tokyo-trip-2027']")
         page.locator(".pagehead [aria-label]").first.click()
         page.wait_for_selector(".atlas-tree")
         phone.close()

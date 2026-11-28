@@ -174,9 +174,11 @@ export class ForceSim {
         for (const kid of q.kids) if (kid) stack.push(kid);
       }
     }
-    // Springs along the edges, weaker at a hub so a hub does not pull its whole cluster into a knot.
+    // Springs along the edges, weaker at a hub so a hub does not pull its whole cluster into a knot, and
+    // much weaker across clusters than within one: a bridge stays a visible line between two groups
+    // instead of dragging them into one tangle.
     const cluster = this.layout === "cluster";
-    const rest = cluster ? 22 : 34;
+    const rest = cluster ? 22 : 30;
     for (const l of this.links) {
       const a = nodes[l.s];
       const b = nodes[l.t];
@@ -184,7 +186,7 @@ export class ForceSim {
       const dy = b.y + b.vy - a.y - a.vy || 0.01;
       const d = Math.sqrt(dx * dx + dy * dy);
       const sameGroup = a.group === b.group;
-      const k = (cluster && !sameGroup ? 0.02 : 0.25) / Math.min(this.degree[l.s], this.degree[l.t]);
+      const k = (sameGroup ? 0.3 : cluster ? 0.02 : 0.05) / Math.min(this.degree[l.s], this.degree[l.t]);
       const f = ((d - rest) / d) * alpha * k;
       const bias = this.degree[l.s] / (this.degree[l.s] + this.degree[l.t]);
       b.vx -= dx * f * bias;
@@ -192,12 +194,29 @@ export class ForceSim {
       a.vx += dx * f * (1 - bias);
       a.vy += dy * f * (1 - bias);
     }
-    // Gravity: towards the middle, or towards the cluster's anchor in the cluster layout.
-    const pull = cluster ? 0.08 : 0.012;
+    // Gravity. The cluster layout pins each group to its place on a ring. The force layout lets the
+    // groups find their own places but still holds each together: every node is pulled towards its
+    // group's centre of mass, and lightly towards the group's place on the ring, which keeps twelve
+    // groups apart without fixing them where the ring says. Colour alone never has to tell them apart.
+    const groups = this.anchors.length;
+    const sumX = new Float64Array(groups + 1), sumY = new Float64Array(groups + 1), members = new Float64Array(groups + 1);
     for (const n of nodes) {
-      const anchor = cluster ? this.anchors[n.group] ?? { x: 0, y: 0 } : { x: 0, y: 0 };
+      const g = Math.min(n.group, groups);
+      sumX[g] += n.x;
+      sumY[g] += n.y;
+      members[g] += 1;
+    }
+    const pull = cluster ? 0.08 : 0.03;
+    const together = cluster ? 0 : 0.1;
+    for (const n of nodes) {
+      const anchor = this.anchors[n.group] ?? { x: 0, y: 0 };
       n.vx += (anchor.x - n.x) * pull * alpha;
       n.vy += (anchor.y - n.y) * pull * alpha;
+      const g = Math.min(n.group, groups);
+      if (together && members[g] > 1) {
+        n.vx += (sumX[g] / members[g] - n.x) * together * alpha;
+        n.vy += (sumY[g] / members[g] - n.y) * together * alpha;
+      }
     }
     for (const n of nodes) {
       if (n.fixed) {
@@ -298,13 +317,26 @@ export function hitEdge(nodes: SimNode[], links: SimLink[], x: number, y: number
 }
 
 export type LabelCandidate = { index: number; x: number; y: number; width: number; height: number; priority: number };
+export type LabelObstacle = { index: number; x: number; y: number; r: number; priority: number };
 
-/** Which labels are drawn: the most important first, each only where it overlaps none already placed,
- *  so a dense corner shows its hubs' names rather than a smear of letters. A coarse grid of buckets
- *  keeps the overlap test cheap for thousands of candidates. */
-export function placeLabels(candidates: LabelCandidate[], cell = 64): number[] {
+/** Which labels are drawn: the most important first, each only where it overlaps no label already
+ *  placed and no node more important than its own (a hub's dot is never written over by a leaf's
+ *  name), so a dense corner shows its hubs' names rather than a smear of letters. A coarse grid of
+ *  buckets keeps both tests cheap for thousands of candidates. */
+export function placeLabels(candidates: LabelCandidate[], obstacles: LabelObstacle[] = [], cell = 64): number[] {
   const sorted = [...candidates].sort((a, b) => b.priority - a.priority);
   const grid = new Map<string, { x: number; y: number; width: number; height: number }[]>();
+  const dots = new Map<string, LabelObstacle[]>();
+  for (const o of obstacles) {
+    for (let gx = Math.floor((o.x - o.r) / cell); gx <= Math.floor((o.x + o.r) / cell); gx++) {
+      for (let gy = Math.floor((o.y - o.r) / cell); gy <= Math.floor((o.y + o.r) / cell); gy++) {
+        const key = `${gx}:${gy}`;
+        const list = dots.get(key);
+        if (list) list.push(o);
+        else dots.set(key, [o]);
+      }
+    }
+  }
   const placed: number[] = [];
   for (const c of sorted) {
     const x0 = Math.floor(c.x / cell), x1 = Math.floor((c.x + c.width) / cell);
@@ -314,6 +346,16 @@ export function placeLabels(candidates: LabelCandidate[], cell = 64): number[] {
       for (let gy = y0; gy <= y1 && !clash; gy++) {
         for (const box of grid.get(`${gx}:${gy}`) ?? []) {
           if (c.x < box.x + box.width && c.x + c.width > box.x && c.y < box.y + box.height && c.y + c.height > box.y) {
+            clash = true;
+            break;
+          }
+        }
+        if (clash) break;
+        for (const o of dots.get(`${gx}:${gy}`) ?? []) {
+          if (o.index === c.index || o.priority <= c.priority) continue;
+          const nx = Math.max(c.x, Math.min(o.x, c.x + c.width));
+          const ny = Math.max(c.y, Math.min(o.y, c.y + c.height));
+          if ((nx - o.x) ** 2 + (ny - o.y) ** 2 < o.r * o.r) {
             clash = true;
             break;
           }
@@ -335,9 +377,13 @@ export function placeLabels(candidates: LabelCandidate[], cell = 64): number[] {
   return placed;
 }
 
-/** How many of the biggest nodes may carry a label at a zoom: a handful when the whole graph is in
- *  view, everyone once the reader has zoomed in on a corner. The overlap rule above still applies. */
-export function labelBudget(k: number, count: number): number {
-  if (k >= 1.6) return count;
-  return Math.min(count, Math.round(24 + 260 * k * k));
+/** How many names each cluster may show at a zoom: its two or three hubs when the whole graph is in
+ *  view, more as the reader zooms in, and every one once a corner fills the screen. The overlap rule
+ *  above still applies to all of them. */
+export function labelsPerCluster(k: number): number {
+  if (k >= 2.2) return Infinity;
+  if (k >= 1.4) return 12;
+  if (k >= 0.9) return 6;
+  if (k >= 0.5) return 3;
+  return 2;
 }

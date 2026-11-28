@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { MarkdownView } from "../calendar/BlockView";
+import { WindowedRows } from "../virtual";
 import { relTime, fullTime, absDate } from "../format";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
@@ -82,15 +83,7 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
             <span className="atlas-tree-head-t">{g.label}</span>
             <span className="num">{g.pages.length}</span>
           </button>
-          {!closed.has(g.id) && g.pages.map((p) => {
-            const href = atlasPath("wiki", p.slug);
-            return (
-              <a key={p.slug} className={`atlas-tree-row ${slug === p.slug ? "on" : ""}`} href={href} onClick={(e) => go(e, href)} data-slug={p.slug} title={p.title} aria-current={slug === p.slug ? "page" : undefined}>
-                <span className="atlas-tree-t">{p.title}</span>
-                {p.sensitivity === "sensitive" && <span className="atlas-sens-mark" aria-label={t("atlas.sens.sensitive")}><Icon name="lock" size={12} /></span>}
-              </a>
-            );
-          })}
+          {!closed.has(g.id) && <TreeRows pages={g.pages} slug={slug} />}
         </section>
       ))}
       {data && data.total > data.items.length && <div className="atlas-more"><Button size="sm" onClick={() => setLimit((l) => l + 500)}>{t("atlas.wiki.more", { n: data.total - data.items.length })}</Button></div>}
@@ -98,24 +91,79 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
   );
 }
 
-/** The hover card of a wikilink: the page's kind, title and first lines, read once per slug. */
+/** A group's pages, windowed: a vault of thousands keeps a screenful of rows in the page, the rest
+ *  stand in as spacers of their measured height (the sidebar's chat list does the same). */
+function TreeRows({ pages, slug }: { pages: NodeRow[]; slug: string | null }) {
+  const host = useRef<HTMLDivElement>(null);
+  const keys = useMemo(() => pages.map((p) => p.slug), [pages]);
+  return (
+    <div ref={host} className="atlas-tree-rows">
+      <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-tree-row" estimate={46} pin={slug ? keys.indexOf(slug) : -1} render={(i) => {
+        const p = pages[i];
+        const href = atlasPath("wiki", p.slug);
+        return (
+          <a key={p.slug} className={`atlas-tree-row ${slug === p.slug ? "on" : ""}`} href={href} onClick={(e) => go(e, href)} data-slug={p.slug} title={p.title} aria-current={slug === p.slug ? "page" : undefined}>
+            <span className="atlas-tree-t">{p.title}</span>
+            {p.sensitivity === "sensitive" && <span className="atlas-sens-mark" aria-label={t("atlas.sens.sensitive")}><Icon name="lock" size={12} /></span>}
+          </a>
+        );
+      }} />
+    </div>
+  );
+}
+
+/** The preview card of a wikilink: the page's kind, title and first lines, read once per slug. It opens
+ *  on a mouse's hover, on the keyboard's focus (Tab onto the link) and on a finger's first tap, whose
+ *  second tap on the same link follows it — a touch screen has no hover, and a link that navigated on
+ *  the first tap would never show what it is. */
 const previews = new Map<string, Promise<NodePreview>>();
-export function usePreview(): [{ slug: string; x: number; y: number } | null, (e: React.MouseEvent) => void, () => void] {
-  const [at, setAt] = useState<{ slug: string; x: number; y: number } | null>(null);
+export type PreviewAt = { slug: string; x: number; y: number };
+export function usePreview(): [PreviewAt | null, (e: React.MouseEvent | React.FocusEvent) => void, () => void, { onFocus: (e: React.FocusEvent) => void; onBlur: () => void; onPointerDown: (e: React.PointerEvent) => void; tapped: (e: React.MouseEvent) => boolean }] {
+  const [at, setAt] = useState<PreviewAt | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const over = (e: React.MouseEvent) => {
-    const link = (e.target as Element).closest?.("a[href^='/app/atlas/wiki/']") as HTMLAnchorElement | null;
+  const touch = useRef(false);
+  const shownFor = useRef<string | null>(null);
+  const linkOf = (target: EventTarget) => (target as Element).closest?.("a[href^='/app/atlas/wiki/']") as HTMLAnchorElement | null;
+  const place = (link: HTMLAnchorElement): PreviewAt => {
+    const slug = decodeURIComponent(link.getAttribute("href")!.slice("/app/atlas/wiki/".length).split("?")[0]);
+    const box = link.getBoundingClientRect();
+    return { slug, x: Math.min(box.left, window.innerWidth - 336), y: box.bottom + 6 };
+  };
+  const over = (e: React.MouseEvent | React.FocusEvent) => {
+    if (touch.current) return;
+    const link = linkOf(e.target);
     window.clearTimeout(timer.current);
     if (!link) return;
-    const slug = decodeURIComponent(link.getAttribute("href")!.slice("/app/atlas/wiki/".length));
-    const box = link.getBoundingClientRect();
-    timer.current = window.setTimeout(() => setAt({ slug, x: Math.min(box.left, window.innerWidth - 336), y: box.bottom + 6 }), 250);
+    timer.current = window.setTimeout(() => setAt(place(link)), 250);
   };
   const out = () => {
+    // A finger's tap is followed by emulated mouse leaves; they must not close the card it opened.
+    if (touch.current) return;
     window.clearTimeout(timer.current);
+    shownFor.current = null;
     setAt(null);
   };
-  return [at, over, out];
+  const keys = {
+    onFocus: (e: React.FocusEvent) => {
+      const link = linkOf(e.target);
+      if (link) setAt(place(link));
+    },
+    onBlur: () => setAt(null),
+    onPointerDown: (e: React.PointerEvent) => {
+      touch.current = e.pointerType === "touch";
+    },
+    /** True when this click is a finger's first tap on a link: the card opens and the click stops there. */
+    tapped: (e: React.MouseEvent) => {
+      const link = linkOf(e.target);
+      if (!link || !touch.current) return false;
+      const href = link.getAttribute("href");
+      if (shownFor.current === href) return false;
+      shownFor.current = href;
+      setAt(place(link));
+      return true;
+    },
+  };
+  return [at, over, out, keys];
 }
 
 export function PreviewCard({ at }: { at: { slug: string; x: number; y: number } }) {
@@ -147,13 +195,14 @@ export function PreviewCard({ at }: { at: { slug: string; x: number; y: number }
 function WikiMarkdown({ body }: { body: string }) {
   const { index } = useLinks();
   const text = useMemo(() => resolveWikilinks(body, index), [body, index]);
-  const [at, over, out] = usePreview();
+  const [at, over, out, keys] = usePreview();
   return (
-    <div className="atlas-md" onMouseOver={over} onMouseLeave={out} onClick={(e) => {
+    <div className="atlas-md" onMouseOver={over} onMouseLeave={out} onFocus={keys.onFocus} onBlur={keys.onBlur} onPointerDown={keys.onPointerDown} onClick={(e) => {
       const link = (e.target as Element).closest?.("a[href^='/app/atlas/']") as HTMLAnchorElement | null;
       if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
       e.preventDefault();
       e.stopPropagation();
+      if (keys.tapped(e)) return;
       out();
       navigate(link.getAttribute("href")!);
     }}>

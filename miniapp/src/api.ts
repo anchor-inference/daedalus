@@ -2507,6 +2507,8 @@ export type Settings = {
   balance: { enabled: boolean; poll_seconds: number; thresholds_usd: number[] };
   scheduler: { topic_mode: string; catch_up_missed: boolean; require_approval?: boolean };
   compaction: { auto_ratio: number; keep_recent_messages: number; max_words: number; chunk_tokens: number; min_messages: number; call_timeout_seconds: number; core_trigger_ratio: number; preset: string; effort?: string };
+  /** The personal wiki (`[atlas]`); the host keeps more fields than these, which the page sends back as it got them. */
+  atlas?: { enabled: boolean; concurrent_drops: number; compile_preset: string; compile_effort: string; vision_preset: string; vision_effort: string; max_file_mb: number; max_drop_mb: number; nightly: boolean; nightly_hour: number };
   memory?: { classify_preset: string; classify_effort?: string; synthesis_effort?: string; sensitive_allowed: string[]; consolidate: boolean; auto_merge: boolean; search_chats?: boolean; generate?: boolean; synthesis_preset?: string; synthesis_usd_per_day?: number; paused?: boolean };
   /** `host_memory_cap`: what every program run on the host may use together: "60%", "24G" or "none". */
   terminals?: { running_cap: number; host_memory_cap?: string };

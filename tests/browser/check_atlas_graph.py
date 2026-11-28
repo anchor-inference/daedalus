@@ -17,6 +17,11 @@ LONGEST_TASK_MS = 250
 """The longest main-thread task allowed while the graph settles: a frame's slice of simulation is
 about seven milliseconds, so anything near this means the layout ran in one block."""
 
+BIG_LONGEST_TASK_MS = 500
+"""At three thousand nodes the answer itself is a few megabytes of JSON to parse; that task and React's
+first render of the page are the longest, and the layout's slices must stay well under them."""
+BIG_SETTLE_MS = 30000
+
 WATCH_LONG_TASKS = """(() => {
   window.__long = [];
   new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push(e.duration); }).observe({ type: "longtask", buffered: true });
@@ -43,8 +48,18 @@ def main() -> int:
         nodes_in_dom = page.evaluate("() => document.querySelectorAll('*').length")
         print(f"graph: longest task {longest:.0f} ms while settling, {nodes_in_dom} DOM nodes")
         assert longest < LONGEST_TASK_MS, longest
-        # The legend names the clusters.
+        # The legend, folded by default, names the clusters, and a click on one isolates it.
+        page.locator("[data-action='legend']").click()
         assert page.locator(".atlas-graph-legend .atlas-legend-row").count() >= 10
+        first = page.locator(".atlas-legend-row").first
+        cluster = first.get_attribute("data-cluster")
+        first.click()
+        wanted = sum(1 for n in ATLAS.live() if n["cluster_id"] == cluster)
+        page.wait_for_function(f"() => Number(document.querySelector('.atlas-graph-canvas canvas').dataset.nodes) === {wanted}")
+        page.locator(f".atlas-legend-row[data-cluster='{cluster}']").click()
+        page.wait_for_function("() => Number(document.querySelector('.atlas-graph-canvas canvas').dataset.nodes) === 300")
+        page.locator("[data-action='legend']").click()
+        assert page.locator(".atlas-legend-row").count() == 0
         # A page found by its title: the inspector shows its kind, cluster and links with their reasons.
         page.locator(".atlas-graph-search input").fill("Graphify — детерминированные AST-графы для кодовых баз")
         page.locator(".atlas-graph-search input").press("Enter")
@@ -96,6 +111,23 @@ def main() -> int:
         page.wait_for_selector(".atlas-graph-focus")
         page.wait_for_selector("[data-inspect='node'][data-slug='tokyo-trip-2027']")
         assert int(page.locator(".atlas-graph-canvas canvas").get_attribute("data-nodes")) < 300
+        context.close()
+        # Three thousand pages and nine thousand edges: the page stays responsive while they settle.
+        context = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
+        page = context.new_page()
+        page.route("**/api/**", stub)
+        page.add_init_script(WATCH_LONG_TASKS)
+        page.goto(f"{BASE}/atlas/graph?big=1&token=t&lang=ru")
+        page.wait_for_selector(".atlas-graph-canvas canvas[data-nodes='3000']", timeout=60000)
+        page.locator("[data-action='graph-filters']").click()
+        page.wait_for_selector(".atlas-graph-filters", timeout=2000)
+        page.wait_for_selector(".atlas-graph-canvas canvas[data-settled='1']", timeout=60000)
+        settle = int(page.locator(".atlas-graph-canvas canvas").get_attribute("data-settle-ms"))
+        longest = page.evaluate("() => Math.max(0, ...window.__long)")
+        nodes_in_dom = page.evaluate("() => document.querySelectorAll('*').length")
+        print(f"graph at 3000/9000: settled in {settle} ms, longest task {longest:.0f} ms, {nodes_in_dom} DOM nodes")
+        assert longest < BIG_LONGEST_TASK_MS, longest
+        assert settle < BIG_SETTLE_MS, settle
         context.close()
         # A phone: the canvas full width, the inspector a bottom sheet, nothing past the edges.
         context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)

@@ -98,7 +98,7 @@ function QuickCapture({ onClose, toast }: { onClose: () => void; toast: (text: s
     if (busy || (!text.trim() && !picture)) return;
     setBusy(true);
     try {
-      const made = await postDrop(text, picture ? [picture] : [], `quick-${Date.now()}`);
+      const made = await postDrop(text, picture ? [picture] : [], `quick-${Date.now()}`, undefined, "quick");
       primeDrop(made.drop);
       toast(t("atlas.capture.dropped"));
       onClose();

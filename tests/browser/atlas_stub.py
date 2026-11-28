@@ -154,6 +154,19 @@ def _err(status: int, detail: str) -> tuple[int, str, str | bytes]:
 
 NODE_ROW_DROP = ("body_md", "frontmatter", "file_hash", "deleted_at")
 
+HOST_STEPS = {
+    "store": ("RawStore", "Kept in raw/"), "extract": ("MediaAnalyze", "Reading the drop"), "resolve": ("WikiSearch", "Looking for the pages it is about"),
+    "compile": ("WikiCreate", "Writing the pages"), "link": ("GraphLink", "Writing pages and links"), "index": ("WikiPatch", "Done"),
+    "clarify": ("BridgeCalendar", "A question for you"), "answered": ("", "Answered"), "retry": ("", "Tried again"), "failed": ("", "Failed"),
+}
+"""The trace as the host writes it (``api_atlas.STEP_VIEW``): one line per pipeline step, an English
+sentence, no page named and no duration. The pages a drop made are in its ``nodes``, not its trace."""
+
+
+def host_step(step: str, status: str, at: datetime) -> dict:
+    tool, text = HOST_STEPS[step]
+    return {"step": "clarify" if step == "answered" else step, "tool": tool, "status": status, "text": text, "slug": None, "at": iso(at), "ms": None}
+
 
 class AtlasStub:
     """The whole Atlas API over one invented vault. ``now`` is fixed at construction so ages read the
@@ -345,11 +358,13 @@ class AtlasStub:
             if a in self.nodes and b in self.nodes:
                 self._edge(a, b, rel, why)
         attempts = 0
+        position = {slug: i for i, slug in enumerate(slugs)}
         while len(self.edges) < count and attempts < count * 4:
             attempts += 1
             a = slugs[rng.randrange(len(slugs))]
             # Clustered rather than uniform: most links stay inside a cluster, as a real graph's do.
-            same = [s for s in slugs[max(0, slugs.index(a) - 40): slugs.index(a) + 40] if self.nodes[s]["cluster_id"] == self.nodes[a]["cluster_id"] and s != a]
+            at = position[a]
+            same = [s for s in slugs[max(0, at - 40): at + 40] if self.nodes[s]["cluster_id"] == self.nodes[a]["cluster_id"] and s != a]
             b = rng.choice(same) if same and rng.random() < 0.7 else slugs[rng.randrange(len(slugs))]
             if a == b:
                 continue
@@ -361,9 +376,6 @@ class AtlasStub:
         edge = {"id": eid, "from_slug": a, "to_slug": b, "relation": relation, "why": why, "confidence": 0.9, "raw_id": raw_id, "created_at": iso(self.now - timedelta(hours=len(self.edges) % 500))}
         self.edges[eid] = edge
         return edge
-
-    def _trace(self, steps: list[tuple[str, str, str, str | None]], start: datetime, status: str = "done") -> list[dict]:
-        return [{"step": step, "tool": tool, "status": status, "text": text, "slug": slug, "at": iso(start + timedelta(seconds=i)), "ms": 400 + i * 230} for i, (step, tool, text, slug) in enumerate(steps)]
 
     def _build_drops(self) -> None:
         rng = self.rng
@@ -413,20 +425,8 @@ class AtlasStub:
                 made = ["patched:llm-wiki-pattern"]
             for raw in raws:
                 raw["source_ref"] = raw["source_ref"] or f"drop:{did}"
-            steps = [("store", "RawStore", f"Сохранено {len(raws)} файл(а) в raw/" if raws else "Текст сохранён в raw/", None)]
-            if raws and raws[0]["mime"].startswith("image/"):
-                steps.append(("extract", "MediaAnalyze", "Извлечён текст (OCR) и описание картинки", None))
-            elif raws and raws[0]["mime"].startswith("audio/"):
-                steps.append(("extract", "MediaAnalyze", "Расшифрована голосовая заметка (0:18), убраны слова-паразиты", None))
-            elif "http" in text:
-                steps.append(("extract", "WebClip", "Сохранена чистая копия страницы", None))
-            steps.append(("resolve", "WikiSearch", f"Найдено {2 + i % 4} похожих страниц", None))
-            for slug in made:
-                plain = slug.removeprefix("patched:")
-                title = self.nodes[plain]["title"]
-                steps.append(("compile", "WikiPatch" if slug.startswith("patched:") else "WikiCreate", f"{'Дополнена' if slug.startswith('patched:') else 'Создана'} страница «{title}»", plain))
-            steps.append(("link", "GraphLink", f"Добавлено {1 + i % 3} связи с объяснениями", made[0].removeprefix("patched:")))
-            trace = self._trace(steps, at)
+            names = ["store", *(["extract"] if raws or "http" in text else []), "resolve", "compile", "link", "index"]
+            trace = [host_step(name, "done", at + timedelta(seconds=k)) for k, name in enumerate(names)]
             clarification = None
             error = ""
             step = "done"
@@ -436,20 +436,21 @@ class AtlasStub:
                 trace[-1]["status"] = "running"
                 trace[-1]["ms"] = None
                 step = trace[-1]["step"]
-                made = [s for s in made if any(t.get("slug") == s.removeprefix("patched:") for t in trace)]
+                made = made if any(t["step"] == "compile" for t in trace[:-1]) else []
             elif status == "queued":
                 trace, made, step = [], [], "queued"
             elif status == "failed":
-                trace = trace[:2] + [{"step": "extract", "tool": "MediaAnalyze", "status": "failed", "text": "Не удалось распознать файл: формат повреждён", "slug": None, "at": iso(at + timedelta(seconds=2)), "ms": 1200}]
+                trace = trace[:2] + [host_step("failed", "failed", at + timedelta(seconds=2))]
                 made, step, error = [], "extract", "MediaAnalyze: the file could not be decoded (truncated PNG stream)"
             elif status == "needs_clarification":
-                trace.append({"step": "clarify", "tool": "BridgeCalendar", "status": "running", "text": "Найдена дата-дедлайн 15 января — предложить напоминание?", "slug": None, "at": iso(at + timedelta(seconds=len(trace))), "ms": None})
+                trace = [*trace[:-1], host_step("clarify", "running", at + timedelta(seconds=len(trace)))]
                 step = "clarify"
                 question = ("Создать напоминание в календаре Daedalus на 10 января («Проверить билеты в Токио»)?" if i == 1
                             else "Это та же Марина, что и архитектор с выставки, или другой человек?" if i == 11 else "В заметке две даты дедлайна — какая верная?")
-                options = ([{"id": "calendar", "label": "Да, в календарь"}, {"id": "wiki", "label": "Только в вики"}] if i == 1
-                           else [{"id": "same", "label": "Тот же человек"}, {"id": "other", "label": "Другой человек"}] if i == 11
-                           else [{"id": "first", "label": "15 марта"}, {"id": "second", "label": "1 апреля"}])
+                # The host's option ids and English labels: calendar/wiki/discard when a date was found,
+                # apply/discard otherwise; the app says them in the reader's language by id.
+                options = ([{"id": "calendar", "label": "Add to the calendar"}, {"id": "wiki", "label": "Only the wiki"}, {"id": "discard", "label": "Discard"}] if i == 1
+                           else [{"id": "apply", "label": "Apply"}, {"id": "discard", "label": "Discard"}])
                 clarification = {"question": question, "options": options, "free_text": True, "default": options[0]["id"], "context": {"date": "2027-01-10"} if i == 1 else {}, "answered": None}
             self.drops[did] = {
                 "id": did, "raw_id": raws[0]["id"] if raws else None, "author_input": text, "status": status, "step": step, "trace": trace,
@@ -532,14 +533,14 @@ class AtlasStub:
         drop["trace"] = trace
         drop["step"] = trace[-1]["step"]
         drop["updated_at"] = iso(datetime.now(UTC))
-        drop["created_nodes"] = [e for e in drop["_made"] if any(t.get("slug") == e.removeprefix("patched:") and t["step"] == "compile" for t in trace)]
+        drop["created_nodes"] = drop["_made"] if any(t["step"] == "compile" and t["status"] == "done" for t in trace) else []
         if finished:
             if drop["_ask"] and drop["clarification"] is None:
                 drop["status"] = "needs_clarification"
                 drop["step"] = "clarify"
-                drop["clarification"] = {"question": "Найдена дата — создать напоминание в календаре Daedalus?", "options": [{"id": "calendar", "label": "Да, в календарь"}, {"id": "wiki", "label": "Только в вики"}],
+                drop["clarification"] = {"question": "Найдена дата — создать напоминание в календаре Daedalus?", "options": [{"id": "calendar", "label": "Add to the calendar"}, {"id": "wiki", "label": "Only the wiki"}, {"id": "discard", "label": "Discard"}],
                                          "free_text": True, "default": "calendar", "context": {}, "answered": None}
-                drop["trace"].append({"step": "clarify", "tool": "BridgeCalendar", "status": "running", "text": "Найдена дата — спрашиваю, нужно ли напоминание", "slug": None, "at": iso(datetime.now(UTC)), "ms": None})
+                drop["trace"].append(host_step("clarify", "running", datetime.now(UTC)))
             else:
                 drop["status"] = "done"
                 drop["step"] = "done"
@@ -601,7 +602,8 @@ class AtlasStub:
         if head == "raw":
             return self._raw_route(method, parts[1:], one)
         if head == "graph" and method == "GET":
-            return _ok(self.graph(one, q))
+            answer = self.graph(one, q)
+            return _ok(answer) if answer is not None else _err(404, f"No page {one.get('focus')}")
         if head == "clusters":
             if method == "GET":
                 return _ok({"items": self.clusters})
@@ -669,20 +671,22 @@ class AtlasStub:
             if drop["status"] != "needs_clarification":
                 return _err(409, "This drop is not waiting for an answer")
             sent = body if isinstance(body, dict) else {}
-            drop["clarification"] = {**drop["clarification"], "answered": {"option": sent.get("option"), "text": sent.get("text", ""), "at": iso(datetime.now(UTC))}}
-            label = next((o["label"] for o in drop["clarification"]["options"] if o["id"] == sent.get("option")), sent.get("text", ""))
+            answered = {**drop["clarification"], "answered": {"option": sent.get("option"), "text": sent.get("text", ""), "at": iso(datetime.now(UTC))}}
             for entry in drop["trace"]:
                 entry["status"] = "done"
-            drop["trace"].append({"step": "clarify", "tool": "BridgeCalendar" if sent.get("option") == "calendar" else "WikiPatch", "status": "done", "text": f"Ответ: {label}", "slug": None, "at": iso(datetime.now(UTC)), "ms": 300})
+            drop["trace"].append(host_step("answered", "done", datetime.now(UTC)))
+            # The host's ingest clears the question once answered: `answered` is in this answer only,
+            # and every later read of the drop has no clarification at all.
+            drop["clarification"] = None
             drop["status"] = "done"
             drop["step"] = "done"
             drop["updated_at"] = iso(datetime.now(UTC))
-            return _ok(self.drop_view(drop))
+            return _ok({**self.drop_view(drop), "clarification": answered})
         if action == "retry" and method == "POST":
             if drop["status"] != "failed":
                 return _err(409, "Only a failed drop is retried")
             drop.update(status="queued", error="", step="queued")
-            drop["trace"] = drop["trace"] + [{"step": "retry", "tool": "", "status": "done", "text": "Повторная попытка", "slug": None, "at": iso(datetime.now(UTC)), "ms": None}]
+            drop["trace"] = drop["trace"] + [host_step("retry", "done", datetime.now(UTC))]
             self._plan(drop, ask=False)
             return _ok(self.drop_view(drop))
         if action == "undo" and method == "POST":
@@ -718,13 +722,8 @@ class AtlasStub:
                                 "version": 1, "file_hash": _hex(slug), "created_at": iso(datetime.now(UTC)), "updated_at": iso(datetime.now(UTC)), "deleted_at": None}
             self.revisions[slug] = []
         now = datetime.now(UTC)
-        plan = [{"step": "store", "tool": "RawStore", "text": f"Сохранено в raw/: {len(raws)} файл(а)" if raws else "Текст сохранён в raw/"},
-                {"step": "extract", "tool": "WebClip" if "http" in text else "MediaAnalyze", "text": "Сохранена копия страницы" if "http" in text else "Извлечён текст"},
-                {"step": "resolve", "tool": "WikiSearch", "text": "Найдено 3 похожих страницы"},
-                {"step": "compile", "tool": "WikiCreate", "text": f"Создана страница «{title}»", "slug": slug},
-                {"step": "compile", "tool": "WikiPatch", "text": "Дополнена страница «Паттерн LLM Wiki…»", "slug": "llm-wiki-pattern"},
-                {"step": "link", "tool": "GraphLink", "text": "Добавлены 2 связи с объяснениями", "slug": slug}]
-        drop["_plan"] = [{"status": "done", "slug": None, "at": iso(now), "ms": 400, **entry} for entry in plan]
+        names = ["store", *(["extract"] if raws or "http" in text else []), "resolve", "compile", "link", "index"]
+        drop["_plan"] = [host_step(name, "done", now) for name in names]
         drop["_made"] = [slug, "patched:llm-wiki-pattern"]
         drop["_ask"] = ask
         drop["_posted"] = now
@@ -872,12 +871,13 @@ class AtlasStub:
             terms = needle.split()
             if not all(t in hay for t in terms):
                 continue
-            score = -10.0 * sum(t in title for t in terms) - sum(hay.count(t) for t in terms) * 0.1
+            # Higher is better, as the host's reciprocal-rank fusion scores are.
+            score = 10.0 * sum(t in title for t in terms) + sum(hay.count(t) for t in terms) * 0.1
             at = hay.find(terms[0])
             start = max(0, at - 30)
             snippet = ("…" if start else "") + hay[start: at] + "[" + hay[at: at + len(terms[0])] + "]" + hay[at + len(terms[0]): at + 60] + "…"
             scored.append({**self.row(node), "score": round(score, 3), "snippet": snippet})
-        scored.sort(key=lambda n: (n["score"], n["updated_at"]))
+        scored.sort(key=lambda n: (-n["score"], n["updated_at"]))
         return {"items": scored[:limit], "q": words}
 
     def _files(self, method: str, rest: list[str], body: object) -> tuple[int, str, str | bytes]:
@@ -926,7 +926,8 @@ class AtlasStub:
             return _err(404, "no thumbnail for this kind of file")
         return 200, raw["mime"], data
 
-    def graph(self, one: dict, q: dict) -> dict:
+    def graph(self, one: dict, q: dict) -> dict | None:
+        """The graph answer, or None for a neighbourhood of a page that does not exist (the host's 404)."""
         live = {n["slug"]: n for n in self.live()}
         edges = self.live_edges()
         if q.get("relation"):
@@ -939,7 +940,7 @@ class AtlasStub:
         focus = one.get("focus")
         if one.get("mode") == "neighbourhood" and focus:
             if focus not in live:
-                return {"nodes": [], "edges": [], "clusters": self.clusters, "total_nodes": 0, "total_edges": 0, "truncated": False, "focus": focus}
+                return None
             keep = {focus}
             frontier = {focus}
             for _ in range(min(int(one.get("depth", "2")), 3)):

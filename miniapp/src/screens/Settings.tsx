@@ -33,6 +33,7 @@ import { ADDRESS, PublicAddress, PublicAddressPanel } from "../publicaddress";
 import { AppearancePanel } from "./Appearance";
 import { NavigationSettings } from "./NavigationSettings";
 import { MemorySettings } from "./MemorySettings";
+import { AtlasSettings } from "./AtlasSettings";
 import { HostMemoryRow } from "./HostMemory";
 import { modeHome, storedMode } from "../mode";
 import { useQuery } from "../store";
@@ -471,7 +472,7 @@ type Section =
   | "appearance" | "text" | "notifications" | "navigation" | "desktop"
   | "voice" | "dictation" | "speech-models"
   | "models" | "tasks" | "accounts" | "keyproxy" | "free-models" | "budget"
-  | "chat" | "rules" | "approvals" | "limits" | "context" | "memory" | "memory-upkeep" | "translation" | "schedules"
+  | "chat" | "rules" | "approvals" | "limits" | "context" | "memory" | "memory-upkeep" | "atlas" | "translation" | "schedules"
   | "tools" | "search" | "browser" | "browser-safety" | "environments"
   | "telegram" | "mcp" | "devices" | "address"
   | "security" | "components" | "dependencies" | "about";
@@ -929,6 +930,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
         return <MemorySettings s={s} save={save} part="memory" />;
       case "memory-upkeep":
         return <MemorySettings s={s} save={save} part="upkeep" />;
+      case "atlas":
+        return <AtlasSettings s={s} save={save} />;
       case "navigation":
         return <NavigationSettings s={s} save={save} selfdev={caps.data?.selfdev?.mode ?? "server"} />;
       case "environments":

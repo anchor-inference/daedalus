@@ -8,6 +8,7 @@
 // and out of the window's height.
 
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { applyAppearance } from "../appearance";
 import type { QuickMode } from "./bridge";
 import { modeOf } from "./drop";
@@ -41,10 +42,32 @@ export function QuickWindow() {
     if (!bridge) return undefined;
     let alive = true;
     void (bridge.mode?.() ?? Promise.resolve("chat")).then((asked) => alive && setMode((now) => now ?? modeOf(asked))).catch(() => alive && setMode((now) => now ?? "chat"));
-    const off = bridge.onShown((detail) => setMode(modeOf(detail.mode)));
+    const off = bridge.onShown((detail) => {
+      // Drawn at once, before the frame that follows the event: the shell shows the window and only
+      // then says which mode, so without it that frame showed the mode it was last hidden in.
+      flushSync(() => setMode(modeOf(detail.mode)));
+      unveil();
+    });
+    // Hidden, the page veils itself; shown again, its first frame is the empty, transparent window
+    // rather than the other mode's box, and the event above draws the right one and lifts the veil.
+    // A show with no event behind it (the window put back after an appshot) lifts it a moment later.
+    let timer = 0;
+    const root = document.documentElement;
+    const unveil = () => {
+      window.clearTimeout(timer);
+      root.classList.remove("quick-veiled");
+    };
+    const seen = () => {
+      if (document.visibilityState === "hidden") root.classList.add("quick-veiled");
+      else timer = window.setTimeout(unveil, 120);
+    };
+    document.addEventListener("visibilitychange", seen);
     return () => {
       alive = false;
       off();
+      document.removeEventListener("visibilitychange", seen);
+      window.clearTimeout(timer);
+      unveil();
     };
   }, [bridge]);
   useEffect(() => {

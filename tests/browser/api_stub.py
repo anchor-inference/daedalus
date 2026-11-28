@@ -860,6 +860,14 @@ def answer_widget(method: str, parts: list[str], body: object) -> tuple[int, str
 CALENDAR = CalendarStub()
 """The calendar and planner every harness shares: calendars, a week of events, tasks and connections."""
 ATLAS = AtlasStub()
+_ATLAS_BIG: list[AtlasStub] = []
+
+
+def atlas_big() -> AtlasStub:
+    """The big vault, built the first time a page asks for it (it takes a few seconds)."""
+    if not _ATLAS_BIG:
+        _ATLAS_BIG.append(AtlasStub(pages=3000, edges=9000, seed=23))
+    return _ATLAS_BIG[0]
 """The Atlas mode's vault every harness shares; a check that clicks reads its writes back from ``ATLAS.writes``."""
 COMPANION = CompanionStub("companion-1")
 """The companion every harness shares: its page, the faces in the lists, Quick Chat's target, the tray's Pause."""
@@ -2654,7 +2662,15 @@ def fulfil_shared(route) -> bool:  # type: ignore[no-untyped-def]
             body = request.post_data_json if request.method in ("POST", "PUT", "PATCH") and request.post_data else None
         except (ValueError, UnicodeDecodeError):
             body = None  # a form no route here answers by
-    shared = answer_shared(request.method, request.url, body)
+    referer = request.headers.get("referer", "")
+    if "/api/atlas" in request.url and ("big=1" in referer or "big=1" in request.url):
+        # A page opened with ``?big=1`` reads a vault of three thousand pages and nine thousand edges,
+        # for the checks that measure the graph and the long lists at the size they must stand.
+        path = request.url[request.url.index("/api/"):]
+        query = path.split("?", 1)[1] if "?" in path else ""
+        shared = atlas_big().answer(request.method, path.split("?", 1)[0], query, body)
+    else:
+        shared = answer_shared(request.method, request.url, body)
     if shared is None:
         return False
     status, content_type, body = shared

@@ -3,7 +3,8 @@
 // projects as cards, everything else as rows — with filters by cluster, sensitivity and date, and a
 // quick way to make a page of that kind.
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { WindowedRows } from "../virtual";
 import { api } from "../api";
 import { relTime } from "../format";
 import { plural, t } from "../i18n";
@@ -92,6 +93,18 @@ function Item({ node, layout, clusters }: { node: NodeRow; layout: "grid" | "car
   );
 }
 
+/** A kind listed as rows, windowed: a few thousand thoughts are a screenful of rows in the page. The
+ *  grid and the cards stay whole — a few hundred pictures or people at most, and a grid has no rows. */
+function ItemRows({ items, clusters }: { items: NodeRow[]; clusters: Cluster[] }) {
+  const host = useRef<HTMLDivElement>(null);
+  const keys = useMemo(() => items.map((n) => n.slug), [items]);
+  return (
+    <div ref={host} className="atlas-items layout-rows">
+      <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-row" estimate={64} render={(i) => <Item key={items[i].slug} node={items[i]} layout="rows" clusters={clusters} />} />
+    </div>
+  );
+}
+
 function KindList({ kind, toast }: { kind: Kind; toast: (text: string) => void }) {
   const { data: status } = useAtlasStatus();
   const clusters = status?.clusters ?? [];
@@ -134,9 +147,11 @@ function KindList({ kind, toast }: { kind: Kind; toast: (text: string) => void }
       {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.kinds.loadError")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
       {loading && <RowSkeleton rows={8} lead={layout === "rows" ? "none" : "square"} />}
       {data && data.items.length === 0 && <EmptyState icon={KIND_ICONS[kind]} title={t("atlas.kinds.empty")} body={t("atlas.kinds.emptyBody")} />}
-      <div className={`atlas-items layout-${layout}`}>
-        {data?.items.map((n) => <Item key={n.slug} node={n} layout={layout} clusters={clusters} />)}
-      </div>
+      {layout === "rows" ? <ItemRows items={data?.items ?? []} clusters={clusters} /> : (
+        <div className={`atlas-items layout-${layout}`}>
+          {data?.items.map((n) => <Item key={n.slug} node={n} layout={layout} clusters={clusters} />)}
+        </div>
+      )}
       {data && data.total > data.items.length && <div className="atlas-more"><Button onClick={() => setLimit((l) => l + 200)}>{t("atlas.wiki.more", { n: data.total - data.items.length })}</Button></div>}
     </>
   );

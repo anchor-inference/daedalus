@@ -127,6 +127,12 @@
       "synonyms": ["categories", "topics", "duplicates", "import", "export", "reset memory", "категории", "темы", "дубликаты", "импорт", "экспорт", "сбросить память"]
     },
     {
+      "id": "atlas", "group": "autonomy", "icon": "atlas",
+      "title": { "en": "Atlas", "ru": "Атлас" },
+      "about": { "en": "The personal wiki: the models that compile drops and read pictures, the size of a drop, the nightly hygiene and where the vault is.", "ru": "Личная вики: модели, которые компилируют дропы и читают картинки, размер дропа, ночная гигиена и где лежит хранилище." },
+      "synonyms": ["atlas", "wiki", "knowledge base", "vault", "obsidian", "drops", "атлас", "вики", "база знаний", "хранилище", "дропы"]
+    },
+    {
       "id": "translation", "group": "autonomy", "icon": "globe",
       "title": { "en": "Translation", "ru": "Перевод" },
       "about": { "en": "The language the agent answers in, and talking to it in another one: your language, the agent's, and the model that translates between them.", "ru": "Язык ответов агента и разговор с ним на другом языке: ваш язык, язык агента и модель, которая переводит между ними." },
@@ -1297,6 +1303,60 @@
       "title": { "en": "Merge sure duplicates by itself", "ru": "Сливать явные дубликаты самому" },
       "about": { "en": "Duplicates and a newer value for the same statement are merged without asking; every merge can be undone from the history.", "ru": "Дубликаты и более новое значение того же утверждения объединяются без вопроса; любое слияние отменяется из истории." },
       "synonyms": ["auto merge", "duplicates", "автослияние", "дубликаты"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.enabled", "config": "atlas.enabled",
+      "title": { "en": "Atlas mode", "ru": "Режим «Атлас»" },
+      "about": { "en": "Turns the personal wiki on or off; off, nothing is compiled and the mode is hidden.", "ru": "Включает и выключает личную вики; выключенной ничего не компилируется, а режим скрыт." },
+      "synonyms": ["atlas on", "atlas off", "включить атлас"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.vault", "config": null,
+      "title": { "en": "Vault folder", "ru": "Папка хранилища" },
+      "about": { "en": "Where the Markdown pages and the originals are kept on the host; open it in Obsidian.", "ru": "Где на хосте лежат Markdown-страницы и исходники; её можно открыть в Obsidian." },
+      "synonyms": ["vault path", "obsidian", "путь хранилища"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.compile_preset", "config": "atlas.compile_preset",
+      "title": { "en": "Compiling model", "ru": "Модель компиляции" },
+      "about": { "en": "The model that reads a drop and decides which pages to write and how they link, and how hard it thinks.", "ru": "Модель, которая читает дроп и решает, какие страницы написать и как их связать, и насколько глубоко она думает." },
+      "synonyms": ["compile model", "archivist model", "модель архивариуса", "компиляция"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.vision_preset", "config": "atlas.vision_preset",
+      "title": { "en": "Picture model", "ru": "Модель картинок" },
+      "about": { "en": "The model that reads a dropped picture or screenshot, and how hard it thinks.", "ru": "Модель, которая читает брошенную картинку или скриншот, и насколько глубоко она думает." },
+      "synonyms": ["vision", "ocr", "screenshot", "зрение", "распознавание"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.concurrent_drops", "config": "atlas.concurrent_drops",
+      "title": { "en": "Drops at once", "ru": "Дропов одновременно" },
+      "about": { "en": "How many drops are compiled at the same time.", "ru": "Сколько дропов компилируется одновременно." },
+      "synonyms": ["parallel", "concurrency", "параллельно"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.max_file_mb", "config": "atlas.max_file_mb",
+      "title": { "en": "Largest file", "ru": "Крупнейший файл" },
+      "about": { "en": "A larger file is refused before anything is written.", "ru": "Файл больше отклоняется до того, как что-то записано." },
+      "synonyms": ["file size", "upload limit", "размер файла"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.max_drop_mb", "config": "atlas.max_drop_mb",
+      "title": { "en": "Largest drop", "ru": "Крупнейший дроп" },
+      "about": { "en": "The most one drop of several files may take in all.", "ru": "Сколько всего может занять один дроп из нескольких файлов." },
+      "synonyms": ["drop size", "размер дропа"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.nightly", "config": "atlas.nightly",
+      "title": { "en": "Nightly hygiene", "ru": "Ночная гигиена" },
+      "about": { "en": "Each night: contradictions, orphans, duplicates and stale facts found, clusters recomputed.", "ru": "Каждую ночь: поиск противоречий, сирот, дубликатов и устаревшего, пересчёт кластеров." },
+      "synonyms": ["lint", "hygiene", "линт", "гигиена"]
+    },
+    {
+      "section": "atlas", "anchor": "atlas.nightly_hour", "config": "atlas.nightly_hour",
+      "title": { "en": "Hour of the nightly pass", "ru": "Час ночного прохода" },
+      "about": { "en": "When the nightly hygiene runs, by the host's clock.", "ru": "Когда запускается ночная гигиена, по часам хоста." },
+      "synonyms": ["lint hour", "time", "час", "время"]
     },
     {
       "section": "about", "anchor": "logout", "config": null,

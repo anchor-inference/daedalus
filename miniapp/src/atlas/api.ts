@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { onEvent, useStreamUp } from "../events";
+import { DICT, t } from "../i18n";
 import { invalidate, peek, prime, useQuery } from "../store";
 import type { AtlasStatus, Cluster, Drop, DropSource, DropStatus, Kind, NodeLite, Page, RawItem } from "./types";
 
@@ -277,3 +278,10 @@ export function kindCount(status: AtlasStatus | undefined, kind: Kind): number {
 }
 
 export type { Page };
+
+/** A word the host sends in English, said in the reader's language by its id when the app knows the
+ *  id, and as the host wrote it otherwise: a clarification's option, a step of a drop's trace. */
+export function byId(prefix: string, id: string | null | undefined, fallback: string): string {
+  const key = `${prefix}.${id ?? ""}`;
+  return id && DICT[key] ? t(key) : fallback;
+}
