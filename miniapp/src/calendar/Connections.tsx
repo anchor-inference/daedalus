@@ -2,18 +2,18 @@
 // provider is a card; picking one shows the few steps it takes, in order, beside the form they fill.
 // A conflict is offered as the two versions to keep, read from the account's conflict fields.
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useCopied } from "../ui/components";
 import { api } from "../api";
 import { relTime } from "../format";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
-import { Button, Field, IconButton, Sheet } from "../ui/primitives";
+import { Button, Field, IconButton, Sheet, Switch } from "../ui/primitives";
 import { FamilyGlyph } from "../ui/provider-mark";
 import { confirmAsync, errorText } from "../ui";
 import { useQuery, invalidate } from "../store";
 import { ACCOUNTS, CALENDARS, PALETTE, refreshPlanner } from "./data";
-import type { Account, Occurrence, Provider } from "./types";
+import type { Account, Occurrence, Provider, SessionCalendar, SessionCheck, SignIn } from "./types";
 
 const PROVIDERS: Provider[] = ["google", "outlook", "yandex", "icloud", "caldav", "ics"];
 /** Where a CalDAV preset's server is; the reader types only the account and its app password. */
@@ -28,6 +28,7 @@ const CONSOLES: Partial<Record<Provider, string>> = {
 /** The service an account was set up as. The host stores Yandex and iCloud as CalDAV with their
  *  server filled in, so the server says which it is. */
 function providerOf(account: Account): Provider {
+  if (account.provider === "google_session") return "google";
   if (account.provider !== "caldav") return account.provider;
   const server = account.server_url ?? "";
   if (server.startsWith(SERVERS.yandex!)) return "yandex";
@@ -50,7 +51,7 @@ export function ProviderGlyph({ provider }: { provider: Provider }) {
   );
 }
 
-export function statusOf(account: Account): "ok" | "error" | "syncing" | "never" {
+export function statusOf(account: Account): "ok" | "error" | "syncing" | "never" | "reauth_required" {
   if (account.status) return account.status;
   if (account.sync_error) return "error";
   return account.last_sync_at ? "ok" : "never";
@@ -130,6 +131,7 @@ export function ConnectionsSheet({ onClose, toast }: { onClose: () => void; toas
                         </span>
                         {account.sync_error && <span className="cal-account-error">{account.sync_error}</span>}
                         {whereOf(account) && <span className="cal-account-where">{whereOf(account)}</span>}
+                        {account.provider === "google_session" && <SessionAccount account={account} toast={toast} after={after} />}
                         {!!account.conflicts && account.calendar_id && <AccountConflicts calendarId={account.calendar_id} count={account.conflicts} busy={busy} onResolve={(id, choice) => void resolve(id, choice)} />}
                       </div>
                       <IconButton icon="reload" label={t("cal.sync.now.named", { name: account.name })} disabled={busy === account.id} onClick={() => void sync(account)} />
@@ -156,7 +158,164 @@ export function ConnectionsSheet({ onClose, toast }: { onClose: () => void; toas
   );
 }
 
+/** Wait for a sign-in the operator finishes by hand in the browser window the host opened. */
+function useSignIn(toast: (text: string) => void, done: (account: Account) => void) {
+  const [waiting, setWaiting] = useState<SignIn | null>(null);
+  useEffect(() => {
+    if (!waiting || waiting.status !== "waiting") return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = await api.get<SignIn>(`/api/calendar/google-session/sign-ins/${encodeURIComponent(waiting.id)}`);
+        if (next.status === "done" && next.account) { setWaiting(null); done(next.account); }
+        else if (next.status !== "waiting") { setWaiting(null); toast(next.error); }
+        else setWaiting(next);
+      } catch (exc) { setWaiting(null); toast(errorText(exc)); }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [waiting, toast, done]);
+  async function start(path: string, body: Record<string, unknown> = {}) {
+    try { setWaiting(await api.post<SignIn>(path, body)); }
+    catch (exc) { toast(errorText(exc)); }
+  }
+  return { waiting: !!waiting, start };
+}
+
+/** The calendars a signed-in account offers, as boxes to tick; keeping them reads each at once. */
+function SessionCalendars({ accountId, toast, onDone }: { accountId: string; toast: (text: string) => void; onDone: () => void }) {
+  const [offered, setOffered] = useState<SessionCalendar[] | null>(null);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.get<SessionCalendar[]>(`/api/calendar/google-session/${encodeURIComponent(accountId)}/calendars`).then((found) => {
+      if (!live) return;
+      setOffered(found);
+      setChosen(new Set(found.filter((c) => c.selected || (found.every((x) => !x.selected) && c.primary)).map((c) => c.remote_calendar_id)));
+    }, (exc) => { toast(errorText(exc)); setOffered([]); });
+    return () => { live = false; };
+  }, [accountId, toast]);
+  async function save() {
+    setBusy(true);
+    try { await api.put(`/api/calendar/google-session/${encodeURIComponent(accountId)}/calendars`, { remote_calendar_ids: [...chosen] }); onDone(); }
+    catch (exc) { toast(errorText(exc)); }
+    finally { setBusy(false); }
+  }
+  if (!offered) return <div className="cal-gcal-list">{t("cal.google.calendars.loading")}</div>;
+  return (
+    <div className="cal-gcal-list">
+      <div className="cal-set-label">{t("cal.google.calendars.title")}</div>
+      {offered.length === 0 && <span className="cal-account-where">{t("cal.google.calendars.empty")}</span>}
+      {offered.map((c) => (
+        <label key={c.remote_calendar_id} className="cal-gcal-cal">
+          <input type="checkbox" checked={chosen.has(c.remote_calendar_id)} onChange={(e) => {
+            const next = new Set(chosen);
+            if (e.target.checked) next.add(c.remote_calendar_id); else next.delete(c.remote_calendar_id);
+            setChosen(next);
+          }} />
+          <span className="cal-dot" style={{ "--c": c.color } as CSSProperties} />
+          <span className="cal-gcal-name">{c.name}</span>
+          <span className="cal-gcal-access">{t(c.writable ? "cal.google.access.write" : "cal.google.access.read")}</span>
+        </label>
+      ))}
+      <Button size="sm" variant="primary" busy={busy} disabled={chosen.size === 0} onClick={() => void save()}>{t("cal.google.calendars.save")}</Button>
+    </div>
+  );
+}
+
+/** What a signed-in Google account adds to its row: signing in again, the write switch, the
+ *  writes still waiting, the connection check, and the calendars it keeps. */
+function SessionAccount({ account, toast, after }: { account: Account; toast: (text: string) => void; after: () => void }) {
+  const [choosing, setChoosing] = useState(false);
+  const [check, setCheck] = useState<SessionCheck | null>(null);
+  const [checking, setChecking] = useState(false);
+  const sign = useSignIn(toast, after);
+  const base = `/api/calendar/google-session/${encodeURIComponent(account.id)}`;
+  async function writes(on: boolean) {
+    try { await api.put(`${base}/writes`, { on }); } catch (exc) { toast(errorText(exc)); }
+    after();
+  }
+  async function runCheck() {
+    setChecking(true);
+    try { setCheck(await api.post<SessionCheck>(`${base}/check`)); } catch (exc) { toast(errorText(exc)); }
+    finally { setChecking(false); after(); }
+  }
+  const broke = check?.steps.find((step) => !step.ok);
+  return (
+    <div className="cal-gcal-account">
+      {account.status === "reauth_required" && (
+        <div className="cal-reauth" role="alert">
+          <span><Icon name="alert" size={13} /> {t("cal.google.reauth.banner")}</span>
+          <Button size="sm" variant="primary" busy={sign.waiting} onClick={() => void sign.start(`${base}/reauth`)}>{t("cal.google.reauth.cta")}</Button>
+        </div>
+      )}
+      {sign.waiting && <span className="cal-account-where">{t("cal.google.session.waiting")}</span>}
+      <div className="cal-gcal-switch">
+        <Switch checked={!!account.writes} onChange={(on) => void writes(on)} label={t("cal.google.writes")} />
+        <span>{t("cal.google.writes")}</span>
+      </div>
+      {!!account.pending_writes && <span className="cal-account-where">{t("cal.google.pending", { count: account.pending_writes })}</span>}
+      <div className="cal-gcal-actions">
+        <Button size="sm" busy={checking} onClick={() => void runCheck()}>{t("cal.google.check")}</Button>
+        <Button size="sm" onClick={() => setChoosing(!choosing)}>{t("cal.google.calendars.choose")}</Button>
+      </div>
+      {check && <span className={`cal-status ${check.ok ? "ok" : "error"}`}>{check.ok ? t("cal.google.check.ok") : t("cal.google.check.broke", { step: broke?.step ?? "", detail: broke?.detail ?? "" })}</span>}
+      {choosing && <SessionCalendars accountId={account.id} toast={toast} onDone={() => { setChoosing(false); after(); }} />}
+    </div>
+  );
+}
+
+/** Google first offers the two ways that need no Google Cloud project: the secret iCal address,
+ *  and signing in. The OAuth client of one's own stays, folded away, for those who have one. */
+function GoogleConnect({ toast, onDone }: { toast: (text: string) => void; onDone: () => void }) {
+  const [url, setUrl] = useState("");
+  const [other, setOther] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [signedIn, setSignedIn] = useState<Account | null>(null);
+  const sign = useSignIn(toast, setSignedIn);
+  const foreign = /^(https|webcal):\/\/(?!calendar\.google\.com\/)/.test(url.trim());
+  async function quick(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const made = await api.post<{ events: number }>("/api/calendar/google/ical", { name: t("cal.provider.google"), url, other_host: other });
+      toast(t("cal.google.ical.done", { count: made.events }));
+      onDone();
+    } catch (exc) { toast(errorText(exc)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="cal-connect cal-gcal">
+      <form className="cal-gcal-option" onSubmit={quick}>
+        <div className="cal-gcal-head"><b>{t("cal.google.ical.title")}</b><span className="cal-gcal-badge">{t("cal.google.ical.badge")}</span></div>
+        <p className="cal-gcal-hint">{t("cal.google.ical.hint1")}<br />{t("cal.google.ical.hint2")}</p>
+        <Field label={t("cal.google.ical.url")} type="url" required value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" autoComplete="off" />
+        {foreign && <label className="cal-gcal-cal"><input type="checkbox" checked={other} onChange={(e) => setOther(e.target.checked)} /><span>{t("cal.google.ical.other")}</span></label>}
+        <div className="cal-gcal-actions"><Button variant="primary" type="submit" busy={busy} disabled={!url.trim() || (foreign && !other)}>{t("cal.connect")}</Button></div>
+      </form>
+      <div className="cal-gcal-option">
+        <div className="cal-gcal-head"><b>{t("cal.google.session.title")}</b><span className="cal-gcal-badge">{t("cal.google.session.badge")}</span></div>
+        <p className="cal-gcal-hint">{t("cal.google.session.desc")}</p>
+        {signedIn ? <SessionCalendars accountId={signedIn.id} toast={toast} onDone={onDone} /> : (
+          <div className="cal-gcal-actions">
+            <Button busy={sign.waiting} onClick={() => void sign.start("/api/calendar/google-session/start", { name: t("cal.provider.google") })}>{t("cal.google.session.start")}</Button>
+          </div>
+        )}
+        {sign.waiting && <span className="cal-account-where">{t("cal.google.session.waiting")}</span>}
+      </div>
+      <details className="cal-advanced">
+        <summary>{t("cal.google.advanced")}</summary>
+        <CredentialsForm provider="google" toast={toast} onDone={onDone} />
+      </details>
+    </div>
+  );
+}
+
 function ConnectForm({ provider, toast, onDone }: { provider: Provider; toast: (text: string) => void; onDone: () => void }) {
+  if (provider === "google") return <GoogleConnect toast={toast} onDone={onDone} />;
+  return <CredentialsForm provider={provider} toast={toast} onDone={onDone} />;
+}
+
+function CredentialsForm({ provider, toast, onDone }: { provider: Provider; toast: (text: string) => void; onDone: () => void }) {
   const [copied, copy] = useCopied();
   const [name, setName] = useState(t(`cal.provider.${provider}`));
   const [clientId, setClientId] = useState("");

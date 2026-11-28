@@ -1073,6 +1073,29 @@ class CalendarStub:
             self.accounts.append(row)
             self.calendars.append({"id": calendar_id, "name": row["name"], "color": body.get("color", "#34a853"), "kind": "ics", "account_id": row["id"], "visible": True, "writable": False, "position": len(self.calendars), "default_reminders": [], "sync": {"last_sync_at": None, "error": "", "status": "never"}})
             return 201, row
+        if path == "/api/calendar/google/ical" and method == "POST":
+            calendar_id = self._id("cal")
+            row = {"id": self._id("acc"), "provider": "ics", "name": body.get("name", ""), "remote_calendar_id": "primary", "host": "calendar.google.com", "calendar_id": calendar_id, "last_sync_at": "2026-11-28T09:00:00Z", "sync_error": "", "status": "ok", "conflicts": 0, "failures": 0, "next_sync_at": None, "calendars": []}
+            self.accounts.append(row)
+            self.calendars.append({"id": calendar_id, "name": row["name"], "color": "#34a853", "kind": "ics", "account_id": row["id"], "visible": True, "writable": False, "position": len(self.calendars), "default_reminders": [], "sync": {"last_sync_at": row["last_sync_at"], "error": "", "status": "ok"}})
+            return 201, {"account": row, "events": 241}
+        if path.startswith("/api/calendar/google-session/"):
+            # Signing in finishes at once here; the host waits for the operator in a real browser.
+            if path == "/api/calendar/google-session/start" or path.endswith("/reauth"):
+                return 202, {"id": "sign-1", "status": "waiting", "account": None, "error": ""}
+            if path.startswith("/api/calendar/google-session/sign-ins/"):
+                return 200, {"id": parts[-1], "status": "done", "account": {"id": "acc-session", "provider": "google_session", "name": "Google Calendar", "status": "never", "last_sync_at": None, "sync_error": ""}, "error": ""}
+            if path.endswith("/calendars"):
+                return 200, [
+                    {"remote_calendar_id": "someone@example.org", "name": "Личный", "color": "#039be5", "writable": True, "primary": True, "selected": True},
+                    {"remote_calendar_id": "team@group.calendar.google.com", "name": "Команда · планирование релизов", "color": "#33b679", "writable": True, "primary": False, "selected": False},
+                    {"remote_calendar_id": "holidays", "name": "Праздники России", "color": "#0b8043", "writable": False, "primary": False, "selected": False},
+                ]
+            if path.endswith("/check"):
+                return 200, {"ok": False, "markup_version": "stub", "steps": [{"step": "open", "ok": True, "detail": ""}, {"step": "secret_address", "ok": False, "detail": "the settings page shows no secret iCal address"}]}
+            if path.endswith("/writes"):
+                return 200, {}
+            return 404, {"detail": "no such route"}
         if path == "/api/calendar/oauth/start" and method == "POST":
             # Somewhere the browser can go without leaving the harness: the app itself.
             return 200, {"url": "/app/calendar?linked=1"}

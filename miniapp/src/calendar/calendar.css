@@ -459,6 +459,22 @@ input.field.cal-num { width: 72px; }
 .cal-console { justify-self: start; margin-bottom: 8px; }
 .cal-redirect { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: var(--fs-12); color: var(--fg-2); }
 .cal-redirect code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); color: var(--fg); }
+.cal-gcal { display: flex; flex-direction: column; gap: 12px; }
+.cal-gcal-option { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); }
+.cal-gcal-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs-14); }
+.cal-gcal-badge { padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 999px; font-size: var(--fs-12); color: var(--fg-2); }
+.cal-gcal-hint { margin: 0; font-size: var(--fs-13); color: var(--fg-2); line-height: 1.45; }
+.cal-gcal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cal-gcal-list { display: flex; flex-direction: column; gap: 6px; }
+.cal-gcal-cal { display: flex; align-items: center; gap: 8px; min-height: var(--row-h); font-size: var(--fs-13); }
+.cal-gcal-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cal-gcal-access { font-size: var(--fs-12); color: var(--fg-3); }
+.cal-gcal-account { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.cal-gcal-switch { display: flex; align-items: center; gap: 8px; font-size: var(--fs-13); }
+.cal-reauth { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--attention); border-radius: var(--radius-sm); font-size: var(--fs-13); }
+.cal-advanced summary { cursor: pointer; font-size: var(--fs-13); color: var(--fg-2); min-height: var(--row-h); display: flex; align-items: center; }
+.cal-advanced[open] summary { margin-bottom: 8px; }
+.cal-status.reauth_required { color: var(--attention); }
 
 /* ── keyboard help ── */
 .cal-keys { display: grid; margin: 0 0 12px; }
