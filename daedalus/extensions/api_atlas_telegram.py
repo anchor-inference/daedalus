@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.telegram_client import TelegramAccount, TelegramError
 from daedalus.atlas.telegram_importer import AtlasTelegram, TelegramImporter, queued_drop_submit
+from daedalus.extensions.atlas import atlas_service
 from daedalus.stores.atlas import AtlasStore, RawItemResult
 
 if TYPE_CHECKING:
@@ -55,7 +56,10 @@ def telegram_services(app: Application) -> AtlasTelegram:
             return
         await bus.publish(event_type, payload)
 
-    store = AtlasStore(app.db, app.settings.atlas_dir, publish=publish)
+    # The Atlas service's own store when the mode runs: one store per vault, because its lock is what keeps
+    # an imported message's page from interleaving with an edit in the app.
+    service = atlas_service(app)
+    store = service.store if service is not None else AtlasStore(app.db, app.settings.atlas_dir, publish=publish)
     env = {"DAEDALUS_TG_API_ID": app.settings.atlas_tg_api_id, "DAEDALUS_TG_API_HASH": app.settings.atlas_tg_api_hash}
     account = TelegramAccount(store, AtlasCipher(key_path_for(app.settings.secrets_dir)), publish=publish, env=env)
     fallback = queued_drop_submit(store)

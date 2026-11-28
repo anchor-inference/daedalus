@@ -267,7 +267,7 @@ class Settings(BaseSettings):
     """A token for the agent's own GitHub organisation (repositories it creates for its work)."""
     daedalus_github_org: str = ""
     """That organisation's login; empty = the agent has no organisation of its own."""
-    telegram_api_hash: str = ""
+    telegram_api_hash: str = Field(default="", repr=False)
     """Only the local Bot API server needs it; the bot reads it so the redactor can mask it."""
 
     native: bool = Field(default_factory=native_mode)
@@ -1582,6 +1582,12 @@ class AtlasConfig(BaseModel):
     """The personal wiki: how something dropped into it becomes pages and links (:mod:`daedalus.atlas.ingest`),
     and the nightly pass that keeps it tidy (:mod:`daedalus.atlas.lint`)."""
 
+    enabled: bool = True
+    """The mode at all. Off, the host starts no watcher, queue or nightly pass, answers 404 on every Atlas
+    route and offers no Atlas tool; the vault and the database rows stay as they were."""
+    concurrent_drops: int = Field(default=2, ge=1, le=8)
+    """Drops compiled at the same time. An import of thousands of messages queues them all and still
+    makes at most this many model calls at once."""
     compile_preset: str = ""
     """Preset id of the model that reads a drop and decides which pages it is about, which to write and how
     they link. Empty = the helper preset the next-message guess uses, a middle one of the table; with no
@@ -1596,6 +1602,8 @@ class AtlasConfig(BaseModel):
     max_file_mb: int = Field(default=25, ge=1, le=2048)
     """The largest file a drop takes. A larger one is refused before anything is written, so one upload
     cannot fill the state volume or keep the transcriber busy for an hour."""
+    max_drop_mb: int = Field(default=100, ge=1, le=8192)
+    """The most one drop of several files takes in all; the upload is refused past it before it is read whole."""
     max_pdf_pages: int = Field(default=300, ge=1, le=10_000)
     """Pages of a PDF whose text is read; the rest of the file is kept in ``raw/`` untouched."""
     max_page_mb: int = Field(default=5, ge=1, le=100)

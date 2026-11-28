@@ -46,6 +46,7 @@ from daedalus.atlas.extract import (
     describe,
 )
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
+from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
 
 logger = logging.getLogger(__name__)
@@ -921,8 +922,15 @@ class AtlasIngest:
             await step("extracting")
             extracted, raw_refs = await self._extract(raw)
             await self.store.update_raw_item(raw.id, extracted_text=extracted.text, ocr_json=dict(describe(extracted)) | extracted.meta, status="done")
+            extracted, raw_refs = await self._extract_rest(drop, extracted, raw_refs)
             await step("resolving", reading=dict(describe(extracted)))
-            words = "\n\n".join(part for part in (drop["author_input"], note, extracted.text) if part)
+            author, read = drop["author_input"], extracted.text
+            if origin := _untrusted_origin(drop):
+                # Other people's words (a Telegram chat): fenced as data before the model reads them, the way
+                # a fetched page is, so an instruction inside a forwarded message is not taken as the operator's.
+                author = fenced(author, kind="message", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if author else ""
+                read = fenced(read, kind="message's file", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if read else ""
+            words = "\n\n".join(part for part in (author, note, read) if part)
             if not words.strip() and not extracted.description:
                 raise ExtractionError(extracted.note or "nothing could be read from the drop")
             candidates = await find_candidates(self.store, f"{words}\n{extracted.description}", embedder=self.embedder, include_sensitive=True)
@@ -968,6 +976,31 @@ class AtlasIngest:
         extracted = await self.extractors.extract(data, mime=raw.mime, name=Path(raw.path).name, path=path)
         return extracted, [raw.path]
 
+    async def _extract_rest(self, drop: Mapping[str, Any], first: Extracted, raw_refs: list[str]) -> tuple[Extracted, list[str]]:
+        """Fold the drop's other files (an album, several files dropped at once) into one reading. The first
+        file's form stays the drop's form; each further file adds its words and a line of description."""
+        trace = drop.get("trace") or []
+        extra = [str(i) for i in (trace[0].get("files") or [])] if trace and isinstance(trace[0], Mapping) else []
+        if not extra:
+            return first, raw_refs
+        texts, descriptions, refs = [first.text], [first.description], list(raw_refs)
+        for raw_id in extra:
+            raw = await self.store.get_raw_item(raw_id, include_sensitive=True)
+            if raw is None:
+                continue
+            try:
+                extracted, more = await self._extract(raw)
+            except Exception as exc:  # noqa: BLE001 — one unreadable file of several keeps the rest
+                logger.info("atlas drop %s: file %s not read: %s", drop["id"], raw_id, exc)
+                refs.append(raw.path)
+                continue
+            await self.store.update_raw_item(raw.id, extracted_text=extracted.text, ocr_json=dict(describe(extracted)) | extracted.meta, status="done")
+            texts.append(extracted.text)
+            descriptions.append(extracted.description)
+            refs += more
+        joined = Extracted("\n\n".join(t for t in texts if t), first.form, "; ".join(d for d in descriptions if d), dict(first.meta), first.note)
+        return joined, list(dict.fromkeys(refs))
+
     async def _apply(self, drop_id: str, trace: list[dict[str, Any]], proposal: Proposal, raw_refs: Sequence[str], raw_id: str | None, *, remind: bool) -> dict[str, Any]:
         trace.append(_trace("applying", creates=len(proposal.creates), patches=len(proposal.patches), edges=len(proposal.edges)))
         await self.store.update_drop(drop_id, status="processing", step="applying", trace=trace)
@@ -1008,6 +1041,14 @@ class AtlasIngest:
             except (AtlasError, ValueError) as exc:
                 trace.append(_trace("failed", error=str(exc)[:500]))
                 return await self.store.update_drop(drop_id, status="failed", step="failed", trace=trace, error=str(exc)[:500])
+
+
+def _untrusted_origin(drop: Mapping[str, Any]) -> str:
+    """The origin of a drop whose words are not the operator's (``tg`` for a Telegram import), else ''."""
+    trace = drop.get("trace") or []
+    if trace and isinstance(trace[0], Mapping):
+        return str(trace[0].get("untrusted") or "")
+    return ""
 
 
 def _question(reasons: Sequence[str], proposal: Proposal) -> str:

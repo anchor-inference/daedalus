@@ -758,6 +758,66 @@ class PagesEmit(TypedDict):
     ``Daedalus.on(event)`` unchanged."""
 
 
+class AtlasDropUpdated(TypedDict):
+    drop_id: str
+    status: str
+    """``queued`` · ``processing`` · ``done`` · ``needs_clarification`` · ``failed``."""
+    step: str
+    created_nodes: list[str]
+    """Slugs the drop made; a patched page is ``patched:<slug>``."""
+
+
+class AtlasNodeChanged(TypedDict):
+    slug: str
+    action: str
+    """``created`` · ``updated`` · ``deleted`` and the store's other verbs (merge, undo)."""
+    version: int
+    kind: str
+
+
+class AtlasGraphChanged(TypedDict):
+    edge_count: int
+    cluster_count: int
+    reason: str
+    """``link:<relation>`` · ``unlink`` · ``clusters`` · ``merge``."""
+
+
+class AtlasImportProgress(TypedDict):
+    job_id: str
+    status: str
+    processed_count: int
+    total_estimated: int
+    last_message_id: int
+    flood_wait_seconds: int | float
+    flood_wait_until: NotRequired[str | None]
+    chat_id: NotRequired[str]
+    chat_title: NotRequired[str]
+    stats: NotRequired[dict[str, Any]]
+    error: NotRequired[str]
+
+
+class AtlasLintReady(TypedDict):
+    open_count: int
+    conflicts: int
+    orphans: int
+    duplicates: int
+    stale: int
+
+
+class AtlasTelegramLogin(TypedDict):
+    """The Telegram login's state, exactly the ``Login`` shape the routes answer; never a secret."""
+
+    state: str
+    method: NotRequired[str | None]
+    qr_svg: NotRequired[str]
+    expires_at: NotRequired[str]
+    phone_masked: NotRequired[str]
+    code_via: NotRequired[str]
+    password_hint: NotRequired[str]
+    error: NotRequired[dict[str, Any] | None]
+    updated_at: NotRequired[str]
+
+
 class CalendarChanged(TypedDict):
     change: str
     """``created`` · ``updated`` · ``deleted`` · ``blocks`` · ``status`` · ``type`` · ``group`` · ``synced``."""
@@ -891,6 +951,16 @@ REGISTRY: dict[str, EventSpec] = {
     "notes.changed": EventSpec(NotesChanged, persist=False),
     # Live only, for the same reason: an open board reads the canvas again, one opened later reads anyway.
     "canvas.changed": EventSpec(CanvasChanged, persist=False),
+    # Live only: the page re-reads the drop it names, and a drop moves through half a dozen steps, so a
+    # Telegram import of thousands of messages would write tens of thousands of rows nobody replays.
+    "atlas.drop.updated": EventSpec(AtlasDropUpdated, persist=False),
+    "atlas.node.changed": EventSpec(AtlasNodeChanged),
+    "atlas.graph.changed": EventSpec(AtlasGraphChanged),
+    # Live only: progress is a ticker, not history; the job row is the record.
+    "atlas.import.progress": EventSpec(AtlasImportProgress, persist=False),
+    "atlas.lint.ready": EventSpec(AtlasLintReady),
+    # Live only: a login under way lives in memory and a restart forgets it.
+    "atlas.telegram.login": EventSpec(AtlasTelegramLogin, persist=False),
 }
 
 GAP = "bus.gap"
