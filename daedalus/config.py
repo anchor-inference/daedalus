@@ -1578,6 +1578,43 @@ class CompanionConfig(BaseModel):
     tts: TtsConfig = Field(default_factory=TtsConfig)
 
 
+class AtlasConfig(BaseModel):
+    """The personal wiki: how something dropped into it becomes pages and links (:mod:`daedalus.atlas.ingest`),
+    and the nightly pass that keeps it tidy (:mod:`daedalus.atlas.lint`)."""
+
+    compile_preset: str = ""
+    """Preset id of the model that reads a drop and decides which pages it is about, which to write and how
+    they link. Empty = the helper preset the next-message guess uses, a middle one of the table; with no
+    model at all a drop is kept as one page and waits for the operator to confirm it."""
+    compile_effort: TaskEffort = ""
+    """How hard the compiling model thinks. Empty is no thinking, as a short helper call wants."""
+    vision_preset: str = ""
+    """A preset with ``images = true`` that reads a dropped picture; empty = the one ``[vision]`` names, as
+    ImageView uses. Whatever text the picture holds is what this model reads off it: there is no separate OCR."""
+    vision_effort: TaskEffort = ""
+    """How hard the picture's model thinks; empty = ``[vision] effort``."""
+    max_file_mb: int = Field(default=25, ge=1, le=2048)
+    """The largest file a drop takes. A larger one is refused before anything is written, so one upload
+    cannot fill the state volume or keep the transcriber busy for an hour."""
+    max_pdf_pages: int = Field(default=300, ge=1, le=10_000)
+    """Pages of a PDF whose text is read; the rest of the file is kept in ``raw/`` untouched."""
+    max_page_mb: int = Field(default=5, ge=1, le=100)
+    """The largest web page a dropped link is copied from."""
+    picture_edge: int = Field(default=2048, ge=256, le=8192)
+    """A dropped picture is scaled down to this many pixels on its long side before a model reads it;
+    the original stays in ``raw/`` at full size."""
+    clarify_below: float = Field(default=0.80, ge=0.0, le=1.0)
+    """A compiled drop less certain than this waits for the operator instead of changing the wiki."""
+    nightly: bool = True
+    """Run the nightly hygiene: the four checks, the clusters recomputed, a forgotten page or two brought back."""
+    nightly_hour: int = Field(default=3, ge=0, le=23)
+    """The local hour the nightly hygiene starts at."""
+    stale_days: int = Field(default=180, ge=7)
+    """A page not touched for this long while an active page still links to it is reported as stale."""
+    serendipity_count: int = Field(default=2, ge=0, le=10)
+    """How many forgotten pages the nightly pass brings back beside what was touched recently; 0 = none."""
+
+
 class AssistConfig(BaseModel):
     """The small helpers around the operator's own messages: the next message guessed after an
     answer, and notes made from a meeting's audio."""
@@ -2673,6 +2710,7 @@ class RuntimeConfig(BaseModel):
     stt: SttConfig = Field(default_factory=SttConfig)
     companion: CompanionConfig = Field(default_factory=CompanionConfig)
     assist: AssistConfig = Field(default_factory=AssistConfig)
+    atlas: AtlasConfig = Field(default_factory=AtlasConfig)
     autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
     translation: TranslationConfig = Field(default_factory=TranslationConfig)
     goal_risk: GoalRiskConfig = Field(default_factory=GoalRiskConfig)
