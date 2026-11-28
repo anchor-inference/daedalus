@@ -628,6 +628,25 @@ class SessionState:
         return self.task is not None and not self.task.done()
 
 
+def _run_moved(state: SessionState, expected_running: bool | None, *, follow_up: bool, steer: bool) -> bool:
+    """Whether a message composed for a session that was ``expected_running`` would now go somewhere else.
+
+    Two moments at the end of every turn used to answer yes when nothing had moved, and the words were
+    refused with a 409 the page shows as a toast, so a message sent in the last second of a turn never
+    reached the model. The page draws the turn over at the model's last words, while the run's task is
+    still writing them down: a run whose loop has settled is over, and the message opens the next turn
+    exactly as it would a moment later. And the page sends a message written during a turn as a
+    follow-up, which waits for the turn to end: when the turn ended first, that wait is simply over.
+    A steer is still refused, since it was meant for a turn that is not there any more; so is a message
+    composed for an idle session that finds a turn under way, which it would steer unasked."""
+    if expected_running is None:
+        return False
+    running = state.running and not (state.engine is not None and state.engine.is_terminal)
+    if running == expected_running:
+        return False
+    return not (expected_running and follow_up and not steer)
+
+
 async def _redispatched(engine: QueryEngine) -> AsyncIterator[TurnEvent]:
     """A turn that waited for the operator's terminal, going on: its parked calls are handed to the
     terminal again (it answers the ones it already ran from its journal), and the turn continues with
@@ -4181,7 +4200,7 @@ class SessionManager:
             return "known" if receipt["status"] != "accepted" else ""
         if not self.config.has_model:
             raise NoModelConfigured
-        if expected_running is not None and bool(state.running) != expected_running:
+        if _run_moved(state, expected_running, follow_up=bool(kwargs.get("follow_up")), steer=bool(kwargs.get("steer"))):
             raise RuntimeError("the run changed since the message was composed; review its destination and send again")
         if self.held.holds(session_id, client_message_id):
             return "held"  # the same send, racing its first copy through the receipt read
@@ -4429,7 +4448,7 @@ class SessionManager:
                                 or (pinned["provider_id"], pinned["model"]) != _provider_resume[1:]):
                             raise RuntimeError("the provider continuation has no matching durable run pin")
                     return str(existing["run_id"] or state.run_id or "")
-            if expected_running is not None and bool(state.running) != expected_running:
+            if _run_moved(state, expected_running, follow_up=follow_up, steer=steer):
                 raise RuntimeError("the run changed since the message was composed; review its destination and send again")
             if _provider_resume is not None:
                 failed_run_id, provider_id, model = _provider_resume

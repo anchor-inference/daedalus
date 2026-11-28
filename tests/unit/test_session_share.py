@@ -541,3 +541,32 @@ async def test_a_spent_budget_refuses_what_starts_a_turn(rig: Rig, monkeypatch: 
 
 def test_the_attachments_are_on_the_list() -> None:
     assert route_of("GET", "/api/sessions/abc/attachments") is not None
+
+
+@pytest.mark.parametrize(("where", "sent"), [("history", "idle"), ("status", "idle"), ("callbacks", "queued"), ("drain", "queued")])
+async def test_a_visitor_message_sent_as_the_turn_ends_reaches_the_model_as_the_visitor_s(rig: Rig, monkeypatch: pytest.MonkeyPatch, where: str, sent: str) -> None:
+    """Through the door, the same moments the operator's own test holds: the page's last-second message was
+    refused with a 409 and never reached the model. The turn before is the operator's; the one the visitor's
+    words open is the visitor's."""
+    from tests.unit.test_queue_at_turn_end import SENDS, HeldProvider, hold_at, reaches_the_model
+
+    provider = HeldProvider()
+    provider.release.set()
+    rig.manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
+    mine = await rig.session()
+    link = await rig.shares.create(mine)
+    v = f"/v/{token_of(link)}"
+    held, go = hold_at(rig.manager, provider, where, monkeypatch)
+    own, door = rig.clients()
+    async with own, door:
+        first = await own.post(f"/api/sessions/{mine}/messages", headers=OWNER, json={"text": "the first message", "expected_running": False, "client_message_id": "m-first"})
+        assert first.status_code == 200, first.text
+        await asyncio.wait_for(held.wait(), 10)
+        sending = asyncio.ensure_future(door.post(f"{v}/api/sessions/{mine}/messages", json={"text": "the second message", "client_message_id": "m-second", **SENDS[sent]}))
+        await asyncio.sleep(0.2)
+        go.set()
+        second = await asyncio.wait_for(sending, 10)
+        assert second.status_code == 200, second.text
+        await reaches_the_model(provider, "the second message")
+    state = await rig.manager.get_state(mine)
+    assert state is not None and state.share_id == link["id"], "the visitor's message opened a turn that is not the visitor's"
