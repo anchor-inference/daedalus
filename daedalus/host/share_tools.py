@@ -71,6 +71,7 @@ KINDS: dict[str, Kind] = {
     "computer": Kind("The operator's desktop", "Seeing and driving the operator's own computer."),
     "chrome": Kind("The operator's own browser", "Their Chrome signed in as them, and the cookies of the agent's browser. The agent's own browser stays."),
     "pages": Kind("Custom pages", "Custom pages are published to the operator's app."),
+    "wiki": Kind("The personal wiki", "Atlas holds the operator's own notes and their Telegram account; none of it is shown here."),
 }
 """The kinds of withheld tools, in the order the share dialog lists them."""
 
@@ -104,6 +105,11 @@ GOES: dict[str, str] = {
     **dict.fromkeys(("BrowserAskOperatorChrome", "BrowserCookies"), "chrome"),
     **dict.fromkeys(("PageBind", "PageCheck", "PageCreate", "PageDelete", "PageEmit", "PageFiles", "PageImport", "PageList",
                      "PagePublish", "PageRead", "PageRemove", "PageRollback", "PageShow", "PageStorage", "PageWrite"), "pages"),
+    # The ordinary chats' reader of the wiki, and the Archivist's own registry (whose conversation is never
+    # shared at all; classified anyway, so a tool moved between registries is still decided).
+    **dict.fromkeys(("AtlasAsk", "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge",
+                     "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate",
+                     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages"), "wiki"),
 }
 """Every host tool that goes, with its kind. A tool of an MCP server goes as ``accounts`` without being named."""
 

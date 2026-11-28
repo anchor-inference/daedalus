@@ -61,12 +61,14 @@ from protocore.runtime.tool_registry import ToolRegistry
 from protocore.tools.tool_search import TOOL_SEARCH_TOOL_NAME, ToolSearchTool
 
 from daedalus import public_address
+from daedalus.atlas import prompts as atlas_prompts
 from daedalus.browser import cookies as cookie_files
 from daedalus.computer import agent as computer_agent
 from daedalus.computer import awareness as computer_awareness
 from daedalus.computer import wire as computer_wire
 from daedalus.config import (
     AGENT_MESH_TOOLS,
+    ARCHIVIST_TOOLS,
     BTW_TOOLS,
     CHAT_SEARCH_TOOLS,
     COMPANION_ONLY_TOOLS,
@@ -222,6 +224,8 @@ from daedalus.terminals import endpoint as terminal_endpoint
 from daedalus.terminals.bridge import HostBridge
 from daedalus.terminals.model import device_env
 from daedalus.tools import TOOL_GROUPS, discover_tools
+from daedalus.tools.atlas import build_archivist as build_archivist_tools
+from daedalus.tools.atlas import service_of as atlas_service_of
 from daedalus.tools.dispatcher import build as build_dispatcher_tools
 from daedalus.tools.shell import RemoteJob, guest_limits_status, guest_sandbox_status, stop_job
 from daedalus.tools.shell import title as shell_title
@@ -964,6 +968,8 @@ class SessionManager:
         """Every tool but the main orchestrator's, MCP proxies included; a session sees the part its policy admits."""
         self.dispatcher_tools = ToolRegistry()
         """The main orchestrator's tools and the few shared ones it may call, and nothing else."""
+        self.atlas_tools = ToolRegistry()
+        """The Archivist's tools (the wiki, read-only Telegram) and the few shared ones it may call, and nothing else."""
         self.subscription_accounts = SubscriptionAccounts(db)
         """The operator's accounts per subscription, read once at start and written through after."""
         self.vision_choices: dict[str, str] = {}
@@ -1159,6 +1165,15 @@ class SessionManager:
         for tool in self.tools.list_all():
             if tool.name in DISPATCHER_TOOLS and tool.name not in {t.name for t in self.dispatcher_tools.list_all()}:
                 self.dispatcher_tools.register(tool)
+        # The Archivist reads sensitive pages, so its registry is built from its allowlist and nothing
+        # else: no MCP proxy, no group and no ToolSearch is ever in it, and a tool the host gains later
+        # reaches it only by being named in ARCHIVIST_TOOLS.
+        for tool in build_archivist_tools():
+            if tool.name in ARCHIVIST_TOOLS:
+                self.atlas_tools.register(tool)
+        for tool in self.tools.list_all():
+            if tool.name in ARCHIVIST_TOOLS and self.atlas_tools.get(tool.name) is None:
+                self.atlas_tools.register(tool)
         self.service_hooks.setdefault("mcp", self.mcp_service)
         locator.default = None
         self.index_rebuild = None
@@ -2800,6 +2815,8 @@ class SessionManager:
             return prompts.ORCHESTRATOR_COMPACTION
         if not instructions and self.is_dispatcher(state):
             return prompts.DISPATCHER_COMPACTION
+        if not instructions and self.is_atlas(state):
+            return atlas_prompts.ARCHIVIST_COMPACTION
         return instructions
 
     async def _compact_locked(self, state: SessionState, instructions: str, *, keep_recent: int = 0, reason: str = "manual", own_task_ok: bool = False, prepared: PreparedCompaction | None = None) -> str:
@@ -3388,9 +3405,14 @@ class SessionManager:
         # A fork of a project session stays in the project: the two sessions share the root, which
         # is what "several agents work in one project" already means, and the fork keeps the wall.
         # It is opened on the site, so it does not grow a topic or speak in the private chat.
+        metadata: dict[str, Any] = {"forked_from": {"session_id": source_id, "seq": seq}, "telegram_detached": True}
+        if self.is_atlas(source):
+            # The Archivist's history holds the sensitive pages it read; a fork with an ordinary chat's
+            # shell and web would be a way for them out, so the copy is an Archivist conversation too.
+            metadata.update({"atlas": True, privacy.PRIVATE_KEY: True})
         target = await self.create_session(
             name,
-            metadata={"forked_from": {"session_id": source_id, "seq": seq}, "telegram_detached": True},
+            metadata=metadata,
             project_id=source.project.id if source.project is not None else None,
             own_directory=bool(source.metadata.get("directory")),
             folder_id=source.metadata.get("folder_id") or None,
@@ -4706,7 +4728,8 @@ class SessionManager:
     def ordinary_chat(self, state: SessionState) -> bool:
         """A chat of the operator's: not a project's orchestrator, a subagent, a side question or anything else
         that runs with nobody reading it as a conversation."""
-        return not (any(state.metadata.get(key) for key in NOT_OPERATOR_FACING) or self.is_dispatcher(state) or self.is_orchestrator(state) or self.is_companion(state))
+        return not (any(state.metadata.get(key) for key in NOT_OPERATOR_FACING) or self.is_dispatcher(state) or self.is_orchestrator(state) or self.is_companion(state)
+                    or self.is_atlas(state))
 
     async def guest_ready(self, session_id: str, tools: str) -> str:
         """Why a guest's turn with ``tools`` cannot run in this chat now; empty when it can.
@@ -5246,7 +5269,7 @@ class SessionManager:
         reads its own, so no record of it is kept that could fall out of step with the history. Only
         the folder agent was ever told its names; the other roles' prompts never carried them.
         """
-        if self.is_companion(state) or self.is_prompt_coach(state) or self.is_btw(state) or self.is_orchestrator(state) or self.is_dispatcher(state):
+        if self.is_companion(state) or self.is_prompt_coach(state) or self.is_btw(state) or self.is_orchestrator(state) or self.is_dispatcher(state) or self.is_atlas(state):
             return ""
         # Read from the store, not ``state.project``: a project renamed while the session was loaded
         # leaves the state's copy with the old name.
@@ -5553,7 +5576,8 @@ class SessionManager:
             max_output_tokens=preset.max_output_tokens,
             extra_notes=pinned["notes"] if pinned else self.notes_for(state, window=int(state.context_window or preset.context_window or 0), overrides=overrides),
             tool_visibility_policy=self.tool_policy_for(state),
-            role="companion" if self.is_companion(state) else "coach" if self.is_prompt_coach(state) else "btw" if self.is_btw(state) else "orchestrator" if self.is_orchestrator(state) else "dispatcher" if self.is_dispatcher(state) else "agent",
+            role=("atlas" if self.is_atlas(state) else "companion" if self.is_companion(state) else "coach" if self.is_prompt_coach(state) else "btw" if self.is_btw(state)
+                  else "orchestrator" if self.is_orchestrator(state) else "dispatcher" if self.is_dispatcher(state) else "agent"),
             max_advertised_tools=self.advertised_tools_limit(rungs),
             discovered_tools=self.discovered_tools_for(state),
             loaded_tool_groups=self.loaded_groups_for(state),
@@ -5561,7 +5585,7 @@ class SessionManager:
             # decided again from nothing and cut, at its first request, what the last one left whole.
             trimmed_tool_result_ids=(state.engine.trimmed_tool_result_ids if state.engine is not None
                                      else tuple(pinned["trimmed"]) if pinned else ()),
-            tool_group_loads=self.tool_group_loads_for(state) if not self.is_dispatcher(state) else None,
+            tool_group_loads=self.tool_group_loads_for(state) if not (self.is_dispatcher(state) or self.is_atlas(state)) else None,
             tool_rules_session=(str(pinned.get("cache_key") or "") or None) if pinned else None,
         )
         # The core keeps a new call clear of every id in the history it is handed, but a compaction
@@ -7369,7 +7393,17 @@ class SessionManager:
         other roles' tools, and a session is shown one registry or the other, never a mix."""
         return bool(state.metadata.get("dispatcher") or state.metadata.get("dispatcher_retired"))
 
+    @staticmethod
+    def is_atlas(state: SessionState) -> bool:
+        """Whether this session is an Archivist of Atlas (the current one or an earlier conversation).
+
+        It reads the operator's sensitive pages, so it is shown a registry of its own
+        (:attr:`atlas_tools`), the way the main orchestrator is, never the host's whole one narrowed."""
+        return bool(state.metadata.get("atlas"))
+
     def registry_for(self, state: SessionState) -> ToolRegistry:
+        if self.is_atlas(state):
+            return self.atlas_tools
         return self.dispatcher_tools if self.is_dispatcher(state) else self.tools
 
     def _searches_for_tools(self, state: SessionState) -> bool:
@@ -7534,6 +7568,10 @@ class SessionManager:
             # Off the surface rather than refusing when called: with no quick model chosen the tool can
             # only fail, and its definition and the prompt's paragraph about it would cost every request.
             blocked.add("QuickAgent")
+        if "AtlasAsk" in known and atlas_service_of(self) is None:
+            # With the mode off the tool could only answer that it is off, and its definition would cost
+            # every request of every chat.
+            blocked.add("AtlasAsk")
         if share_tools.held(self, state.session.id, state.metadata):
             blocked |= share_tools.withheld_names(known)
         return blocked
@@ -7559,9 +7597,9 @@ class SessionManager:
         the whole of a connected MCP server on the surface however large it was. The role allowlists
         (voice, orchestrator) arrive as refusals of everything outside them.
         """
-        if self.is_dispatcher(state):
+        if self.is_dispatcher(state) or self.is_atlas(state):
             # Its own registry is its whole allowlist; the operator may still switch a tool off.
-            own = {t.name for t in self.dispatcher_tools.list_all()}
+            own = {t.name for t in self.registry_for(state).list_all()}
             off = {str(n) for n in (state.metadata.get("tools_off") or ()) if str(n) in own}
             if share_tools.held(self, state.session.id, state.metadata):
                 off |= share_tools.withheld_names(own)

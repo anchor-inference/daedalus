@@ -1891,6 +1891,18 @@ question (no AskUser: a main orchestrator paused on a question could not hear it
 Its own tools share names with other roles' tools (the companion's Delegate and Projects, the
 project orchestrator's Answer), so they live in a registry of their own and this list is the whole of it."""
 
+ARCHIVIST_TOOLS = [
+    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
+    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate",
+    "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
+    "AskUser", "HistorySearch", "HistoryExpand",
+]
+"""Everything the Archivist of Atlas may call: the wiki's tools, the read-only Telegram tools, and asking the
+operator and reading back its own conversation. No shell, no file tools, no web beyond WebClip, no subagents,
+no MCP, no memory, no tool search: it reads sensitive pages, and anything else on its surface would be a
+way for them to leave. Like the main orchestrator's, its tools live in a registry of their own, so a tool
+added to the host later never reaches it by default; this list is the whole of that registry."""
+
 
 class WebhookConfig(BaseModel):
     """One inbound webhook provider: how it is authenticated and where its events run."""

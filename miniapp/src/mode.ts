@@ -65,6 +65,17 @@ export function isMainProject(project: { system?: string } | undefined | null): 
   return project?.system === "dispatcher";
 }
 
+/** A system project that belongs to a mode of its own (the main orchestrator's, the Archivist's of Atlas),
+ *  never to the Agents list. */
+export function isModeProject(project: { system?: string } | undefined | null): boolean {
+  return project?.system === "dispatcher" || project?.system === "atlas";
+}
+
+/** A session that lives in a mode of its own: the main orchestrator's chat, the Archivist's. */
+export function isModeSession(session: { metadata?: Record<string, unknown> | null }): boolean {
+  return !!(session.metadata?.dispatcher || session.metadata?.atlas);
+}
+
 /**
  * The listing as Agents mode shows it: without the orchestrated projects, anything working in them
  * (the orchestrator, the staff, a chat opened there before), and without the main orchestrator's chats.
@@ -72,11 +83,11 @@ export function isMainProject(project: { system?: string } | undefined | null): 
  */
 export function agentsListing<T extends { sessions: SessionSummary[]; projects: ProjectFolder[] }>(listing: T): T {
   // An archived project leaves the list with everything in it; restoring it brings them back.
-  const away = new Set(listing.projects.filter((p) => orchestrated(p) || isMainProject(p) || p.settings?.archived).map((p) => p.id));
-  if (away.size === 0 && !listing.sessions.some((s) => s.metadata?.dispatcher)) return listing;
+  const away = new Set(listing.projects.filter((p) => orchestrated(p) || isModeProject(p) || p.settings?.archived).map((p) => p.id));
+  if (away.size === 0 && !listing.sessions.some(isModeSession)) return listing;
   return {
     ...listing,
-    sessions: listing.sessions.filter((s) => !away.has(s.project_id) && !s.metadata?.dispatcher),
+    sessions: listing.sessions.filter((s) => !away.has(s.project_id) && !isModeSession(s)),
     projects: listing.projects.filter((p) => !away.has(p.id)),
   };
 }

@@ -38,7 +38,7 @@ import { UpdateHost } from "./updatedialog";
 import { listenForOpen, syncPush } from "./push";
 import { focusView, phoneTab } from "./project/focus";
 import { MainEntry } from "./main/MainEntry";
-import { Mode, modeHome, modeOf, rememberMode, storedMode } from "./mode";
+import { Mode, isModeProject, isModeSession, modeHome, modeOf, rememberMode, storedMode } from "./mode";
 import { applyAppearance } from "./appearance";
 import { OrchestrationList, OrchestrationSidebar, useOrchestrationWaiting } from "./orchestration";
 import { useNav } from "./usenav";
@@ -292,10 +292,10 @@ export function App() {
       }).catch(() => { /* Stay on the mode home when the project cannot be verified. */ });
   }, [projects.data, wide, showToast]);
   // The project lens of Agents mode offers the projects that mode lists: none with an orchestrator.
-  const agentProjects = projectList.filter((p) => !p.settings.orchestrator?.enabled && p.system !== "dispatcher" && !p.settings.archived);
+  const agentProjects = projectList.filter((p) => !p.settings.orchestrator?.enabled && !isModeProject(p) && !p.settings.archived);
   // Archived projects of either mode are kept out of every list and offered only under the
   // switcher's fold, which is where they are restored from.
-  const archivedProjects = projectList.filter((p) => p.settings.archived && p.system !== "dispatcher");
+  const archivedProjects = projectList.filter((p) => p.settings.archived && !isModeProject(p));
   // A project removed elsewhere must not leave the shell filtering by something that is gone.
   // So must one that went over to orchestration mode: the Agents list would be empty through its lens.
   useEffect(() => {
@@ -582,7 +582,7 @@ export function App() {
       ...terminalItems,
       // An orchestrated session opens inside its project, not in the Agents list.
       // The leaders first: a helper is found by its name but is not one of the chats to come back to.
-      ...[...sessions.filter((s) => !s.metadata?.subagent_of), ...sessions.filter((s) => s.metadata?.subagent_of)].filter((s) => !s.metadata?.dispatcher).map((s): PaletteItem => {
+      ...[...sessions.filter((s) => !s.metadata?.subagent_of), ...sessions.filter((s) => s.metadata?.subagent_of)].filter((s) => !isModeSession(s)).map((s): PaletteItem => {
         const orchestrated = orchestratedIds.has(s.project_id);
         const run = () => (orchestrated ? navigate(orchestratedSessionPath(s.id, s.project_id)) : open(s.id));
         return { id: `s-${s.id}`, group: "chats", label: s.title, hint: orchestrated ? `${s.project} · ${s.model ?? ""}` : s.project, icon: orchestrated ? "conductor" : "bots", ...chatStatus(s), run, beside: () => besideSession(s.id, run) };
