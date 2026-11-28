@@ -1,6 +1,7 @@
-// The two modes of the app: Agents, the chats and projects the operator works in directly, and
-// Orchestration, the main orchestrator and the projects that have an orchestrator of their own. The
-// operator asked for them apart: nothing of one is drawn in the other's lists, and the sidebar's mode
+// The modes of the app: Agents, the chats and projects the operator works in directly;
+// Orchestration, the main orchestrator and the projects that have an orchestrator of their own; and
+// Atlas, the operator's personal wiki and its graph, which shares nothing with the other two but the
+// frame. The operator asked for them apart: nothing of one is drawn in the other's lists, and the sidebar's mode
 // menu (the switch in the phone's drawer) is the only place where one mode speaks of the other — as a
 // count of what waits there.
 //
@@ -8,9 +9,12 @@
 // lands are answered by tests without a browser.
 
 import type { MainView, ProjectFolder, ProjectRef, SessionSummary } from "./api";
-import { ORCHESTRATION, ORCHESTRATION_LIST, projectHome, projectSessionPath, type Route } from "./router";
+import { ATLAS, ORCHESTRATION, ORCHESTRATION_LIST, projectHome, projectSessionPath, type Route } from "./router";
 
-export type Mode = "agents" | "orchestration";
+export type Mode = "agents" | "orchestration" | "atlas";
+
+/** The modes in the order the mode menu lists them. */
+export const MODES: Mode[] = ["agents", "orchestration", "atlas"];
 
 const KEY = "daedalus.mode";
 
@@ -19,13 +23,15 @@ const KEY = "daedalus.mode";
 export function modeOf(route: Pick<Route, "screen">): Mode | null {
   if (route.screen === "orchestration") return "orchestration";
   if (route.screen === "agents") return "agents";
+  if (route.screen === "atlas") return "atlas";
   return null;
 }
 
 /** The mode this device was last in: a phone and a desktop each keep their own. */
 export function storedMode(): Mode {
   try {
-    return localStorage.getItem(KEY) === "orchestration" ? "orchestration" : "agents";
+    const kept = localStorage.getItem(KEY);
+    return kept === "orchestration" || kept === "atlas" ? kept : "agents";
   } catch {
     return "agents";
   }
@@ -44,6 +50,7 @@ export function rememberMode(mode: Mode): void {
  *  column, so there it is the list — Main first, then the projects — and the main chat is one tap in. */
 export function modeHome(mode: Mode, wide = true): string {
   if (mode === "agents") return "/app/agents";
+  if (mode === "atlas") return ATLAS;
   return wide ? ORCHESTRATION : ORCHESTRATION_LIST;
 }
 

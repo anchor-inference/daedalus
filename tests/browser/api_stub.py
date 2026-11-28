@@ -32,6 +32,7 @@ import zlib
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlsplit
 
+from atlas_stub import AtlasStub
 from calendar_stub import CalendarStub
 from changes_stub import DEFAULT as CHANGES
 from companion_stub import CompanionStub
@@ -858,6 +859,8 @@ def answer_widget(method: str, parts: list[str], body: object) -> tuple[int, str
 
 CALENDAR = CalendarStub()
 """The calendar and planner every harness shares: calendars, a week of events, tasks and connections."""
+ATLAS = AtlasStub()
+"""The Atlas mode's vault every harness shares; a check that clicks reads its writes back from ``ATLAS.writes``."""
 COMPANION = CompanionStub("companion-1")
 """The companion every harness shares: its page, the faces in the lists, Quick Chat's target, the tray's Pause."""
 
@@ -2159,6 +2162,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
     path = path[path.index("/api/"):] if "/api/" in path else path
     if method.upper() == "GET" and path == EVENTS:
         return 200, "text/event-stream", event_stream_hello()
+    if path.startswith("/api/atlas/") or path == "/api/atlas":
+        answered = ATLAS.answer(method, path, query, body)
+        if answered is not None:
+            return answered
     if method.upper() == "GET" and path == "/api/favicon":
         # A site's icon, as the host's cache answers it: a small picture of the site's own colour, and
         # nothing for a site whose name says it has none, so the letter that stands in is drawn too.
@@ -2737,11 +2744,11 @@ def choose_option(page, trigger, value: str) -> None:  # type: ignore[no-untyped
 
 
 def switch_mode(page, mode: str, scope: str = "") -> None:  # type: ignore[no-untyped-def]
-    """Choose Agents or Orchestration from the mode menu at the top of the sidebar, the desktop's
-    column or the phone's drawer (`scope`). The menu lists the two modes in that order in either
+    """Choose Agents, Orchestration or Atlas from the mode menu at the top of the sidebar, the
+    desktop's column or the phone's drawer (`scope`). The menu lists the modes in that order in either
     language; on a phone it is a sheet of the same items."""
     page.locator(f"{scope} nav.sidebar .sidebar-head .sb-mode".strip()).click()
-    page.locator(".menu [role=menuitem], .menu-sheet [role=menuitem]").nth(0 if mode == "agents" else 1).click()
+    page.locator(".menu [role=menuitem], .menu-sheet [role=menuitem]").nth({"agents": 0, "orchestration": 1, "atlas": 2}[mode]).click()
 
 
 def open_projects(page) -> None:  # type: ignore[no-untyped-def]

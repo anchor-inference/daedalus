@@ -1208,6 +1208,10 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         PROPOSALS.empty = bool(getattr(stub, "proposals_empty", False) or getattr(stub, "inbox_empty", False))
         if fulfil_shared(route):
             return None
+    # Atlas answers its writes by what was sent (a drop, a patch, an undo), so they go to its stub
+    # before the catch-all below that answers every other write with a bare "ok".
+    if rel.startswith("/api/atlas/") and fulfil_shared(route):
+        return None
     if request.method != "GET":
         return respond(route, {"ok": True})
     if rel == "/api/events" and getattr(stub, "events", ""):

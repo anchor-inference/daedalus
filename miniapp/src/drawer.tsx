@@ -6,7 +6,7 @@
 // other destinations under other names, so the two sizes of the app taught two different maps.
 // Every screen's hamburger opens it (ui/primitives/drawer.tsx, openDrawer).
 
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Project } from "./api";
 import { SelfDevMode } from "./capabilities";
 import { t } from "./i18n";
@@ -16,6 +16,10 @@ import { type ResolvedNav, currentId } from "./navconfig";
 import { Launcher } from "./navmenu";
 import { placeItem } from "./navplace";
 import { OrchestrationSidebar } from "./orchestration";
+import { retried } from "./chunks";
+
+// The Atlas column is the mode's own chunk: a phone that never opens the mode never downloads it.
+const AtlasSidebar = lazy(retried(() => import("./atlas/AtlasShell"), (m) => ({ default: m.AtlasSidebar })));
 import { Sidebar, SidebarFrame } from "./sidebar";
 import { Drawer, closeDrawer, useDrawerOpen } from "./ui/primitives";
 import { Sheet } from "./ui/primitives";
@@ -94,7 +98,7 @@ export function AppDrawer(p: AppDrawerProps) {
     <SidebarFrame value={frame}>
       <Drawer open={open} onClose={closeDrawer} label={t("nav.menu")}>
         <div className="ph-drawer-nav" onClick={onClick}>
-          {p.mode === "orchestration" ? <OrchestrationSidebar onMain={p.mainOpen} /> : (
+          {p.mode === "atlas" ? <Suspense fallback={null}><AtlasSidebar view={route.screen === "atlas" ? route.detail : null} /></Suspense> : p.mode === "orchestration" ? <OrchestrationSidebar onMain={p.mainOpen} /> : (
             <Sidebar session={p.session} projects={p.projects} project={p.project} onProjects={() => closeThen(p.onProjects)}
               onClearProject={p.onClearProject} onOpen={p.onOpen} toast={p.toast} />
           )}
