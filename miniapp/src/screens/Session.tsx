@@ -118,6 +118,7 @@ import type { DifferenceTarget } from "../overviewfacts";
 import { providerLabel } from "../details";
 import type { ProjectEnvironments, QuickAgentRow, QuickWait } from "../api";
 import { notesKey, type NotesListing } from "../notes/model";
+import { atlasToolDetail, isAtlasTool } from "../atlas/tools";
 
 // The Notes tab's editor and renderer are a chunk of their own, fetched the first time the tab opens.
 const NotesPanel = lazy(() => import("../notes/NotesPanel").then((module) => ({ default: module.NotesPanel })));
@@ -3554,6 +3555,8 @@ function describe(item: ToolItem, workspace?: string): { verb: string; family: s
       }
       // The names of the agent's own machinery are the tool ids themselves: they are what the agent
       // writes in its own reasoning and what the documentation calls them, so they stay as they are.
+      // The Archivist's tools keep their own names, with the argument that says what each call was about.
+      if (isAtlasTool(item.name)) return { verb: item.name, family: item.name, detail: [t(`atlas.tool.${item.name}.short`), atlasToolDetail(item.name, a)].filter(Boolean).join(" · "), icon: "atlas" };
       if (item.name.startsWith("Self")) return { verb: item.name.replace(/^Self/, "Self: "), family: item.name, detail: str("branch") || str("title") || str("repo"), icon: "wrench" };
       if (item.name.startsWith("Schedule")) return { verb: item.name.replace(/^Schedule/, "Schedule: "), family: item.name, detail: str("name") || str("schedule_id"), icon: "clock" };
       if (item.name.startsWith("Service")) {

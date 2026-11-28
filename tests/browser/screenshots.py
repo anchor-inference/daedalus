@@ -33,6 +33,7 @@ from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from api_stub import (  # noqa: E402
+    ATLAS,
     ATTACHED_PRESENTATION,
     CALENDAR,
     DEFAULT_APP,
@@ -1212,6 +1213,15 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     # before the catch-all below that answers every other write with a bare "ok".
     if rel.startswith("/api/atlas/") and fulfil_shared(route):
         return None
+    if rel.startswith("/api/sessions/") and rel.split("/")[3] in ATLAS.chat_messages:
+        # The Archivist's session: an ordinary chat whose messages the Atlas stub keeps and answers.
+        sid = rel.split("/")[3]
+        tail = "/".join(rel.split("/")[4:])
+        if tail == "" and request.method == "GET":
+            return respond(route, detail(S6) | {"id": sid, "title": "Архивариус", "messages": ATLAS.chat_messages[sid], "subagents": [], "services": [], "metadata": {"atlas": True}})
+        if tail == "messages" and request.method == "POST":
+            posted = json.loads(request.post_data or "{}")
+            return respond(route, ATLAS.chat_post(sid, str(posted.get("text", ""))))
     if request.method != "GET":
         return respond(route, {"ok": True})
     if rel == "/api/events" and getattr(stub, "events", ""):
