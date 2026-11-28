@@ -24,17 +24,22 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode, urlparse
 
-MARKUP_VERSION = "2026-11: settings at /calendar/u/0/r/settings/calendar/<id>, editor at /calendar/u/0/r/eventedit"
-"""The shape of Google Calendar's pages these steps were written against. Not checked against a live
-account from here: the tests run against a fake page on loopback, and the operator's check of the
-connection is the only place a real page is met."""
+MARKUP_VERSION = "2026-11, unverified: list at /calendar/u/0/r/settings, a calendar's at /calendar/u/0/r/settings/calendar/<id>, editor at /calendar/u/0/r/eventedit"
+"""The shape of Google Calendar's pages these steps were written against. UNVERIFIED against Google:
+the addresses and selectors below were written from memory of the pages and have been run only
+against a fake served on loopback (tests/integration/test_calendar_google_web_real.py). The
+operator's "check the connection" is the first place a real page is met; until it passes there,
+treat every step here as a guess."""
 
 BASE = "https://calendar.google.com"
 SIGN_IN_HOSTS = ("accounts.google.com",)
+SIGN_IN_PATHS = ("/ServiceLogin", "/v3/signin", "/signin")
+"""Where Google sends a browser whose session is gone. The path is checked too, so a page served
+from elsewhere (the fake in the tests) is recognised the same way."""
 ICAL_ADDRESS = re.compile(r"https://calendar\.google\.com/calendar/ical/[^\s\"'<>]+/private-[0-9a-f]+/basic\.ics")
 """A calendar's secret iCal address as the settings page prints it."""
 
-SELECTORS = {
+SELECTORS = {  # Unverified against Google; see MARKUP_VERSION.
     "calendar_list": "[data-calendar-id]",
     "save": "button[aria-label='Save'], [role='button'][jsname='x8hlje']",
     "delete": "button[aria-label='Delete event'], [role='button'][aria-label='Delete']",
@@ -154,7 +159,8 @@ def event_id_of(uid: str) -> str:
 
 
 def _signed_out(url: str) -> bool:
-    return (urlparse(url).hostname or "") in SIGN_IN_HOSTS
+    parsed = urlparse(url)
+    return (parsed.hostname or "") in SIGN_IN_HOSTS or parsed.path.startswith(SIGN_IN_PATHS)
 
 
 class PlaywrightGoogleWeb:
@@ -165,10 +171,12 @@ class PlaywrightGoogleWeb:
     desktop install) and says so plainly on one without (the server container).
     """
 
-    def __init__(self, *, base: str = BASE, chrome_path: str = "", headless: bool = True, timeout_ms: int = 30_000) -> None:
+    def __init__(self, *, base: str = BASE, chrome_path: str = "", headless: bool = True, timeout_ms: int = 30_000, visible_sign_in: bool = True) -> None:
         self.base = base.rstrip("/")
         self.chrome_path = chrome_path
         self.headless = headless
+        self.visible_sign_in = visible_sign_in
+        """Off only in the test, where the fake sign-in page signs itself in and no one is watching."""
         self.timeout_ms = timeout_ms
 
     async def _launch(self, headless: bool) -> Any:
@@ -209,14 +217,18 @@ class PlaywrightGoogleWeb:
             raise SessionExpired("Google asks to sign in again")
 
     async def sign_in(self) -> dict[str, Any]:
-        runner, browser = await self._launch(False)
+        runner, browser = await self._launch(not self.visible_sign_in)
         try:
             context = await browser.new_context()
             page = await context.new_page()
             await page.goto(self.base + "/calendar/u/0/r", wait_until="domcontentloaded")
             # The operator signs in by hand; the session is taken once the calendar itself is shown.
             await page.wait_for_url(re.compile(re.escape(self.base) + r"/calendar/u/0/r.*"), timeout=10 * 60 * 1000)
-            await page.wait_for_selector(SELECTORS["calendar_list"], timeout=60_000)
+            await self._goto(page, self.base + "/calendar/u/0/r/settings", "open")
+            try:
+                await page.wait_for_selector(SELECTORS["calendar_list"], timeout=60_000)
+            except Exception as exc:
+                raise StepFailed("calendars", "signed in, but no calendar list on the settings page") from exc
             return dict(await context.storage_state())
         finally:
             await self._close(runner, browser)
@@ -224,7 +236,7 @@ class PlaywrightGoogleWeb:
     async def calendars(self, state: Mapping[str, Any]) -> list[WebCalendar]:
         runner, browser, _, page = await self._page(state)
         try:
-            await self._goto(page, self.base + "/calendar/u/0/r", "open")
+            await self._goto(page, self.base + "/calendar/u/0/r/settings", "open")
             try:
                 await page.wait_for_selector(SELECTORS["calendar_list"])
             except Exception as exc:
@@ -296,7 +308,7 @@ class PlaywrightGoogleWeb:
             return failed("open", str(exc))
         try:
             try:
-                await page.goto(self.base + "/calendar/u/0/r", wait_until="domcontentloaded")
+                await page.goto(self.base + "/calendar/u/0/r/settings", wait_until="domcontentloaded")
             except Exception as exc:
                 return failed("open", f"the calendar did not open ({type(exc).__name__})")
             reports.append(StepReport("open", True))

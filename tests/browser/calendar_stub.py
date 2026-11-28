@@ -258,6 +258,16 @@ class CalendarStub:
              "sync_error": "the server refused the change: 412 Precondition Failed", "status": "error", "conflicts": 1, "failures": 1, "next_sync_at": None},
             # A subscription shows only the feed's host: its address often carries a private token.
             {"id": "acc-ics", "provider": "ics", "name": "Праздники" if ru else "Public holidays", "remote_calendar_id": "primary", "host": "calendar.example.org", "calendar_id": "cal-holidays", "last_sync_at": self.calendars[5]["sync"]["last_sync_at"], "sync_error": "", "status": "ok", "conflicts": 0, "failures": 0, "next_sync_at": None},
+            # Google by its secret iCal address: a subscription whose host is Google's.
+            {"id": "acc-gquick", "provider": "ics", "name": "Google — личный" if ru else "Google — personal", "remote_calendar_id": "primary", "host": "calendar.google.com", "calendar_id": None, "last_sync_at": self.calendars[5]["sync"]["last_sync_at"], "sync_error": "", "status": "ok", "conflicts": 0, "failures": 0, "next_sync_at": None},
+            # Google signed in: three calendars, writes on, a session Google wants renewed and two writes waiting for it.
+            {"id": "acc-session", "provider": "google_session", "name": "Google · someone@example.org", "remote_calendar_id": "someone@example.org", "calendar_id": None, "last_sync_at": self.calendars[3]["sync"]["last_sync_at"],
+             "sync_error": "Google asks to sign in again", "status": "reauth_required", "conflicts": 0, "failures": 0, "next_sync_at": None, "writes": True, "pending_writes": 2,
+             "calendars": [
+                 {"id": "cal-gs-1", "name": "Личный календарь" if ru else "Personal calendar", "color": "#039be5", "remote_calendar_id": "someone@example.org", "writable": True},
+                 {"id": "cal-gs-2", "name": "Команда · планирование релизов и встреч с заказчиком" if ru else "Team · release planning and client meetings", "color": "#33b679", "remote_calendar_id": "team@group.calendar.google.com", "writable": True},
+                 {"id": "cal-gs-3", "name": "Праздники России" if ru else "Holidays in Russia", "color": "#0b8043", "remote_calendar_id": "holidays", "writable": False},
+             ]},
         ]
         d = self.today
 
