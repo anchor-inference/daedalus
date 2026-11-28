@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { onEvent, useStreamUp } from "../events";
 import { invalidate, peek, prime, useQuery } from "../store";
-import type { AtlasStatus, Cluster, Drop, DropStatus, Kind, NodeLite, Page, RawItem } from "./types";
+import type { AtlasStatus, Cluster, Drop, DropSource, DropStatus, Kind, NodeLite, Page, RawItem } from "./types";
 
 export const STATUS_KEY = "/api/atlas/status";
 export const LINKS_KEY = "/api/atlas/links";
@@ -247,13 +247,14 @@ export function useDrops() {
   return first;
 }
 
-/** Posts a drop: text, files and a recorded note in one form, with the upload's progress. */
-export function postDrop(text: string, files: File[], clientId: string, onProgress?: (fraction: number) => void): Promise<{ drop: Drop; client_id: string }> {
+/** Posts a drop: text, files and a recorded note in one form, with the upload's progress. `source` is
+ *  where it was dropped from: the app's own stream, or the desktop's Quick Drop window. */
+export function postDrop(text: string, files: File[], clientId: string, onProgress?: (fraction: number) => void, source: DropSource = "app"): Promise<{ drop: Drop; client_id: string }> {
   const form = new FormData();
   if (text.trim()) form.append("text", text);
   for (const file of files) form.append("files", file, file.name);
   form.append("client_id", clientId);
-  form.append("source", "app");
+  form.append("source", source);
   return api.upload<{ drop: Drop; client_id: string }>("/api/atlas/drops", form, onProgress);
 }
 

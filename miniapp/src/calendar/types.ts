@@ -4,8 +4,8 @@
 import type { Structured } from "./blocks";
 import type { Day, View } from "./dates";
 
-export type CalendarKind = "local" | "google" | "outlook" | "caldav" | "ics";
-export type SyncStatus = "ok" | "error" | "syncing" | "never";
+export type CalendarKind = "local" | "google" | "google_session" | "outlook" | "caldav" | "ics";
+export type SyncStatus = "ok" | "error" | "syncing" | "never" | "reauth_required";
 
 export type CalendarRow = {
   id: string;
@@ -96,7 +96,7 @@ export type Provider = "google" | "outlook" | "yandex" | "icloud" | "caldav" | "
 
 export type Account = {
   id: string;
-  provider: "google" | "outlook" | "caldav" | "ics";
+  provider: "google" | "google_session" | "outlook" | "caldav" | "ics";
   name: string;
   remote_calendar_id?: string;
   /** A CalDAV account's server and login; for a subscription only the feed's host, since its
@@ -112,7 +112,21 @@ export type Account = {
   conflicts?: number;
   failures?: number;
   next_sync_at?: string | null;
+  /** A signed-in Google account's calendars kept here, whether it may write, and how many writes
+   *  wait for a read of Google to show them. */
+  calendars?: { id: string; name: string; color: string; remote_calendar_id: string; writable: boolean }[];
+  writes?: boolean;
+  pending_writes?: number;
 };
+
+/** A calendar a signed-in Google account offers, ticked when it is kept here. */
+export type SessionCalendar = { remote_calendar_id: string; name: string; color: string; writable: boolean; primary: boolean; selected: boolean };
+
+/** A sign-in in progress: the operator signs in by hand, and the app asks how it went. */
+export type SignIn = { id: string; status: "waiting" | "done" | "failed" | "unavailable"; account: Account | null; error: string };
+
+/** What "check the connection" found: each step of the session, the first that broke. */
+export type SessionCheck = { ok: boolean; markup_version: string; steps: { step: string; ok: boolean; detail: string }[] };
 
 /** What the grid draws, an event or a task, reduced to what placing it needs. */
 export type Item = {

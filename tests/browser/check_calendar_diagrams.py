@@ -54,6 +54,10 @@ def run() -> int:
         page.get_by_role("button", name="Calendar menu").click()
         page.get_by_role("menuitem", name="Connected calendars").click()
         page.get_by_role("dialog").get_by_role("button", name="Google Calendar").click()
+        # The OAuth client of one's own is folded under the two ways that need no Google Cloud project.
+        expect(page.get_by_label("Secret address in iCal format")).to_be_visible()
+        expect(page.get_by_label("Client ID")).not_to_be_visible()
+        page.get_by_text("Advanced: your own Google Cloud OAuth client").click()
         expect(page.get_by_label("Client ID")).to_be_visible()
         page.get_by_role("button", name="All providers").click()
         page.get_by_role("dialog").get_by_role("button", name="Yandex Calendar").click()
