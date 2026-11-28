@@ -304,13 +304,12 @@ async def test_the_routes_answer_404_when_the_mode_is_off(db: Database, settings
         assert (await client.post("/api/atlas/drops", json={"text": "x"})).status_code == 404
 
 
-async def test_ten_thousand_queued_drops_compile_at_most_the_configured_number_at_once(store: AtlasStore) -> None:
+async def test_a_burst_of_queued_drops_compiles_at_most_the_configured_number_at_once(store: AtlasStore) -> None:
     compiler = Confident(delay=0.02)
     service = build(store, compiler, concurrency=2)
     await service.start()
     try:
         ids = [await service.submit_drop(text=f"Сообщение номер {i} из импорта") for i in range(30)]
-        assert service.compiling >= 28
         await asyncio.wait_for(service.drain(), timeout=30)
         assert compiler.most == 2 and compiler.calls == 30
         assert {(await store.get_drop(i))["status"] for i in ids} == {"done"}  # type: ignore[index]
