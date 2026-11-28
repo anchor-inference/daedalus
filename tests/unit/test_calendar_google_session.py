@@ -1,12 +1,14 @@
-"""Google calendars without an OAuth client: the secret address, and a signed-in session faked here.
+"""Google calendars without an OAuth client: the secret address, and a signed-in browser faked here.
 
-Nothing reaches Google. The fake below is Google as the service sees it: a few calendars, each with
-a secret iCal feed served through httpx's mock transport, and an editor that changes them. A lag
-switch holds new writes out of the feed, which is how Google's feed can trail its editor.
+Nothing reaches Google. The fake below is Google seen through the signed-in browser, as the service
+sees it: a few calendars, each with a secret iCal feed served through httpx's mock transport, and an
+editor that changes them. A lag switch holds new writes out of the feed, which is how Google's feed
+can trail its editor. The browser itself is the contour's, exercised in the integration test.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -17,7 +19,7 @@ import pytest
 from fastapi import FastAPI
 from icalendar import Calendar, Event
 
-from daedalus.extensions import calendar_google_session, calendar_sync
+from daedalus.extensions import api_calendar, calendar_sync
 from daedalus.extensions.api_calendar import register
 from daedalus.extensions.calendar_google_session import AddressRefused, GoogleCalendars, google_address
 from daedalus.extensions.calendar_google_web import SelfTest, SessionExpired, StepReport, WebCalendar
@@ -41,6 +43,8 @@ class FakeGoogle:
         ]
         self.events: dict[str, dict[str, dict[str, str]]] = {c.id: {} for c in self.known}
         self.expired = False
+        self.signed = False
+        self.forgotten = 0
         self.lag = False
         self.held: list[tuple[str, str, dict[str, str]]] = []
         self.writes: list[tuple[str, str]] = []
@@ -54,16 +58,23 @@ class FakeGoogle:
         if self.expired:
             raise SessionExpired("Google asks to sign in again")
 
-    async def sign_in(self):
+    async def open_sign_in(self):
+        # The operator signs in through the live view at once, here.
         self.expired = False
-        return {"cookies": [{"name": "SID", "value": "cookie-value-never-stored-plain", "domain": ".google.com", "path": "/"}], "origins": []}
+        self.signed = True
+        return "v-gcal-fake"
 
-    async def calendars(self, state):
+    async def signed_in(self):
+        return self.signed and not self.expired
+
+    async def forget(self):
+        self.forgotten += 1
+
+    async def calendars(self):
         self._check()
-        assert state["cookies"][0]["value"] == "cookie-value-never-stored-plain"
         return list(self.known)
 
-    async def secret_address(self, state, calendar_id):
+    async def secret_address(self, calendar_id):
         self._check()
         return secret(calendar_id)
 
@@ -73,23 +84,23 @@ class FakeGoogle:
         else:
             self.events[calendar_id][uid] = data
 
-    async def create(self, state, calendar_id, event):
+    async def create(self, calendar_id, event):
         self._check()
         self.counter += 1
         self.writes.append(("create", event.title))
         description = event.description + (f"\n\n{event.marker}" if event.marker else "")
         self._put(calendar_id, f"made{self.counter}@google.com", {"title": event.title, "start": event.start_at, "end": event.end_at, "description": description})
 
-    async def update(self, state, calendar_id, event_id, event):
-        await self.create(state, calendar_id, event)
-        await self.delete(state, calendar_id, event_id)
+    async def update(self, calendar_id, event_id, event):
+        await self.create(calendar_id, event)
+        await self.delete(calendar_id, event_id)
 
-    async def delete(self, state, calendar_id, event_id):
+    async def delete(self, calendar_id, event_id):
         self._check()
         self.writes.append(("delete", event_id))
         self.events[calendar_id].pop(f"{event_id}@google.com", None)
 
-    async def self_test(self, state):
+    async def self_test(self):
         if self.expired:
             return SelfTest(False, [StepReport("open", True), StepReport("signed_in", False, "Google asks to sign in again")])
         return SelfTest(True, [StepReport(step, True) for step in ("open", "signed_in", "calendars", "secret_address", "editor")])
@@ -138,9 +149,16 @@ async def _public(host: str) -> bool:
     return True
 
 
+async def _sign_in(service: GoogleCalendars, name: str = ""):
+    owner, group = await service.begin_sign_in()
+    assert owner.startswith("gcal-") and group == "v-gcal-fake"
+    assert await service.signed_in(owner)
+    return await service.finish_sign_in(owner, name)
+
+
 def _service(db, tmp_path, fake) -> tuple[CalendarStore, GoogleCalendars, CalendarSync]:
     store = CalendarStore(db)
-    service = GoogleCalendars(store, tmp_path / "secrets", fake, resolve=_public)
+    service = GoogleCalendars(store, tmp_path / "secrets", lambda owner: fake, resolve=_public)
     return store, service, CalendarSync(store, google=service)
 
 
@@ -189,16 +207,17 @@ async def test_a_host_that_resolves_privately_is_refused(db, tmp_path, google):
     async def private(host: str) -> bool:
         return False
 
-    service = GoogleCalendars(store, tmp_path / "secrets", google, resolve=private)
+    service = GoogleCalendars(store, tmp_path / "secrets", lambda owner: google, resolve=private)
     with pytest.raises(AddressRefused, match="public address"):
         await service.quick(CalendarSync(store, google=service), "", "https://feeds.example.org/a.ics", other_host=True)
 
 
 async def test_signing_in_keeps_the_session_sealed_and_offers_every_calendar(db, tmp_path, google):
     store, service, sync = _service(db, tmp_path, google)
-    account = await service.sign_in("Google")
+    account = await _sign_in(service, "Google")
     row = await db.fetchone("SELECT credentials_json, provider FROM calendar_accounts")
-    assert row["provider"] == "google_session" and "cookie-value-never-stored-plain" not in row["credentials_json"]
+    # The sign-in lives in the browser's profile; the account keeps only whose browser it is.
+    assert row["provider"] == "google_session" and set(json.loads(row["credentials_json"])) == {"browser", "feeds", "writes", "discovered"}
     choices = await service.choices(account["id"])
     assert [c["selected"] for c in choices] == [False, False, False]
     await service.select(account["id"], ["someone@example.org", "team@group.calendar.google.com", "ru.russian#holiday@group.v.calendar.google.com"])
@@ -216,7 +235,7 @@ async def test_signing_in_keeps_the_session_sealed_and_offers_every_calendar(db,
 async def test_the_same_event_on_two_calendars_does_not_collide(db, tmp_path, google):
     google.events["someone@example.org"]["shared@google.com"] = dict(google.events["team@group.calendar.google.com"]["shared@google.com"])
     store, service, sync = _service(db, tmp_path, google)
-    account = await service.sign_in()
+    account = await _sign_in(service)
     await service.select(account["id"], ["someone@example.org", "team@group.calendar.google.com"])
     await sync.sync(account["id"])
     rows = await db.fetchall("SELECT calendar_id FROM calendar_events WHERE title='Planning'")
@@ -225,7 +244,7 @@ async def test_the_same_event_on_two_calendars_does_not_collide(db, tmp_path, go
 
 async def _writable(db, tmp_path, google):
     store, service, sync = _service(db, tmp_path, google)
-    account = await service.sign_in()
+    account = await _sign_in(service)
     await service.select(account["id"], ["someone@example.org", "ru.russian#holiday@group.v.calendar.google.com"])
     await service.set_writes(account["id"], True)
     await sync.sync(account["id"])
@@ -280,24 +299,32 @@ async def test_an_expired_session_keeps_reading_keeps_the_write_and_asks_to_sign
     assert (await store.get(made["id"]))["pending_sync"] is True
     assert await db.fetchone("SELECT id FROM calendar_events WHERE title='Added in Google'") is not None
     assert (await service.check(account["id"]))["ok"] is False
-    await service.reauth(account["id"])
+    await service.begin_reauth(account["id"])
+    await service.finish_reauth(account["id"])
     await sync.sync(account["id"])
     assert (await store.get(made["id"]))["pending_sync"] is False
     assert (await store.accounts())[0]["status"] == "ok"
 
 
 async def test_the_routes_never_answer_with_a_secret(db, tmp_path, google, monkeypatch):
+    from daedalus.extensions import calendar_google_session
+
     monkeypatch.setattr(calendar_google_session, "public_host", _public)
-    monkeypatch.setattr(calendar_google_session, "PlaywrightGoogleWeb", lambda: google)
+    monkeypatch.setattr(api_calendar, "ContourGoogleWeb", lambda browsers, owner: google)
+    monkeypatch.setattr(api_calendar, "SIGN_IN_POLL", 0.01)
     app = FastAPI()
-    register(app, SimpleNamespace(db=db, notifications=None, settings=SimpleNamespace(secrets_dir=tmp_path / "secrets", miniapp_public_url="")), lambda: {"user_id": "operator"})
+    host = SimpleNamespace(db=db, notifications=None, extensions={"browser": SimpleNamespace(configured=lambda: True)},
+                           settings=SimpleNamespace(secrets_dir=tmp_path / "secrets", miniapp_public_url=""))
+    register(app, host, lambda: {"user_id": "operator"})
     async with google.real_client(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         refused = await client.post("/api/calendar/google/ical", json={"url": "https://127.0.0.1/a.ics", "other_host": True})
         assert refused.status_code == 400
         quick = await client.post("/api/calendar/google/ical", json={"name": "Quick", "url": secret("someone@example.org")})
         assert quick.status_code == 201 and quick.json()["events"] == 240
         started = (await client.post("/api/calendar/google-session/start", json={"name": "Google"})).json()
+        assert started["group_id"] == "v-gcal-fake"
         for _ in range(50):
+            await asyncio.sleep(0.02)
             state = (await client.get(f"/api/calendar/google-session/sign-ins/{started['id']}")).json()
             if state["status"] != "waiting":
                 break
@@ -310,4 +337,7 @@ async def test_the_routes_never_answer_with_a_secret(db, tmp_path, google, monke
         checked = (await client.post(f"/api/calendar/google-session/{account_id}/check")).json()
         assert checked["ok"] is True
         everything = json.dumps([(await client.get("/api/calendar/accounts")).json(), (await client.get("/api/calendar/calendars")).json(), quick.json(), state])
-        assert "private-" not in everything and "cookie-value" not in everything
+        assert "private-" not in everything
+        # Disconnecting closes the connection's browser and deletes its profile, with the sign-in.
+        assert (await client.delete(f"/api/calendar/accounts/{account_id}")).status_code == 200
+        assert google.forgotten == 1

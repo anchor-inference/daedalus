@@ -541,3 +541,19 @@ async def test_a_spent_budget_refuses_what_starts_a_turn(rig: Rig, monkeypatch: 
 
 def test_the_attachments_are_on_the_list() -> None:
     assert route_of("GET", "/api/sessions/abc/attachments") is not None
+
+
+async def test_a_visitor_never_reaches_a_service_browser(rig: Rig) -> None:
+    """The Google calendar's signed-in browser belongs to no session, so no link's door opens it."""
+    mine = await rig.session("mine")
+    link = await rig.shares.create(mine)
+    await rig.app.db.execute(
+        "INSERT INTO browser_groups(id, env, profile, owner_kind, owner_id, created_at, last_activity_at) VALUES ('v-gcal-x', 'container', 'service-gcal-x', 'service', 'gcal-x', 't', 't')"
+    )
+    _app, door = rig.clients()
+    async with door:
+        v = f"/v/{token_of(link)}"
+        for method, path in (("GET", "/api/browsers/v-gcal-x"), ("POST", "/api/browsers/v-gcal-x/ticket"), ("POST", "/api/browsers/v-gcal-x/control"),
+                             ("GET", "/api/browsers/v-gcal-x/recording"), ("GET", "/api/browsers/v-gcal-x/actions")):
+            answer = await door.request(method, f"{v}{path}", json={})
+            assert answer.status_code == 404, (method, path, answer.status_code)

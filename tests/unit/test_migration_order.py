@@ -32,6 +32,7 @@ ORIGIN_INDEX = _sql("board_tasks_by_origin")
 TASK_EXTRAS = _step("_task_extras")
 APPROVALS = next(i for i, step in enumerate(MIGRATIONS) if step is PROJECT_APPROVAL_MIGRATION)
 ATLAS = next(i for i, step in enumerate(MIGRATIONS) if isinstance(step, tuple) and "atlas_nodes_fts" in step[0])
+SERVICE_OWNER = next(i for i, step in enumerate(MIGRATIONS) if isinstance(step, tuple) and "owner_kind IN ('session', 'staff', 'service')" in step[0])
 
 
 def test_the_vision_effort_column_comes_before_the_board_and_the_approvals() -> None:
@@ -211,3 +212,79 @@ async def test_the_atlas_migration_keeps_calendar_rows_and_allows_several_calend
     assert [tuple(r) for r in await reopened.fetchall("PRAGMA integrity_check")] == [("ok",)]
     assert await reopened.fetchall("PRAGMA foreign_key_check") == []
     await reopened.close()
+
+
+def _shape(path: Path) -> dict[str, object]:
+    """Everything about the two browser tables but their CHECKs: columns, indexes, triggers, keys."""
+    connection = sqlite3.connect(path)
+    try:
+        shape: dict[str, object] = {}
+        for table in ("browser_groups", "browser_profiles"):
+            shape[f"{table} columns"] = [row[1:] for row in connection.execute(f"PRAGMA table_info({table})")]
+            shape[f"{table} indexes"] = sorted((row[1], row[2], row[3]) for row in connection.execute(f"PRAGMA index_list({table})"))
+            shape[f"{table} index sql"] = sorted(row[0] or "" for row in connection.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=?", (table,)))
+            shape[f"{table} triggers"] = sorted(row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)))
+            shape[f"{table} foreign keys"] = list(connection.execute(f"PRAGMA foreign_key_list({table})"))
+        shape["referencing"] = sorted(
+            (name, row[2]) for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            for row in connection.execute(f"PRAGMA foreign_key_list('{name}')") if row[2] in ("browser_groups", "browser_profiles")
+        )
+        return shape
+    finally:
+        connection.close()
+
+
+async def test_a_browser_may_belong_to_a_service_and_every_browser_row_survives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert SERVICE_OWNER > ATLAS
+    path = tmp_path / "browsers.sqlite"
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "MIGRATIONS", MIGRATIONS[:SERVICE_OWNER])
+        db = Database(path, local_env="container")
+        await db.open()
+        try:
+            for n in range(40):
+                env = ("container", "host", "user")[n % 3]
+                scope = ("project", "session", "staff", "ephemeral")[n % 4]
+                await db.execute(
+                    "INSERT INTO browser_profiles(id, env, scope, project_id, session_id, staff_id, created_at, last_used_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (f"profile-{n}", env, scope, f"p{n}" if scope == "project" else None, f"s{n}", None, "2026-11-01T00:00:00Z", f"2026-11-{n % 28 + 1:02d}T00:00:00Z"),
+                )
+                await db.execute(
+                    "INSERT INTO browser_groups(id, env, profile, browser_id, owner_kind, owner_id, project_id, session_id, staff_id, fresh, status, close_reason, control_owner,"
+                    " control_reason, url, title, tabs, daemon_instance, created_by, created_at, last_activity_at, closed_at, needs_json, last_action_json)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (f"s-{n}", env, f"profile-{n}", f"b{n}", ("session", "staff")[n % 2], f"o{n}", None, f"s{n}", None, n % 2, ("open", "closed", "lost")[n % 3], "",
+                     ("agent", "human", "paused")[n % 3], "", f"https://example.org/{n}", f"Страница {n}", n, "d1", "operator", "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z",
+                     None, '{"login": {"site": "example.org"}}' if n % 5 == 0 else None, '{"action": "click"}'),
+                )
+            before = {table: await db.fetchall(f"SELECT * FROM {table} ORDER BY rowid") for table in ("browser_groups", "browser_profiles")}
+            before = {table: [tuple(row) for row in rows] for table, rows in before.items()}
+        finally:
+            await db.close()
+    shape_before = _shape(path)
+
+    db = Database(path, local_env="container")
+    await db.open()
+    try:
+        after = {table: [tuple(row) for row in await db.fetchall(f"SELECT * FROM {table} ORDER BY rowid")] for table in ("browser_groups", "browser_profiles")}
+        assert after == before
+        await db.execute("INSERT INTO browser_profiles(id, env, scope, created_at, last_used_at) VALUES ('service-google', 'container', 'service', 't', 't')")
+        await db.execute(
+            "INSERT INTO browser_groups(id, env, profile, owner_kind, owner_id, created_at, last_activity_at) VALUES ('v-google', 'container', 'service-google', 'service', 'google', 't', 't')"
+        )
+        assert [r[0] for r in await db.fetchall("PRAGMA integrity_check")] == ["ok"]
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
+        with pytest.raises(sqlite3.IntegrityError):
+            await db.execute("INSERT INTO browser_groups(id, env, profile, owner_kind, owner_id, created_at, last_activity_at) VALUES ('x', 'container', 'p', 'visitor', 'v', 't', 't')")
+    finally:
+        await db.close()
+    assert _shape(path) == shape_before
+
+    # Opening again runs nothing: the version says it is done.
+    db = Database(path, local_env="container")
+    await db.open()
+    try:
+        assert int((await db.fetchone("SELECT version FROM schema_version"))["version"]) == len(MIGRATIONS)
+        assert len(await db.fetchall("SELECT * FROM browser_groups")) == 41
+    finally:
+        await db.close()

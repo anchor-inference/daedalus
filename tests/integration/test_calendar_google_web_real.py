@@ -1,4 +1,4 @@
-"""The page-driving steps of the signed-in Google calendar, in a real Chromium, against a fake.
+"""The page-driving steps of the signed-in Google calendar, in the real browser contour, against a fake.
 
 The fake is a small server on loopback that answers the addresses the steps open: the sign-in
 redirect, the settings page that lists the calendars, one calendar's settings page with its secret
@@ -6,30 +6,47 @@ address, the "add to calendar" editor and an existing event's editor. It is shap
 steps expect, not after Google: passing here proves the steps do what they say on such pages, and
 nothing about whether Google's real pages still look like this.
 
-Needs ``DAEDALUS_INTEGRATION=1`` and ``CHROMIUM`` pointing at a Chromium binary.
+The browser is a real ``browserd`` with a real Chromium, driven through the host's ``Browsers`` for a
+service owner, exactly as the installation drives it; the network wall is told the fake's port is a
+service of this machine, as an operator's own preview server would be.
+
+Needs ``DAEDALUS_INTEGRATION=1``, ``DAEDALUS_BROWSERD_BIN`` (a built browserd) and ``CHROMIUM``;
+``DAEDALUS_BROWSERD_NO_SANDBOX=1`` where Chromium's sandbox cannot start.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import html
 import http.server
 import json
 import os
+import shutil
+import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import pytest
 
-from daedalus.extensions.calendar_google_web import PlaywrightGoogleWeb, SessionExpired, StepFailed, WebEvent
+from daedalus.browser.model import Owner
+from daedalus.browser.owners import DatabaseOwners
+from daedalus.browser.service import Browsers
+from daedalus.config import BrowserConfig
+from daedalus.extensions import calendar_google_web
+from daedalus.extensions.calendar_google_web import ContourGoogleWeb, SessionExpired, StepFailed, WebEvent
+from daedalus.stores.database import Database
 
 CHROMIUM = os.environ.get("CHROMIUM", "")
+BINARY = os.environ.get("DAEDALUS_BROWSERD_BIN", "")
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("DAEDALUS_INTEGRATION") != "1", reason="set DAEDALUS_INTEGRATION=1 to run"),
     pytest.mark.skipif(not CHROMIUM or not Path(CHROMIUM).is_file(), reason="set CHROMIUM to a Chromium binary"),
+    pytest.mark.skipif(not BINARY or not Path(BINARY).is_file(), reason="set DAEDALUS_BROWSERD_BIN to a built browserd"),
 ]
 
 CALENDARS = [
@@ -124,58 +141,107 @@ def served() -> Iterator[tuple[Fake, str]]:
         server.server_close()
 
 
-def _web(base: str) -> PlaywrightGoogleWeb:
-    return PlaywrightGoogleWeb(base=base, chrome_path=CHROMIUM, timeout_ms=5000, visible_sign_in=False)
+@pytest.fixture
+async def daemon() -> AsyncIterator[Path]:
+    base = Path(tempfile.mkdtemp(prefix="bd-"))
+    run, state = base / "run", base / "state"
+    # A test machine may restrict the user namespaces Chromium's sandbox needs (Ubuntu's AppArmor);
+    # the daemon's own file is the one place that may switch it off, as an installation's would.
+    settings = base / "browserd.json"
+    settings.write_text(json.dumps({"chromium": {"path": CHROMIUM, "no_sandbox": os.environ.get("DAEDALUS_BROWSERD_NO_SANDBOX") == "1"}}))
+    proc = await asyncio.create_subprocess_exec(
+        BINARY, "serve", "--env", "host", "--run-dir", str(run), "--state-dir", str(state), "--config", str(settings),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(20):
+            while not (run / "endpoint").is_file():
+                await asyncio.sleep(0.05)
+        yield run
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            proc.terminate()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), 10)
+        shutil.rmtree(base, ignore_errors=True)
 
 
-async def test_every_step_runs_against_the_fake(served):
+@pytest.fixture
+async def contour(db: Database, daemon: Path, served: tuple[Fake, str], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Browsers]:
+    port = int(served[1].rsplit(":", 1)[1])
+    rules = {"sealed_ports": [], "services_ports": [[port, port]], "local_sites": "ask", "lan_allow": []}
+    service = Browsers(db, run_dirs={"container": None, "host": daemon}, config=lambda: BrowserConfig(env="host"), owners=DatabaseOwners(db), wall=lambda env: rules)
+    await service.start()
+    assert await service.wait_available("host", timeout=20)
+    monkeypatch.setattr(calendar_google_web, "SETTLE_SECONDS", 1.0)
+    try:
+        yield service
+    finally:
+        await service.close()
+
+
+async def _signed_in(web: ContourGoogleWeb) -> None:
+    group = await web.open_sign_in()
+    assert group.startswith("v-gcal-")
+    async with asyncio.timeout(20):
+        while not await web.signed_in():
+            await asyncio.sleep(0.3)
+
+
+def _web(contour: Browsers, base: str, owner: str = "gcal-test") -> ContourGoogleWeb:
+    return ContourGoogleWeb(contour, Owner("service", owner), base=base, timeout_ms=10_000)
+
+
+async def test_every_step_runs_in_the_contour_against_the_fake(contour, served):
     fake, base = served
-    web = _web(base)
-    state = await web.sign_in()
-    assert any(cookie["name"] == "SID" for cookie in state["cookies"])
-    found = await web.calendars(state)
+    web = _web(contour, base)
+    await _signed_in(web)
+    found = await web.calendars()
     assert [c.id for c in found] == [cid for cid, *_ in CALENDARS]
     assert found[2].writable is False and found[0].name == "Личный календарь"
-    address = await web.secret_address(state, "ru.russian#holiday@group.v.calendar.google.com")
+    address = await web.secret_address("ru.russian#holiday@group.v.calendar.google.com")
     assert address.endswith("/private-0123456789abcdef/basic.ics") and "%23holiday" in address
     event = WebEvent(title="Созвон", start_at="2026-12-01T09:00:00+00:00", end_at="2026-12-01T10:00:00+00:00", timezone="Europe/Moscow", marker="[daedalus:" + "a" * 32 + "]")
-    await web.create(state, "someone@example.org", event)
+    await web.create("someone@example.org", event)
     assert fake.saved[-1]["text"] == "Созвон" and fake.saved[-1]["details"].endswith(event.marker)
     assert fake.saved[-1]["dates"] == "20261201T090000Z/20261201T100000Z" and fake.saved[-1]["src"] == "someone@example.org"
-    await web.delete(state, "someone@example.org", "abc123")
+    await web.delete("someone@example.org", "abc123")
     assert fake.deleted == ["abc123"]
-    check = await web.self_test(state)
+    check = await web.self_test()
     assert check.ok, check.view()
+    # The sign-in lives in the daemon's profile of the service owner, and goes with it.
+    await web.forget()
+    assert await contour.db.fetchone("SELECT 1 FROM browser_profiles WHERE id = 'service-gcal-test'") is None
 
 
 @pytest.mark.parametrize("step", ["calendars", "secret_address", "editor"])
-async def test_the_self_test_names_the_step_that_broke(served, step):
+async def test_the_self_test_names_the_step_that_broke(contour, served, step):
     fake, base = served
-    web = _web(base)
-    state = await web.sign_in()
+    web = _web(contour, base, f"gcal-{step.replace('_', '')}")
+    await _signed_in(web)
     fake.broken = step
-    check = await web.self_test(state)
-    assert not check.ok and check.steps[-1].step == step
+    check = await web.self_test()
+    assert not check.ok and check.steps[-1].step == step, check.view()
     assert all(report.ok for report in check.steps[:-1])
 
 
-async def test_a_lost_session_is_seen_as_one(served):
+async def test_a_profile_without_the_sign_in_is_seen_as_signed_out(contour, served):
     fake, base = served
-    web = _web(base)
-    gone = {"cookies": [], "origins": []}
+    web = _web(contour, base, "gcal-never")
     with pytest.raises(SessionExpired):
-        await web.calendars(gone)
+        await web.calendars()
     with pytest.raises(SessionExpired):
-        await web.create(gone, "someone@example.org", WebEvent(title="x", start_at="2026-12-01T09:00:00+00:00", end_at="2026-12-01T10:00:00+00:00"))
-    check = await web.self_test(gone)
+        await web.create("someone@example.org", WebEvent(title="x", start_at="2026-12-01T09:00:00+00:00", end_at="2026-12-01T10:00:00+00:00"))
+    check = await web.self_test()
     assert [(r.step, r.ok) for r in check.steps] == [("open", True), ("signed_in", False)]
+    assert fake.saved == []
 
 
-async def test_a_missing_button_is_a_named_failure_not_a_silent_success(served):
+async def test_a_missing_button_is_a_named_failure_not_a_silent_success(contour, served):
     fake, base = served
-    web = _web(base)
-    state = await web.sign_in()
+    web = _web(contour, base, "gcal-button")
+    await _signed_in(web)
     fake.broken = "editor"
     with pytest.raises(StepFailed) as raised:
-        await web.create(state, "someone@example.org", WebEvent(title="x", start_at="2026-12-01T09:00:00+00:00", end_at="2026-12-01T10:00:00+00:00"))
+        await web.create("someone@example.org", WebEvent(title="x", start_at="2026-12-01T09:00:00+00:00", end_at="2026-12-01T10:00:00+00:00"))
     assert raised.value.step == "create" and fake.saved == []

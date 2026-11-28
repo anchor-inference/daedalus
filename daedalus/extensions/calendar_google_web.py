@@ -11,18 +11,26 @@ Everything here breaks when Google changes its markup. That is why it is all in 
 step has a name the self-test reports, and why the markup it expects is described by
 :data:`MARKUP_VERSION` — when a step breaks, this is the one file to read and change.
 
-Playwright is imported inside the functions: it is an optional extra, and the host boots without it.
+The browser is the host's own browser contour (:mod:`daedalus.browser.service`), in a group and a
+profile that belong to a service owner: the operator signs in through the app's live view of it, the
+cookies stay in the browser daemon's profile and never reach the host, and no agent's tool can name
+that profile. The host only reads page content (``page.evaluate``) and moves the page
+(``page.navigate``), as the operator, which the daemon lets through whoever holds the controls.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
+import json
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode, urlparse
+
+from daedalus.browser.model import Forbidden, NotFound
 
 MARKUP_VERSION = "2026-11, unverified: list at /calendar/u/0/r/settings, a calendar's at /calendar/u/0/r/settings/calendar/<id>, editor at /calendar/u/0/r/eventedit"
 """The shape of Google Calendar's pages these steps were written against. UNVERIFIED against Google:
@@ -58,7 +66,7 @@ class SessionExpired(RuntimeError):
 
 
 class SessionUnavailable(RuntimeError):
-    """This host cannot run the browser the session needs (no Playwright, or no screen to sign in on)."""
+    """This installation has no browser daemon to sign in with."""
 
 
 class StepFailed(RuntimeError):
@@ -111,16 +119,27 @@ class SelfTest:
 
 
 class GoogleWeb(Protocol):
-    """What the calendar service needs from a signed-in browser. The fake in the tests and the
-    Playwright driver below are the two implementations."""
+    """What the calendar service needs from the signed-in browser. :class:`ContourGoogleWeb` is the
+    one implementation; the unit tests use a fake of it."""
 
-    async def sign_in(self) -> dict[str, Any]: ...
-    async def calendars(self, state: Mapping[str, Any]) -> list[WebCalendar]: ...
-    async def secret_address(self, state: Mapping[str, Any], calendar_id: str) -> str: ...
-    async def create(self, state: Mapping[str, Any], calendar_id: str, event: WebEvent) -> None: ...
-    async def update(self, state: Mapping[str, Any], calendar_id: str, event_id: str, event: WebEvent) -> None: ...
-    async def delete(self, state: Mapping[str, Any], calendar_id: str, event_id: str) -> None: ...
-    async def self_test(self, state: Mapping[str, Any]) -> SelfTest: ...
+    async def open_sign_in(self) -> str:
+        """Open Google Calendar in the service's browser and return its group, for the live view."""
+        ...
+
+    async def signed_in(self) -> bool:
+        """Whether the browser now shows the calendar rather than Google's sign-in."""
+        ...
+
+    async def calendars(self) -> list[WebCalendar]: ...
+    async def secret_address(self, calendar_id: str) -> str: ...
+    async def create(self, calendar_id: str, event: WebEvent) -> None: ...
+    async def update(self, calendar_id: str, event_id: str, event: WebEvent) -> None: ...
+    async def delete(self, calendar_id: str, event_id: str) -> None: ...
+    async def self_test(self) -> SelfTest: ...
+
+    async def forget(self) -> None:
+        """Close the browser and delete its profile: the sign-in goes with the connection."""
+        ...
 
 
 def settings_url(calendar_id: str, base: str = BASE) -> str:
@@ -163,139 +182,141 @@ def _signed_out(url: str) -> bool:
     return (parsed.hostname or "") in SIGN_IN_HOSTS or parsed.path.startswith(SIGN_IN_PATHS)
 
 
-class PlaywrightGoogleWeb:
-    """The steps above run in a Chromium the host starts itself, with the session's saved cookies.
+LIST_SCRIPT = (
+    "JSON.stringify(Array.from(document.querySelectorAll(SELECTOR)).map(item => ({id: item.dataset.calendarId,"
+    " name: (item.getAttribute('aria-label') || item.textContent || '').trim(), color: item.dataset.color || '',"
+    " writable: item.dataset.access !== 'reader', primary: item.dataset.primary === 'true'})))"
+)
+CLICK_SCRIPT = "(() => { const found = document.querySelector(SELECTOR); if (!found) return 'missing'; found.click(); return 'clicked'; })()"
+ADDRESS_SCRIPT = (
+    "JSON.stringify([...(document.documentElement.innerHTML.match(/https:\\/\\/calendar\\.google\\.com\\/calendar\\/ical\\/[^\\s\"'<>]+\\/basic\\.ics/g) || []),"
+    " ...Array.from(document.querySelectorAll('input, textarea')).map(field => field.value).filter(value => value.includes('/calendar/ical/'))])"
+)
+"""Every iCal address on the page, from its markup and from its fields' values (a field's value set by
+script is not in the markup). Only these come back: a settings page is far larger than one read."""
 
-    Signing in needs a screen: Google's sign-in (password, passkey, second factor) is done by the
-    operator by hand in a visible window, which is why this works on a host with a display (the
-    desktop install) and says so plainly on one without (the server container).
+
+def _with(script: str, selector: str) -> str:
+    """A script with one of :data:`SELECTORS` put in as a JavaScript string."""
+    return script.replace("SELECTOR", json.dumps(SELECTORS[selector]))
+
+
+SETTLE_SECONDS = 3.0
+"""How long a pressed button is given to save before the next step: Google saves by a request of its
+own, and the result is confirmed only by reading the feed afterwards."""
+
+
+class ContourGoogleWeb:
+    """The steps above, run in the browser contour's group of one service owner.
+
+    ``browsers`` is the host's :class:`daedalus.browser.service.Browsers`; ``owner`` its
+    ``Owner("service", "gcal-…")``. Every call is the operator's (``origin.actor``), so it passes while
+    the operator holds the controls in the live view, and the network wall applies as to any page.
     """
 
-    def __init__(self, *, base: str = BASE, chrome_path: str = "", headless: bool = True, timeout_ms: int = 30_000, visible_sign_in: bool = True) -> None:
+    def __init__(self, browsers: Any, owner: Any, *, base: str = BASE, timeout_ms: int = 30_000) -> None:
+        self.browsers = browsers
+        self.owner = owner
         self.base = base.rstrip("/")
-        self.chrome_path = chrome_path
-        self.headless = headless
-        self.visible_sign_in = visible_sign_in
-        """Off only in the test, where the fake sign-in page signs itself in and no one is watching."""
         self.timeout_ms = timeout_ms
 
-    async def _launch(self, headless: bool) -> Any:
-        try:
-            from playwright.async_api import async_playwright  # Lazy: an optional extra; the host boots without it.
-        except ImportError as exc:
-            raise SessionUnavailable("this host has no Playwright; connect with the secret iCal address instead") from exc
-        runner = await async_playwright().start()
-        try:
-            browser = await runner.chromium.launch(headless=headless, executable_path=self.chrome_path or None)
-        except Exception as exc:
-            await runner.stop()
-            # A visible window on a host with no screen (the server container) fails here.
-            reason = "signing in needs a screen, which this host has not" if not headless else "the browser did not start"
-            raise SessionUnavailable(f"{reason}; connect with the secret iCal address instead") from exc
-        return runner, browser
+    def _origin(self) -> dict[str, Any]:
+        return dict(self.browsers.origin(actor="operator"))
 
-    async def _page(self, state: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
-        runner, browser = await self._launch(self.headless)
-        context = await browser.new_context(storage_state=dict(state))  # type: ignore[arg-type]
-        page = await context.new_page()
-        page.set_default_timeout(self.timeout_ms)
-        return runner, browser, context, page
+    async def _group(self, url: str = "") -> tuple[str, str]:
+        """The service's open group and its active tab, opening the browser when it is not running."""
+        opened = await self.browsers.open(self.owner, url=url or None, actor="operator")
+        group = str(opened["group"]["id"])
+        tab = str((opened.get("tab") or {}).get("id") or "")
+        if not tab:
+            listing = await self.browsers.call(group, "tab.list", {"group_id": group}, what="listing the tabs")
+            tabs = [t for t in listing.get("tabs") or [] if isinstance(t, dict)]
+            if not tabs:
+                raise StepFailed("open", "the browser has no tab")
+            tab = str(next((t for t in tabs if t.get("active")), tabs[0])["id"])
+        return group, tab
 
-    @staticmethod
-    async def _close(runner: Any, browser: Any) -> None:
-        try:
-            await browser.close()
-        finally:
-            await runner.stop()
+    async def _navigate(self, url: str) -> tuple[str, str, dict[str, Any]]:
+        group, tab = await self._group()
+        result = await self.browsers.call(group, "page.navigate", {"tab_id": tab, "url": url, "origin": self._origin(), "timeout_ms": self.timeout_ms},
+                                          what="opening the page", timeout=self.timeout_ms / 1000 + 10)
+        return group, tab, result
 
-    async def _goto(self, page: Any, url: str, step: str) -> None:
+    async def _goto(self, url: str, step: str) -> tuple[str, str]:
         try:
-            await page.goto(url, wait_until="domcontentloaded")
+            group, tab, result = await self._navigate(url)
         except Exception as exc:
             raise StepFailed(step, f"the page did not open ({type(exc).__name__})") from exc
-        if _signed_out(page.url):
+        if _signed_out(str(result.get("url") or "")):
             raise SessionExpired("Google asks to sign in again")
+        if result.get("error"):
+            raise StepFailed(step, f"the page did not load: {str(result['error'])[:200]}")
+        return group, tab
 
-    async def sign_in(self) -> dict[str, Any]:
-        runner, browser = await self._launch(not self.visible_sign_in)
+    async def _eval(self, group: str, tab: str, expression: str, step: str) -> str:
         try:
-            context = await browser.new_context()
-            page = await context.new_page()
-            await page.goto(self.base + "/calendar/u/0/r", wait_until="domcontentloaded")
-            # The operator signs in by hand; the session is taken once the calendar itself is shown.
-            await page.wait_for_url(re.compile(re.escape(self.base) + r"/calendar/u/0/r.*"), timeout=10 * 60 * 1000)
-            await self._goto(page, self.base + "/calendar/u/0/r/settings", "open")
-            try:
-                await page.wait_for_selector(SELECTORS["calendar_list"], timeout=60_000)
-            except Exception as exc:
-                raise StepFailed("calendars", "signed in, but no calendar list on the settings page") from exc
-            return dict(await context.storage_state())
-        finally:
-            await self._close(runner, browser)
+            result = await self.browsers.call(group, "page.evaluate", {"tab_id": tab, "expression": expression, "max_chars": 50_000, "origin": self._origin()},
+                                              what="reading the page", timeout=30)
+        except Exception as exc:
+            raise StepFailed(step, f"the page could not be read ({type(exc).__name__})") from exc
+        if result.get("exception"):
+            raise StepFailed(step, "the page could not be read")
+        if _signed_out(str(result.get("url") or "")):
+            raise SessionExpired("Google asks to sign in again")
+        return str(result.get("value") or "")
 
-    async def calendars(self, state: Mapping[str, Any]) -> list[WebCalendar]:
-        runner, browser, _, page = await self._page(state)
+    async def open_sign_in(self) -> str:
+        group, _ = await self._group(self.base + "/calendar/u/0/r")
+        return group
+
+    async def signed_in(self) -> bool:
+        group, tab = await self._group()
         try:
-            await self._goto(page, self.base + "/calendar/u/0/r/settings", "open")
-            try:
-                await page.wait_for_selector(SELECTORS["calendar_list"])
-            except Exception as exc:
-                raise StepFailed("calendars", "no calendar list on the page") from exc
-            found = await page.eval_on_selector_all(
-                SELECTORS["calendar_list"],
-                "items => items.map(item => ({id: item.dataset.calendarId, name: (item.getAttribute('aria-label') || item.textContent || '').trim(),"
-                " color: item.dataset.color || '', writable: item.dataset.access !== 'reader', primary: item.dataset.primary === 'true'}))",
-            )
-        finally:
-            await self._close(runner, browser)
+            url = await self._eval(group, tab, "location.href", "signed_in")
+        except SessionExpired:
+            return False
+        return url.startswith(self.base + "/calendar/") and not _signed_out(url)
+
+    async def calendars(self) -> list[WebCalendar]:
+        group, tab = await self._goto(self.base + "/calendar/u/0/r/settings", "open")
+        found = json.loads(await self._eval(group, tab, _with(LIST_SCRIPT, "calendar_list"), "calendars") or "[]")
+        if not found:
+            raise StepFailed("calendars", "no calendar list on the settings page")
         seen: dict[str, WebCalendar] = {}
         for item in found:
             if item.get("id") and item["id"] not in seen:
-                seen[item["id"]] = WebCalendar(id=item["id"], name=item.get("name") or item["id"], color=item.get("color") or "#34a853", writable=bool(item.get("writable", True)), primary=bool(item.get("primary")))
+                seen[item["id"]] = WebCalendar(id=item["id"], name=item.get("name") or item["id"], color=item.get("color") or "#34a853",
+                                               writable=bool(item.get("writable", True)), primary=bool(item.get("primary")))
         return list(seen.values())
 
-    async def secret_address(self, state: Mapping[str, Any], calendar_id: str) -> str:
-        runner, browser, _, page = await self._page(state)
-        try:
-            await self._goto(page, settings_url(calendar_id, self.base), "secret_address")
-            text = await page.content()
-        finally:
-            await self._close(runner, browser)
+    async def secret_address(self, calendar_id: str) -> str:
+        group, tab = await self._goto(settings_url(calendar_id, self.base), "secret_address")
+        text = await self._eval(group, tab, ADDRESS_SCRIPT, "secret_address")
         found = ICAL_ADDRESS.search(text.replace("&amp;", "&"))
         if found is None:
             raise StepFailed("secret_address", "the settings page shows no secret iCal address (an administrator may have turned it off)")
         return found.group(0)
 
-    async def _save(self, page: Any, url: str, step: str, button: str) -> None:
-        await self._goto(page, url, step)
-        try:
-            await page.click(SELECTORS[button])
-            await page.wait_for_load_state("networkidle")
-        except Exception as exc:
-            raise StepFailed(step, f"the {button} button was not found or did not respond") from exc
+    async def _press(self, url: str, step: str, button: str) -> None:
+        group, tab = await self._goto(url, step)
+        if await self._eval(group, tab, _with(CLICK_SCRIPT, button), step) != "clicked":
+            raise StepFailed(step, f"the {button} button was not found")
+        await asyncio.sleep(SETTLE_SECONDS)
 
-    async def create(self, state: Mapping[str, Any], calendar_id: str, event: WebEvent) -> None:
-        runner, browser, _, page = await self._page(state)
-        try:
-            await self._save(page, create_url(calendar_id, event, self.base), "create", "save")
-        finally:
-            await self._close(runner, browser)
+    async def create(self, calendar_id: str, event: WebEvent) -> None:
+        await self._press(create_url(calendar_id, event, self.base), "create", "save")
 
-    async def update(self, state: Mapping[str, Any], calendar_id: str, event_id: str, event: WebEvent) -> None:
+    async def update(self, calendar_id: str, event_id: str, event: WebEvent) -> None:
         # The editor of an existing event has no address that fills it, so the old event is replaced:
         # the new one is created first and the old one removed only after, which loses nothing if
         # the second step breaks (a duplicate the next read shows, never a missing event).
-        await self.create(state, calendar_id, event)
-        await self.delete(state, calendar_id, event_id)
+        await self.create(calendar_id, event)
+        await self.delete(calendar_id, event_id)
 
-    async def delete(self, state: Mapping[str, Any], calendar_id: str, event_id: str) -> None:
-        runner, browser, _, page = await self._page(state)
-        try:
-            await self._save(page, edit_url(calendar_id, event_id, self.base), "delete", "delete")
-        finally:
-            await self._close(runner, browser)
+    async def delete(self, calendar_id: str, event_id: str) -> None:
+        await self._press(edit_url(calendar_id, event_id, self.base), "delete", "delete")
 
-    async def self_test(self, state: Mapping[str, Any]) -> SelfTest:
+    async def self_test(self) -> SelfTest:
         reports: list[StepReport] = []
 
         def failed(step: str, detail: str) -> SelfTest:
@@ -303,31 +324,58 @@ class PlaywrightGoogleWeb:
             return SelfTest(False, reports)
 
         try:
-            runner, browser, _, page = await self._page(state)
-        except SessionUnavailable as exc:
-            return failed("open", str(exc))
+            _, _, result = await self._navigate(self.base + "/calendar/u/0/r/settings")
+        except Exception as exc:
+            return failed("open", f"the calendar did not open ({type(exc).__name__})")
+        reports.append(StepReport("open", True))
+        if _signed_out(str(result.get("url") or "")):
+            return failed("signed_in", "Google asks to sign in again")
+        reports.append(StepReport("signed_in", True))
         try:
-            try:
-                await page.goto(self.base + "/calendar/u/0/r/settings", wait_until="domcontentloaded")
-            except Exception as exc:
-                return failed("open", f"the calendar did not open ({type(exc).__name__})")
-            reports.append(StepReport("open", True))
-            if _signed_out(page.url):
-                return failed("signed_in", "Google asks to sign in again")
-            reports.append(StepReport("signed_in", True))
-            ids = await page.eval_on_selector_all(SELECTORS["calendar_list"], "items => items.map(item => item.dataset.calendarId)")
+            group, tab = await self._group()
+            ids = json.loads(await self._eval(group, tab, _with("JSON.stringify(Array.from(document.querySelectorAll(SELECTOR)).map(item => item.dataset.calendarId))", "calendar_list"), "calendars") or "[]")
             if not ids:
-                return failed("calendars", "no calendar list on the page")
+                return failed("calendars", "no calendar list on the settings page")
             reports.append(StepReport("calendars", True, f"{len(ids)} found"))
-            await page.goto(settings_url(ids[0], self.base), wait_until="domcontentloaded")
-            if ICAL_ADDRESS.search((await page.content()).replace("&amp;", "&")) is None:
+            group, tab = await self._goto(settings_url(ids[0], self.base), "secret_address")
+            if ICAL_ADDRESS.search((await self._eval(group, tab, ADDRESS_SCRIPT, "secret_address")).replace("&amp;", "&")) is None:
                 return failed("secret_address", "the settings page shows no secret iCal address")
             reports.append(StepReport("secret_address", True))
-            await page.goto(create_url(ids[0], WebEvent(title="check", start_at=datetime.now(UTC).isoformat(), end_at=datetime.now(UTC).isoformat()), self.base), wait_until="domcontentloaded")
+            moment = datetime.now(UTC).isoformat()
+            group, tab = await self._goto(create_url(ids[0], WebEvent(title="check", start_at=moment, end_at=moment), self.base), "editor")
             # Only looked at, never pressed: the self-test must not create an event.
-            if await page.query_selector(SELECTORS["save"]) is None:
+            if await self._eval(group, tab, _with("String(!!document.querySelector(SELECTOR))", "save"), "editor") != "true":
                 return failed("editor", "the event editor has no save button")
             reports.append(StepReport("editor", True))
-            return SelfTest(True, reports)
-        finally:
-            await self._close(runner, browser)
+        except SessionExpired:
+            return failed("signed_in", "Google asks to sign in again")
+        except StepFailed as exc:
+            return failed(exc.step, exc.detail)
+        return SelfTest(True, reports)
+
+    async def forget(self) -> None:
+        profile = f"service-{self.owner.id}"[:64]
+        rows = await self.browsers.db.fetchall(
+            "SELECT DISTINCT env, browser_id FROM browser_groups WHERE owner_kind = ? AND owner_id = ? AND status = 'open'", (self.owner.kind, self.owner.id),
+        )
+        await self.browsers.close_owned(self.owner.kind, self.owner.id, actor="operator")
+        # Closing the group leaves its browser running a while, and the profile is in use until it
+        # stops. The browser is this profile's alone, so stopping it ends nobody else's work.
+        for row in rows:
+            if row["browser_id"]:
+                with contextlib.suppress(NotFound):
+                    await self.browsers.close_browser(row["env"], row["browser_id"], actor="operator")
+        envs = {row["env"] for row in rows} or {row["env"] for row in await self.browsers.db.fetchall("SELECT env FROM browser_profiles WHERE id = ?", (profile,))}
+        for env in envs:
+            for attempt in range(20):
+                try:
+                    await self.browsers.profile_action(env, profile, "delete", actor="operator")
+                    break
+                except NotFound:
+                    # The daemon never made it (a sign-in that was never opened); the host's row goes anyway.
+                    await self.browsers.db.execute("DELETE FROM browser_profiles WHERE env = ? AND id = ?", (env, profile))
+                    break
+                except Forbidden:
+                    if attempt == 19:
+                        raise
+                    await asyncio.sleep(0.5)
