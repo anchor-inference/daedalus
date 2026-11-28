@@ -18,6 +18,7 @@ from protocore.runtime.tool_permission import (
     ToolPermissionOutcome,
 )
 
+from daedalus.atlas import prompts as atlas_prompts
 from daedalus.config import RuntimeConfig, core_compaction_trigger
 from daedalus.host import prompts
 from daedalus.host.hooks import DaedalusHookManager
@@ -190,7 +191,7 @@ def runtime_constants(config: RuntimeConfig, *, context_window: int, max_output_
     )
 
 
-Role = Literal["agent", "companion", "coach", "btw", "orchestrator", "dispatcher"]
+Role = Literal["agent", "companion", "coach", "btw", "orchestrator", "dispatcher", "atlas"]
 
 
 def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path, model: str, extra_notes: str, in_project: bool, advertised: Collection[str], admitted: Collection[str]) -> tuple[str, ...]:
@@ -269,7 +270,7 @@ def build_engine(
     owns goals and hands work over, a prompt coach that only improves a prompt, a side question that only
     answers one about a chat, a project's orchestrator
     that only runs a team, or the main
-    orchestrator that only hands work to projects and follows it.
+    orchestrator that only hands work to projects and follows it, or the Archivist that keeps the Atlas wiki.
 
     ``max_advertised_tools`` is the lowest cap on tools among the run's providers (0 for none);
     ``discovered_tools`` are the tools an earlier run of the session loaded, oldest first, which this run
@@ -290,6 +291,9 @@ def build_engine(
         sections = prompts.orchestrator_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
     elif role == "dispatcher":
         sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
+    elif role == "atlas":
+        # No governance section: it speaks of folders, commands and repositories the Archivist has none of.
+        sections = atlas_prompts.archivist_sections(language=prompts.language_section(config.answer_language))
     else:
         sections = ()  # written below, once the surface the run advertises is known
     engine_config = QueryEngineConfig(

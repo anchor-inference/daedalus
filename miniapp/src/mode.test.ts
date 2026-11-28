@@ -103,6 +103,15 @@ describe("the Agents list", () => {
     expect(folders.map((f) => [f.key, f.rows.map((r) => r.s.id)])).toEqual([["plain", ["notes"]]]);
   });
 
+  it("holds none of the Archivist's conversations, which live in Atlas alone", () => {
+    const listing = agentsListing({
+      sessions: [agent("notes", "plain"), agent("archivist", "p-atlas", { metadata: { atlas: true, private: true } }), agent("moved", "plain", { metadata: { atlas: true } })],
+      projects: [folder("plain", { orchestrator: null }), folder("p-atlas", { system: "atlas", total: 1 })],
+    });
+    expect(listing.projects.map((p) => p.id)).toEqual(["plain"]);
+    expect(listing.sessions.map((s) => s.id)).toEqual(["notes"]);
+  });
+
   it("leaves a search's results to the same rule", () => {
     const listing = agentsListing({ sessions: [agent("ira", "bakery"), agent("notes", "plain")], projects, semantic: false });
     expect(listing.sessions.map((s) => s.id)).toEqual(["notes"]);

@@ -135,7 +135,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         manager = app.manager
         fields = body.model_dump(exclude={"model_id", "briefing_approved", "tools", "instructions"})
         if body.mode == "direct":
-            if any(state.metadata.get(key) for key in PRIVATE_KINDS) or manager.is_dispatcher(state) or manager.is_orchestrator(state) or manager.is_companion(state) or manager.is_prompt_coach(state) or manager.is_btw(state):
+            if any(state.metadata.get(key) for key in PRIVATE_KINDS) or manager.is_dispatcher(state) or manager.is_orchestrator(state) or manager.is_companion(state) or manager.is_prompt_coach(state) or manager.is_btw(state) or manager.is_atlas(state):
                 raise HTTPException(409, "a direct link needs an ordinary chat")
             refused = await manager.guest_ready(state.session.id, body.tools)
             if refused:

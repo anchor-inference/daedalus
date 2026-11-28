@@ -57,7 +57,8 @@ def _blocked(manager: SessionManager, state: object) -> set[str]:
 async def test_every_registered_tool_is_decided_and_every_kind_is_described(settings: Settings, db: Database) -> None:
     manager = await _manager(settings, db)
     try:
-        names = {tool.name for tool in manager.tools.list_all()} | {tool.name for tool in manager.dispatcher_tools.list_all()}
+        names = ({tool.name for tool in manager.tools.list_all()} | {tool.name for tool in manager.dispatcher_tools.list_all()}
+                 | {tool.name for tool in manager.atlas_tools.list_all()})
         undecided = sorted(names - share_tools.STAYS - set(share_tools.GOES))
         assert undecided == [], f"decide whether a shared session keeps these: {undecided}"
         assert not share_tools.STAYS & set(share_tools.GOES)

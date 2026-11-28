@@ -24,20 +24,21 @@ import binascii
 import re
 from typing import Any
 
-from protocore.contracts.tools import ToolContext
+from protocore.contracts.tools import Tool, ToolContext
 from protocore.contracts.types import ToolResult
 from protocore.tools.decorator import tool
 
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
 from daedalus.atlas.extract import ExtractionError, form_of
-from daedalus.atlas.ingest import ProposalInvalid, apply_proposal, validate_for_tools
-from daedalus.atlas.markdown import VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
+from daedalus.atlas.ingest import ProposalInvalid, apply_proposal, find_candidates, validate_for_tools
+from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError
 from daedalus.stores.calendar import CalendarStore
-from daedalus.tools import search_hint
+from daedalus.tools import _guarded, search_hint
 from daedalus.tools._common import error, ok, services_for
+from daedalus.tools.atlas_telegram import ATLAS_TELEGRAM_TOOLS
 
 HOOK = "atlas"
 """The key of the service in ``manager.service_hooks``; the Archivist's extension puts it there."""
@@ -48,7 +49,8 @@ RAW_MAX_BYTES = 25 * 1024 * 1024
 READ_BODY_CHARS = 24_000
 """How much of one page a read returns; a longer page says where it was cut."""
 ASK_BODY_CHARS = 6_000
-LINT_CHECKS = ("conflicts", "orphans", "duplicates", "stale")
+LINT_CHECKS = {"conflicts": "conflict", "orphans": "orphan", "duplicates": "duplicate", "stale": "stale"}
+"""The checks as the tool names them (the plural a model writes) and as the store kinds them."""
 DELEGATE_ACTIONS = ("task", "agent")
 CODE_BLOCK = re.compile(r"```.*?```", re.DOTALL)
 
@@ -88,6 +90,24 @@ def _line(node: dict[str, Any]) -> str:
     flags = "" if node.get("sensitivity", "normal") == "normal" else f" · {node['sensitivity']}"
     summary = f" — {node['summary']}" if node.get("summary") else ""
     return f"- [[{node['slug']}]] {node['title']} ({node['kind']}{flags}){summary}"
+
+
+async def search(service: Any, query: str, *, include_sensitive: bool, kinds: list[str] | None = None, cluster: str | None = None,
+                 limit: int = 12) -> list[dict[str, Any]]:
+    """The service's ranked search, and when it finds nothing, the pipeline's own candidate search.
+
+    The ranked search wants every word of the query in a page, which a question asked in a sentence
+    ("what did Sasha say about the trip") never satisfies; the candidate search, which a drop is
+    resolved with, takes any word, any alias and the meaning. Both apply the shield in their SQL."""
+    found = await service.search(query, include_sensitive=include_sensitive, kinds=kinds, cluster_id=cluster, limit=limit)
+    if found or not query.strip():
+        return list(found)
+    pages = []
+    for candidate in await find_candidates(service.store, query, embedder=service.ingest.embedder, include_sensitive=include_sensitive, limit=limit * 2):
+        node = await service.read_page(candidate.slug, include_sensitive=include_sensitive)
+        if node is not None and (not kinds or node["kind"] in kinds) and (not cluster or node.get("cluster_id") == cluster):
+            pages.append(node)
+    return pages[:limit]
 
 
 def _refused(context: ToolContext, exc: Exception) -> ToolResult:
@@ -227,8 +247,8 @@ async def wiki_search(context: ToolContext, query: str, kinds: list[str] | None 
     unknown = [k for k in kinds or () if k not in VALID_KINDS]
     if unknown:
         return error(context, f"unknown kind {unknown[0]!r}; kinds are {', '.join(VALID_KINDS)}")
-    found = await service.search(query, include_sensitive=bool(include_sensitive), kinds=kinds or None, cluster_id=cluster or None,
-                                 limit=max(1, min(int(limit), 50)))
+    found = await search(service, query, include_sensitive=bool(include_sensitive), kinds=kinds or None, cluster=cluster or None,
+                         limit=max(1, min(int(limit), 50)))
     if not found:
         return ok(context, f"no page matches {query!r}", count=0)
     return ok(context, f"{len(found)} page(s):\n" + "\n".join(_line(node) for node in found), count=len(found))
@@ -353,8 +373,6 @@ async def _patch_section(service: Any, slug: str, section: str, patch: str, reas
     """Insert ``patch`` at the end of one section. The whole-page writer appends at the end only, so this
     is the one write the tools make through the store directly; the rules are the same (only ever adds,
     sensitivity only rises, the source is cited, the version is checked)."""
-    from daedalus.atlas.markdown import SENSITIVITY_RANK  # Lazy: only a sectioned patch needs the ranking
-
     node = await service.store.get_node(slug, include_sensitive=True)
     if node is None:
         raise AtlasError(f"no page {slug!r}")
@@ -500,7 +518,7 @@ async def wiki_lint(context: ToolContext, checks: list[str] | None = None) -> To
     unknown = [c for c in checks or () if c not in LINT_CHECKS]
     if unknown:
         return error(context, f"unknown check {unknown[0]!r}; checks are {', '.join(LINT_CHECKS)}")
-    result = await atlas_lint.run_lint(service.store, checks=checks or None, stale_days=service.config.stale_days, embedder=service.ingest.embedder)
+    result = await atlas_lint.run_lint(service.store, checks=[LINT_CHECKS[c] for c in checks] if checks else None, stale_days=service.config.stale_days, embedder=service.ingest.embedder)
     await service.store._announce("atlas.lint.ready", await atlas_lint.open_counts(service.store))
     issues = await service.store.list_lint_issues(status="open", limit=40)
     lines = [f"- {i['id']} {i['kind']}: {i.get('primary_slug') or ''}" + (f" / {i['secondary_slug']}" if i.get("secondary_slug") else "") for i in issues]
@@ -606,6 +624,8 @@ async def bridge_delegate(context: ToolContext, action: str, title: str, brief: 
         return error(context, (f"no project {project_id!r}; " if project_id else "name the project (project_id): ") + "the projects are:\n" + listing)
     text = handover_text(brief, pages)
     if action == "task":
+        # The board's hook is its read-only service; the writer it belongs to is the one the app's own
+        # routes add an operator's task with, so a task handed over from Atlas is the operator's on that board.
         board = getattr(manager, "service_hooks", {}).get("board")
         owner = getattr(board, "__self__", None)
         if owner is None or not hasattr(owner, "add"):
@@ -652,7 +672,7 @@ async def atlas_ask(context: ToolContext, query: str = "", slug: str = "", limit
         return ok(context, _wiki(body, f"page {node['slug']}"), slug=node["slug"])
     if not query.strip():
         return error(context, "give a query to search the wiki, or a slug to read one page")
-    found = await service.search(query, include_sensitive=False, limit=max(1, min(int(limit), 12)))
+    found = await search(service, query, include_sensitive=False, limit=max(1, min(int(limit), 12)))
     if not found:
         return ok(context, f"the wiki has no page about {query!r}", count=0)
     lines = "\n".join(_line(node) for node in found)
@@ -663,4 +683,9 @@ async def atlas_ask(context: ToolContext, query: str = "", slug: str = "", limit
 
 TOOLS = [atlas_ask]
 
-__all__ = ["ATLAS_TOOLS", "HOOK", "TOOLS", "WHY_REQUIRED", "handed_pages", "handover_text", "service_of"]
+
+def build_archivist() -> list[Tool]:
+    """The Archivist's own tools and the read-only Telegram ones, guarded like every discovered tool."""
+    return [_guarded(t() if isinstance(t, type) else t) for t in (*ATLAS_TOOLS, *ATLAS_TELEGRAM_TOOLS)]
+
+__all__ = ["ATLAS_TOOLS", "HOOK", "TOOLS", "WHY_REQUIRED", "build_archivist", "handed_pages", "handover_text", "search", "service_of"]
