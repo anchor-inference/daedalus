@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import uuid
@@ -16,8 +17,15 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from daedalus.browser.model import Owner
 from daedalus.extensions.calendar_google_session import AddressRefused, GoogleCalendars
-from daedalus.extensions.calendar_google_web import SessionExpired, SessionUnavailable, StepFailed
+from daedalus.extensions.calendar_google_web import (
+    ContourGoogleWeb,
+    GoogleWeb,
+    SessionExpired,
+    SessionUnavailable,
+    StepFailed,
+)
 from daedalus.extensions.calendar_sync import CalendarSync, describe
 from daedalus.stores.calendar import OPERATOR, CalendarStore
 from daedalus.stores.planner import PlannerStore
@@ -25,6 +33,9 @@ from daedalus.stores.planner import PlannerStore
 if TYPE_CHECKING:
     from daedalus.app import Application
 
+SIGN_IN_SECONDS = 15 * 60
+"""How long a sign-in waits for the operator before its browser is given up."""
+SIGN_IN_POLL = 2.0
 CALENDAR_ORIGIN = "inbound:calendar"
 """Who an entry's action is from as its session records it: the calendar, a source the app names on the message."""
 
@@ -200,7 +211,13 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     calendar = CalendarStore(app.db, zone_hint(app))
     planner = PlannerStore(app.db)
     secrets_dir = getattr(getattr(app, "settings", None), "secrets_dir", None)
-    google = GoogleCalendars(calendar, secrets_dir) if secrets_dir is not None else None
+    def web_for(owner: str) -> GoogleWeb:
+        browsers = (getattr(app, "extensions", None) or {}).get("browser")
+        if browsers is None or not browsers.configured():
+            raise SessionUnavailable("this installation has no browser to sign in to Google with; connect with the secret iCal address instead")
+        return ContourGoogleWeb(browsers, Owner("service", owner))
+
+    google = GoogleCalendars(calendar, secrets_dir, web_for) if secrets_dir is not None else None
     sync = CalendarSync(calendar, google=google)
     sign_ins: dict[str, dict[str, Any]] = {}
     """Sign-ins in progress, by id: the operator signs in by hand, which takes minutes, so the route
@@ -481,16 +498,27 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         except Exception as exc:
             raise HTTPException(502, f"the calendar could not be read: {describe(exc)}") from exc
 
-    def begin(run: Callable[[], Any]) -> dict[str, Any]:
+    def begin(owner: str, group: str, finish: Callable[[], Any], give_up: Callable[[], Any] | None) -> dict[str, Any]:
+        """Wait in the background for the operator to sign in through the live view of ``group``."""
         sign_id = uuid.uuid4().hex
-        sign_ins[sign_id] = {"id": sign_id, "status": "waiting", "account": None, "error": ""}
+        sign_ins[sign_id] = {"id": sign_id, "status": "waiting", "group_id": group, "account": None, "error": ""}
+        assert google is not None
 
         async def wait() -> None:
             try:
-                sign_ins[sign_id].update(status="done", account=await run())
+                deadline = asyncio.get_running_loop().time() + SIGN_IN_SECONDS
+                while not await google.signed_in(owner):
+                    if sign_ins[sign_id]["status"] == "cancelled" or asyncio.get_running_loop().time() > deadline:
+                        raise TimeoutError("the sign-in was not finished")
+                    await asyncio.sleep(SIGN_IN_POLL)
+                sign_ins[sign_id].update(status="done", account=await finish())
             except Exception as exc:
-                status = "unavailable" if isinstance(exc, SessionUnavailable) else "failed"
+                status = "cancelled" if sign_ins[sign_id]["status"] == "cancelled" else ("unavailable" if isinstance(exc, SessionUnavailable) else "failed")
                 sign_ins[sign_id].update(status=status, error=describe(exc))
+                if give_up is not None:
+                    # A new connection's browser that never signed in is nobody's: it goes with its profile.
+                    with contextlib.suppress(Exception):
+                        await give_up()
 
         task = asyncio.create_task(wait())
         sign_in_tasks.add(task)
@@ -500,7 +528,11 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.post("/api/calendar/google-session/start", status_code=202)
     async def google_sign_in(body: GoogleSignInBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         service = sealed()
-        return begin(lambda: service.sign_in(body.name))
+        try:
+            owner, group = await service.begin_sign_in()
+        except Exception as exc:
+            raise session_refused(exc) from exc
+        return begin(owner, group, lambda: service.finish_sign_in(owner, body.name), lambda: service.abandon(owner))
 
     @api.get("/api/calendar/google-session/sign-ins/{sign_id}")
     async def google_sign_in_state(sign_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -508,12 +540,22 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             raise HTTPException(404, "not found")
         return sign_ins[sign_id]
 
+    @api.post("/api/calendar/google-session/sign-ins/{sign_id}/cancel")
+    async def google_sign_in_cancel(sign_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        if sign_id not in sign_ins:
+            raise HTTPException(404, "not found")
+        if sign_ins[sign_id]["status"] == "waiting":
+            sign_ins[sign_id]["status"] = "cancelled"
+        return sign_ins[sign_id]
+
     @api.post("/api/calendar/google-session/{account_id}/reauth", status_code=202)
     async def google_reauth(account_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         service = sealed()
-        if await calendar.account(account_id) is None:
-            raise HTTPException(404, "not found")
-        return begin(lambda: service.reauth(account_id))
+        try:
+            owner, group = await service.begin_reauth(account_id)
+        except Exception as exc:
+            raise session_refused(exc) from exc
+        return begin(owner, group, lambda: service.finish_reauth(account_id), None)
 
     @api.get("/api/calendar/google-session/{account_id}/calendars")
     async def google_calendars(account_id: str, _: dict[str, Any] = Depends(auth)) -> list[dict[str, Any]]:
@@ -600,6 +642,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.delete("/api/calendar/accounts/{account_id}")
     async def account_delete(account_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, bool]:
         try:
+            if google is not None:
+                # The signed-in browser goes first: its profile holds the operator's Google sign-in.
+                await google.forget(account_id)
             await sync.disconnect(account_id)
         except KeyError as exc:
             raise refused(exc) from exc

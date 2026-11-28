@@ -20,6 +20,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).parent))
 import screenshots as shots  # noqa: E402
 from api_stub import expect_app  # noqa: E402
+from browser_stub import BrowserStub, render_scenes  # noqa: E402
 from calendar_stub import ZONE, CalendarStub  # noqa: E402
 
 BASE = os.environ.get("APP_URL", "http://127.0.0.1:8163/app")
@@ -40,15 +41,19 @@ def shot(page: Page, name: str) -> None:
         page.screenshot(path=str(Path(SHOTS) / f"calendar-{name}.png"))
 
 
-def run(browser, lang: str, width: int, height: int, scheme: str, *, full: bool) -> None:  # type: ignore[no-untyped-def]
+def run(browser, scenes, lang: str, width: int, height: int, scheme: str, *, full: bool) -> None:  # type: ignore[no-untyped-def]
     words = WORDS[lang]
     stub = CalendarStub(lang=lang, plan=False)
+    # The connection's own browser, on a sign-in page: what the operator signs in with.
+    live = BrowserStub(scenes)
+    live.add("v-gcal-stub", scene="signin", owner_kind="service", owner_id="gcal-stub", owner_label="Google Calendar")
     phone = width < 600
     context = browser.new_context(viewport={"width": width, "height": height}, is_mobile=phone, has_touch=phone, timezone_id=ZONE, locale="en-GB" if lang == "en" else "ru-RU", color_scheme=scheme)
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/api/**", lambda route: stub.fulfil(route) or shots.stub(route))
+    live.install(page)
     page.goto(f"{BASE}/calendar?token=t&lang={lang}")
     page.get_by_role("button", name=words["menu"]).click()
     page.get_by_role("menuitem", name=words["connections"]).click()
@@ -76,9 +81,15 @@ def run(browser, lang: str, width: int, height: int, scheme: str, *, full: bool)
         address.fill("https://calendar.google.com/calendar/ical/someone%40example.org/private-0123456789abcdef/basic.ics")
         page.locator("form.cal-gcal-option button[type=submit]").click()
         expect(page.locator(".cal-gcal-read")).to_contain_text("241")
+        stub.google_signed_in = False
         page.get_by_role("button", name=words["sign"]).click()
         expect(page.locator(".cal-signin")).to_be_visible()
+        # The live view of the connection's browser, inside the card.
+        page.locator(".cal-signin-live .bv").first.wait_for(timeout=10000)
+        page.wait_for_timeout(800)
+        page.locator(".cal-signin").scroll_into_view_if_needed()
         shot(page, f"signin-{tag}")
+        stub.google_signed_in = True
         expect(page.get_by_role("button", name=words["keep"])).to_be_visible(timeout=8000)
         page.get_by_role("button", name=words["keep"]).click()
         page.get_by_text(words["advanced"]).wait_for(state="detached", timeout=8000)
@@ -92,11 +103,12 @@ def main() -> int:
         Path(SHOTS).mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=CHROMIUM)
-        run(browser, "en", 1920, 1080, "dark", full=True)
-        run(browser, "ru", 1920, 1080, "dark", full=True)
-        run(browser, "ru", 1366, 768, "dark", full=False)
-        run(browser, "ru", 390, 844, "dark", full=True)
-        run(browser, "en", 1920, 1080, "light", full=False)
+        scenes = render_scenes(browser)
+        run(browser, scenes, "en", 1920, 1080, "dark", full=True)
+        run(browser, scenes, "ru", 1920, 1080, "dark", full=True)
+        run(browser, scenes, "ru", 1366, 768, "dark", full=True)
+        run(browser, scenes, "ru", 390, 844, "dark", full=True)
+        run(browser, scenes, "en", 1920, 1080, "light", full=False)
         browser.close()
     print("calendar google: ok")
     return 0

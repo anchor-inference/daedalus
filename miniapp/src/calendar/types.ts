@@ -123,7 +123,7 @@ export type Account = {
 export type SessionCalendar = { remote_calendar_id: string; name: string; color: string; writable: boolean; primary: boolean; selected: boolean };
 
 /** A sign-in in progress: the operator signs in by hand, and the app asks how it went. */
-export type SignIn = { id: string; status: "waiting" | "done" | "failed" | "unavailable"; account: Account | null; error: string };
+export type SignIn = { id: string; status: "waiting" | "done" | "failed" | "unavailable" | "cancelled"; group_id?: string; account: Account | null; error: string };
 
 /** What "check the connection" found: each step of the session, the first that broke. */
 export type SessionCheck = { ok: boolean; markup_version: string; steps: { step: string; ok: boolean; detail: string }[] };

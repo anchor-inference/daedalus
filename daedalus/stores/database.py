@@ -4451,6 +4451,71 @@ ALTER TABLE calendars_rebuilt RENAME TO calendars;
 
 MIGRATIONS.append((ATLAS_MIGRATION_SQL, True))
 
+# A browser can now belong to a host service as well as to a session or a staff member: the Google
+# calendar's signed-in browser is one, so its cookies live in a profile no conversation's tools can
+# name. Both owner columns are CHECK constraints, which SQLite changes only by rebuilding the table.
+# Every row is copied with its own key: a profile row names a directory the browser daemon keeps the
+# operator's site logins in, and a row lost or re-keyed here is a set of logins gone. Nothing
+# references either table by foreign key, and neither has a trigger; the indexes are recreated as
+# they were.
+BROWSER_SERVICE_OWNER_SQL = """
+CREATE TABLE browser_profiles_rebuilt (
+    id TEXT NOT NULL,
+    env TEXT NOT NULL CHECK (env IN ('container', 'host', 'user')),
+    scope TEXT NOT NULL CHECK (scope IN ('project', 'session', 'staff', 'ephemeral', 'service')),
+    project_id TEXT,
+    session_id TEXT,
+    staff_id TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    PRIMARY KEY (env, id)
+);
+INSERT INTO browser_profiles_rebuilt(id, env, scope, project_id, session_id, staff_id, created_at, last_used_at)
+SELECT id, env, scope, project_id, session_id, staff_id, created_at, last_used_at FROM browser_profiles;
+DROP TABLE browser_profiles;
+ALTER TABLE browser_profiles_rebuilt RENAME TO browser_profiles;
+
+CREATE TABLE browser_groups_rebuilt (
+    id TEXT PRIMARY KEY,
+    env TEXT NOT NULL CHECK (env IN ('container', 'host', 'user')),
+    profile TEXT NOT NULL,
+    browser_id TEXT NOT NULL DEFAULT '',
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('session', 'staff', 'service')),
+    owner_id TEXT NOT NULL,
+    project_id TEXT,
+    session_id TEXT,
+    staff_id TEXT,
+    fresh INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed', 'lost')),
+    close_reason TEXT NOT NULL DEFAULT '',
+    control_owner TEXT NOT NULL DEFAULT 'agent' CHECK (control_owner IN ('agent', 'human', 'paused')),
+    control_reason TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    tabs INTEGER NOT NULL DEFAULT 0,
+    daemon_instance TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_activity_at TEXT NOT NULL,
+    closed_at TEXT,
+    needs_json TEXT,
+    last_action_json TEXT
+);
+INSERT INTO browser_groups_rebuilt(id, env, profile, browser_id, owner_kind, owner_id, project_id, session_id, staff_id, fresh, status, close_reason,
+    control_owner, control_reason, url, title, tabs, daemon_instance, created_by, created_at, last_activity_at, closed_at, needs_json, last_action_json)
+SELECT id, env, profile, browser_id, owner_kind, owner_id, project_id, session_id, staff_id, fresh, status, close_reason,
+    control_owner, control_reason, url, title, tabs, daemon_instance, created_by, created_at, last_activity_at, closed_at, needs_json, last_action_json FROM browser_groups;
+DROP TABLE browser_groups;
+ALTER TABLE browser_groups_rebuilt RENAME TO browser_groups;
+CREATE INDEX browser_groups_by_owner ON browser_groups(owner_kind, owner_id);
+CREATE INDEX browser_groups_by_session ON browser_groups(session_id);
+CREATE INDEX browser_groups_by_staff ON browser_groups(staff_id);
+CREATE INDEX browser_groups_by_project ON browser_groups(project_id);
+CREATE INDEX browser_groups_by_status ON browser_groups(status, env);
+"""
+
+MIGRATIONS.append((BROWSER_SERVICE_OWNER_SQL, True))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

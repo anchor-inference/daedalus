@@ -4,8 +4,9 @@ Two ways, both read through the secret iCal address, because that is the one dep
 a Google calendar without an OAuth client:
 
 - Quick: the operator pastes the address from the calendar's settings. Read-only.
-- Signed in: the operator signs in once in the host's browser; the session finds every calendar and
-  its secret address itself (:mod:`calendar_google_web`), and the operator ticks which to keep.
+- Signed in: the operator signs in once, through the app's live view of a browser of the host's own
+  browser contour that belongs to this connection alone; the browser finds every calendar and its
+  secret address itself (:mod:`calendar_google_web`), and the operator ticks which to keep.
   Reading then needs no session. Writing does, drives Google's own event editor, and is off unless
   the operator turns it on, because that is the part that breaks when Google changes a page.
 
@@ -15,8 +16,9 @@ write that is not yet seen stays a pending local change, is not sent again befor
 :data:`RETRY_AFTER` has passed (the feed can lag behind the editor), and is never sent again once
 its marker is found — which is what keeps a retry from making a second copy.
 
-The secret address and the browser session are sealed with the Atlas cipher; neither is ever put
-in a route's answer, an error or the log.
+The secret addresses are sealed with the Atlas cipher and never put in a route's answer, an error or
+the log. The sign-in itself is not stored here at all: its cookies live in the browser daemon's
+profile of the connection's service owner, and the account keeps only that owner's id.
 """
 
 from __future__ import annotations
@@ -26,7 +28,8 @@ import ipaddress
 import json
 import re
 import socket
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,10 +38,9 @@ from urllib.parse import urlparse
 import httpx
 from icalendar import Calendar, vText
 
-from daedalus.atlas.crypto import AtlasCipher, AtlasCryptoError, key_path_for
+from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.extensions.calendar_google_web import (
     GoogleWeb,
-    PlaywrightGoogleWeb,
     SessionExpired,
     SessionUnavailable,
     StepFailed,
@@ -113,10 +115,11 @@ def _stamp(at: datetime) -> str:
 class GoogleCalendars:
     """Connecting Google calendars both ways, and the part of a sync that is theirs."""
 
-    def __init__(self, store: CalendarStore, secrets_dir: Path, web: GoogleWeb | None = None, *, resolve: Any = None) -> None:
+    def __init__(self, store: CalendarStore, secrets_dir: Path, web_for: Callable[[str], GoogleWeb] | None = None, *, resolve: Any = None) -> None:
         self.store = store
         self.cipher = AtlasCipher(key_path_for(secrets_dir))
-        self.web: GoogleWeb = web or PlaywrightGoogleWeb()
+        self.web_for = web_for
+        """The signed-in browser of one service owner id; ``None`` on an installation with no browser."""
         self.resolve = resolve or public_host
 
     @property
@@ -159,11 +162,16 @@ class GoogleCalendars:
     async def _save(self, account_id: str, credentials: dict[str, Any]) -> None:
         await self.db.execute("UPDATE calendar_accounts SET credentials_json=? WHERE id=?", (json.dumps(credentials), account_id))
 
-    def _state(self, credentials: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return json.loads(self.cipher.unseal_text(credentials["state"]))
-        except (KeyError, AtlasCryptoError, ValueError) as exc:
-            raise SessionExpired("the saved session cannot be read") from exc
+    def _web(self, owner_id: str) -> GoogleWeb:
+        if self.web_for is None:
+            raise SessionUnavailable("this installation has no browser to sign in to Google with; connect with the secret iCal address instead")
+        return self.web_for(owner_id)
+
+    def _browser(self, credentials: dict[str, Any]) -> GoogleWeb:
+        owner = str(credentials.get("browser") or "")
+        if not owner:
+            raise SessionExpired("the connection has no browser of its own")
+        return self._web(owner)
 
     async def _expired(self, account_id: str) -> None:
         await self.db.execute(
@@ -174,26 +182,51 @@ class GoogleCalendars:
     async def _view(self, account_id: str) -> dict[str, Any]:
         return next(item for item in await self.store.accounts() if item["id"] == account_id)
 
-    async def sign_in(self, name: str = "") -> dict[str, Any]:
-        state = await self.web.sign_in()
-        account_id = await self.store.add_session_account(name or "Google Calendar", {"state": self.cipher.seal_text(json.dumps(state)), "feeds": {}, "writes": False})
+    async def begin_sign_in(self) -> tuple[str, str]:
+        """A new browser of its own for a new connection, opened on Google Calendar: ``(owner id,
+        group)``. The operator signs in through the group's live view; nothing is stored until then."""
+        owner = "gcal-" + uuid.uuid4().hex[:24]
+        return owner, await self._web(owner).open_sign_in()
+
+    async def signed_in(self, owner: str) -> bool:
+        return await self._web(owner).signed_in()
+
+    async def finish_sign_in(self, owner: str, name: str = "") -> dict[str, Any]:
+        account_id = await self.store.add_session_account(name or "Google Calendar", {"browser": owner, "feeds": {}, "writes": False})
         await self.discover(account_id)
         return await self._view(account_id)
 
-    async def reauth(self, account_id: str) -> dict[str, Any]:
+    async def abandon(self, owner: str) -> None:
+        """A sign-in given up on: its browser closes and its profile goes, with whatever it held."""
+        await self._web(owner).forget()
+
+    async def begin_reauth(self, account_id: str) -> tuple[str, str]:
+        """The connection's own browser opened again on Google Calendar for the operator to sign in."""
         _, credentials = await self._credentials(account_id)
-        state = await self.web.sign_in()
-        credentials["state"] = self.cipher.seal_text(json.dumps(state))
-        await self._save(account_id, credentials)
+        owner = str(credentials.get("browser") or "")
+        if not owner:
+            raise KeyError(account_id)
+        return owner, await self._web(owner).open_sign_in()
+
+    async def finish_reauth(self, account_id: str) -> dict[str, Any]:
         await self.db.execute("UPDATE calendar_accounts SET status='ok', sync_error='', failures=0, next_sync_at=NULL WHERE id=?", (account_id,))
         announce(self.db, {"change": "account"})
         return await self._view(account_id)
+
+    async def forget(self, account_id: str) -> None:
+        """Before the account goes: its browser closes and its profile, with the sign-in, is deleted."""
+        row = await self.store.account(account_id)
+        if row is None or row["provider"] != "google_session":
+            return
+        owner = str(json.loads(row["credentials_json"] or "{}").get("browser") or "")
+        if owner and self.web_for is not None:
+            await self._web(owner).forget()
 
     async def discover(self, account_id: str) -> list[dict[str, Any]]:
         """Every calendar the session sees, ticked when it is kept here."""
         _, credentials = await self._credentials(account_id)
         try:
-            found = await self.web.calendars(self._state(credentials))
+            found = await self._browser(credentials).calendars()
         except SessionExpired:
             await self._expired(account_id)
             raise
@@ -221,12 +254,11 @@ class GoogleCalendars:
         if unknown:
             raise ValueError("these calendars are not in the account: " + ", ".join(unknown))
         feeds: dict[str, str] = dict(credentials.get("feeds") or {})
-        state = self._state(credentials)
         for remote_id in wanted:
             if remote_id in feeds:
                 continue
             try:
-                address = await self.web.secret_address(state, remote_id)
+                address = await self._browser(credentials).secret_address(remote_id)
             except SessionExpired:
                 await self._expired(account_id)
                 raise
@@ -254,12 +286,7 @@ class GoogleCalendars:
     async def check(self, account_id: str) -> dict[str, Any]:
         """The operator's "check the connection": every step of the session, the first that broke."""
         _, credentials = await self._credentials(account_id)
-        try:
-            state = self._state(credentials)
-        except SessionExpired:
-            await self._expired(account_id)
-            return {"ok": False, "steps": [{"step": "signed_in", "ok": False, "detail": "the saved session cannot be read"}], "markup_version": ""}
-        result = (await self.web.self_test(state)).view()
+        result = (await self._browser(credentials).self_test()).view()
         if any(step["step"] == "signed_in" and not step["ok"] for step in result["steps"]):
             await self._expired(account_id)
         return result
@@ -342,7 +369,7 @@ class GoogleCalendars:
         )
         if not rows:
             return 0
-        state = self._state(credentials)
+        web = self._browser(credentials)
         touched: set[str] = set()
         moment = datetime.now(UTC)
         for row in rows:
@@ -362,11 +389,11 @@ class GoogleCalendars:
                 if not uid:
                     await self.db.execute("DELETE FROM calendar_events WHERE id=? AND version=?", (row["id"], row["version"]))
                     continue
-                await self.web.delete(state, remote, event_id_of(uid))
+                await web.delete(remote, event_id_of(uid))
             elif uid:
-                await self.web.update(state, remote, event_id_of(uid), event)
+                await web.update(remote, event_id_of(uid), event)
             else:
-                await self.web.create(state, remote, event)
+                await web.create(remote, event)
             pending[row["id"]] = {"op": row["dirty"], "at": _stamp(moment)}
             touched.add(calendar["id"])
         changed = 0

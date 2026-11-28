@@ -472,7 +472,11 @@ input.field.cal-num { width: 72px; }
 .cal-gcal-access { font-size: var(--fs-12); color: var(--fg-3); }
 .cal-gcal-kept { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .cal-signin { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font-size: var(--fs-13); }
-.cal-signin .cal-steps { margin: 0; }
+.cal-signin-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cal-signin-head b { flex: 1 1 180px; min-width: 0; }
+.cal-signin-live { display: flex; flex-direction: column; height: clamp(320px, 52vh, 560px); min-height: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.cal-signin-live > * { flex: 1; min-height: 0; }
+.cal-signin-wait { display: flex; align-items: center; justify-content: center; font-size: var(--fs-13); color: var(--fg-2); }
 .cal-gcal-account { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .cal-gcal-switch { display: flex; align-items: center; gap: 8px; font-size: var(--fs-13); }
 .cal-reauth { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--attention); border-radius: var(--radius-sm); font-size: var(--fs-13); }
