@@ -441,6 +441,10 @@ class Settings(BaseSettings):
         return self.secrets_override or self.state_dir / "secrets"
 
     @property
+    def atlas_dir(self) -> Path:
+        return self.state_dir / "atlas"
+
+    @property
     def worktrees_dir(self) -> Path:
         """Where self-development cuts its worktrees: beside the state directory, never inside it.
 

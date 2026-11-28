@@ -27,6 +27,11 @@ dependencies = [
     # browser extra, which a native installation does not carry, and every Computer call there failed
     # on the import until the agent installed it by hand.
     "pillow>=11.0",
+    "telethon>=1.37",
+    "pypdf>=5.0",
+    "beautifulsoup4>=4.12",
+    "pyyaml>=6.0",
+    "watchfiles>=1.0",
 ]
 
 [project.optional-dependencies]
