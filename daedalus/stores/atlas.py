@@ -2837,7 +2837,10 @@ class AtlasStore:
                             f"UPDATE atlas_nodes SET cluster_id = ? WHERE slug IN ({placeholders}) AND deleted_at IS NULL",
                             [cid, *node_slugs],
                         )
-                await self._refresh_index_conn(conn, journal)
+                # Written now, not throttled: the clusters change the index's whole layout once, a night or
+                # an operator's click, and behind the throttle the vault's catalogue kept the old sections
+                # (and named no "Private pages") until some later write came along.
+                await self._write_index_conn(conn, journal)
                 rows = await (await conn.execute("SELECT * FROM atlas_clusters ORDER BY node_count DESC, name ASC")).fetchall()
                 result = [_cluster_from_row(r) for r in rows]
                 edge_count_row = await (await conn.execute("SELECT COUNT(*) AS c FROM atlas_edges")).fetchone()
@@ -2983,9 +2986,11 @@ class AtlasStore:
         return [_drop_from_row(r) for r in rows]
 
     async def list_interrupted_drops(self) -> list[str]:
-        """Ids of the drops a restart cut off (``queued`` or ``processing``), oldest first."""
+        """Ids of the drops a restart cut off, oldest first: ``queued``, ``processing``, and ``failed`` with the
+        error ``cancelled``, which is how the pipeline marks a drop whose worker the shutdown stopped."""
         rows = await self.db.fetchall(
-            "SELECT id FROM atlas_drops WHERE status IN ('queued', 'processing') ORDER BY created_at ASC"
+            """SELECT id FROM atlas_drops WHERE status IN ('queued', 'processing') OR (status = 'failed' AND error = 'cancelled')
+               ORDER BY created_at ASC"""
         )
         return [str(r["id"]) for r in rows]
 

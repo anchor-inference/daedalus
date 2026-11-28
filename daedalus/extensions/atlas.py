@@ -167,7 +167,7 @@ class AtlasService:
         rows = await self.store.list_interrupted_drops()
         for drop_id in rows:
             drop = await self.store.get_drop(drop_id)
-            if drop is not None and drop["status"] == "processing":
+            if drop is not None and drop["status"] in ("processing", "failed"):
                 # The pipeline takes up only a queued or failed drop (so two workers never compile one
                 # twice); a drop a restart cut off mid-compile is put back in the queue first, or it
                 # would stay "processing" for ever.
