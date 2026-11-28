@@ -13,6 +13,8 @@ import { FamilyGlyph } from "../ui/provider-mark";
 import { confirmAsync, errorText } from "../ui";
 import { useQuery, invalidate } from "../store";
 import { ACCOUNTS, CALENDARS, PALETTE, refreshPlanner } from "./data";
+import { BrowserPanel } from "../browser/BrowserPanel";
+import { useBrowserGroup } from "../browser/data";
 import type { Account, Occurrence, Provider, SessionCalendar, SessionCheck, SignIn } from "./types";
 
 const PROVIDERS: Provider[] = ["google", "outlook", "yandex", "icloud", "caldav", "ics"];
@@ -180,18 +182,40 @@ function useSignIn(toast: (text: string) => void, done: (account: Account) => vo
     try { setWaiting(await api.post<SignIn>(path, body)); }
     catch (exc) { setFailed(errorText(exc)); }
   }
-  return { waiting: !!waiting, failed, start };
+  async function cancel() {
+    if (!waiting) return;
+    try { await api.post(`/api/calendar/google-session/sign-ins/${encodeURIComponent(waiting.id)}/cancel`); }
+    catch (exc) { toast(errorText(exc)); }
+    setWaiting(null);
+  }
+  return { waiting: !!waiting, group: waiting?.group_id ?? null, failed, start, cancel };
+}
+
+/** The browser the operator signs in with, live, as the Browser panel shows any browser: the same view,
+ *  the same "take control", the same sign-in card. It is the host's own browser for this connection,
+ *  which no conversation can reach. */
+function SignInLive({ groupId, toast }: { groupId: string; toast: (text: string) => void }) {
+  const group = useBrowserGroup(groupId);
+  const phone = window.matchMedia("(max-width: 700px)").matches;
+  return (
+    <div className="cal-signin-live">
+      {group ? <BrowserPanel group={group} toast={toast} phone={phone} /> : <div className="cal-signin-wait">{t("cal.google.session.opening")}</div>}
+    </div>
+  );
 }
 
 /** Where a sign-in stands, said where it happens: the window the host opened, or why it could not. */
-function SignInState({ sign }: { sign: { waiting: boolean; failed: string } }) {
+function SignInState({ sign, toast, cancellable = false }: { sign: ReturnType<typeof useSignIn>; toast: (text: string) => void; cancellable?: boolean }) {
   if (sign.waiting) {
     return (
       <div className="cal-signin" role="status">
-        <b>{t("cal.google.session.waiting.title")}</b>
-        <ol className="cal-steps">
-          {[1, 2, 3].map((n) => <li key={n}><span className="cal-step-n">{n}</span><span>{t(`cal.google.session.step.${n}`)}</span></li>)}
-        </ol>
+        <div className="cal-signin-head">
+          <b>{t("cal.google.session.waiting.title")}</b>
+          {sign.group && <a className="btn small" href={`/app/browser/${encodeURIComponent(sign.group)}`} target="_blank" rel="noreferrer"><Icon name="external" size={13} /> {t("cal.google.session.full")}</a>}
+          {cancellable && <Button size="sm" variant="quiet" onClick={() => void sign.cancel()}>{t("cal.google.session.cancel")}</Button>}
+        </div>
+        <span className="cal-gcal-hint">{t("cal.google.session.live")}</span>
+        {sign.group && <SignInLive groupId={sign.group} toast={toast} />}
       </div>
     );
   }
@@ -267,7 +291,7 @@ function SessionAccount({ account, toast, after }: { account: Account; toast: (t
           <Button size="sm" variant="primary" busy={sign.waiting} onClick={() => void sign.start(`${base}/reauth`)}>{t("cal.google.reauth.cta")}</Button>
         </div>
       )}
-      <SignInState sign={sign} />
+      <SignInState sign={sign} toast={toast} />
       {!!account.calendars?.length && (
         <ul className="cal-gcal-kept">
           {account.calendars.map((c) => (
@@ -333,7 +357,7 @@ function GoogleConnect({ toast, onDone }: { toast: (text: string) => void; onDon
             <Button busy={sign.waiting} onClick={() => void sign.start("/api/calendar/google-session/start", { name: t("cal.provider.google") })}>{t("cal.google.session.start")}</Button>
           </div>
         )}
-        <SignInState sign={sign} />
+        <SignInState sign={sign} toast={toast} cancellable />
       </div>
       <details className="cal-advanced">
         <summary><Icon name="forward" size={12} /> {t("cal.google.advanced")}</summary>

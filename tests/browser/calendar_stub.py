@@ -237,6 +237,8 @@ class CalendarStub:
         self.empty = False
         """A calendar with nothing on it: the lists of events and tasks come back empty, the calendars stay."""
         ru = lang == "ru"
+        self.google_signed_in = True
+        """Whether a Google sign-in in progress is finished; a check holds it to look at the live view."""
         self.settings: dict = {"week_start": 1, "work_start": "09:00", "work_end": "18:00", "default_view": "week", "default_duration": 60, "default_reminders": [10], "timezone": zone, "show_weekends": True}
 
         def sync(status: str, error: str = "", minutes: int = 6, conflicts: int = 0) -> dict:
@@ -1091,9 +1093,14 @@ class CalendarStub:
             return 201, {"account": row, "events": 241}
         if path.startswith("/api/calendar/google-session/"):
             # Signing in finishes at once here; the host waits for the operator in a real browser.
+            # The browser the operator signs in with is the browser stub's group ``v-gcal-stub``.
             if path == "/api/calendar/google-session/start" or path.endswith("/reauth"):
-                return 202, {"id": "sign-1", "status": "waiting", "account": None, "error": ""}
+                return 202, {"id": "sign-1", "status": "waiting", "group_id": "v-gcal-stub", "account": None, "error": ""}
+            if path.endswith("/cancel"):
+                return 200, {"id": parts[-2], "status": "cancelled", "group_id": "v-gcal-stub", "account": None, "error": ""}
             if path.startswith("/api/calendar/google-session/sign-ins/"):
+                if not self.google_signed_in:
+                    return 200, {"id": parts[-1], "status": "waiting", "group_id": "v-gcal-stub", "account": None, "error": ""}
                 return 200, {"id": parts[-1], "status": "done", "account": {"id": "acc-session", "provider": "google_session", "name": "Google Calendar", "status": "never", "last_sync_at": None, "sync_error": ""}, "error": ""}
             if path.endswith("/calendars"):
                 return 200, [
