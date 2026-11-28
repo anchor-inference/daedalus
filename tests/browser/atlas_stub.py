@@ -173,6 +173,10 @@ class AtlasStub:
         self.lint: dict[str, dict] = {}
         self.schema = SCHEMA_MD
         self.chat_session = ""
+        self.chat_messages: dict[str, list[dict]] = {}
+        self.telegram = TelegramStub(self.now)
+        self.lint_run = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": iso(self.now - timedelta(hours=19, minutes=12)), "last_trigger": "nightly"}
+        self.reindexed = 0
         self.writes: list[tuple[str, str, object]] = []
         """Every write the app made, as (method, path, body): a check reads its clicks back here."""
         self._build_raws()
@@ -571,13 +575,15 @@ class AtlasStub:
         """``(status, content type, body)`` for an Atlas route, or ``None`` for one this does not own
         (the Telegram routes are another stub's)."""
         method = method.upper()
-        if not path.startswith("/api/atlas") or path.startswith("/api/atlas/telegram"):
+        if not path.startswith("/api/atlas"):
             return None
         q = {k: v for k, v in parse_qs(query).items()}
         one = {k: v[-1] for k, v in q.items()}
         parts = path.split("/")[3:]
         if method != "GET":
             self.writes.append((method, path, body if not isinstance(body, dict) or "multipart" not in body else {"multipart": True}))
+        if parts[:1] == ["telegram"]:
+            return self.telegram.answer(method, parts[1:], one, body)
         head = parts[0] if parts else ""
         if head == "status" and method == "GET":
             return _ok(self.status())
@@ -616,9 +622,12 @@ class AtlasStub:
         if head == "chat":
             if parts[1:] == ["replace"] and method == "POST":
                 self.chat_session = _hex(f"chat:{len(self.writes)}")
+                self.chat_messages[self.chat_session] = []
                 return _ok({"session_id": self.chat_session})
             if method == "POST":
-                self.chat_session = self.chat_session or "a71a5a000001"
+                if not self.chat_session:
+                    self.chat_session = "a71a5a000001"
+                    self.chat_messages[self.chat_session] = self.seed_chat()
                 return _ok({"session_id": self.chat_session})
             if method == "GET":
                 return _ok({"session_id": self.chat_session, "model": "Claude Opus 5", "busy": False})
@@ -629,6 +638,9 @@ class AtlasStub:
                     if node["sensitivity"] != "sensitive" or one.get("include_sensitive") == "1":
                         archive.writestr(f"wiki/{node['slug']}.md", node["body_md"])
             return 200, "application/zip", buffer.getvalue()
+        if head == "vault" and parts[1:] == ["reindex"] and method == "POST":
+            self.reindexed += 1
+            return _ok({"started": True}, 202)
         if head == "vault" and method == "GET":
             return _ok({"path": "/data/state/atlas", "pages": len(self.live()), "raws": len(self.raws), "bytes": sum(r["size"] for r in self.raws.values())})
         return _err(404, f"no such Atlas route: {method} {path}")
@@ -944,8 +956,75 @@ class AtlasStub:
                 "edges": [{k: e[k] for k in ("id", "from_slug", "to_slug", "relation", "why", "confidence")} for e in kept],
                 "clusters": self.clusters, "total_nodes": len(live), "total_edges": len(edges), "truncated": len(chosen) < len(live) and one.get("mode") != "neighbourhood", "focus": focus}
 
+    def _lint_progress(self) -> dict:
+        """The hygiene pass by the clock: a hundred and fifty pages a second, then one new finding."""
+        run = self.lint_run
+        if run["running"]:
+            elapsed = (datetime.now(UTC) - run["started_at"]).total_seconds()
+            run["checked"] = min(run["total"], int(elapsed * 150))
+            if run["checked"] >= run["total"]:
+                run.update(running=False, last_finished_at=iso(datetime.now(UTC)), last_trigger="manual")
+                slug = next(s for s in self.nodes if self.nodes[s]["kind"] == "event" and not self.nodes[s]["deleted_at"])
+                lid = _hex(f"lint:run:{len(self.lint)}")
+                self.lint[lid] = {"id": lid, "kind": "stale", "primary_slug": slug, "secondary_slug": None, "payload": {"fact": "Запись к стоматологу на 3 октября", "as_of": "2026-10-03", "reason": "дата прошла"},
+                                  "status": "open", "created_at": iso(datetime.now(UTC)), "resolved_at": None}
+        return {k: (iso(v) if isinstance(v, datetime) else v) for k, v in run.items()}
+
+    def _apply_lint(self, issue: dict, sent: dict) -> list[dict]:
+        """What a decision does to the vault: a merge deletes the merged page into its target, a link adds
+        the edge, a delete removes the orphan; the rest only close the finding."""
+        action = sent.get("action")
+        now = iso(datetime.now(UTC))
+        if action == "merge" and issue["secondary_slug"]:
+            target = sent.get("target") or issue["primary_slug"]
+            source = issue["secondary_slug"] if target == issue["primary_slug"] else issue["primary_slug"]
+            gone, kept = self.nodes[source], self.nodes[target]
+            gone["deleted_at"] = now
+            kept["aliases"] = [*kept["aliases"], gone["title"], *gone["aliases"]]
+            kept["version"] += 1
+            self._count_clusters()
+            return [{"slug": target, "action": "merged", "version": kept["version"]}, {"slug": source, "action": "deleted", "version": gone["version"]}]
+        if action == "link" and sent.get("target"):
+            self._edge(issue["primary_slug"], sent["target"], sent.get("relation", "mentions"), sent.get("why", ""))
+            return [{"slug": issue["primary_slug"], "action": "linked", "version": self.nodes[issue["primary_slug"]]["version"]}]
+        if action == "delete":
+            self.nodes[issue["primary_slug"]]["deleted_at"] = now
+            self._count_clusters()
+            return [{"slug": issue["primary_slug"], "action": "deleted", "version": self.nodes[issue["primary_slug"]]["version"]}]
+        return []
+
+    def seed_chat(self) -> list[dict]:
+        """The Archivist's conversation as the pictures show it: a question, three tool steps, an answer
+        with wikilinks and a date that offers a calendar event."""
+        out: list[dict] = []
+        seq = 1
+        at = self.now - timedelta(minutes=6)
+        for role, content in CHAT_SEED:
+            if role == "tools":
+                calls = [{"id": f"tc{seq}{i}", "name": name, "arguments": args} for i, (name, args, _) in enumerate(content)]
+                out.append({"role": "assistant", "seq": seq, "text": "", "thinking": "", "tool_calls": calls, "tool_results": [], "created_at": iso(at)})
+                seq += 1
+                out.append({"role": "tool", "seq": seq, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": f"tc{seq - 1}{i}", "content": result, "is_error": False} for i, (_, _, result) in enumerate(content)], "created_at": iso(at)})
+            else:
+                out.append({"role": role, "seq": seq, "text": content, "thinking": "", "tool_calls": [], "tool_results": [], "created_at": iso(at)})
+            seq += 1
+            at += timedelta(seconds=20)
+        return out
+
+    def chat_post(self, sid: str, text: str) -> dict:
+        """A message to the Archivist: it is kept, and a short answer that searched the wiki follows."""
+        messages = self.chat_messages.setdefault(sid, [])
+        seq = (messages[-1]["seq"] if messages else 0) + 1
+        now = iso(datetime.now(UTC))
+        messages.append({"role": "user", "seq": seq, "text": text, "thinking": "", "tool_calls": [], "tool_results": [], "created_at": now})
+        messages.append({"role": "assistant", "seq": seq + 1, "text": "", "thinking": "", "tool_calls": [{"id": f"tc{seq}", "name": "WikiSearch", "arguments": {"query": text[:40]}}], "tool_results": [], "created_at": now})
+        messages.append({"role": "tool", "seq": seq + 2, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": f"tc{seq}", "content": "3 страницы", "is_error": False}], "created_at": now})
+        messages.append({"role": "assistant", "seq": seq + 3, "text": "Нашёл три страницы, главная — [[Паттерн LLM Wiki: сырые исходники отдельно, скомпилированная вики отдельно]]. План: 1. перечитать, 2. связать с [[graphify|Graphify]].", "thinking": "", "tool_calls": [], "tool_results": [], "created_at": now})
+        return {"accepted": True, "seq": seq}
+
     def _lint(self, method: str, rest: list[str], one: dict, body: object) -> tuple[int, str, str | bytes]:
         if not rest and method == "GET":
+            run = self._lint_progress()
             wanted = one.get("status", "open")
             items = [i for i in self.lint.values() if wanted == "all" or i["status"] == wanted]
             if one.get("kind"):
@@ -953,18 +1032,23 @@ class AtlasStub:
             open_items = [i for i in self.lint.values() if i["status"] == "open"]
             counts = {"open": len(open_items), **{k: sum(1 for i in open_items if i["kind"] == k) for k in ("conflict", "orphan", "duplicate", "stale")}}
             def titled(issue: dict) -> dict:
-                return {**issue, "primary_title": self.nodes[issue["primary_slug"]]["title"], "secondary_title": self.nodes[issue["secondary_slug"]]["title"] if issue["secondary_slug"] else None}
-            return _ok({"items": [titled(i) for i in items], "counts": counts})
+                out = {**issue, "primary_title": self.nodes[issue["primary_slug"]]["title"], "secondary_title": self.nodes[issue["secondary_slug"]]["title"] if issue["secondary_slug"] else None}
+                if issue["kind"] == "orphan":
+                    out["payload"] = {"suggested": [{**x, "title": self.nodes[x["slug"]]["title"]} for x in issue["payload"]["suggested"]]}
+                return out
+            return _ok({"items": [titled(i) for i in items], "counts": counts, "run": run})
         if rest == ["run"] and method == "POST":
+            self.lint_run.update(running=True, started_at=datetime.now(UTC), checked=0, total=len(self.live()))
             return _ok({"started": True}, 202)
         if len(rest) == 2 and rest[1] == "resolve" and method == "POST":
             issue = self.lint.get(rest[0])
             if issue is None:
                 return _err(404, "Lint issue not found")
             sent = body if isinstance(body, dict) else {}
+            changed = self._apply_lint(issue, sent)
             issue["status"] = sent.get("status", "resolved")
             issue["resolved_at"] = iso(datetime.now(UTC))
-            return _ok({"issue": issue, "changed": []})
+            return _ok({"issue": issue, "changed": changed})
         return _err(404, "no such lint route")
 
 
@@ -1021,3 +1105,225 @@ TOKYO_BODY = """## Суть
 1. Проверить JR Pass.
 2. Второе — с датой и местом.
 """
+
+
+CHAT_SEED = [
+    ("user", "Что я сохранял про поездку в Токио и что из этого противоречит одно другому?"),
+    ("tools", [("WikiSearch", {"query": "Токио поездка", "kinds": ["event", "decision"]}, "6 страниц: tokyo-trip-2027, alex-k, afuri-ramen …"),
+               ("GraphNeighbors", {"slug": "tokyo-trip-2027", "depth": 2}, "11 страниц, 14 связей"),
+               ("WikiRead", {"slug": "tokyo-trip-2027"}, "Поездка в Токио весной 2027: билеты, жильё, рамэн")]),
+    ("assistant", "В базе шесть страниц про эту поездку. Главное:\n\n- [[tokyo-trip-2027|Поездка в Токио весной 2027]] — план на весну 2027; "
+                  "билеты лучше брать до 15 января.\n- [[alex-k|Алекс К.]] посоветовал Afuri в Сибуе — это записано голосовой заметкой.\n"
+                  "- Старая заметка говорит об осени 2026 (сезон момидзи): это **противоречие** с весенним планом, оно уже в Гигиене.\n\n"
+                  "Если хотите, поставлю напоминание о билетах на 10 января и отмечу старую заметку как устаревшую."),
+]
+
+CHATS = [
+    ("saved", "saved", "Saved Messages", ""), ("1000001", "private", "Алекс К.", "alexk"), ("1000002", "private", "Марина (дизайн-система)", "marina_ds"),
+    ("1000003", "bot", "Daedalus bot", "daedalus_bot"), ("-4001", "group", "Семья", ""), ("-4002", "group", "Ремонт кухни — бригада и закупки", ""),
+    ("-1001000000001", "channel", "Karpathy notes (unofficial)", "karpathy_notes"), ("-1001000000002", "channel", "Graphify — релизы и обсуждения", "graphify"),
+    ("-1001000000003", "group", "Бег по выходным, Москва", "run_msk"), ("1000004", "private", "Клиника на Остоженке", ""),
+]
+
+
+def _qr_svg(seed: int) -> str:
+    """A square of modules that looks like a QR code: the stub's stand-in for the host's segno SVG."""
+    rng = random.Random(seed)
+    size = 25
+    cells = []
+    for y in range(size):
+        for x in range(size):
+            finder = any(x0 <= x < x0 + 7 and y0 <= y < y0 + 7 for x0, y0 in ((0, 0), (size - 7, 0), (0, size - 7)))
+            ring = finder and not any(x0 + 1 <= x < x0 + 6 and y0 + 1 <= y < y0 + 6 for x0, y0 in ((0, 0), (size - 7, 0), (0, size - 7)))
+            core = finder and any(x0 + 2 <= x < x0 + 5 and y0 + 2 <= y < y0 + 5 for x0, y0 in ((0, 0), (size - 7, 0), (0, size - 7)))
+            if ring or core or (not finder and rng.random() < 0.45):
+                cells.append(f'<rect x="{x + 2}" y="{y + 2}" width="1" height="1"/>')
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size + 4} {size + 4}"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">{"".join(cells)}</g></svg>'
+
+
+class TelegramStub:
+    """The Telegram routes (``/api/atlas/telegram/*``) over a scripted account: the code is 12345, the
+    cloud password is ``hunter2`` (two-step verification is on), a QR is "scanned" three seconds after
+    it is shown. An import moves by the clock, about a hundred and fifty messages a second, and meets
+    one flood wait of twelve seconds at the six hundredth message, as a real Saved Messages does."""
+
+    CODE = "12345"
+    PASSWORD = "hunter2"
+
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+        self.logged_in = False
+        self.login: dict = self._login("idle")
+        self.qr_started: datetime | None = None
+        self.policy = {"allowlist": ["-1001000000001"], "denylist": []}
+        self.jobs: list[dict] = []
+        self.configured = True
+        for i, (chat, title, kind, days, count) in enumerate([("saved", "Saved Messages", "tg_saved", 9, 1870), ("-1001000000001", "Karpathy notes (unofficial)", "tg_chat", 21, 312)]):
+            at = iso(now - timedelta(days=days))
+            self.jobs.append({"id": _hex(f"job:{i}"), "chat_id": chat, "chat_title": title, "source_kind": kind, "status": "done", "total_estimated": count, "processed_count": count,
+                              "last_message_id": 90000 - i, "flood_wait_seconds": 0, "flood_wait_until": None, "include_media": True, "max_file_mb": 25, "since_date": None,
+                              "stats": {"messages": count, "drops": int(count * 0.8), "files": int(count * 0.2), "albums": 11, "skipped_large": 2, "skipped_self_destructing": 0, "skipped_service": 14, "skipped_empty": 3, "failed_media": 0},
+                              "skipped": [], "error": "", "created_at": at, "updated_at": at})
+
+    def _login(self, state: str, **extra: object) -> dict:
+        return {"state": state, "method": None, "error": None, "updated_at": iso(datetime.now(UTC)), **extra}
+
+    def account(self) -> dict:
+        return {"id": "tgs1", "user_id": "777000123", "username": "operator", "display_name": "Оператор", "phone_masked": "+7•••••••34", "status": "active", "error": ""}
+
+    def _advance_qr(self) -> None:
+        if self.login["state"] == "qr_waiting" and self.qr_started and (datetime.now(UTC) - self.qr_started).total_seconds() > 3:
+            self.login = self._login("password_required", method="qr", password_hint="кличка первой собаки")
+
+    def chat_rows(self, query: str, kind: str) -> list[dict]:
+        wanted = {"all": None, "saved": {"saved"}, "private": {"private", "bot"}, "groups": {"group"}, "channels": {"channel"}}.get(kind)
+        out = []
+        for i, (cid, ckind, title, user) in enumerate(CHATS):
+            if wanted and ckind not in wanted:
+                continue
+            if query and query.lower() not in title.lower():
+                continue
+            policy = "denied" if cid in self.policy["denylist"] else "allowed" if cid in self.policy["allowlist"] else "default"
+            readable = policy != "denied" and (ckind == "saved" or policy == "allowed")
+            out.append({"id": cid, "title": title, "kind": ckind, "username": user, "unread_count": i % 4, "last_message_at": iso(self.now - timedelta(hours=i * 7 + 1)), "policy": policy, "readable": readable})
+        return out
+
+    def _job_view(self, job: dict) -> dict:
+        """Moves a running job on by the clock, with one flood wait at the six hundredth message."""
+        if job["status"] == "running":
+            now = datetime.now(UTC)
+            elapsed = (now - job["_since"]).total_seconds()
+            moved = job["_base"] + int(elapsed * 150)
+            if job["_base"] < 600 <= moved and not job["_waited"]:
+                job["_waited"] = True
+                job["_wait_from"] = job["_since"] + timedelta(seconds=(600 - job["_base"]) / 150)
+            processed = moved
+            if job.get("_wait_from"):
+                wait_end = job["_wait_from"] + timedelta(seconds=12)
+                if now < wait_end:
+                    processed = 600
+                    job["flood_wait_seconds"] = 12
+                    job["flood_wait_until"] = iso(wait_end)
+                else:
+                    processed = 600 + int((now - wait_end).total_seconds() * 150) if job["_base"] < 600 else moved
+                    job["flood_wait_seconds"] = 0
+                    job["flood_wait_until"] = None
+            job["processed_count"] = min(job["total_estimated"], processed)
+            n = job["processed_count"]
+            job["stats"] = {"messages": n, "drops": int(n * 0.78), "files": int(n * 0.21), "albums": n // 90, "skipped_large": n // 700, "skipped_self_destructing": 1 if n > 300 else 0, "skipped_service": n // 60, "skipped_empty": n // 400, "failed_media": 0}
+            job["last_message_id"] = 91234 - n
+            job["updated_at"] = iso(now)
+            if n >= job["total_estimated"]:
+                job["status"] = "done"
+        return {k: v for k, v in job.items() if not k.startswith("_")}
+
+    def _freeze(self, job: dict) -> None:
+        self._job_view(job)
+        job["_base"] = job["processed_count"]
+
+    def status(self) -> dict:
+        self._advance_qr()
+        running = next((j for j in self.jobs if j["status"] in ("running", "paused")), None)
+        return {"configured": self.configured, "logged_in": self.logged_in, "account": self.account() if self.logged_in else None, "login": self.login, "policy": self.policy,
+                "imports": {"running": self._job_view(running) if running else None, "recent": [self._job_view(j) for j in self.jobs[-5:]]}}
+
+    @staticmethod
+    def _fail(status: int, code: str, message: str, **extra: object) -> tuple[int, str, str | bytes]:
+        return status, "application/json", json.dumps({"detail": {"code": code, "message": message, **extra}})
+
+    def answer(self, method: str, rest: list[str], one: dict, body: object) -> tuple[int, str, str | bytes]:
+        sent = body if isinstance(body, dict) else {}
+        route = "/".join(rest)
+        if route == "status" and method == "GET":
+            return _ok(self.status())
+        if route == "auth/state" and method == "GET":
+            self._advance_qr()
+            return _ok(self.login)
+        if route == "auth/qr/start" and method == "POST":
+            if self.logged_in:
+                return self._fail(409, "already_logged_in", "Log out first")
+            if self.login["state"] in ("code_sent", "password_required") and self.login.get("method") == "phone":
+                return self._fail(409, "login_in_progress", "A phone login is under way")
+            self.qr_started = datetime.now(UTC)
+            self.login = self._login("qr_waiting", method="qr", qr_svg=_qr_svg(int(self.qr_started.timestamp())), expires_at=iso(self.qr_started + timedelta(seconds=30)))
+            return _ok(self.login)
+        if route == "auth/send-code" and method == "POST":
+            phone = "".join(ch for ch in str(sent.get("phone", "")) if ch.isdigit())
+            if len(phone) < 10:
+                return self._fail(400, "phone_invalid", "The number is not a Telegram number")
+            self.login = self._login("code_sent", method="phone", phone_masked=f"+{phone[0]}•••••••{phone[-2:]}", code_via="app")
+            return _ok(self.login)
+        if route == "auth/verify-code" and method == "POST":
+            if self.login["state"] != "code_sent":
+                return self._fail(409, "no_login_in_progress", "No code is awaited")
+            if str(sent.get("code", "")) != self.CODE:
+                return self._fail(400, "code_invalid", "Wrong code")
+            self.login = self._login("password_required", method="phone", password_hint="кличка первой собаки")
+            return _ok({"status": "2fa_required", "hint": "кличка первой собаки", "login": self.login})
+        if route == "auth/verify-password" and method == "POST":
+            self._advance_qr()
+            if self.login["state"] != "password_required":
+                return self._fail(409, "no_login_in_progress", "No password is awaited")
+            if str(sent.get("password", "")) != self.PASSWORD:
+                return self._fail(400, "password_invalid", "Wrong password")
+            self.logged_in = True
+            self.login = self._login("done", method=self.login.get("method"))
+            return _ok({"status": "ok", "account": self.account(), "login": self.login})
+        if route == "auth/cancel" and method == "POST":
+            self.login = self._login("idle")
+            return _ok(self.login)
+        if route == "logout" and method == "POST":
+            self.logged_in = False
+            self.login = self._login("idle")
+            return _ok({"logged_out": True, "telegram_confirmed": True})
+        if not self.logged_in and (route.startswith("chats") or route.startswith("import")):
+            return self._fail(409, "not_logged_in", "No account")
+        if route == "chats" and method == "GET":
+            return _ok({"chats": self.chat_rows(one.get("query", ""), one.get("kind", "all")), "policy": self.policy})
+        if route == "chats/policy" and method == "PATCH":
+            for entry in sent.get("chats", []):
+                cid, policy = entry["chat_id"], entry["policy"]
+                for name in ("allowlist", "denylist"):
+                    if cid in self.policy[name]:
+                        self.policy[name].remove(cid)
+                if policy == "allowed":
+                    self.policy["allowlist"].append(cid)
+                elif policy == "denied":
+                    self.policy["denylist"].append(cid)
+            return _ok({"policy": self.policy})
+        if route == "imports" and method == "GET":
+            return _ok({"jobs": [self._job_view(j) for j in sorted(self.jobs, key=lambda j: j["updated_at"], reverse=True)]})
+        if route == "import" and method == "POST":
+            if any(j["status"] == "running" for j in self.jobs):
+                return self._fail(409, "import_running", "An import is running")
+            now = datetime.now(UTC)
+            job = {"id": _hex(f"job:{len(self.jobs)}:{now.timestamp()}"), "chat_id": "saved", "chat_title": "Saved Messages", "source_kind": "tg_saved", "status": "running",
+                   "total_estimated": 4200, "processed_count": 0, "last_message_id": 91234, "flood_wait_seconds": 0, "flood_wait_until": None,
+                   "include_media": bool(sent.get("include_media", True)), "max_file_mb": int(sent.get("max_file_mb", 25)), "since_date": sent.get("since_date"),
+                   "stats": {}, "skipped": [], "error": "", "created_at": iso(now), "updated_at": iso(now), "_since": now, "_base": 0, "_waited": False}
+            self.jobs.append(job)
+            return _ok({"job": self._job_view(job)}, 201)
+        if rest[:1] == ["import"] and len(rest) >= 2:
+            job = next((j for j in self.jobs if j["id"] == rest[1]), None)
+            if job is None:
+                return self._fail(404, "job_not_found", "No such job")
+            action = rest[2] if len(rest) > 2 else ""
+            if not action and method == "GET":
+                return _ok({"job": self._job_view(job)})
+            self._job_view(job)
+            if job["status"] in ("done", "failed", "cancelled"):
+                return self._fail(409, "job_finished", "The job is finished")
+            if action == "pause":
+                self._freeze(job)
+                job["status"] = "paused"
+                job["flood_wait_seconds"] = 0
+                job["flood_wait_until"] = None
+            elif action == "resume":
+                job["status"] = "running"
+                job["_since"] = datetime.now(UTC)
+                job["_base"] = job["processed_count"]
+            elif action == "cancel":
+                self._freeze(job)
+                job["status"] = "cancelled"
+            return _ok({"job": self._job_view(job)})
+        return _err(404, f"no such Telegram route: {method} {route}")

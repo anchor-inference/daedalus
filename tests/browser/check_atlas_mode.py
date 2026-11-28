@@ -32,9 +32,8 @@ def main() -> int:
         assert page.locator(".atlas-nav .sb-nav-t").evaluate_all("els => els.every(e => e.scrollWidth <= e.clientWidth + 1)")
         assert page.locator(".atlas-archivist").inner_text().strip(), "the Archivist's state is said in the column"
         assert page.locator(".atlas-cluster-row").count() >= 10
-        # The four places another screen fills are routed already.
         page.locator(".atlas-sidebar [data-nav='atlas-graph']").click()
-        page.wait_for_selector(".atlas-placeholder[data-atlas-view='graph']")
+        page.wait_for_selector(".atlas-graph[data-atlas-view='graph']")
         switch_mode(page, "orchestration")
         page.wait_for_url("**/app/orchestration**")
         switch_mode(page, "atlas")
