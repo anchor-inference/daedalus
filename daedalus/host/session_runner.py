@@ -1450,6 +1450,7 @@ class SessionManager:
             settings.vllm_api_key,
             settings.github_token,
             settings.telegram_api_hash,
+            settings.atlas_tg_api_hash,
         ]
         values.extend(p.api_key for p in config.providers.values())
         for server in config.mcp.servers.values():
