@@ -73,6 +73,9 @@ READ_REQUESTS: frozenset[type[TLRequest]] = frozenset({
     functions.channels.GetFullChannelRequest,
     functions.contacts.ResolveUsernameRequest,
     functions.upload.GetFileRequest,
+    # A popular file may be redirected to Telegram's CDN, which serves the same bytes encrypted.
+    functions.upload.GetCdnFileRequest,
+    functions.help.GetCdnConfigRequest,
     functions.help.GetConfigRequest,
     functions.help.GetNearestDcRequest,
     functions.updates.GetStateRequest,
@@ -175,8 +178,11 @@ class MediaSelfDestructing(TelegramError):
     status = 409
 
 
-class ReadOnlyViolation(PermissionError):
-    """A request outside the allowlists reached the client. It is a defect in this host, never a user error."""
+class ReadOnlyViolation(RuntimeError):
+    """A request outside the allowlists reached the client. It is a defect in this host, never a user error.
+
+    Not a ``PermissionError``: that is an ``OSError``, which the connection handling treats as a dropped
+    network and retries, and a refused write must stop loudly instead."""
 
 
 # -- the guarded client ---------------------------------------------------------------------------
