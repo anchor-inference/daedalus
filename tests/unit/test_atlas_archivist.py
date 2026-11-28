@@ -408,3 +408,32 @@ async def test_a_scripted_archivist_turn_writes_a_page_file_and_an_edge_with_its
         assert edge is not None and edge["why"] == "Мария ведёт нас по Киото в поездке"
     finally:
         await manager.close()
+
+
+class _Application:
+    """Hashable, as the Telegram holder keeps one per application."""
+
+    def __init__(self, manager: SessionManager, service: AtlasService) -> None:
+        self.manager = manager
+        self.extensions: dict[str, Any] = {"atlas": service}
+        self.db = manager.db
+        self.settings = manager.settings
+
+
+async def test_the_archivists_turn_gives_its_telegram_tools_the_one_store_of_the_vault(settings: Settings, db: Database) -> None:
+    manager = await _manager(settings, db)
+    try:
+        service, _ = await _service(db, settings, pages=3)
+        app = _Application(manager, service)
+        await api_atlas_chat.install(app)  # type: ignore[arg-type]
+        office = api_atlas_chat.archivist_of(app)  # type: ignore[arg-type]
+        assert office is not None
+        state = await manager.get_state(await office.ensure())
+        assert state is not None
+        notes = await office.turn_notes(state)
+        assert notes is not None and "page(s)" in notes and "schema.md" in notes
+        assert manager.atlas_telegram.store is service.store  # type: ignore[attr-defined]
+        ordinary = await manager.create_session("chat")
+        assert await office.turn_notes(ordinary) is None
+    finally:
+        await manager.close()

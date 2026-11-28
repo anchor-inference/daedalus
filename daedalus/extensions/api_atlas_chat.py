@@ -124,11 +124,11 @@ class Archivist:
         service = atlas_service(self.app)
         if service is None:
             return "\n- Atlas is switched off on this installation: the wiki's tools answer that it is off. Tell the operator."
-        self._attach_telegram()
         try:
+            self._attach_telegram()
             return "\n" + await turn_state(service)
         except Exception:  # noqa: BLE001 — a turn starts without the counts rather than not at all
-            logger.warning("could not read the state of the Atlas vault", exc_info=True)
+            logger.warning("could not prepare the Archivist's turn", exc_info=True)
             return None
 
     def _attach_telegram(self) -> None:
