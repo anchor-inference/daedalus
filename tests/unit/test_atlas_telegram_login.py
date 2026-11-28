@@ -12,7 +12,7 @@ from telethon import errors
 
 from daedalus.atlas import telegram_client as tc
 from daedalus.atlas.crypto import AtlasCipher
-from daedalus.atlas.telegram_client import TelegramAccount
+from daedalus.atlas.telegram_client import SessionRevoked, TelegramAccount
 from daedalus.config import Settings
 from daedalus.stores.atlas import AtlasStore
 from daedalus.stores.database import Database
@@ -222,3 +222,17 @@ async def test_the_chat_policy_is_kept_per_account(db: Database, settings: Setti
     assert policy == {"allowlist": ["5550002"], "denylist": []}
     with pytest.raises(ValueError):
         await account.set_policy([("not-a-number", "allowed")])
+
+
+async def test_a_session_sealed_with_a_lost_key_becomes_a_sign_in_again(db: Database, settings: Settings) -> None:
+    factory = FakeFactory()
+    factory.prepare = lambda client: client.qr_outcomes.append("ok")
+    account, factory, store, cipher = _account(db, settings, factory)
+    await account.start_qr()
+    await _settle(lambda: account.login_view()["state"] == "done")
+    assert await account.session_row() is not None
+    # A fresh key, as a new volume or a deleted secrets file would make silently.
+    other = TelegramAccount(store, AtlasCipher(settings.secrets_dir / "another-key"), client_factory=factory, env=ENV)
+    with pytest.raises(SessionRevoked):
+        await other.bridge()
+    assert await other.session_row() is None, "the unreadable session still counts as signed in"

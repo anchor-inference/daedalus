@@ -228,16 +228,16 @@ async def test_wiki_tools_search_create_patch_merge_and_read_through_the_pipelin
     secret = await _call(tools.wiki_search, context, query="паспорт")
     assert f"[[{named['secret']}]]" in secret.content and "sensitive" in secret.content  # inside the mode it is the operator's
     source = await _call(tools.raw_store, context, content="Саша советует рёкан в Киото: Ryokan Yoshida-sanso")
-    created = await _call(tools.wiki_create, context, title="Рёкан Ёсида-сансо в Киото", kind="concept", body="Посоветовал [[" + named["petrov"] + "]].",
+    created = await _call(tools.wiki_create, context, confidence=0.9, title="Рёкан Ёсида-сансо в Киото", kind="concept", body="Посоветовал [[" + named["petrov"] + "]].",
                           summary="Традиционная гостиница в Киото", aliases=["Yoshida-sanso"], raw_refs=[source.metadata["raw_id"]])
     assert not created.is_error, created.content
     slug = created.metadata["slug"]
     page = await service.store.get_node(slug, include_sensitive=True)
     assert page is not None and page["raw_refs"] == [source.metadata["raw_id"]] and (service.vault_dir / "wiki").exists()
-    assert not (await _call(tools.wiki_create, context, title="x", kind="nonsense", body="", summary="")).content.startswith("created")
-    refused = await _call(tools.wiki_patch, context, slug=slug, patch="Цена 40000 ₽", reason="  ")
+    assert not (await _call(tools.wiki_create, context, confidence=0.9, title="x", kind="nonsense", body="", summary="")).content.startswith("created")
+    refused = await _call(tools.wiki_patch, context, confidence=0.9, slug=slug, patch="Цена 40000 ₽", reason="  ")
     assert refused.is_error and "say why" in refused.content
-    patched = await _call(tools.wiki_patch, context, slug=named["trip"], patch="Ночь в [[" + slug + "]].", reason="добавлен рёкан", raw_ref=source.metadata["raw_id"])
+    patched = await _call(tools.wiki_patch, context, confidence=0.9, slug=named["trip"], patch="Ночь в [[" + slug + "]].", reason="добавлен рёкан", raw_ref=source.metadata["raw_id"])
     assert not patched.is_error, patched.content
     trip = await service.store.get_node(named["trip"], include_sensitive=True)
     assert trip is not None and trip["body_md"].startswith("Вылет 2027-04-02") and trip["body_md"].endswith(f"Ночь в [[{slug}]].")
@@ -245,17 +245,29 @@ async def test_wiki_tools_search_create_patch_merge_and_read_through_the_pipelin
     revisions = await service.store.list_revisions(named["trip"], include_sensitive=True)
     assert revisions[0]["reason"] == "добавлен рёкан"
     await service.store.patch_node(slug, body_md="## Цены\nНочь 40000 ₽.\n\n## Как добраться\nАвтобус 5.", reason="layout", actor="operator")
-    sectioned = await _call(tools.wiki_patch, context, slug=slug, section="Цены", patch="Завтрак включён.", reason="уточнение")
+    sectioned = await _call(tools.wiki_patch, context, confidence=0.9, slug=slug, section="Цены", patch="Завтрак включён.", reason="уточнение")
     assert not sectioned.is_error, sectioned.content
     body = (await service.store.get_node(slug, include_sensitive=True))["body_md"]  # type: ignore[index]
     assert body.index("Завтрак включён.") < body.index("## Как добраться") and "said by the operator" in (await service.store.list_revisions(slug, include_sensitive=True))[0]["reason"]
     twin = await service.store.create_node(title="Yoshida-sanso ryokan", kind="concept", summary="duplicate")
-    merged = await _call(tools.wiki_merge, context, source_slug=twin["slug"], target_slug=slug, reason="одна и та же гостиница")
+    merged = await _call(tools.wiki_merge, context, confidence=0.9, source_slug=twin["slug"], target_slug=slug, reason="одна и та же гостиница")
     assert not merged.is_error and await service.store.get_node(twin["slug"], include_sensitive=True) is None
     linked = await _call(tools.graph_link, context, from_slug=slug, to_slug=named["trip"], relation="part_of", why="ночь в рёкане — часть поездки")
     assert not linked.is_error
     read = await _call(tools.wiki_read, context, slug=slug)
     assert "ночь в рёкане — часть поездки" in read.content and "Ryokan Yoshida-sanso" in read.content and "wiki page from page" in read.content
+
+
+async def test_a_write_under_the_bar_is_refused_until_the_operator_has_said_yes(db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    service, named = await _service(db, settings, pages=5)
+    context = _context(monkeypatch, _fake_manager(service, db))
+    unsure = await _call(tools.wiki_create, context, title="Может быть, встреча", kind="event", body="Кажется, в пятницу.", summary="?", confidence=0.6)
+    assert unsure.is_error and "AskUser" in unsure.content
+    assert await service.store.get_node("может-быть-встреча", include_sensitive=True) is None
+    assert (await _call(tools.wiki_patch, context, slug=named["trip"], patch="?", reason="догадка", confidence=0.5)).is_error
+    sure = await _call(tools.wiki_create, context, title="Может быть, встреча", kind="event", body="В пятницу.", summary="Встреча",
+                       confidence=0.6, operator_confirmed=True)
+    assert not sure.is_error, sure.content
 
 
 async def test_a_link_without_a_why_is_refused_with_the_reason(db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -389,7 +401,7 @@ async def test_a_scripted_archivist_turn_writes_a_page_file_and_an_edge_with_its
         provider = ScriptedProvider([
             {"tool": "WikiSearch", "args": {"query": "Мария Соколова"}},
             {"tool": "WikiCreate", "args": {"title": "Мария Соколова", "kind": "person", "body": "Гид в Киото, знакомая [[" + named["petrov"] + "]].",
-                                            "summary": "Гид в Киото"}},
+                                            "summary": "Гид в Киото", "confidence": 0.9}},
             {"tool": "GraphLink", "args": {"from_slug": "мария-соколова", "to_slug": named["trip"], "relation": "part_of", "why": "Мария ведёт нас по Киото в поездке"}},
             {"text": "Записал [[мария-соколова]] и связал с поездкой."},
         ])

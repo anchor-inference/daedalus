@@ -563,7 +563,7 @@ def part_archivist(page: Page, host: Host) -> None:
     target = page_by_title(host, "MARK-first")
     host.model.archivist[:] = [
         {"tool": "WikiSearch", "args": {"query": "личная вики"}},
-        {"tool": "WikiCreate", "args": {"title": "Архив переписки с Kenji", "kind": "project", "body": "Что обсуждали с Kenji.", "summary": "Переписка с Kenji"}},
+        {"tool": "WikiCreate", "args": {"title": "Архив переписки с Kenji", "kind": "project", "body": "Что обсуждали с Kenji.", "summary": "Переписка с Kenji", "confidence": 0.9}},
         {"tool": "GraphLink", "args": {"from_slug": "архив-переписки-с-kenji", "to_slug": target["slug"], "relation": "part_of",
                                        "why": "Переписка ведётся в той же вики"}},
         {"text": "Готово: завёл страницу [[Архив переписки с Kenji]] и связал её с [[" + target["slug"] + "]]."},
@@ -707,6 +707,11 @@ def part_sensitive(page: Page, host: Host) -> None:
     options = ok(host.api.get(f"/api/sessions/{ordinary}/live-shares/options"))
     withheld = json.dumps(options.get("withheld"), ensure_ascii=False)
     assert "personal wiki" in withheld, f"the share dialog does not say the wiki is withheld: {withheld[:800]}"
+    # The Archivist's own conversation is never shared: its history holds what it read.
+    archivist = ok(host.api.get("/api/atlas/chat"))
+    archivist_id = archivist.get("session_id") or archivist.get("id") or archivist["session"]["id"]
+    refused = host.api.post(f"/api/sessions/{archivist_id}/live-shares", json={})
+    assert refused.status_code == 403, f"the Archivist's conversation could be shared: {refused.status_code} {refused.text[:200]}"
     door = httpx.Client(base_url=f"http://localhost:{host.door}", timeout=10)
     for path in ("/api/atlas/status", "/api/atlas/nodes", f"/api/atlas/nodes/{slug}", "/api/atlas/chat", "/api/atlas/export"):
         answer = door.get(f"/v/{token}{path}")

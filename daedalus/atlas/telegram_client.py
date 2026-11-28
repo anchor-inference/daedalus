@@ -1196,7 +1196,11 @@ class TelegramAccount:
                 session = self.cipher.unseal_bytes(row["session_encrypted"]).decode("utf-8")
                 api_hash = self.cipher.unseal_bytes(row["api_hash_encrypted"]).decode("utf-8") if row["api_hash_encrypted"] else ""
             except (AtlasCryptoError, UnicodeDecodeError):
-                raise SessionRevoked("the stored session cannot be decrypted; log in again") from None
+                # The key in the secrets directory is not the one the session was sealed with (lost, or made
+                # anew by a fresh volume). The session is gone for good, so it is forgotten like a revoked
+                # one: the screen then shows the sign-in again instead of failing every read with an error.
+                await self._forget(row["id"])
+                raise SessionRevoked("the stored session cannot be decrypted (the key changed); log in again") from None
             credentials = api_credentials(row["api_id"], api_hash, self._env) if row["api_id"] and api_hash else api_credentials(env=self._env)
             client = self._factory(session, credentials.api_id, credentials.api_hash, receive_updates=False)
             session_id = row["id"]

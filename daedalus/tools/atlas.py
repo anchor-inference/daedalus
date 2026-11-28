@@ -75,6 +75,20 @@ def _service(context: ToolContext) -> Any:
     return service_of(_manager(context))
 
 
+def _unsure(context: ToolContext, service: Any, confidence: float, operator_confirmed: bool) -> ToolResult | None:
+    """The "ask rather than guess" rule, kept where the wiki is written and not only in the prompt: a
+    write the Archivist is less sure of than ``[atlas] clarify_below`` (0.80) is refused until the operator
+    has said yes, the same bar the drop pipeline holds its own proposals to."""
+    try:
+        bar = float(service.config.clarify_below)
+    except Exception:  # noqa: BLE001 — a service without a readable config keeps the documented bar
+        bar = 0.80
+    if operator_confirmed or confidence >= bar:
+        return None
+    return error(context, f"not written: you are {confidence:.2f} sure, under the {bar:.2f} this wiki asks at. Ask the operator "
+                          "(AskUser) what you are unsure of, then call again with their answer and operator_confirmed=true.")
+
+
 def _untrusted(body: str, origin: str, source: str) -> str:
     return fenced(body, kind="outside text", origin=origin, source=source, quoted_by="a page")
 
@@ -314,14 +328,16 @@ async def _write(context: ToolContext, service: Any, proposal: dict[str, Any], *
     description=(
         "Create a page: title, kind (thought, image, link, file, concept, decision, quote, event, person, project), body "
         "(Markdown with [[slug]] links), a one-sentence summary, aliases, sensitivity (normal, private, sensitive) and the "
-        "raw_refs it came from. Search first; patch an existing page instead of making a second one."
+        "raw_refs it came from. Search first; patch an existing page instead of making a second one. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def wiki_create(context: ToolContext, title: str, kind: str, body: str, summary: str, aliases: list[str] | None = None,
-                      sensitivity: str = "normal", raw_refs: list[str] | None = None) -> ToolResult:
+async def wiki_create(context: ToolContext, title: str, kind: str, body: str, summary: str, confidence: float, aliases: list[str] | None = None,
+                      sensitivity: str = "normal", raw_refs: list[str] | None = None, operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    if (unsure := _unsure(context, service, confidence, operator_confirmed)) is not None:
+        return unsure
     if sensitivity not in VALID_SENSITIVITIES:
         return error(context, f"sensitivity is one of {', '.join(VALID_SENSITIVITIES)}, not {sensitivity!r}")
     proposal = {"summary": summary, "sensitivity": sensitivity, "confidence": 1.0,
@@ -341,14 +357,16 @@ async def wiki_create(context: ToolContext, title: str, kind: str, body: str, su
     description=(
         "Add to a page without rewriting it: patch is Markdown appended at the end, or at the end of the section whose heading "
         "is section. reason says why the page changes and raw_ref where the new fact came from (a raw_id; empty only when the "
-        "operator said it here). summary replaces the summary; sensitivity can only be raised. Every change is a revision."
+        "operator said it here). summary replaces the summary; sensitivity can only be raised. Every change is a revision. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def wiki_patch(context: ToolContext, slug: str, patch: str, reason: str, raw_ref: str = "", section: str = "",
-                     summary: str = "", sensitivity: str = "") -> ToolResult:
+async def wiki_patch(context: ToolContext, slug: str, patch: str, reason: str, confidence: float, raw_ref: str = "", section: str = "",
+                     summary: str = "", sensitivity: str = "", operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    if (unsure := _unsure(context, service, confidence, operator_confirmed)) is not None:
+        return unsure
     if not reason.strip():
         return error(context, "say why the page changes: reason is what the page's history shows next to this change")
     if sensitivity and sensitivity not in VALID_SENSITIVITIES:
@@ -403,13 +421,16 @@ async def _patch_section(service: Any, slug: str, section: str, patch: str, reas
     name="WikiMerge",
     description=(
         "Merge a duplicate into the page it repeats: source_slug's aliases, [[links]], sources and edges move to target_slug and "
-        "the source goes. reason says why they are the same thing. The merge can be undone from the page's history."
+        "the source goes. reason says why they are the same thing. The merge can be undone from the page's history. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def wiki_merge(context: ToolContext, source_slug: str, target_slug: str, reason: str) -> ToolResult:
+async def wiki_merge(context: ToolContext, source_slug: str, target_slug: str, reason: str, confidence: float,
+                     operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    if (unsure := _unsure(context, service, confidence, operator_confirmed)) is not None:
+        return unsure
     if not reason.strip():
         return error(context, "say why the two pages are the same thing; the history shows it beside the merge")
     try:
