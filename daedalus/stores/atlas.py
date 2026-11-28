@@ -1,24 +1,30 @@
-"""SQLite and Obsidian vault store for Daedalus Atlas mode.
+"""The Atlas wiki: pages, edges and raw captures in SQLite, mirrored as an Obsidian vault on disk.
 
-All writes keep SQLite (``atlas_nodes``, ``atlas_nodes_fts``, ``atlas_revisions``) and the
-Markdown vault (``wiki/<slug>.md``, ``index.md``, ``log.md``) consistent inside a single
-``Database.transaction()``. Read, search, graph-neighbor, and export queries enforce the
-Sensitive Shield (``sensitivity != 'sensitive' AND deleted_at IS NULL``) directly in SQL
-whenever ``include_sensitive=False``.
+The Markdown files under ``wiki/`` are what the operator reads and edits; the database is the index
+the app, the agent and the search read. Every store write changes both under one lock, writing the file
+before the transaction commits and putting the file back when the transaction does not (see
+``_VaultJournal``). ``reconcile_vault`` and the watcher carry edits made in Obsidian the other way.
+
+A sensitive page is filtered out by the SQL of every read that takes ``include_sensitive``, and that
+argument defaults to False: a caller outside the mode gets the shielded view without having to ask.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import hashlib
 import io
 import json
 import logging
+import math
 import mimetypes
+import re
 import secrets
+import time
 import zipfile
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +40,7 @@ from daedalus.atlas.markdown import (
     VALID_SENSITIVITIES,
     VaultPaths,
     append_log_entry,
+    content_sha256,
     ensure_vault_layout,
     render_index_md,
     render_node_markdown,
@@ -44,6 +51,7 @@ from daedalus.atlas.markdown import (
     write_node_file,
 )
 from daedalus.host.filesystem import write_atomically, write_untranslated
+from daedalus.slugs import is_page_slug
 from daedalus.stores.database import Database
 from daedalus.stores.files import safe_name
 from daedalus.stores.sqlite import fts_query
@@ -63,6 +71,39 @@ VALID_IMPORT_SOURCES: tuple[str, ...] = ("tg_saved", "tg_chat")
 VALID_IMPORT_STATUSES: tuple[str, ...] = ("running", "paused", "done", "failed", "cancelled")
 
 _UNSET: Any = object()
+
+BODY_MAX_BYTES = 2 * 1024 * 1024
+"""The largest page body the store accepts. A page is prose; a body past this is a pasted dump that
+would be diffed, indexed and copied whole into every revision of the page."""
+
+DIFF_MAX_LINES = 20_000
+"""Past this many lines on either side the revision keeps no unified diff. ``difflib`` is quadratic
+in the worst case, and a page this long held the write lock for minutes while it compared."""
+
+_WORD_RE = re.compile(r"[\w][\w'.-]*", re.UNICODE)
+"""A word as :func:`daedalus.stores.sqlite.fts_query` cuts one, for building the alias phrase."""
+
+_SENSITIVE_RAW_SQL = """
+    (
+        EXISTS (
+            SELECT 1 FROM atlas_nodes sn, json_each(sn.raw_refs_json) ref
+            WHERE sn.sensitivity = 'sensitive' AND (ref.value = r.id OR ref.value = r.path)
+        )
+        OR EXISTS (
+            SELECT 1 FROM atlas_drops d, json_each(d.created_nodes_json) made
+            JOIN atlas_nodes dn ON dn.slug = made.value
+            WHERE d.raw_id = r.id AND dn.sensitivity = 'sensitive'
+        )
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM atlas_nodes pn, json_each(pn.raw_refs_json) ref
+        WHERE pn.deleted_at IS NULL AND pn.sensitivity != 'sensitive' AND (ref.value = r.id OR ref.value = r.path)
+    )
+"""
+"""True for a raw item ``r`` that only sensitive pages stand on: a sensitive page cites it (by id or by
+vault path) or a drop turned it into a sensitive page, and no live page outside the shield cites it.
+Deleted sensitive pages count, so deleting the page does not make the scan behind it public. An item a
+normal page also cites stays visible with that page, as the export always shipped it."""
 _CANONICAL_FM_KEYS: frozenset[str] = frozenset((*CANONICAL_FRONTMATTER_ORDER, "summary"))
 
 Publish = Callable[..., Awaitable[Any]]
@@ -301,6 +342,23 @@ def _import_job_from_row(row: aiosqlite.Row) -> dict[str, Any]:
     }
 
 
+def _unified_diff(before: str, after: str, slug: str) -> str:
+    old_lines = before.splitlines(keepends=True)
+    new_lines = after.splitlines(keepends=True)
+    if max(len(old_lines), len(new_lines)) > DIFF_MAX_LINES:
+        return ""
+    return "".join(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{slug}.md", tofile=f"b/{slug}.md"))
+
+
+def _check_body_size(body_md: str) -> None:
+    if len(body_md.encode("utf-8")) > BODY_MAX_BYTES:
+        raise AtlasError(f"Page body is larger than {BODY_MAX_BYTES} bytes")
+
+
+def _names_any_slug(line: str, slugs: set[str]) -> bool:
+    return any(f"[[{slug}|" in line or f"[[{slug}]]" in line or f"[[{slug}#" in line for slug in slugs)
+
+
 def _build_node_frontmatter(
     node: Mapping[str, Any],
     *,
@@ -340,7 +398,7 @@ def _extract_custom_frontmatter(frontmatter: Mapping[str, Any]) -> dict[str, Any
     }
     if not raw_extra:
         return {}
-    # Normalize YAML-parsed types (for example datetime.date) into JSON-safe values.
+    # YAML reads a bare date as datetime.date, which the JSON column refuses; it is kept as its text.
     return json.loads(json.dumps(raw_extra, ensure_ascii=False, default=str))
 
 
@@ -359,16 +417,73 @@ def _build_revision_snapshot(node: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+class _VaultJournal:
+    """What one store write did to the vault, so a transaction that does not commit can take it back.
+
+    Every page write puts the file in place before the transaction commits. When the insert or the
+    commit then failed, the file stayed: a page that was never created sat in ``wiki/`` and the next
+    reconcile ingested it, and a patch that rolled back left its new text on disk, which reconcile
+    then took for an operator's edit. A restart in that window still leaves the file ahead of the
+    database; reconcile repairs that case, since the file is then the newer side.
+    """
+
+    _UNREADABLE = object()
+
+    def __init__(self) -> None:
+        self._before: dict[Path, Any] = {}
+        self._appended: dict[Path, int] = {}
+
+    def remember(self, path: Path) -> None:
+        if path in self._before:
+            return
+        try:
+            self._before[path] = path.read_bytes()
+        except FileNotFoundError:
+            self._before[path] = None
+        except OSError:
+            # Unreadable now means unrestorable later; leave it as it is rather than delete it.
+            self._before[path] = self._UNREADABLE
+
+    def remember_append(self, path: Path) -> None:
+        if path in self._appended:
+            return
+        try:
+            self._appended[path] = path.stat().st_size
+        except FileNotFoundError:
+            self._appended[path] = 0
+
+    def restore(self) -> None:
+        for path, before in self._before.items():
+            try:
+                if before is None:
+                    path.unlink(missing_ok=True)
+                elif before is not self._UNREADABLE:
+                    write_atomically(path, before)
+            except OSError:
+                logger.warning("Could not restore %s after a failed Atlas write", path, exc_info=True)
+        for path, size in self._appended.items():
+            try:
+                with path.open("r+b") as handle:
+                    handle.truncate(size)
+            except OSError:
+                logger.warning("Could not trim %s after a failed Atlas write", path, exc_info=True)
+
+
 class AtlasStore:
     """Persistent Atlas knowledge graph, raw store, and Obsidian vault synchronizer."""
 
-    def __init__(self, db: Database, vault_dir: Path, *, publish: Publish | None = None) -> None:
+    def __init__(
+        self, db: Database, vault_dir: Path, *, publish: Publish | None = None, index_interval: float = 2.0
+    ) -> None:
         self.db = db
         self.vault_dir = Path(vault_dir)
         self.wiki_dir = self.vault_dir / "wiki"
         self.raw_dir = self.vault_dir / "raw"
         self.publish = publish
+        self.index_interval = index_interval
         self._vault_lock = asyncio.Lock()
+        self._index_written_at = float("-inf")
+        self._index_task: asyncio.Task[None] | None = None
 
     def ensure_ready(self) -> VaultPaths:
         return ensure_vault_layout(self.vault_dir)
@@ -381,19 +496,112 @@ class AtlasStore:
         except Exception:
             logger.warning("Failed to publish %s event", event_type, exc_info=True)
 
-    async def _refresh_index_conn(self, conn: aiosqlite.Connection) -> None:
+    @contextlib.asynccontextmanager
+    async def _vault_write(self) -> AsyncIterator[_VaultJournal]:
+        """Serialise vault writes and undo the files of one whose transaction raised.
+
+        The transaction is opened inside this block, so an exception from the commit itself also
+        reaches the restore.
+        """
+        journal = _VaultJournal()
+        async with self._vault_lock:
+            try:
+                yield journal
+            except BaseException:
+                journal.restore()
+                raise
+
+    def _write_node(
+        self, journal: _VaultJournal, slug: str, frontmatter: Mapping[str, Any], body_md: str
+    ) -> tuple[Path, str]:
+        journal.remember(wiki_path_for(self.vault_dir, slug))
+        return write_node_file(self.vault_dir, slug, frontmatter, body_md)
+
+    def _unlink_node(self, journal: _VaultJournal, slug: str) -> None:
+        path = wiki_path_for(self.vault_dir, slug)
+        journal.remember(path)
+        path.unlink(missing_ok=True)
+
+    def _log(self, journal: _VaultJournal, action: str, summary: str) -> None:
+        journal.remember_append(self.vault_dir / "log.md")
+        append_log_entry(self.vault_dir, action, summary)
+
+    async def _refresh_index_conn(self, conn: aiosqlite.Connection, journal: _VaultJournal | None = None) -> None:
+        """Rewrite ``index.md`` now, or at most ``index_interval`` seconds from now.
+
+        Rendered in full on every page write, the index made each write cost the size of the wiki: at
+        four thousand pages a write spent 30 ms on it and an import grew quadratically. Within the
+        interval of the last rewrite the write only asks for one, which a single trailing task makes
+        once the burst is over; :meth:`refresh_index` forces it. The index is derived from the
+        database, so a stale one costs nothing but a moment of a stale catalogue in Obsidian.
+        """
+        if time.monotonic() - self._index_written_at < self.index_interval:
+            self._schedule_index()
+            return
+        await self._write_index_conn(conn, journal)
+
+    def _schedule_index(self) -> None:
+        if self._index_task is not None and not self._index_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._index_task = loop.create_task(self._index_later())
+
+    async def _index_later(self) -> None:
+        await asyncio.sleep(self.index_interval)
+        try:
+            await self.refresh_index()
+        except Exception:
+            # The database may be closed under a host that is stopping; the next start rewrites it.
+            logger.debug("Deferred Atlas index rewrite failed", exc_info=True)
+
+    async def refresh_index(self) -> None:
+        """Rewrite ``index.md`` from the database now."""
+        async with self._vault_lock:
+            async with self.db.transaction() as conn:
+                await self._write_index_conn(conn, None)
+
+    async def _write_index_conn(self, conn: aiosqlite.Connection, journal: _VaultJournal | None) -> None:
+        self._index_written_at = time.monotonic()
         self.ensure_ready()
-        node_rows = await (
+        index_path = self.vault_dir / "index.md"
+        rendered = render_index_md(await self._index_rows_conn(conn, include_sensitive=True), await self._clusters_conn(conn))
+        try:
+            if index_path.read_text(encoding="utf-8") == rendered:
+                return
+        except (OSError, UnicodeDecodeError):
+            pass
+        if journal is not None:
+            journal.remember(index_path)
+        write_untranslated(index_path, rendered)
+
+    async def _index_rows_conn(self, conn: aiosqlite.Connection, *, include_sensitive: bool) -> list[dict[str, Any]]:
+        # Only the columns the index shows. Reading every body to list titles made each page write
+        # read the whole wiki.
+        shield = "" if include_sensitive else " AND sensitivity != 'sensitive'"
+        rows = await (
             await conn.execute(
-                "SELECT * FROM atlas_nodes WHERE deleted_at IS NULL ORDER BY updated_at DESC, slug ASC"
+                "SELECT slug, title, kind, sensitivity, aliases_json, cluster_id FROM atlas_nodes"
+                f" WHERE deleted_at IS NULL{shield}"
             )
         ).fetchall()
-        cluster_rows = await (
-            await conn.execute("SELECT * FROM atlas_clusters ORDER BY name ASC")
-        ).fetchall()
-        nodes = [_node_from_row(r) for r in node_rows]
-        clusters = [_cluster_from_row(r) for r in cluster_rows]
-        write_untranslated(self.vault_dir / "index.md", render_index_md(nodes, clusters))
+        return [
+            {
+                "slug": str(r["slug"]),
+                "title": str(r["title"]),
+                "kind": str(r["kind"]),
+                "sensitivity": str(r["sensitivity"]),
+                "aliases": _json_loads(r["aliases_json"], []),
+                "cluster_id": r["cluster_id"],
+            }
+            for r in rows
+        ]
+
+    async def _clusters_conn(self, conn: aiosqlite.Connection) -> list[dict[str, Any]]:
+        rows = await (await conn.execute("SELECT * FROM atlas_clusters ORDER BY name ASC")).fetchall()
+        return [_cluster_from_row(r) for r in rows]
 
     async def _cluster_name_conn(self, conn: aiosqlite.Connection, cluster_id: str | None) -> str | None:
         if not cluster_id:
@@ -429,8 +637,6 @@ class AtlasStore:
             trimmed = base[: 63 - len(suffix)].rstrip("-") or "node"
             candidate = f"{trimmed}{suffix}"
             counter += 1
-
-    # -- raw items -------------------------------------------------------------------------------
 
     async def register_raw(
         self,
@@ -468,7 +674,7 @@ class AtlasStore:
             ext_part = f".{ext}"
 
         self.ensure_ready()
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 existing = await (
                     await conn.execute("SELECT * FROM atlas_raw_items WHERE sha256 = ?", (sha256,))
@@ -477,12 +683,14 @@ class AtlasStore:
                     result = _raw_from_row(existing, deduplicated=True)
                     disk_path = self.vault_dir / result.path
                     if not disk_path.exists():
+                        journal.remember(disk_path)
                         write_atomically(disk_path, data)
                     return result
 
                 raw_id = _new_id()
                 created_at = _now_iso()
                 rel_path = f"raw/{_today_ymd()}/{raw_id}-{stem[:64]}{ext_part}"
+                journal.remember(self.vault_dir / rel_path)
                 write_atomically(self.vault_dir / rel_path, data)
                 ocr_str = json.dumps(ocr_json or {}, ensure_ascii=False)
                 await conn.execute(
@@ -512,8 +720,9 @@ class AtlasStore:
                 assert row is not None
                 return _raw_from_row(row, deduplicated=False)
 
-    async def get_raw_item(self, raw_id: str) -> RawItemResult | None:
-        row = await self.db.fetchone("SELECT * FROM atlas_raw_items WHERE id = ?", (raw_id,))
+    async def get_raw_item(self, raw_id: str, *, include_sensitive: bool = False) -> RawItemResult | None:
+        shield = "" if include_sensitive else f" AND NOT ({_SENSITIVE_RAW_SQL})"
+        row = await self.db.fetchone(f"SELECT * FROM atlas_raw_items r WHERE r.id = ?{shield}", (raw_id,))
         return _raw_from_row(row, deduplicated=False) if row is not None else None
 
     async def update_raw_item(
@@ -541,20 +750,23 @@ class AtlasStore:
             assert updated is not None
             return _raw_from_row(updated, deduplicated=False)
 
-    async def list_raw_items(self, *, source_kind: str | None = None, limit: int = 100) -> list[RawItemResult]:
+    async def list_raw_items(
+        self, *, source_kind: str | None = None, limit: int = 100, include_sensitive: bool = False
+    ) -> list[RawItemResult]:
+        clauses: list[str] = []
+        params: list[Any] = []
         if source_kind is not None:
-            rows = await self.db.fetchall(
-                "SELECT * FROM atlas_raw_items WHERE source_kind = ? ORDER BY created_at DESC LIMIT ?",
-                (source_kind, limit),
-            )
-        else:
-            rows = await self.db.fetchall(
-                "SELECT * FROM atlas_raw_items ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            )
+            clauses.append("r.source_kind = ?")
+            params.append(source_kind)
+        if not include_sensitive:
+            clauses.append(f"NOT ({_SENSITIVE_RAW_SQL})")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        rows = await self.db.fetchall(
+            f"SELECT * FROM atlas_raw_items r {where_sql} ORDER BY r.created_at DESC LIMIT ?",
+            params,
+        )
         return [_raw_from_row(r, deduplicated=False) for r in rows]
-
-    # -- nodes & revisions -----------------------------------------------------------------------
 
     async def create_node(
         self,
@@ -584,13 +796,14 @@ class AtlasStore:
         if actor not in VALID_ACTORS:
             raise AtlasError(f"Unsupported actor: {actor!r}")
 
+        _check_body_size(body_md)
         clean_aliases = _dedupe_str_list(aliases)
         clean_raw_refs = _dedupe_str_list(raw_refs)
         extra_fm = dict(frontmatter) if frontmatter else {}
         now = _now_iso()
         node_id = _new_id()
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 if slug is not None:
                     safe_slug = validate_slug(slug)
@@ -621,7 +834,7 @@ class AtlasStore:
                     "updated_at": now,
                 }
                 fm_doc = _build_node_frontmatter(node_payload, cluster_name=cluster_name)
-                _, file_hash = write_node_file(self.vault_dir, safe_slug, fm_doc, node_payload["body_md"])
+                _, file_hash = self._write_node(journal, safe_slug, fm_doc, node_payload["body_md"])
 
                 await conn.execute(
                     """
@@ -666,8 +879,8 @@ class AtlasStore:
                     """,
                     (_new_id(), safe_slug, sensitivity, actor, reason, raw_id, now),
                 )
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, "node.create", f"[[{safe_slug}|{clean_title}]] ({kind})")
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "node.create", f"[[{safe_slug}|{clean_title}]] ({kind})")
 
                 row = await (await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ?", (safe_slug,))).fetchone()
                 assert row is not None
@@ -709,9 +922,11 @@ class AtlasStore:
             raise AtlasError(f"Unsupported sensitivity: {sensitivity!r}")
 
         validate_slug(slug)
+        if body_md is not None:
+            _check_body_size(body_md)
         now = _now_iso()
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
@@ -743,14 +958,7 @@ class AtlasStore:
                 new_raw_refs = _dedupe_str_list(merged_refs)
                 new_version = current["version"] + 1
 
-                diff_unified = "".join(
-                    difflib.unified_diff(
-                        current["body_md"].splitlines(keepends=True),
-                        new_body.splitlines(keepends=True),
-                        fromfile=f"a/{slug}.md",
-                        tofile=f"b/{slug}.md",
-                    )
-                )
+                diff_unified = _unified_diff(current["body_md"], new_body, slug)
                 prev_snapshot = _build_revision_snapshot(current)
 
                 cluster_name = await self._cluster_name_conn(conn, new_cluster_id)
@@ -771,7 +979,7 @@ class AtlasStore:
                     "updated_at": now,
                 }
                 fm_doc = _build_node_frontmatter(updated_payload, cluster_name=cluster_name)
-                _, file_hash = write_node_file(self.vault_dir, slug, fm_doc, new_body)
+                _, file_hash = self._write_node(journal, slug, fm_doc, new_body)
 
                 await conn.execute(
                     """
@@ -830,8 +1038,8 @@ class AtlasStore:
                         now,
                     ),
                 )
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, "node.patch", f"[[{slug}|{new_title}]] v{new_version}: {reason.strip()}")
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "node.patch", f"[[{slug}|{new_title}]] v{new_version}: {reason.strip()}")
 
                 updated_row = await (await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ?", (slug,))).fetchone()
                 assert updated_row is not None
@@ -843,12 +1051,32 @@ class AtlasStore:
         )
         return updated
 
-    async def list_revisions(self, slug: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    async def list_revisions(self, slug: str, *, limit: int = 50, include_sensitive: bool = False) -> list[dict[str, Any]]:
+        """The page's history, newest first.
+
+        A revision holds the page's earlier text whole and a diff to the text after it, so outside the
+        mode nothing of a sensitive page is listed, and of a page that is normal now, no revision whose
+        text before or after was sensitive.
+        """
         validate_slug(slug)
-        rows = await self.db.fetchall(
+        shield = (
+            ""
+            if include_sensitive
+            else """
+              AND prev_sensitivity != 'sensitive'
+              AND NOT EXISTS (SELECT 1 FROM atlas_nodes n WHERE n.slug = node_slug AND n.sensitivity = 'sensitive')
+              AND NOT EXISTS (
+                  SELECT 1 FROM atlas_revisions later
+                  WHERE later.node_slug = atlas_revisions.node_slug
+                    AND later.version = atlas_revisions.version + 1
+                    AND later.prev_sensitivity = 'sensitive'
+              )
             """
+        )
+        rows = await self.db.fetchall(
+            f"""
             SELECT * FROM atlas_revisions
-            WHERE node_slug = ?
+            WHERE node_slug = ?{shield}
             ORDER BY version DESC, created_at DESC, rowid DESC
             LIMIT ?
             """,
@@ -860,7 +1088,7 @@ class AtlasStore:
         validate_slug(slug)
         now = _now_iso()
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
@@ -928,14 +1156,7 @@ class AtlasStore:
                 restored_body = rev["prev_body_md"]
                 new_version = current["version"] + 1
 
-                diff_unified = "".join(
-                    difflib.unified_diff(
-                        current["body_md"].splitlines(keepends=True),
-                        restored_body.splitlines(keepends=True),
-                        fromfile=f"a/{slug}.md",
-                        tofile=f"b/{slug}.md",
-                    )
-                )
+                diff_unified = _unified_diff(current["body_md"], restored_body, slug)
                 prev_snapshot = _build_revision_snapshot(current)
                 cluster_name = await self._cluster_name_conn(conn, restored_cluster_id)
                 restored_payload: dict[str, Any] = {
@@ -955,7 +1176,7 @@ class AtlasStore:
                     "updated_at": now,
                 }
                 fm_doc = _build_node_frontmatter(restored_payload, cluster_name=cluster_name)
-                _, file_hash = write_node_file(self.vault_dir, slug, fm_doc, restored_body)
+                _, file_hash = self._write_node(journal, slug, fm_doc, restored_body)
 
                 await conn.execute(
                     """
@@ -1012,8 +1233,9 @@ class AtlasStore:
                         now,
                     ),
                 )
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, "node.undo", f"[[{slug}|{restored_title}]] restored to v{new_version} (from {rev['id']})")
+                revived = await self._revive_merged_source_conn(conn, journal, rev, now)
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "node.undo", f"[[{slug}|{restored_title}]] restored to v{new_version} (from {rev['id']})")
 
                 updated_row = await (await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ?", (slug,))).fetchone()
                 assert updated_row is not None
@@ -1023,7 +1245,75 @@ class AtlasStore:
             "atlas.node.changed",
             {"slug": updated["slug"], "action": "updated", "version": updated["version"], "kind": updated["kind"]},
         )
+        if revived is not None:
+            await self._announce(
+                "atlas.node.changed",
+                {"slug": revived["slug"], "action": "created", "version": revived["version"], "kind": revived["kind"]},
+            )
         return updated
+
+    async def _revive_merged_source_conn(
+        self, conn: aiosqlite.Connection, journal: _VaultJournal, rev: Mapping[str, Any], now: str
+    ) -> dict[str, Any] | None:
+        """Bring back the page a merge folded into this one, when the revision undone is that merge.
+
+        Undoing a merge restored the target's own text, and the merged page's text had lived only in
+        the target since the merge: the undo deleted it from the wiki for good. The page comes back as
+        it was when merged. The edges the merge moved onto the target and the wikilinks it rewrote in
+        other pages stay where the merge put them; there is no record of which ones were whose.
+        """
+        reason = str(rev.get("reason") or "")
+        if not reason.startswith("merge:"):
+            return None
+        source_slug = reason.split(":", 2)[1]
+        if not is_page_slug(source_slug):
+            return None
+        row = await (
+            await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NOT NULL", (source_slug,))
+        ).fetchone()
+        if row is None:
+            return None
+        source = _node_from_row(row)
+        version = source["version"] + 1
+        revived_payload = {**source, "version": version, "updated_at": now}
+        cluster_name = await self._cluster_name_conn(conn, source["cluster_id"])
+        fm_doc = _build_node_frontmatter(revived_payload, cluster_name=cluster_name)
+        _, file_hash = self._write_node(journal, source_slug, fm_doc, source["body_md"])
+        await conn.execute(
+            "UPDATE atlas_nodes SET deleted_at = NULL, version = ?, file_hash = ?, updated_at = ? WHERE slug = ?",
+            (version, file_hash, now, source_slug),
+        )
+        await self._upsert_fts_conn(
+            conn,
+            slug=source_slug,
+            title=source["title"],
+            aliases=source["aliases"],
+            summary=source["summary"],
+            body_md=source["body_md"],
+        )
+        await conn.execute(
+            """
+            INSERT INTO atlas_revisions(
+                id, node_slug, version, diff_unified, prev_body_md, prev_title, prev_summary,
+                prev_aliases_json, prev_frontmatter_json, prev_sensitivity, actor, reason, raw_id, created_at
+            ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, 'operator', ?, NULL, ?)
+            """,
+            (
+                _new_id(),
+                source_slug,
+                version,
+                source["body_md"],
+                source["title"],
+                source["summary"],
+                json.dumps(source["aliases"], ensure_ascii=False),
+                json.dumps(_build_revision_snapshot(source), ensure_ascii=False),
+                source["sensitivity"],
+                f"unmerge:{rev['id']}",
+                now,
+            ),
+        )
+        self._log(journal, "node.unmerge", f"[[{source_slug}|{source['title']}]] restored from the undone merge")
+        return {**source, "version": version, "file_hash": file_hash, "deleted_at": None}
 
     async def soft_delete_node(
         self,
@@ -1037,7 +1327,7 @@ class AtlasStore:
         validate_slug(slug)
         now = _now_iso()
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
@@ -1051,9 +1341,9 @@ class AtlasStore:
                 )
                 await conn.execute("DELETE FROM atlas_nodes_fts WHERE slug = ?", (slug,))
                 await conn.execute("DELETE FROM atlas_embeddings WHERE node_slug = ?", (slug,))
-                wiki_path_for(self.vault_dir, slug).unlink(missing_ok=True)
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, "node.delete", f"[[{slug}|{current['title']}]] ({reason})")
+                self._unlink_node(journal, slug)
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "node.delete", f"[[{slug}|{current['title']}]] ({reason})")
 
                 deleted_row = await (await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ?", (slug,))).fetchone()
                 assert deleted_row is not None
@@ -1085,7 +1375,7 @@ class AtlasStore:
         now = _now_iso()
         other_updated: list[dict[str, Any]] = []
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 src_row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (source_slug,))
@@ -1127,7 +1417,8 @@ class AtlasStore:
                     combined_body = target["body_md"]
                 combined_body = rewrite_wikilinks(combined_body, (source_slug, source["title"]), target_slug)
 
-                # Re-point edges while avoiding self-loops and UNIQUE(from_slug, to_slug, relation) collisions.
+                # An edge between the two pages would become a loop on the target, and an edge the target
+                # already has would break UNIQUE(from_slug, to_slug, relation): both are dropped, not moved.
                 edge_rows = await (
                     await conn.execute(
                         "SELECT * FROM atlas_edges WHERE from_slug = ? OR to_slug = ?",
@@ -1178,7 +1469,8 @@ class AtlasStore:
                     (target_slug, source_slug),
                 )
 
-                # Rewrite wikilinks in all other live nodes that point to the merged source.
+                # Links to the merged page would otherwise point at a page that is no longer there; each
+                # page rewritten gets its own revision, so the rewrite is undoable page by page.
                 live_others = await (
                     await conn.execute(
                         "SELECT * FROM atlas_nodes WHERE deleted_at IS NULL AND slug NOT IN (?, ?)",
@@ -1194,7 +1486,7 @@ class AtlasStore:
                     other_cluster_name = await self._cluster_name_conn(conn, other["cluster_id"])
                     other_payload = {**other, "body_md": rewritten, "version": other_version, "updated_at": now}
                     other_fm = _build_node_frontmatter(other_payload, cluster_name=other_cluster_name)
-                    _, other_hash = write_node_file(self.vault_dir, other["slug"], other_fm, rewritten)
+                    _, other_hash = self._write_node(journal, other["slug"], other_fm, rewritten)
                     await conn.execute(
                         "UPDATE atlas_nodes SET body_md = ?, version = ?, file_hash = ?, updated_at = ? WHERE slug = ?",
                         (rewritten, other_version, other_hash, now, other["slug"]),
@@ -1234,14 +1526,7 @@ class AtlasStore:
                     )
 
                 new_version = target["version"] + 1
-                diff_unified = "".join(
-                    difflib.unified_diff(
-                        target["body_md"].splitlines(keepends=True),
-                        combined_body.splitlines(keepends=True),
-                        fromfile=f"a/{target_slug}.md",
-                        tofile=f"b/{target_slug}.md",
-                    )
-                )
+                diff_unified = _unified_diff(target["body_md"], combined_body, target_slug)
                 prev_snapshot = _build_revision_snapshot(target)
                 cluster_name = await self._cluster_name_conn(conn, merged_cluster_id)
                 merged_payload: dict[str, Any] = {
@@ -1261,7 +1546,7 @@ class AtlasStore:
                     "updated_at": now,
                 }
                 fm_doc = _build_node_frontmatter(merged_payload, cluster_name=cluster_name)
-                _, file_hash = write_node_file(self.vault_dir, target_slug, fm_doc, combined_body)
+                _, file_hash = self._write_node(journal, target_slug, fm_doc, combined_body)
 
                 await conn.execute(
                     """
@@ -1321,10 +1606,10 @@ class AtlasStore:
                 )
                 await conn.execute("DELETE FROM atlas_nodes_fts WHERE slug = ?", (source_slug,))
                 await conn.execute("DELETE FROM atlas_embeddings WHERE node_slug = ?", (source_slug,))
-                wiki_path_for(self.vault_dir, source_slug).unlink(missing_ok=True)
-                await self._refresh_index_conn(conn)
-                append_log_entry(
-                    self.vault_dir,
+                self._unlink_node(journal, source_slug)
+                await self._refresh_index_conn(conn, journal)
+                self._log(
+                    journal,
                     "node.merge",
                     f"[[{source_slug}]] -> [[{target_slug}|{target['title']}]]: {reason.strip()}",
                 )
@@ -1347,8 +1632,6 @@ class AtlasStore:
                 {"slug": item["slug"], "action": "updated", "version": item["version"], "kind": item["kind"]},
             )
         return merged_node
-
-    # -- read / search / Sensitive Shield --------------------------------------------------------
 
     async def get_node(self, slug: str, *, include_sensitive: bool = False) -> dict[str, Any] | None:
         validate_slug(slug)
@@ -1445,7 +1728,202 @@ class AtlasStore:
             results.append(node)
         return results
 
-    # -- edges & graph neighbors -----------------------------------------------------------------
+    async def put_embedding(
+        self, slug: str, vector: Sequence[float], *, model: str, content_hash: str = ""
+    ) -> None:
+        """Store the page's vector for ``model``, replacing the one it had.
+
+        ``content_hash`` is what the vector was computed from; passing the page's ``file_hash`` lets
+        :meth:`list_stale_embeddings` find the pages edited since. Vectors are kept as little-endian
+        float32 and normalised here, so the search is a plain dot product.
+        """
+        import numpy as np  # Lazy: the tensor runtime is an optional extra; the rest of the store works without it.
+
+        validate_slug(slug)
+        if not model.strip():
+            raise AtlasError("Embedding model must be named")
+        values = np.asarray(list(vector), dtype=np.float32)
+        if values.ndim != 1 or values.size == 0:
+            raise AtlasError("Embedding vector must be a non-empty list of numbers")
+        norm = float(np.linalg.norm(values))
+        if not math.isfinite(norm) or norm == 0.0:
+            raise AtlasError("Embedding vector must be finite and not all zeros")
+        blob = (values / norm).astype("<f4").tobytes()
+        async with self.db.transaction() as conn:
+            live = await (
+                await conn.execute("SELECT 1 FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
+            ).fetchone()
+            if live is None:
+                raise AtlasNotFound(f"Atlas node not found: {slug}")
+            await conn.execute(
+                """
+                INSERT INTO atlas_embeddings(node_slug, model, dimension, content_hash, vector, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(node_slug) DO UPDATE SET
+                    model = excluded.model,
+                    dimension = excluded.dimension,
+                    content_hash = excluded.content_hash,
+                    vector = excluded.vector,
+                    updated_at = excluded.updated_at
+                """,
+                (slug, model, int(values.size), content_hash, blob, _now_iso()),
+            )
+
+    async def get_embedding(self, slug: str, *, include_sensitive: bool = False) -> dict[str, Any] | None:
+        import numpy as np  # Lazy: the tensor runtime is an optional extra; the rest of the store works without it.
+
+        validate_slug(slug)
+        shield = "" if include_sensitive else " AND n.sensitivity != 'sensitive'"
+        row = await self.db.fetchone(
+            "SELECT e.* FROM atlas_embeddings e JOIN atlas_nodes n ON n.slug = e.node_slug"
+            f" WHERE e.node_slug = ? AND n.deleted_at IS NULL{shield}",
+            (slug,),
+        )
+        if row is None:
+            return None
+        return {
+            "slug": str(row["node_slug"]),
+            "model": str(row["model"]),
+            "dimension": int(row["dimension"]),
+            "content_hash": str(row["content_hash"]),
+            "vector": np.frombuffer(bytes(row["vector"]), dtype="<f4").tolist(),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    async def list_stale_embeddings(self, model: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Live pages with no vector for ``model``, or one computed from other content than the page's
+        ``file_hash``: the work list for whatever computes the vectors. Sensitive pages are listed too,
+        since the vectors never leave the host and the search filters them per caller."""
+        rows = await self.db.fetchall(
+            """
+            SELECT n.slug, n.file_hash FROM atlas_nodes n
+            LEFT JOIN atlas_embeddings e ON e.node_slug = n.slug
+            WHERE n.deleted_at IS NULL
+              AND (e.node_slug IS NULL OR e.model != ? OR e.content_hash != n.file_hash)
+            ORDER BY n.updated_at DESC
+            LIMIT ?
+            """,
+            (model, limit),
+        )
+        return [{"slug": str(r["slug"]), "file_hash": str(r["file_hash"])} for r in rows]
+
+    async def search_hybrid(
+        self,
+        query: str,
+        *,
+        query_vector: Sequence[float] | None = None,
+        model: str | None = None,
+        kinds: Sequence[str] | None = None,
+        cluster_id: str | None = None,
+        include_sensitive: bool = False,
+        limit: int = 12,
+        candidates: int = 50,
+        rrf_k: int = 60,
+    ) -> list[dict[str, Any]]:
+        """Full-text, alias and vector rankings merged by reciprocal rank fusion.
+
+        Each ranking takes its ``candidates`` best pages, with the shield, the kinds and the cluster in
+        its own SQL; a page's score is the sum of ``1 / (rrf_k + rank)`` over the rankings it is in, so
+        higher is better (unlike :meth:`search_nodes`, whose ``score`` is a BM25 rank where lower is
+        better). Without ``query_vector`` the vector ranking is left out. The vector ranking reads only
+        vectors of ``model`` with the query's dimension: a vector from another model is not comparable.
+        Every result carries ``fts_rank``, ``alias_rank`` and ``vector_score`` (None where absent).
+        """
+        import numpy as np  # Lazy: the tensor runtime is an optional extra; the rest of the store works without it.
+
+        if limit < 1:
+            return []
+        clean_kinds: list[str] | None = None
+        if kinds:
+            clean_kinds = [k for k in kinds if k in VALID_KINDS]
+            if not clean_kinds:
+                return []
+        filters: list[str] = ["n.deleted_at IS NULL"]
+        filter_params: list[Any] = []
+        if not include_sensitive:
+            filters.append("n.sensitivity != 'sensitive'")
+        if clean_kinds:
+            filters.append(f"n.kind IN ({', '.join('?' for _ in clean_kinds)})")
+            filter_params.extend(clean_kinds)
+        if cluster_id is not None:
+            filters.append("n.cluster_id = ?")
+            filter_params.append(cluster_id)
+        where_sql = " AND ".join(filters)
+
+        rankings: dict[str, list[str]] = {}
+        fts_expression = fts_query(query)
+        if fts_expression:
+            rows = await self.db.fetchall(
+                f"""
+                SELECT n.slug FROM atlas_nodes_fts f JOIN atlas_nodes n ON n.slug = f.slug
+                WHERE atlas_nodes_fts MATCH ? AND {where_sql}
+                ORDER BY bm25(atlas_nodes_fts, 0.0, 4.0, 3.0, 2.0, 1.0) ASC LIMIT ?
+                """,
+                [fts_expression, *filter_params, candidates],
+            )
+            rankings["fts"] = [str(r["slug"]) for r in rows]
+            words = [w.replace('"', "") for w in _WORD_RE.findall(query)]
+            if words:
+                # The whole query as one phrase in the alias column: "Токио" finds the page whose
+                # alias it is even when the body never says the word.
+                rows = await self.db.fetchall(
+                    f"""
+                    SELECT n.slug FROM atlas_nodes_fts f JOIN atlas_nodes n ON n.slug = f.slug
+                    WHERE atlas_nodes_fts MATCH ? AND {where_sql}
+                    ORDER BY bm25(atlas_nodes_fts, 0.0, 0.0, 1.0, 0.0, 0.0) ASC LIMIT ?
+                    """,
+                    [f'aliases : "{" ".join(words)}"', *filter_params, candidates],
+                )
+                rankings["alias"] = [str(r["slug"]) for r in rows]
+
+        vector_scores: dict[str, float] = {}
+        if query_vector is not None:
+            probe = np.asarray(list(query_vector), dtype=np.float32)
+            norm = float(np.linalg.norm(probe)) if probe.ndim == 1 and probe.size else 0.0
+            if math.isfinite(norm) and norm > 0.0:
+                probe = probe / norm
+                model_sql = " AND e.model = ?" if model else ""
+                rows = await self.db.fetchall(
+                    f"""
+                    SELECT e.node_slug, e.vector FROM atlas_embeddings e JOIN atlas_nodes n ON n.slug = e.node_slug
+                    WHERE e.dimension = ?{model_sql} AND {where_sql}
+                    """,
+                    [int(probe.size), *([model] if model else []), *filter_params],
+                )
+                if rows:
+                    matrix = np.frombuffer(b"".join(bytes(r["vector"]) for r in rows), dtype="<f4").reshape(len(rows), -1)
+                    scores = matrix @ probe
+                    take = min(candidates, len(rows))
+                    best = np.argpartition(-scores, take - 1)[:take]
+                    best = best[np.argsort(-scores[best])]
+                    rankings["vector"] = [str(rows[i]["node_slug"]) for i in best]
+                    vector_scores = {str(rows[i]["node_slug"]): float(scores[i]) for i in best}
+
+        fused: dict[str, float] = {}
+        positions: dict[str, dict[str, int]] = {}
+        for name, slugs in rankings.items():
+            for rank, slug in enumerate(slugs, start=1):
+                fused[slug] = fused.get(slug, 0.0) + 1.0 / (rrf_k + rank)
+                positions.setdefault(slug, {})[name] = rank
+        ordered = sorted(fused, key=lambda slug: (-fused[slug], slug))[:limit]
+        if not ordered:
+            return []
+        rows = await self.db.fetchall(
+            f"SELECT n.* FROM atlas_nodes n WHERE n.slug IN ({', '.join('?' for _ in ordered)}) AND {where_sql}",
+            [*ordered, *filter_params],
+        )
+        by_slug = {str(r["slug"]): _node_from_row(r) for r in rows}
+        results: list[dict[str, Any]] = []
+        for slug in ordered:
+            node = by_slug.get(slug)
+            if node is None:
+                continue
+            node["score"] = fused[slug]
+            node["fts_rank"] = positions[slug].get("fts")
+            node["alias_rank"] = positions[slug].get("alias")
+            node["vector_score"] = vector_scores.get(slug)
+            results.append(node)
+        return results
 
     async def link_nodes(
         self,
@@ -1605,7 +2083,11 @@ class AtlasStore:
             "edges": list(seen_edges.values()),
         }
 
-    # -- vault watcher / reconciler hooks --------------------------------------------------------
+    def _file_still_has(self, slug: str, disk_hash: str) -> bool:
+        try:
+            return content_sha256(wiki_path_for(self.vault_dir, slug).read_bytes()) == disk_hash
+        except OSError:
+            return False
 
     async def apply_external_edit(
         self,
@@ -1617,7 +2099,7 @@ class AtlasStore:
         validate_slug(slug)
         now = _now_iso()
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
@@ -1626,6 +2108,12 @@ class AtlasStore:
                     return False
                 current = _node_from_row(row)
                 if current["file_hash"] == disk_hash:
+                    return False
+                if not self._file_still_has(slug, disk_hash):
+                    # The watcher read the file before a store write replaced it and asked only after
+                    # that write committed: applying what it read put the older text back over the
+                    # newer one as if the operator had typed it, and left the database behind the
+                    # file. The file has moved on; the event for its current bytes will follow.
                     return False
 
                 new_title = str(frontmatter.get("title") or current["title"]).strip() or current["title"]
@@ -1664,14 +2152,7 @@ class AtlasStore:
                 new_extra_fm = _extract_custom_frontmatter(frontmatter)
                 clean_body = body_md.replace("\r\n", "\n").strip("\n")
                 new_version = current["version"] + 1
-                diff_unified = "".join(
-                    difflib.unified_diff(
-                        current["body_md"].splitlines(keepends=True),
-                        clean_body.splitlines(keepends=True),
-                        fromfile=f"a/{slug}.md",
-                        tofile=f"b/{slug}.md",
-                    )
-                )
+                diff_unified = _unified_diff(current["body_md"], clean_body, slug)
                 prev_snapshot = _build_revision_snapshot(current)
 
                 await conn.execute(
@@ -1728,8 +2209,8 @@ class AtlasStore:
                         now,
                     ),
                 )
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, "node.sync", f"[[{slug}|{new_title}]] synced from vault edit")
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "node.sync", f"[[{slug}|{new_title}]] synced from vault edit")
 
         await self._announce(
             "atlas.node.changed",
@@ -1759,7 +2240,7 @@ class AtlasStore:
         extra_fm = _extract_custom_frontmatter(frontmatter)
         cluster_id = str(frontmatter["cluster_id"]) if frontmatter.get("cluster_id") else None
 
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 if cluster_id is not None:
                     c_exists = await (
@@ -1869,8 +2350,8 @@ class AtlasStore:
                     summary=summary,
                     body_md=clean_body,
                 )
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, f"node.{action}", f"[[{slug}|{title}]] imported from vault")
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, f"node.{action}", f"[[{slug}|{title}]] imported from vault")
                 row = await (await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ?", (slug,))).fetchone()
                 assert row is not None
                 node = _node_from_row(row)
@@ -1884,7 +2365,7 @@ class AtlasStore:
     async def delete_from_watcher(self, slug: str) -> bool:
         validate_slug(slug)
         now = _now_iso()
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
@@ -1898,8 +2379,8 @@ class AtlasStore:
                 )
                 await conn.execute("DELETE FROM atlas_nodes_fts WHERE slug = ?", (slug,))
                 await conn.execute("DELETE FROM atlas_embeddings WHERE node_slug = ?", (slug,))
-                await self._refresh_index_conn(conn)
-                append_log_entry(self.vault_dir, "node.delete", f"[[{slug}|{node['title']}]] (obsidian_deleted)")
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "node.delete", f"[[{slug}|{node['title']}]] (obsidian_deleted)")
         await self._announce(
             "atlas.node.changed",
             {"slug": slug, "action": "deleted", "version": node["version"], "kind": node["kind"]},
@@ -1908,7 +2389,7 @@ class AtlasStore:
 
     async def materialize_node_file(self, slug: str) -> None:
         validate_slug(slug)
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 row = await (
                     await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ? AND deleted_at IS NULL", (slug,))
@@ -1918,11 +2399,47 @@ class AtlasStore:
                 node = _node_from_row(row)
                 cluster_name = await self._cluster_name_conn(conn, node["cluster_id"])
                 fm_doc = _build_node_frontmatter(node, cluster_name=cluster_name)
-                _, file_hash = write_node_file(self.vault_dir, slug, fm_doc, node["body_md"])
+                _, file_hash = self._write_node(journal, slug, fm_doc, node["body_md"])
                 if file_hash != node["file_hash"]:
                     await conn.execute("UPDATE atlas_nodes SET file_hash = ? WHERE slug = ?", (file_hash, slug))
 
-    # -- ZIP export (Sensitive Shield enforced in SQL) -------------------------------------------
+    async def _sensitive_slugs(self) -> set[str]:
+        # Deleted, merged and once-sensitive pages count too, so a historical log line never leaks.
+        rows = await self.db.fetchall(
+            """
+            SELECT slug FROM atlas_nodes WHERE sensitivity = 'sensitive'
+            UNION
+            SELECT DISTINCT node_slug AS slug FROM atlas_revisions WHERE prev_sensitivity = 'sensitive'
+            """
+        )
+        return {str(row["slug"]) for row in rows if row["slug"]}
+
+    async def read_index_md(self, *, include_sensitive: bool = False) -> str:
+        """The vault's ``index.md`` as a caller outside the mode may see it, rendered from the database.
+
+        The file on disk lists every page, sensitive ones too: it is the operator's own catalogue in
+        Obsidian. Anything else reads it through here.
+        """
+        async with self.db.transaction() as conn:
+            nodes = await self._index_rows_conn(conn, include_sensitive=include_sensitive)
+            clusters = await self._clusters_conn(conn)
+        return render_index_md(nodes, clusters)
+
+    async def read_log_md(self, *, include_sensitive: bool = False) -> str:
+        """The vault's ``log.md`` without the lines that name a sensitive page, unless asked for them."""
+        log_path = self.vault_dir / "log.md"
+        try:
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return ""
+        if include_sensitive:
+            return log_text
+        sensitive_slugs = await self._sensitive_slugs()
+        if not sensitive_slugs:
+            return log_text
+        return "".join(
+            line for line in log_text.splitlines(keepends=True) if not _names_any_slug(line, sensitive_slugs)
+        )
 
     async def export_vault_zip(self, *, include_sensitive: bool = False) -> bytes:
         self.ensure_ready()
@@ -1933,55 +2450,39 @@ class AtlasStore:
         exported_nodes = [_node_from_row(r) for r in node_rows]
         cluster_rows = await self.db.fetchall("SELECT * FROM atlas_clusters ORDER BY name ASC")
         clusters = [_cluster_from_row(r) for r in cluster_rows]
-        raw_rows = await self.db.fetchall("SELECT * FROM atlas_raw_items ORDER BY created_at ASC")
+        raw_shield = "" if include_sensitive else f"WHERE NOT ({_SENSITIVE_RAW_SQL})"
+        raw_rows = await self.db.fetchall(f"SELECT * FROM atlas_raw_items r {raw_shield} ORDER BY r.created_at ASC")
 
-        allowed_raw_ids: set[str] = set()
+        # Raw items go out only when an exported page cites them, by id or by vault path: the pages
+        # write either form, and matching ids alone dropped every file cited by its path.
+        cited: set[str] = set()
         for node in exported_nodes:
-            allowed_raw_ids.update(node["raw_refs"])
+            cited.update(node["raw_refs"])
 
-        sensitive_slugs: set[str] = set()
-        if not include_sensitive:
-            # Include soft-deleted, merged, and previously sensitive nodes so historical log.md entries never leak.
-            sens_rows = await self.db.fetchall(
-                """
-                SELECT slug FROM atlas_nodes WHERE sensitivity = 'sensitive'
-                UNION
-                SELECT DISTINCT node_slug AS slug FROM atlas_revisions WHERE prev_sensitivity = 'sensitive'
-                """
-            )
-            sensitive_slugs = {str(s_row["slug"]) for s_row in sens_rows if s_row["slug"]}
-
+        vault_root = self.vault_dir.resolve()
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
             schema_path = self.vault_dir / "schema.md"
             if schema_path.exists():
                 archive.write(schema_path, arcname="schema.md")
 
-            index_md = render_index_md(exported_nodes, clusters)
-            archive.writestr("index.md", index_md.encode("utf-8"))
-
-            log_path = self.vault_dir / "log.md"
-            if log_path.exists():
-                log_text = log_path.read_text(encoding="utf-8")
-                if not include_sensitive and sensitive_slugs:
-                    filtered_lines = [
-                        line
-                        for line in log_text.splitlines(keepends=True)
-                        if not any(
-                            f"[[{s}|" in line or f"[[{s}]]" in line or f"[[{s}#" in line
-                            for s in sensitive_slugs
-                        )
-                    ]
-                    log_text = "".join(filtered_lines)
-                archive.writestr("log.md", log_text.encode("utf-8"))
+            archive.writestr("index.md", render_index_md(exported_nodes, clusters).encode("utf-8"))
+            if (self.vault_dir / "log.md").exists():
+                archive.writestr("log.md", (await self.read_log_md(include_sensitive=include_sensitive)).encode("utf-8"))
 
             cluster_map = {c["id"]: c["name"] for c in clusters}
             for node in exported_nodes:
                 slug = node["slug"]
                 disk_file = wiki_path_for(self.vault_dir, slug)
-                if disk_file.exists():
-                    archive.write(disk_file, arcname=f"wiki/{slug}.md")
+                disk_bytes: bytes | None = None
+                with contextlib.suppress(OSError):
+                    disk_bytes = disk_file.read_bytes()
+                if disk_bytes is not None and content_sha256(disk_bytes) == node["file_hash"]:
+                    archive.writestr(f"wiki/{slug}.md", disk_bytes)
                 else:
+                    # The file differs from what the database vouches for: an edit not yet reconciled,
+                    # which may be the one that marked the page sensitive. The export carries the
+                    # database's copy, the one the shield above was applied to.
                     fm_doc = _build_node_frontmatter(node, cluster_name=cluster_map.get(node["cluster_id"] or ""))
                     archive.writestr(
                         f"wiki/{slug}.md",
@@ -1991,15 +2492,16 @@ class AtlasStore:
             for raw_row in raw_rows:
                 raw_id = str(raw_row["id"])
                 rel_path = str(raw_row["path"])
-                if not include_sensitive and raw_id not in allowed_raw_ids:
+                if not include_sensitive and raw_id not in cited and rel_path not in cited:
                     continue
-                disk_raw = self.vault_dir / rel_path
-                if disk_raw.exists() and disk_raw.is_file():
+                disk_raw = (self.vault_dir / rel_path).resolve()
+                if not disk_raw.is_relative_to(vault_root):
+                    logger.warning("Skipping raw item %s whose path leaves the vault", raw_id)
+                    continue
+                if disk_raw.is_file():
                     archive.write(disk_raw, arcname=rel_path)
 
         return buffer.getvalue()
-
-    # -- clusters --------------------------------------------------------------------------------
 
     async def upsert_cluster(
         self,
@@ -2043,7 +2545,7 @@ class AtlasStore:
 
     async def replace_clusters(self, clusters: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         now = _now_iso()
-        async with self._vault_lock:
+        async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 await conn.execute("UPDATE atlas_nodes SET cluster_id = NULL")
                 await conn.execute("DELETE FROM atlas_clusters")
@@ -2066,7 +2568,7 @@ class AtlasStore:
                             f"UPDATE atlas_nodes SET cluster_id = ? WHERE slug IN ({placeholders}) AND deleted_at IS NULL",
                             [cid, *node_slugs],
                         )
-                await self._refresh_index_conn(conn)
+                await self._refresh_index_conn(conn, journal)
                 rows = await (await conn.execute("SELECT * FROM atlas_clusters ORDER BY node_count DESC, name ASC")).fetchall()
                 result = [_cluster_from_row(r) for r in rows]
                 edge_count_row = await (await conn.execute("SELECT COUNT(*) AS c FROM atlas_edges")).fetchone()
@@ -2077,8 +2579,6 @@ class AtlasStore:
             {"edge_count": edge_count, "cluster_count": len(result), "reason": "clusters_recomputed"},
         )
         return result
-
-    # -- drops -----------------------------------------------------------------------------------
 
     async def create_drop(
         self,
@@ -2204,8 +2704,6 @@ class AtlasStore:
             )
         return [_drop_from_row(r) for r in rows]
 
-    # -- lint issues -----------------------------------------------------------------------------
-
     async def create_lint_issue(
         self,
         *,
@@ -2263,8 +2761,6 @@ class AtlasStore:
             updated = await (await conn.execute("SELECT * FROM atlas_lint_issues WHERE id = ?", (issue_id,))).fetchone()
             assert updated is not None
             return _lint_from_row(updated)
-
-    # -- reminders -------------------------------------------------------------------------------
 
     async def create_reminder(
         self,
@@ -2330,8 +2826,6 @@ class AtlasStore:
             updated = await (await conn.execute("SELECT * FROM atlas_reminders WHERE id = ?", (reminder_id,))).fetchone()
             assert updated is not None
             return _reminder_from_row(updated)
-
-    # -- telegram sessions -----------------------------------------------------------------------
 
     async def save_tg_session(
         self,
@@ -2431,8 +2925,6 @@ class AtlasStore:
         async with self.db.transaction() as conn:
             cur = await conn.execute("DELETE FROM atlas_tg_sessions WHERE id = ?", (session_id,))
             return cur.rowcount > 0
-
-    # -- import jobs -----------------------------------------------------------------------------
 
     async def create_import_job(
         self,

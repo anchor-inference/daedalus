@@ -10,6 +10,7 @@ Each migration is found by what it makes, never by its number, since more are ap
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ VISION_EFFORT = _step("_session_vision_effort")
 ORIGIN_INDEX = _sql("board_tasks_by_origin")
 TASK_EXTRAS = _step("_task_extras")
 APPROVALS = next(i for i, step in enumerate(MIGRATIONS) if step is PROJECT_APPROVAL_MIGRATION)
+ATLAS = next(i for i, step in enumerate(MIGRATIONS) if isinstance(step, tuple) and "atlas_nodes_fts" in step[0])
 
 
 def test_the_vision_effort_column_comes_before_the_board_and_the_approvals() -> None:
@@ -103,3 +105,109 @@ async def test_a_live_link_made_before_its_limits_keeps_working_with_none(tmp_pa
             assert [r[0] for r in await db.fetchall("PRAGMA integrity_check")] == ["ok"]
         finally:
             await db.close()
+
+
+async def test_the_atlas_migration_keeps_calendar_rows_and_allows_several_calendars_per_account(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "before-atlas.sqlite"
+    all_migrations = MIGRATIONS
+    monkeypatch.setattr(database_module, "MIGRATIONS", all_migrations[:ATLAS])
+
+    pre_db = Database(db_path, local_env="container")
+    await pre_db.open()
+    await pre_db.execute(
+        """
+        INSERT INTO calendar_accounts(id, provider, name, credentials_json, remote_calendar_id, created_at)
+        VALUES ('acc-google', 'google', 'Work', '{}', 'work-cal', '2026-01-01T00:00:00Z')
+        """
+    )
+    await pre_db.execute(
+        """
+        INSERT INTO calendars(id, name, color, kind, account_id, created_at)
+        VALUES ('cal-work', 'Work', '#34a853', 'google', 'acc-google', '2026-01-01T00:00:00Z')
+        """
+    )
+    await pre_db.execute(
+        """
+        INSERT INTO calendar_events(id, account_id, calendar_id, title, start_at, end_at, updated_at)
+        VALUES ('evt-1', 'acc-google', 'cal-work', 'Planning', '2026-02-01T10:00:00Z', '2026-02-01T11:00:00Z', '2026-01-01T00:00:00Z')
+        """
+    )
+    await pre_db.execute(
+        """
+        INSERT INTO calendar_remote_instances(account_id, remote_id, event_id, original_start)
+        VALUES ('acc-google', 'rem-1', 'evt-1', '2026-02-01T10:00:00Z')
+        """
+    )
+    await pre_db.close()
+
+    monkeypatch.setattr(database_module, "MIGRATIONS", all_migrations)
+    migrated = Database(db_path, local_env="container")
+    await migrated.open()
+    assert (await migrated.fetchone("SELECT version FROM schema_version"))["version"] == len(all_migrations)
+    assert [tuple(r) for r in await migrated.fetchall("PRAGMA integrity_check")] == [("ok",)]
+    assert await migrated.fetchall("PRAGMA foreign_key_check") == []
+
+    assert (await migrated.fetchone("SELECT COUNT(*) AS c FROM calendar_accounts"))["c"] == 1
+    account_columns = {r["name"] for r in await migrated.fetchall("PRAGMA table_info(calendar_accounts)")}
+    assert {"id", "provider", "name", "credentials_json", "remote_calendar_id", "cursor", "last_sync_at", "sync_error",
+            "created_at", "failures", "next_sync_at", "status"} <= account_columns
+    calendar_columns = {r["name"] for r in await migrated.fetchall("PRAGMA table_info(calendars)")}
+    assert {"id", "name", "color", "kind", "account_id", "remote_calendar_id", "visible", "writable", "position",
+            "default_reminders", "created_at"} <= calendar_columns
+    account = await migrated.fetchone("SELECT * FROM calendar_accounts WHERE id = 'acc-google'")
+    assert (account["provider"], account["remote_calendar_id"], account["status"]) == ("google", "work-cal", "ok")
+    assert (await migrated.fetchone("SELECT remote_calendar_id FROM calendars WHERE id = 'cal-work'"))["remote_calendar_id"] == "work-cal"
+    assert (await migrated.fetchone("SELECT COUNT(*) AS c FROM calendar_events"))["c"] == 1
+    assert (await migrated.fetchone("SELECT COUNT(*) AS c FROM calendar_remote_instances"))["c"] == 1
+
+    # Multiple calendars per google_session account and multiple local calendars (account_id=NULL) are allowed.
+    await migrated.execute(
+        """
+        INSERT INTO calendar_accounts(id, provider, name, credentials_json, status, created_at)
+        VALUES ('acc-gs', 'google_session', 'Browser Google', '{}', 'reauth_required', '2026-11-28T00:00:00Z')
+        """
+    )
+    await migrated.execute(
+        """
+        INSERT INTO calendars(id, name, kind, account_id, remote_calendar_id, created_at)
+        VALUES ('cal-gs-1', 'Primary', 'google_session', 'acc-gs', 'primary', '2026-11-28T00:00:00Z'),
+               ('cal-gs-2', 'Family', 'google_session', 'acc-gs', 'family@group', '2026-11-28T00:00:00Z'),
+               ('cal-local-2', 'Atlas Local', 'local', NULL, 'primary', '2026-11-28T00:00:00Z')
+        """
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        await migrated.execute(
+            """
+            INSERT INTO calendars(id, name, kind, account_id, remote_calendar_id, created_at)
+            VALUES ('cal-gs-dup', 'Dup', 'google_session', 'acc-gs', 'primary', '2026-11-28T00:00:00Z')
+            """
+        )
+
+    for table_name in (
+        "atlas_raw_items",
+        "atlas_clusters",
+        "atlas_nodes",
+        "atlas_nodes_fts",
+        "atlas_embeddings",
+        "atlas_edges",
+        "atlas_drops",
+        "atlas_revisions",
+        "atlas_lint_issues",
+        "atlas_reminders",
+        "atlas_tg_sessions",
+        "atlas_import_jobs",
+    ):
+        assert await migrated.fetchone("SELECT name FROM sqlite_master WHERE name = ?", (table_name,)) is not None
+
+    await migrated.close()
+
+    # Re-opening is idempotent.
+    reopened = Database(db_path, local_env="container")
+    await reopened.open()
+    assert (await reopened.fetchone("SELECT version FROM schema_version"))["version"] == len(all_migrations)
+    assert [tuple(r) for r in await reopened.fetchall("PRAGMA integrity_check")] == [("ok",)]
+    assert await reopened.fetchall("PRAGMA foreign_key_check") == []
+    await reopened.close()

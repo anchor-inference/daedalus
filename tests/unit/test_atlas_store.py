@@ -1,4 +1,7 @@
-"""Unit tests for Atlas crypto, Markdown vault sync, AtlasStore, Sensitive Shield, and Migration #179."""
+"""Atlas crypto, the Markdown vault and its sync, ``AtlasStore`` and the sensitive filter.
+
+The migration that makes the tables is tested in ``test_migration_order.py``, found there by what it makes.
+"""
 
 from __future__ import annotations
 
@@ -36,7 +39,6 @@ from daedalus.atlas.markdown import (
     wiki_path_for,
 )
 from daedalus.config import Settings
-from daedalus.stores import database as schema
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasStore
 from daedalus.stores.database import Database
 
@@ -455,103 +457,6 @@ async def test_supporting_tables_crud(db: Database, settings: Settings) -> None:
     assert job2["status"] == "paused"
 
 
-async def test_migration_179_preserves_calendar_data_and_supports_multi_calendar(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db_path = tmp_path / "pre-179.sqlite"
-    all_migrations = schema.MIGRATIONS
-    monkeypatch.setattr(schema, "MIGRATIONS", all_migrations[:178])
-
-    pre_db = Database(db_path)
-    await pre_db.open()
-    await pre_db.execute(
-        """
-        INSERT INTO calendar_accounts(id, provider, name, credentials_json, remote_calendar_id, created_at)
-        VALUES ('acc-google', 'google', 'Work', '{}', 'work-cal', '2026-01-01T00:00:00Z')
-        """
-    )
-    await pre_db.execute(
-        """
-        INSERT INTO calendars(id, name, color, kind, account_id, created_at)
-        VALUES ('cal-work', 'Work', '#34a853', 'google', 'acc-google', '2026-01-01T00:00:00Z')
-        """
-    )
-    await pre_db.execute(
-        """
-        INSERT INTO calendar_events(id, account_id, calendar_id, title, start_at, end_at, updated_at)
-        VALUES ('evt-1', 'acc-google', 'cal-work', 'Planning', '2026-02-01T10:00:00Z', '2026-02-01T11:00:00Z', '2026-01-01T00:00:00Z')
-        """
-    )
-    await pre_db.execute(
-        """
-        INSERT INTO calendar_remote_instances(account_id, remote_id, event_id, original_start)
-        VALUES ('acc-google', 'rem-1', 'evt-1', '2026-02-01T10:00:00Z')
-        """
-    )
-    await pre_db.close()
-
-    monkeypatch.setattr(schema, "MIGRATIONS", all_migrations)
-    migrated = Database(db_path)
-    await migrated.open()
-    assert (await migrated.fetchone("SELECT version FROM schema_version"))["version"] == len(all_migrations)
-    assert [tuple(r) for r in await migrated.fetchall("PRAGMA integrity_check")] == [("ok",)]
-    assert await migrated.fetchall("PRAGMA foreign_key_check") == []
-
-    assert (await migrated.fetchone("SELECT COUNT(*) AS c FROM calendar_accounts"))["c"] == 1
-    assert (await migrated.fetchone("SELECT remote_calendar_id FROM calendars WHERE id = 'cal-work'"))["remote_calendar_id"] == "work-cal"
-    assert (await migrated.fetchone("SELECT COUNT(*) AS c FROM calendar_events"))["c"] == 1
-    assert (await migrated.fetchone("SELECT COUNT(*) AS c FROM calendar_remote_instances"))["c"] == 1
-
-    # Multiple calendars per google_session account and multiple local calendars (account_id=NULL) are allowed.
-    await migrated.execute(
-        """
-        INSERT INTO calendar_accounts(id, provider, name, credentials_json, status, created_at)
-        VALUES ('acc-gs', 'google_session', 'Browser Google', '{}', 'reauth_required', '2026-11-28T00:00:00Z')
-        """
-    )
-    await migrated.execute(
-        """
-        INSERT INTO calendars(id, name, kind, account_id, remote_calendar_id, created_at)
-        VALUES ('cal-gs-1', 'Primary', 'google_session', 'acc-gs', 'primary', '2026-11-28T00:00:00Z'),
-               ('cal-gs-2', 'Family', 'google_session', 'acc-gs', 'family@group', '2026-11-28T00:00:00Z'),
-               ('cal-local-2', 'Atlas Local', 'local', NULL, 'primary', '2026-11-28T00:00:00Z')
-        """
-    )
-    with pytest.raises(sqlite3.IntegrityError):
-        await migrated.execute(
-            """
-            INSERT INTO calendars(id, name, kind, account_id, remote_calendar_id, created_at)
-            VALUES ('cal-gs-dup', 'Dup', 'google_session', 'acc-gs', 'primary', '2026-11-28T00:00:00Z')
-            """
-        )
-
-    for table_name in (
-        "atlas_raw_items",
-        "atlas_clusters",
-        "atlas_nodes",
-        "atlas_nodes_fts",
-        "atlas_embeddings",
-        "atlas_edges",
-        "atlas_drops",
-        "atlas_revisions",
-        "atlas_lint_issues",
-        "atlas_reminders",
-        "atlas_tg_sessions",
-        "atlas_import_jobs",
-    ):
-        assert await migrated.fetchone("SELECT name FROM sqlite_master WHERE name = ?", (table_name,)) is not None
-
-    await migrated.close()
-
-    # Re-opening is idempotent.
-    reopened = Database(db_path)
-    await reopened.open()
-    assert [tuple(r) for r in await reopened.fetchall("PRAGMA integrity_check")] == [("ok",)]
-    assert await reopened.fetchall("PRAGMA foreign_key_check") == []
-    await reopened.close()
-
-
 async def test_export_vault_zip_shields_deleted_merged_downgraded_sensitive_and_unreferenced_raw(
     db: Database,
     settings: Settings,
@@ -719,3 +624,252 @@ async def test_delete_from_watcher_cleans_embeddings_and_ingest_short_circuits_o
     emb_row = await db.fetchone("SELECT 1 FROM atlas_embeddings WHERE node_slug = ?", (node["slug"],))
     assert emb_row is None
 
+
+
+# What the store must hold up against: hostile files in the vault, writes that fail half way, readers
+# outside the mode, and the embeddings the hybrid search ranks by.
+
+
+def test_frontmatter_with_aliases_is_refused_before_it_can_expand() -> None:
+    # Nine levels of nine aliases: a few hundred bytes that serialise to nine to the ninth items.
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    for level in range(1, 9):
+        refs = ", ".join(f"*a{level - 1}" for _ in range(9))
+        lines.append(f"a{level}: &a{level} [{refs}]")
+    with pytest.raises(MarkdownError):
+        parse_frontmatter("---\n" + "\n".join(lines) + "\n---\n\nbody")
+    with pytest.raises(MarkdownError):
+        parse_frontmatter("---\ntitle: " + "x" * 70_000 + "\n---\n")
+
+
+async def test_a_create_that_fails_in_the_database_leaves_no_file(
+    db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    await store.create_node(title="Существующая страница", body_md="kept")
+    log_before = (settings.atlas_dir / "log.md").read_bytes()
+    index_before = (settings.atlas_dir / "index.md").read_bytes()
+
+    async def broken(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "_upsert_fts_conn", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        await store.create_node(title="Never Created", slug="never-created", body_md="lost")
+    assert not wiki_path_for(settings.atlas_dir, "never-created").exists()
+    assert (settings.atlas_dir / "log.md").read_bytes() == log_before
+    assert (settings.atlas_dir / "index.md").read_bytes() == index_before
+    assert (await reconcile_vault(store)).ingested == 0
+
+
+async def test_a_burst_of_writes_rewrites_the_index_once_and_then_catches_up(db: Database, settings: Settings) -> None:
+    # The interval is long enough that the burst cannot outlast it on a loaded machine; the trailing
+    # rewrite is forced, then a short interval shows the trailing task making it on its own.
+    store = AtlasStore(db, settings.atlas_dir, index_interval=600)
+    for number in range(30):
+        await store.create_node(title=f"Заметка номер {number}", body_md="text")
+    index_path = settings.atlas_dir / "index.md"
+    assert "Заметка номер 29" not in index_path.read_text(encoding="utf-8")
+    await store.refresh_index()
+    assert "Total nodes: 30" in index_path.read_text(encoding="utf-8")
+
+    quick = AtlasStore(db, settings.atlas_dir, index_interval=0.05)
+    await quick.create_node(title="Первая", body_md="text")
+    await quick.create_node(title="Вторая", body_md="text")
+    for _ in range(100):
+        if "Total nodes: 32" in index_path.read_text(encoding="utf-8"):
+            break
+        await asyncio.sleep(0.05)
+    assert "Total nodes: 32" in index_path.read_text(encoding="utf-8")
+
+
+async def test_a_patch_that_fails_in_the_database_puts_the_old_file_back(
+    db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    node = await store.create_node(title="Steady Page", body_md="first text")
+    path = wiki_path_for(settings.atlas_dir, node["slug"])
+    before = path.read_bytes()
+
+    async def broken(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "_upsert_fts_conn", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        await store.patch_node(node["slug"], body_md="second text", reason="edit")
+    assert path.read_bytes() == before
+    monkeypatch.undo()
+    stats = await reconcile_vault(store)
+    assert stats.updated == 0
+    assert (await store.get_node(node["slug"]))["body_md"] == "first text"
+
+
+async def test_a_stale_watcher_read_does_not_undo_a_newer_write(db: Database, settings: Settings) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    node = await store.create_node(title="Raced Page", body_md="version one")
+    path = wiki_path_for(settings.atlas_dir, node["slug"])
+    stale_bytes = path.read_bytes()
+    await store.patch_node(node["slug"], body_md="version two", reason="newer")
+    frontmatter, body = parse_frontmatter(stale_bytes.decode("utf-8"))
+    applied = await store.apply_external_edit(node["slug"], frontmatter, body, content_sha256(stale_bytes))
+    assert applied is False
+    assert (await store.get_node(node["slug"]))["body_md"] == "version two"
+
+
+async def test_revisions_and_raw_items_of_a_sensitive_page_stay_inside_the_mode(db: Database, settings: Settings) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    scan = await store.register_raw(b"passport scan bytes", "file", filename="passport.jpg", extracted_text="номер паспорта 4500 123456")
+    by_path = await store.register_raw(b"medical letter", "file", filename="letter.pdf")
+    loose = await store.register_raw(b"a loose drop", "drop", filename="note.txt")
+    secret = await store.create_node(title="Паспорт", body_md="серия 4500", sensitivity="sensitive", raw_refs=[scan.id, by_path.path])
+    await store.patch_node(secret["slug"], body_md="серия 4500, номер 123456", reason="added number")
+
+    assert await store.list_revisions(secret["slug"]) == []
+    assert len(await store.list_revisions(secret["slug"], include_sensitive=True)) == 2
+    assert await store.get_raw_item(scan.id) is None
+    assert await store.get_raw_item(by_path.id) is None
+    assert (await store.get_raw_item(scan.id, include_sensitive=True)) is not None
+    visible = {item.id for item in await store.list_raw_items()}
+    assert visible == {loose.id}
+    assert {item.id for item in await store.list_raw_items(include_sensitive=True)} == {scan.id, by_path.id, loose.id}
+
+    # Once normal again, the revisions whose text before or after was sensitive stay hidden.
+    await store.patch_node(secret["slug"], body_md="nothing secret now", sensitivity="normal", reason="cleaned")
+    await store.patch_node(secret["slug"], body_md="still nothing secret", reason="tidy")
+    shown = await store.list_revisions(secret["slug"])
+    assert [r["reason"] for r in shown] == ["tidy"]
+    assert all("4500" not in r["prev_body_md"] + r["diff_unified"] for r in shown)
+
+
+async def test_index_and_log_read_from_outside_leave_out_sensitive_pages(db: Database, settings: Settings) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    await store.create_node(title="Отпуск в Грузии", body_md="Тбилиси")
+    await store.create_node(title="Диагноз врача", body_md="private", sensitivity="sensitive")
+    await store.refresh_index()
+    on_disk = (settings.atlas_dir / "index.md").read_text(encoding="utf-8")
+    assert "Диагноз врача" in on_disk  # the operator's own catalogue lists everything
+    outside_index = await store.read_index_md()
+    outside_log = await store.read_log_md()
+    assert "Отпуск в Грузии" in outside_index and "Диагноз врача" not in outside_index
+    assert "Отпуск в Грузии" in outside_log and "Диагноз врача" not in outside_log
+    assert "Диагноз врача" in await store.read_log_md(include_sensitive=True)
+
+
+async def test_export_ships_the_database_copy_of_a_page_edited_on_disk_and_raw_cited_by_path(
+    db: Database, settings: Settings
+) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    photo = await store.register_raw(b"photo bytes", "file", filename="tbilisi.jpg")
+    page = await store.create_node(title="Trip Notes", body_md="public plan", raw_refs=[photo.path])
+    path = wiki_path_for(settings.atlas_dir, page["slug"])
+    frontmatter, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    frontmatter["sensitivity"] = "sensitive"
+    path.write_text(render_node_markdown(frontmatter, "card PIN 0000"), encoding="utf-8")
+
+    archive = zipfile.ZipFile(io.BytesIO(await store.export_vault_zip()))
+    exported = archive.read(f"wiki/{page['slug']}.md").decode("utf-8")
+    assert "card PIN" not in exported and "public plan" in exported
+    assert photo.path in archive.namelist()
+
+
+async def test_reconcile_deletes_a_page_whose_file_was_removed_but_not_on_an_empty_vault(
+    db: Database, settings: Settings
+) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    kept = await store.create_node(title="Kept Page", body_md="stays")
+    gone = await store.create_node(title="Removed By Hand", body_md="file deleted in Obsidian")
+    wiki_path_for(settings.atlas_dir, gone["slug"]).unlink()
+    (settings.atlas_dir / "wiki" / "latin1-page.md").write_bytes("caf\xe9 au lait".encode("latin-1"))
+    (settings.atlas_dir / "wiki" / "folder-page.md").mkdir()
+
+    stats = await reconcile_vault(store)
+    assert stats.deleted == 1
+    assert await store.get_node(gone["slug"]) is None
+    assert await store.get_node(kept["slug"]) is not None
+    assert await store.get_node("latin1-page") is None
+
+    for md in (settings.atlas_dir / "wiki").glob("*.md"):
+        if md.is_file():
+            md.unlink()
+    stats = await reconcile_vault(store)
+    assert stats.deleted == 0
+    assert await store.get_node(kept["slug"]) is not None
+
+
+async def test_undoing_a_merge_brings_the_merged_page_back(db: Database, settings: Settings) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    target = await store.create_node(title="Токио", body_md="столица Японии")
+    source = await store.create_node(title="Tokyo trip", body_md="flights booked for April")
+    other = await store.create_node(title="Packing", body_md="list")
+    await store.link_nodes(source["slug"], other["slug"], "mentions", "packing for the trip")
+    await store.link_nodes(target["slug"], other["slug"], "mentions", "packing")
+    merged = await store.merge_nodes(source["slug"], target["slug"], "same trip")
+    assert "flights booked" in merged["body_md"]
+    edges = await db.fetchall("SELECT from_slug, to_slug FROM atlas_edges")
+    assert [(e["from_slug"], e["to_slug"]) for e in edges] == [(target["slug"], other["slug"])]
+
+    restored = await store.undo_node(target["slug"])
+    assert "flights booked" not in restored["body_md"]
+    revived = await store.get_node(source["slug"])
+    assert revived is not None and revived["body_md"] == "flights booked for April"
+    assert wiki_path_for(settings.atlas_dir, source["slug"]).is_file()
+    assert [n["slug"] for n in await store.search_nodes("flights")] == [source["slug"]]
+    with pytest.raises(AtlasError):
+        await store.merge_nodes(target["slug"], target["slug"], "self")
+
+
+async def test_huge_bodies_are_refused_and_long_pages_keep_no_quadratic_diff(db: Database, settings: Settings) -> None:
+    from daedalus.stores import atlas as atlas_module
+
+    store = AtlasStore(db, settings.atlas_dir)
+    with pytest.raises(AtlasError):
+        await store.create_node(title="Dump", body_md="x" * (atlas_module.BODY_MAX_BYTES + 1))
+    long_body = "\n".join(f"строка {i}" for i in range(atlas_module.DIFF_MAX_LINES + 10))
+    page = await store.create_node(title="Long Page", body_md=long_body)
+    await store.patch_node(page["slug"], body_md=long_body + "\nend", reason="append")
+    assert (await store.list_revisions(page["slug"]))[0]["diff_unified"] == ""
+
+
+@pytest.mark.parametrize("query", ['"', '""', '"*"', "NEAR(", "*", "a AND", "title:x", "^start", "(((", "OR", "-", "😀", "' OR 1=1 --"])
+async def test_search_never_raises_on_fts_syntax(db: Database, settings: Settings, query: str) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    await store.create_node(title="Searchable title", body_md="NEAR start title words")
+    assert isinstance(await store.search_nodes(query), list)
+    assert isinstance(await store.search_hybrid(query, query_vector=[1.0, 0.0, 0.0]), list)
+
+
+def test_crypto_tightens_a_key_file_readable_by_others(tmp_path: Path) -> None:
+    key_path = tmp_path / "secrets" / "atlas-fernet.key"
+    load_fernet_key(key_path)
+    key_path.chmod(0o644)
+    load_fernet_key(key_path)
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+
+async def test_hybrid_search_merges_text_alias_and_vector_rankings_behind_the_shield(db: Database, settings: Settings) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    trip = await store.create_node(title="Поездка в Японию", aliases=["Токио"], body_md="маршрут")
+    near = await store.create_node(title="Sushi places", body_md="where to eat")
+    secret = await store.create_node(title="Visa documents", body_md="Токио passport", sensitivity="sensitive")
+    await store.put_embedding(trip["slug"], [1.0, 0.0, 0.0], model="m", content_hash=trip["file_hash"])
+    await store.put_embedding(near["slug"], [0.9, 0.1, 0.0], model="m", content_hash="old")
+    await store.put_embedding(secret["slug"], [1.0, 0.0, 0.0], model="m")
+
+    stale = {item["slug"] for item in await store.list_stale_embeddings("m")}
+    assert stale == {near["slug"], secret["slug"]}
+    assert await store.get_embedding(secret["slug"]) is None
+    stored = await store.get_embedding(trip["slug"])
+    assert stored is not None and stored["dimension"] == 3
+
+    found = await store.search_hybrid("Токио", query_vector=[1.0, 0.0, 0.0], model="m")
+    slugs = [item["slug"] for item in found]
+    assert slugs[0] == trip["slug"]
+    assert near["slug"] in slugs and secret["slug"] not in slugs
+    assert found[0]["alias_rank"] == 1 and found[0]["vector_score"] == pytest.approx(1.0)
+    inside = await store.search_hybrid("Токио", query_vector=[1.0, 0.0, 0.0], model="m", include_sensitive=True)
+    assert secret["slug"] in [item["slug"] for item in inside]
+    # A vector of another dimension or model is not compared.
+    assert await store.search_hybrid("", query_vector=[1.0, 0.0], model="m") == []
+    assert await store.search_hybrid("", query_vector=[1.0, 0.0, 0.0], model="other") == []
+    with pytest.raises(AtlasError):
+        await store.put_embedding(trip["slug"], [0.0, 0.0, 0.0], model="m")

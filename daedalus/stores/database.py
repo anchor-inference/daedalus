@@ -4224,13 +4224,15 @@ async def _share_limits(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _share_limits))
 
-# Atlas personal knowledge graph and vault storage, plus calendar account/table support for
-# browser-session Google Calendar sync and multiple calendars per connected account.
-# atlas_nodes_fts is a regular (non-contentless) FTS5 virtual table because atlas_nodes uses a text
-# primary key whose implicit rowid can be renumbered by VACUUM, and contentless tables return NULL
-# for UNINDEXED columns like slug.
-# Rebuilding calendar_accounts and calendars requires foreign_keys=OFF so dropping the old tables
-# does not cascade-delete calendar_events or calendar_remote_instances rows.
+# The Atlas wiki's tables, and the calendar tables made ready for a Google account connected through
+# a browser session, which shows several calendars under one account.
+# atlas_nodes_fts keeps its own copy of the text (it is not contentless): atlas_nodes has a text primary
+# key whose implicit rowid VACUUM may renumber, and a contentless table returns NULL for an UNINDEXED
+# column such as slug.
+# The two calendar tables are rebuilt, not altered: the new provider and kind are in CHECK constraints,
+# and one account with several calendars needs calendars.account_id to lose its UNIQUE, and neither a
+# CHECK nor a UNIQUE can be changed by ALTER TABLE. The rebuild runs with foreign_keys=OFF, or dropping
+# the old tables would cascade-delete every calendar_events and calendar_remote_instances row.
 ATLAS_MIGRATION_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_raw_items (
     id TEXT PRIMARY KEY,

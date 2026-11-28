@@ -4,12 +4,18 @@ Keys live in ``secrets_dir / "atlas-fernet.key"`` with mode ``0o600`` created ex
 ``os.open(..., O_EXCL)``. Existing unreadable or corrupt key files raise ``AtlasCryptoError``
 and are never overwritten automatically, because replacing a key would silently orphan stored
 credentials.
+
+A key file that is missing is not corrupt: a new key is made, and everything sealed with the old one
+then fails to open with ``AtlasCryptoError``. The callers treat that as a session to sign in again;
+nothing here can tell a first start from a lost key.
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -18,6 +24,8 @@ from cryptography.fernet import Fernet, InvalidToken
 KEY_FILE = "atlas-fernet.key"
 
 _KEY_LOCK = threading.Lock()
+
+logger = logging.getLogger(__name__)
 
 
 class AtlasCryptoError(ValueError):
@@ -39,6 +47,22 @@ def _validate_fernet_key(raw: bytes, path: Path) -> Fernet:
         raise AtlasCryptoError(f"Atlas key file at {path} is not a valid Fernet key") from exc
 
 
+def _tighten(path: Path) -> None:
+    """Take group and other access off a key file that has it.
+
+    The key was created ``0o600`` but never checked again: a copy restored from a backup, or a secrets
+    folder synced through a tool that resets modes, left it readable by every account on the machine,
+    and the key opens every stored Telegram session.
+    """
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            path.chmod(mode & 0o700)
+            logger.warning("Atlas key file %s was readable by others (mode %o); restricted it to its owner", path, mode)
+    except OSError:
+        logger.warning("Could not check the mode of the Atlas key file %s", path, exc_info=True)
+
+
 def load_fernet_key(path: Path) -> bytes:
     """Read or exclusively create a ``0o600`` Fernet key at ``path`` without overwriting invalid data."""
     with _KEY_LOCK:
@@ -48,6 +72,7 @@ def load_fernet_key(path: Path) -> bytes:
             existing = None
         if existing is not None:
             _validate_fernet_key(existing, path)
+            _tighten(path)
             return existing.strip()
 
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +86,7 @@ def load_fernet_key(path: Path) -> bytes:
         except FileExistsError:
             reread = path.read_bytes()
             _validate_fernet_key(reread, path)
+            _tighten(path)
             return reread.strip()
 
         try:
