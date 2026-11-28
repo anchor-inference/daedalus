@@ -58,7 +58,7 @@ consults the wiki with it.
 
 Atlas reads your own Telegram account — Saved Messages and the chats you tick — through a user session.
 It is read-only below the tools: the client refuses every request that is not on a short list of
-reading requests before anything is sent, so no bug and no instruction in a message can make it send,
+reading requests before anything is sent, so no bug and no instruction in a message can have it send,
 edit, delete or mark anything read.
 
 1. Get an `api_id` and `api_hash` for your account at my.telegram.org (*API development tools*).
@@ -76,7 +76,7 @@ a deleted file), the session cannot be read and Sources asks you to sign in agai
 
 ## Calendar
 
-A dated drop asks whether to put the date into the calendar; *Add to calendar* makes an all-day event
+A dated drop asks whether to put the date into the calendar; *Add to calendar* books an all-day event
 whose description links back to the page. The calendar itself is Daedalus's own, connected to Google
 in Calendar → Connections in one of two ways:
 
