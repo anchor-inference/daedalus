@@ -78,6 +78,14 @@ CANONICAL_FRONTMATTER_ORDER: tuple[str, ...] = (
     "updated_at",
 )
 
+FRONTMATTER_MAX_BYTES = 64 * 1024
+"""The largest YAML header read from a page. A real one is a few hundred bytes; the cap keeps a file
+dropped into the vault by hand from making the parser build a document the size of the file."""
+
+NODE_FILE_MAX_BYTES = 4 * 1024 * 1024
+"""The largest page file reconcile and the watcher read. Past it the file is left alone with a warning:
+a pasted log or a mis-saved binary would otherwise be diffed, indexed and copied into every revision."""
+
 WIKILINK_RE = re.compile(r"(?<!!)\[\[([^\]|#\n]+?)(#[^\]|\n]+)?(?:\|([^\]\n]+))?\]\]")
 _CODE_SPAN_OR_FENCE_RE = re.compile(r"(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)")
 
@@ -118,6 +126,25 @@ are preserved across restarts and vault syncs.
 
 class MarkdownError(ValueError):
     """Raised when a vault path, slug, or YAML frontmatter document is invalid."""
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """A safe loader that refuses anchors and aliases.
+
+    ``safe_load`` shares an aliased node rather than copying it, so the parse itself is cheap, but the
+    store serialises the extra keys to JSON, which copies every reference: nine levels of nine aliases
+    turned a few hundred bytes of frontmatter into a billion list items and hung the reconcile. No page
+    the store writes uses an alias, and Obsidian does not write them either.
+    """
+
+    def compose_node(self, parent: Any, index: Any) -> Any:  # type: ignore[override]
+        if self.check_event(yaml.AliasEvent):
+            event = self.peek_event()
+            raise yaml.composer.ComposerError(None, None, "aliases are not accepted in Atlas frontmatter", event.start_mark)
+        node = super().compose_node(parent, index)
+        if getattr(node, "anchor", None):
+            raise yaml.composer.ComposerError(None, None, "anchors are not accepted in Atlas frontmatter", node.start_mark)
+        return node
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,9 +274,11 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
     if not yaml_text.strip():
         return {}, body
+    if len(yaml_text.encode("utf-8")) > FRONTMATTER_MAX_BYTES:
+        raise MarkdownError(f"YAML frontmatter is larger than {FRONTMATTER_MAX_BYTES} bytes")
 
     try:
-        parsed = yaml.safe_load(yaml_text)
+        parsed = yaml.load(yaml_text, Loader=_NoAliasLoader)  # noqa: S506 - a SafeLoader subclass
     except yaml.YAMLError as exc:
         raise MarkdownError(f"Malformed YAML frontmatter: {exc}") from exc
 
@@ -258,7 +287,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     if not isinstance(parsed, dict):
         raise MarkdownError("YAML frontmatter must be a mapping")
 
-    meta: dict[str, Any] = {str(k): v for k, v in parsed.items()}
+    try:
+        meta: dict[str, Any] = {str(k): v for k, v in parsed.items()}
+    except TypeError as exc:
+        raise MarkdownError("YAML frontmatter keys must be plain values") from exc
     if "aliases" in meta:
         meta["aliases"] = _normalize_str_list(meta["aliases"], "aliases")
     if "raw_refs" in meta:
@@ -371,15 +403,25 @@ def append_log_entry(
     *,
     timestamp: str | None = None,
 ) -> None:
-    """Atomically append one chronological entry to ``log.md``."""
+    """Append one chronological entry to ``log.md``.
+
+    The entry is appended in place. Reading the whole log and renaming a rewritten copy over it made
+    every page write cost the size of the log, which only grows: an import of a few thousand messages
+    spent most of its time copying the journal of its own earlier writes.
+    """
     paths = ensure_vault_layout(vault_dir)
     ts = timestamp or _now_iso()
     clean_summary = " ".join(summary.splitlines()).strip()
-    existing = paths.log_path.read_text(encoding="utf-8") if paths.log_path.exists() else "# Atlas Log\n\n"
-    if existing and not existing.endswith("\n"):
-        existing += "\n"
-    entry = f"- **{ts}** `{action}` — {clean_summary}\n"
-    write_untranslated(paths.log_path, existing + entry)
+    entry = f"- **{ts}** `{action}` — {clean_summary}\n".encode()
+    with paths.log_path.open("a+b") as handle:
+        handle.seek(0, 2)
+        if handle.tell() > 0:
+            handle.seek(-1, 2)
+            if handle.read(1) != b"\n":
+                # The operator's own last line had no newline; the entry must not join it.
+                entry = b"\n" + entry
+        handle.seek(0, 2)
+        handle.write(entry)
 
 
 def _strip_code(text: str) -> str:
@@ -439,9 +481,17 @@ def _wiki_md_filter(change: Change, path_str: str) -> bool:
 
 
 async def reconcile_vault(store: AtlasStore, *, materialize_missing: bool = False) -> ReconcileStats:
-    """Reconcile ``wiki/*.md`` files against SQLite using ``file_hash`` echo suppression."""
+    """Bring SQLite in line with ``wiki/*.md``, using ``file_hash`` to skip the store's own writes.
+
+    A page whose file is gone is soft-deleted, as the watcher does when it sees the deletion live: a
+    file removed while the host was down otherwise stayed a live page with nothing behind it, shown in
+    the app and searched, until a write recreated the file the operator had deleted. With
+    ``materialize_missing`` the file is written back from the database instead. When the folder holds
+    no page at all while the database holds some, nothing is deleted: that is a vault that is not
+    mounted or was moved, and deleting every page on a missing mount is not a repair.
+    """
     paths = ensure_vault_layout(store.vault_dir)
-    live_nodes = await store.list_nodes(include_sensitive=True, limit=100_000)
+    live_nodes = await store.list_nodes(include_sensitive=True, limit=1_000_000)
     by_slug = {node["slug"]: node for node in live_nodes}
 
     checked = 0
@@ -458,9 +508,16 @@ async def reconcile_vault(store: AtlasStore, *, materialize_missing: bool = Fals
         if not is_page_slug(slug):
             logger.warning("Skipping vault markdown file with non-slug name: %s", md_path.name)
             continue
+        if not md_path.is_file():
+            continue
+        # Seen even when it cannot be read or parsed below: the operator's file is there, and a page
+        # whose file will not parse is not a page whose file was deleted.
         seen_slugs.add(slug)
         checked += 1
-        raw_bytes = md_path.read_bytes()
+        raw_bytes = _read_page_file(md_path)
+        if raw_bytes is None:
+            skipped += 1
+            continue
         disk_hash = content_sha256(raw_bytes)
         existing = by_slug.get(slug)
         if existing is not None and existing.get("file_hash") == disk_hash:
@@ -472,6 +529,7 @@ async def reconcile_vault(store: AtlasStore, *, materialize_missing: bool = Fals
             frontmatter, body_md = parse_frontmatter(text)
         except (UnicodeDecodeError, MarkdownError) as exc:
             logger.warning("Failed to parse vault markdown %s: %s", md_path.name, exc)
+            skipped += 1
             continue
 
         if existing is not None:
@@ -484,12 +542,19 @@ async def reconcile_vault(store: AtlasStore, *, materialize_missing: bool = Fals
             await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)
             ingested += 1
 
+    missing = [slug for slug in by_slug if slug not in seen_slugs]
     if materialize_missing:
-        for slug in by_slug:
-            if slug not in seen_slugs:
-                await store.materialize_node_file(slug)
-                updated += 1
+        for slug in missing:
+            await store.materialize_node_file(slug)
+            updated += 1
+    elif missing and not seen_slugs:
+        logger.warning("The vault's wiki folder holds no page while %d are live; deleting none of them", len(missing))
+    else:
+        for slug in missing:
+            if await store.delete_from_watcher(slug):
+                deleted += 1
 
+    await store.refresh_index()
     return ReconcileStats(
         checked=checked,
         updated=updated,
@@ -497,6 +562,25 @@ async def reconcile_vault(store: AtlasStore, *, materialize_missing: bool = Fals
         deleted=deleted,
         skipped=skipped,
     )
+
+
+def _read_page_file(path: Path) -> bytes | None:
+    """The page file's bytes, or None when it vanished, is not a regular file, or is too large.
+
+    A file removed between the folder listing and the read, or a folder named like a page, raised out
+    of reconcile and stopped every later page from being looked at.
+    """
+    try:
+        size = path.stat().st_size
+        if not path.is_file():
+            return None
+        if size > NODE_FILE_MAX_BYTES:
+            logger.warning("Skipping vault page %s: %d bytes is over the %d byte limit", path.name, size, NODE_FILE_MAX_BYTES)
+            return None
+        return path.read_bytes()
+    except OSError as exc:
+        logger.warning("Could not read vault page %s: %s", path.name, exc)
+        return None
 
 
 async def watch_vault(
@@ -519,27 +603,36 @@ async def watch_vault(
         force_polling=force_polling,
     ):
         for change, changed_path_str in changes:
-            changed_path = Path(changed_path_str)
-            slug = changed_path.stem
-            if not is_page_slug(slug):
-                continue
-            if change == Change.deleted:
-                if not changed_path.exists():
-                    await store.delete_from_watcher(slug)
-                continue
-            if not changed_path.exists():
-                continue
-            raw_bytes = changed_path.read_bytes()
-            disk_hash = content_sha256(raw_bytes)
-            existing = await store.get_node(slug, include_sensitive=True)
-            if existing is not None and existing.get("file_hash") == disk_hash:
-                continue
             try:
-                frontmatter, body_md = parse_frontmatter(raw_bytes.decode("utf-8"))
-            except (UnicodeDecodeError, MarkdownError) as exc:
-                logger.warning("Ignoring invalid vault edit on %s: %s", changed_path.name, exc)
-                continue
-            if existing is not None:
-                await store.apply_external_edit(slug, frontmatter, body_md, disk_hash)
-            else:
-                await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)
+                await _apply_watched_change(store, change, Path(changed_path_str))
+            except Exception:
+                # One bad page must not end the watch: before this, a single refused edit raised out of
+                # the loop and every later edit in Obsidian went unseen until the next start.
+                logger.warning("Could not sync vault change on %s", changed_path_str, exc_info=True)
+
+
+async def _apply_watched_change(store: AtlasStore, change: Change, changed_path: Path) -> None:
+    slug = changed_path.stem
+    if not is_page_slug(slug):
+        return
+    if change == Change.deleted:
+        if not changed_path.exists():
+            await store.delete_from_watcher(slug)
+        return
+    raw_bytes = _read_page_file(changed_path)
+    if raw_bytes is None:
+        return
+    disk_hash = content_sha256(raw_bytes)
+    existing = await store.get_node(slug, include_sensitive=True)
+    if existing is not None and existing.get("file_hash") == disk_hash:
+        # The store's own write coming back through the watcher.
+        return
+    try:
+        frontmatter, body_md = parse_frontmatter(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, MarkdownError) as exc:
+        logger.warning("Ignoring invalid vault edit on %s: %s", changed_path.name, exc)
+        return
+    if existing is not None:
+        await store.apply_external_edit(slug, frontmatter, body_md, disk_hash)
+    else:
+        await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)
