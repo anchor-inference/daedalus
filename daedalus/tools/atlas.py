@@ -34,8 +34,7 @@ from daedalus.atlas.extract import ExtractionError, form_of
 from daedalus.atlas.ingest import ProposalInvalid, apply_proposal, find_candidates, validate_for_tools
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
 from daedalus.security.untrusted import fenced
-from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError
-from daedalus.stores.calendar import CalendarStore
+from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError, AtlasNotFound
 from daedalus.tools import _guarded, search_hint
 from daedalus.tools._common import error, ok, services_for
 from daedalus.tools.atlas_telegram import ATLAS_TELEGRAM_TOOLS
@@ -537,28 +536,16 @@ async def wiki_lint(context: ToolContext, checks: list[str] | None = None) -> To
 async def bridge_calendar(context: ToolContext, title: str, start_at: str, note_slug: str, end_at: str = "", all_day: bool = False,
                           reminders: list[int] | None = None) -> ToolResult:
     service = _service(context)
-    manager = _manager(context)
-    if service is None or manager is None:
+    if service is None:
         return error(context, UNAVAILABLE)
-    node = await service.read_page(note_slug, include_sensitive=True)
-    if node is None:
-        return error(context, f"no page {note_slug!r}; the event links back to a page, so name one that exists")
-    store = CalendarStore(manager.db)
-    # The calendar's own tool's path, so the event is written, versioned and queued for sync like one the
-    # operator made; the page is named in the description because the calendar's links point at events,
-    # tasks, files and web addresses, not at wiki pages.
-    body: dict[str, Any] = {"title": title, "start_at": start_at, "end_at": end_at or start_at, "all_day": all_day,
-                            "timezone": (await store.settings())["timezone"],
-                            "description": f"From the Atlas page [[{node['slug']}]] {node['title']}."}
-    if reminders is not None:
-        body["reminders"] = reminders
     try:
-        event = await store.create(body, f"agent:{context.session_id}")
-        reminder = await service.store.create_reminder(node_slug=node["slug"], trigger_kind="date", trigger_value=start_at,
-                                                       calendar_event_id=str(event["event_id"]))
+        event, reminder = await service.book_date(note_slug, title=title, start_at=start_at, end_at=end_at, all_day=all_day,
+                                                  reminders=reminders, actor=f"agent:{context.session_id}")
+    except AtlasNotFound as exc:
+        return error(context, str(exc))
     except (ValueError, AtlasError) as exc:
         return _refused(context, exc)
-    return ok(context, f"event {event['event_id']} {title!r} on {start_at}, linked to [[{node['slug']}]] (reminder {reminder['id']})",
+    return ok(context, f"event {event['event_id']} {title!r} on {start_at}, linked to [[{reminder['node_slug']}]] (reminder {reminder['id']})",
               event_id=event["event_id"], reminder_id=reminder["id"])
 
 
@@ -624,13 +611,12 @@ async def bridge_delegate(context: ToolContext, action: str, title: str, brief: 
         return error(context, (f"no project {project_id!r}; " if project_id else "name the project (project_id): ") + "the projects are:\n" + listing)
     text = handover_text(brief, pages)
     if action == "task":
-        # The board's hook is its read-only service; the writer it belongs to is the one the app's own
-        # routes add an operator's task with, so a task handed over from Atlas is the operator's on that board.
-        board = getattr(manager, "service_hooks", {}).get("board")
-        owner = getattr(board, "__self__", None)
-        if owner is None or not hasattr(owner, "add"):
+        # The board's own writer, the one the app's routes add an operator's task with, so a task handed
+        # over from Atlas is the operator's on that board.
+        add = (getattr(manager, "service_hooks", None) or {}).get("board.add")
+        if add is None:
             return error(context, "the board is not running on this installation")
-        task = await owner.add(title=title.strip() or brief.strip()[:60], notes=text, project_id=project.id, operator=True)
+        task = await add(title=title.strip() or brief.strip()[:60], notes=text, project_id=project.id, operator=True)
         return ok(context, f"task {task['id']} on the board of {project.name}, with {len(pages)} page(s)", task_id=task["id"])
     state = await manager.create_session(title.strip() or brief.strip()[:40],
                                          metadata={"brief": brief.strip(), "telegram_detached": True, "atlas_handed_by": context.session_id},

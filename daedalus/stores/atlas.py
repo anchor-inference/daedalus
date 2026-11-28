@@ -1269,7 +1269,25 @@ class AtlasStore:
                 "atlas.node.changed",
                 {"slug": revived["slug"], "action": "created", "version": revived["version"], "kind": revived["kind"]},
             )
+            record = prev_fm.get("merge_undo") if isinstance(prev_fm.get("merge_undo"), dict) else {}
+            for item in record.get("rewritten") or []:
+                await self._undo_wikilink_rewrite(str(item.get("slug") or ""), int(item.get("version") or 0), revived["slug"], slug)
         return updated
+
+    async def _undo_wikilink_rewrite(self, slug: str, version: int, source_slug: str, target_slug: str) -> None:
+        """Point a page's links at the revived page again, when the page is still as the merge left it:
+        a page edited since keeps its edit, and its links to the target still reach the same text."""
+        if not is_page_slug(slug):
+            return
+        node = await self.get_node(slug, include_sensitive=True)
+        if node is None or node["version"] != version:
+            return
+        row = await self.db.fetchone(
+            "SELECT id FROM atlas_revisions WHERE node_slug = ? AND version = ? AND reason = ?",
+            (slug, version, f"wikilink_rewrite:{source_slug}->{target_slug}"),
+        )
+        if row is not None:
+            await self.undo_node(slug, str(row["id"]))
 
     async def _revive_merged_source_conn(
         self, conn: aiosqlite.Connection, journal: _VaultJournal, rev: Mapping[str, Any], now: str
@@ -1278,8 +1296,9 @@ class AtlasStore:
 
         Undoing a merge restored the target's own text, and the merged page's text had lived only in
         the target since the merge: the undo deleted it from the wiki for good. The page comes back as
-        it was when merged. The edges the merge moved onto the target and the wikilinks it rewrote in
-        other pages stay where the merge put them; there is no record of which ones were whose.
+        it was when merged, with the edges and reminders the merge moved or dropped (recorded on the
+        merge's revision as ``merge_undo``). The wikilinks the merge rewrote in other pages are undone by
+        :meth:`undo_node` after this, page by page, each only if nobody edited the page since.
         """
         reason = str(rev.get("reason") or "")
         if not reason.startswith("merge:"):
@@ -1293,6 +1312,7 @@ class AtlasStore:
         if row is None:
             return None
         source = _node_from_row(row)
+        record = rev["prev_frontmatter"].get("merge_undo") if isinstance(rev.get("prev_frontmatter"), dict) else None
         version = source["version"] + 1
         revived_payload = {**source, "version": version, "updated_at": now}
         cluster_name = await self._cluster_name_conn(conn, source["cluster_id"])
@@ -1332,6 +1352,21 @@ class AtlasStore:
             ),
         )
         self._log(journal, "node.unmerge", f"[[{source_slug}|{source['title']}]] restored from the undone merge")
+        if isinstance(record, dict):
+            # The source exists again, so its edges can point at it: moved ones go back, the ones the merge
+            # dropped (a loop, a twin of the target's) are written again unless the same link exists by now.
+            for moved in record.get("edges_moved") or []:
+                with contextlib.suppress(aiosqlite.IntegrityError):
+                    await conn.execute("UPDATE atlas_edges SET from_slug = ?, to_slug = ? WHERE id = ?", (moved["from"], moved["to"], moved["id"]))
+            for dropped in record.get("edges_dropped") or []:
+                await conn.execute(
+                    """INSERT OR IGNORE INTO atlas_edges(id, from_slug, to_slug, relation, why, confidence, raw_id, created_at)
+                       SELECT ?, ?, ?, ?, ?, ?, (SELECT id FROM atlas_raw_items WHERE id = ?), ?""",
+                    (dropped["id"], dropped["from_slug"], dropped["to_slug"], dropped["relation"], dropped["why"],
+                     dropped["confidence"], dropped["raw_id"], dropped["created_at"]),
+                )
+            for reminder_id in record.get("reminders") or []:
+                await conn.execute("UPDATE atlas_reminders SET node_slug = ? WHERE id = ?", (source_slug, reminder_id))
         return {**source, "version": version, "file_hash": file_hash, "deleted_at": None}
 
     async def soft_delete_node(
@@ -1444,10 +1479,14 @@ class AtlasStore:
                         (source_slug, source_slug),
                     )
                 ).fetchall()
+                # What the merge does to edges, reminders and other pages is recorded on its revision, so an
+                # undo puts each back where it was instead of leaving the revived page without its links.
+                undo_record: dict[str, Any] = {"edges_moved": [], "edges_dropped": [], "reminders": [], "rewritten": []}
                 for edge_row in edge_rows:
                     new_from = target_slug if edge_row["from_slug"] == source_slug else str(edge_row["from_slug"])
                     new_to = target_slug if edge_row["to_slug"] == source_slug else str(edge_row["to_slug"])
                     if new_from == new_to:
+                        undo_record["edges_dropped"].append({key: edge_row[key] for key in edge_row.keys()})
                         await conn.execute("DELETE FROM atlas_edges WHERE id = ?", (edge_row["id"],))
                         continue
                     dup = await (
@@ -1460,13 +1499,19 @@ class AtlasStore:
                         )
                     ).fetchone()
                     if dup is not None:
+                        undo_record["edges_dropped"].append({key: edge_row[key] for key in edge_row.keys()})
                         await conn.execute("DELETE FROM atlas_edges WHERE id = ?", (edge_row["id"],))
                     else:
+                        undo_record["edges_moved"].append({"id": edge_row["id"], "from": edge_row["from_slug"], "to": edge_row["to_slug"]})
                         await conn.execute(
                             "UPDATE atlas_edges SET from_slug = ?, to_slug = ? WHERE id = ?",
                             (new_from, new_to, edge_row["id"]),
                         )
 
+                moved_reminders = await (
+                    await conn.execute("SELECT id FROM atlas_reminders WHERE node_slug = ?", (source_slug,))
+                ).fetchall()
+                undo_record["reminders"] = [str(r["id"]) for r in moved_reminders]
                 await conn.execute(
                     "UPDATE atlas_reminders SET node_slug = ? WHERE node_slug = ?",
                     (target_slug, source_slug),
@@ -1543,10 +1588,11 @@ class AtlasStore:
                     other_updated.append(
                         {"slug": other["slug"], "version": other_version, "kind": other["kind"]}
                     )
+                    undo_record["rewritten"].append({"slug": other["slug"], "version": other_version})
 
                 new_version = target["version"] + 1
                 diff_unified = _unified_diff(target["body_md"], combined_body, target_slug)
-                prev_snapshot = _build_revision_snapshot(target)
+                prev_snapshot = {**_build_revision_snapshot(target), "merge_undo": undo_record}
                 cluster_name = await self._cluster_name_conn(conn, merged_cluster_id)
                 merged_payload: dict[str, Any] = {
                     "id": target["id"],
@@ -2092,6 +2138,11 @@ class AtlasStore:
             "SELECT id, kind, primary_slug, secondary_slug, status, payload_json FROM atlas_lint_issues WHERE status IN ('open', 'dismissed')"
         )
         return [dict(r) for r in rows]
+
+    async def drop_counts(self) -> dict[str, int]:
+        """Drops per status, for the Archivist's turn context."""
+        rows = await self.db.fetchall("SELECT status, COUNT(*) AS c FROM atlas_drops GROUP BY status")
+        return {str(r["status"]): int(r["c"]) for r in rows}
 
     async def open_lint_counts(self) -> dict[str, int]:
         """Open issues per kind."""
@@ -3226,6 +3277,16 @@ class AtlasStore:
             params,
         )
         return [_reminder_from_row(r) for r in rows]
+
+    async def attach_reminder_event(self, reminder_id: str, calendar_event_id: str) -> dict[str, Any]:
+        """Record the calendar event a date reminder became, so the page can name its event and a second
+        booking of the same date is not made."""
+        async with self.db.transaction() as conn:
+            await conn.execute("UPDATE atlas_reminders SET calendar_event_id = ? WHERE id = ?", (calendar_event_id, reminder_id))
+            row = await (await conn.execute("SELECT * FROM atlas_reminders WHERE id = ?", (reminder_id,))).fetchone()
+            if row is None:
+                raise AtlasNotFound(f"Reminder not found: {reminder_id}")
+            return _reminder_from_row(row)
 
     async def update_reminder_status(self, reminder_id: str, status: str) -> dict[str, Any]:
         if status not in VALID_REMINDER_STATUSES:

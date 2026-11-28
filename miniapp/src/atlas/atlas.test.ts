@@ -106,3 +106,13 @@ describe("the wiki and the catalogue", () => {
     expect(sinceOf("all", now)).toBeNull();
   });
 });
+
+describe("an agent the Archivist handed work to", () => {
+  it("names the hand-over on its first message instead of the bare origin", async () => {
+    const { systemNote } = await import("../turns");
+    const { t } = await import("../i18n");
+    const note = systemNote({ role: "user", text: "Узнай сроки продления", origin: "atlas" });
+    expect(note?.kind).toBe("atlas");
+    expect(t("turn.note.atlas")).not.toContain("{");
+  });
+});

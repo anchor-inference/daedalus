@@ -838,6 +838,9 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     app.extensions["board"] = board
     assert app.manager is not None
     app.manager.service_hooks["board"] = board.service
+    # The writer an Archivist's hand-over adds a task through, as the app's own routes do; named on its own
+    # so a tool never digs the board out of the read hook's bound method.
+    app.manager.service_hooks["board.add"] = board.add
 
     async def command_service(op: str, *, session_id: str, task_id: str | None = None,
                               client_operation_id: str = "", expected_collection_revision: int | None = None,

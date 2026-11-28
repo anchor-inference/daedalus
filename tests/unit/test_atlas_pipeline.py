@@ -461,6 +461,16 @@ async def test_candidates_come_from_aliases_words_and_meaning_and_hide_sensitive
     assert inside[0].slug == named["secret"]
 
 
+async def test_a_link_copy_finds_its_page_by_the_article_words_after_the_address_and_site_title(store: AtlasStore) -> None:
+    named = await big_wiki(store)
+    # The shape of a dropped link's copy: the address, the site's own words, then the article.
+    copy = ("Source: <https://blog.example.org/2026/11/notes-about-travel-planning-and-other-things>\n\n"
+            "> Personal blog about software, travel, books, coffee, cameras and everything else worth writing\n\n"
+            "# Notes from the road\n\nWe finally sat down and wrote the whole itinerary for the trip, and then "
+            "позвонить Петрову насчёт чертежей.")
+    assert named["petrov"] in [c.slug for c in await find_candidates(store, copy)]
+
+
 async def test_the_compiler_prompt_shows_a_sensitive_page_by_name_only(store: AtlasStore) -> None:
     named = await big_wiki(store, count=0)
     candidates = await find_candidates(store, "паспорт", include_sensitive=True)

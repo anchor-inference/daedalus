@@ -15,6 +15,10 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("[Orders](/app/p/orders)")).toContain('<a href="/app/p/orders" data-app-link>Orders</a>');
     expect(renderMarkdown("[Draft](/app/p/orders?draft=1)")).toContain('<a href="/app/p/orders?draft=1" data-app-link>Draft</a>');
     expect(renderMarkdown("[Bad](/app/p/../api/settings)")).not.toContain("<a");
+    // A wiki page with a Russian title has a slug the link carries percent-encoded; the whole address is the link.
+    const slug = encodeURIComponent("проверить-визу");
+    expect(renderMarkdown(`[Виза](/app/atlas/wiki/${slug})`)).toContain(`<a href="/app/atlas/wiki/${slug}" data-app-link>Виза</a>`);
+    expect(renderMarkdown("[Bad](/app/atlas/%2e%2e/api)")).not.toContain('href="/app/atlas/%2e');
     expect(renderMarkdown("[bad](/api/settings)")).not.toContain('<a href=');
     expect(renderMarkdown('[x](/app/settings" onclick="alert(1))')).not.toContain("onclick=\"");
   });

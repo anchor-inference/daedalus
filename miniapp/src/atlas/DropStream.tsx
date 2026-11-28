@@ -327,7 +327,19 @@ export function DropStream({ focus, toast }: { focus: string | null; toast: (tex
       toast(errorText(e));
     }
   };
-  const all = [...items, ...older.filter((d) => !items.some((x) => x.id === d.id))];
+  const listed = [...items, ...older.filter((d) => !items.some((x) => x.id === d.id))];
+  // A drop named by the address (a notification, a page's "made by") may be far older than the first
+  // page of the stream: it is read on its own and drawn first, or the link opened on a stream without it.
+  // Read again whenever the stream is, so its card follows the drop as the list's cards do.
+  const [linked, setLinked] = useState<Drop | null>(null);
+  const missing = !!focus && !!data && !listed.some((d) => d.id === focus);
+  useEffect(() => {
+    if (!missing || !focus) return;
+    let gone = false;
+    api.get<Drop>(`/api/atlas/drops/${encodeURIComponent(focus)}`).then((drop) => { if (!gone) setLinked(drop); }, () => undefined);
+    return () => { gone = true; };
+  }, [missing, focus, data]);
+  const all = missing && linked?.id === focus ? [linked, ...listed] : listed;
   const waiting = all.filter((d) => d.status === "needs_clarification").length;
   return (
     <>

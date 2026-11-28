@@ -12,6 +12,7 @@ import base64
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -289,9 +290,13 @@ async def test_a_date_goes_into_the_calendar_with_a_way_back_to_its_page(db: Dat
                        note_slug=named["trip"], reminders=[60])
     assert not made.is_error, made.content
     event = await db.fetchone("SELECT title, description FROM calendar_events WHERE id = ?", (made.metadata["event_id"],))
-    assert event is not None and event["title"] == "Вылет в Токио" and f"[[{named['trip']}]]" in event["description"]
+    # The way back is a link the Calendar screen draws: a wikilink there was plain text.
+    assert event is not None and event["title"] == "Вылет в Токио" and f"(/app/atlas/wiki/{quote(named['trip'])})" in event["description"]
     reminders = await service.store.list_reminders(node_slug=named["trip"])
     assert reminders[0]["calendar_event_id"] == made.metadata["event_id"]
+    # A bare date, as a drop names one, is an all-day event (the calendar refuses a start with no offset).
+    whole_day = await _call(tools.bridge_calendar, context, title="Виза", start_at="2027-01-20", all_day=True, note_slug=named["trip"])
+    assert not whole_day.is_error, whole_day.content
     assert (await _call(tools.bridge_calendar, context, title="x", start_at="2027-01-01T00:00:00Z", note_slug="no-such-page")).is_error
 
 
@@ -326,6 +331,7 @@ async def test_a_hand_over_refuses_a_sensitive_page_by_name_and_sends_nothing(se
         service, named = await _service(db, settings)
         board = Board(SimpleNamespace(db=db, manager=manager, config=manager.config))  # type: ignore[arg-type]
         manager.service_hooks["board"] = board.service
+        manager.service_hooks["board.add"] = board.add
         manager.service_hooks[tools.HOOK] = lambda: service
         root = tmp_path / "trip"
         root.mkdir()

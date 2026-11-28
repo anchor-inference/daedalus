@@ -128,6 +128,8 @@ async def test_a_typed_note_becomes_a_page_on_disk_and_in_the_listing(service: A
     drop = await settle(service, client, body["drop"]["id"])
     assert drop["status"] == "done", drop
     assert drop["nodes"][0]["action"] == "created"
+    # The card shows the words typed, not a "note.txt" tile for the file the note is kept in.
+    assert drop["author_input"].startswith("Идея: вести личную вики") and drop["raws"] == [], drop
     slug = drop["nodes"][0]["slug"]
     assert (service.vault_dir / "wiki" / f"{slug}.md").is_file()
     assert [t["step"] for t in drop["trace"]][0] == "store" and all({"step", "tool", "status", "text", "at"} <= set(t) for t in drop["trace"])
@@ -439,3 +441,29 @@ async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undo
     lint = (await client.get("/api/atlas/lint", params={"status": "all"})).json()
     assert lint["run"]["running"] is False and "last_trigger" in lint["run"]
     assert (await client.post("/api/atlas/vault/reindex")).status_code == 202
+
+
+def test_settings_save_the_atlas_section(tmp_path: Any) -> None:
+    from fastapi.testclient import TestClient
+
+    from daedalus.extensions.api import build_app
+    from tests.unit.test_components import HEAD, FakeApp
+
+    app = FakeApp(tmp_path, native=True)
+    with TestClient(build_app(app, "tok")) as client:
+        view = client.get("/api/settings", headers=HEAD).json()
+        saved = client.put("/api/settings", headers=HEAD, json={"base_revision": view["revision"],
+                                                                "atlas": {**view["atlas"], "concurrent_drops": 3, "nightly_hour": 5}})
+        assert saved.status_code == 200, saved.text
+        assert (app.config.atlas.concurrent_drops, app.config.atlas.nightly_hour) == (3, 5)
+        assert client.get("/api/settings", headers=HEAD).json()["atlas"]["nightly_hour"] == 5
+
+
+def test_the_mode_switched_off_in_settings_is_off_at_once(service: AtlasService) -> None:
+    from daedalus.extensions.atlas import atlas_service
+
+    app = SimpleNamespace(extensions={"atlas": service})
+    assert atlas_service(app) is service  # type: ignore[arg-type]
+    service._config = lambda: AtlasConfig(enabled=False)
+    # Every route and tool asks through this: off in the settings is off without a restart.
+    assert atlas_service(app) is None  # type: ignore[arg-type]

@@ -137,7 +137,11 @@ export function headingSlug(text: string, seen?: Map<string, number>): string {
 // An address inside the app: /app, its segments, a query of plain characters (`&` arrives escaped)
 // and a fragment that names a message or a settings row. Neither a segment nor the fragment ends in
 // punctuation, so the full stop after an address in a sentence stays in the sentence.
-const SEGMENT = "[A-Za-z0-9_~-]+(?:\\.[A-Za-z0-9_~-]+)*";
+// A segment may carry percent-escapes of bytes above 0x7F, which is how a Russian slug of an Atlas page
+// travels; without them the link ended at the first escape and opened the wiki's front page. Only those
+// bytes: an escaped dot or slash (%2e, %2f) would let a link climb out of /app once the browser decodes it.
+const UNIT = "(?:[A-Za-z0-9_~-]|%[89A-Fa-f][0-9A-Fa-f])";
+const SEGMENT = `${UNIT}+(?:\\.${UNIT}+)*`;
 const APP_PATH = `/app(?:/${SEGMENT})*/?(?:\\?(?:[A-Za-z0-9_.~=%-]|&amp;)*)?(?:#[A-Za-z0-9_~%*:.-]*[A-Za-z0-9_~%*-])?`;
 const APP_LINK = new RegExp(`\\[([^\\]]+)\\]\\((${APP_PATH})\\)`, "g");
 const APP_BARE = new RegExp(`(^|[\\s(])(${APP_PATH})(?!\\.?[\\w/]|\\.\\.)`, "g");
