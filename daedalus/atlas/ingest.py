@@ -141,21 +141,8 @@ async def capture(
                                    ocr_json={"form": "text"} if note else None, extracted_text=clean_text if note else "")
     drop = await store.create_drop(raw_id=raw.id, author_input="" if note else clean_text, status="queued", step="queued",
                                    trace=[_trace("queued", raw=raw.id, deduplicated=raw.deduplicated, mime=mime)])
-    duplicate_of = await _earlier_drop(store, raw.id, drop["id"]) if raw.deduplicated else None
+    duplicate_of = await store.earlier_drop_of_raw(raw.id, drop["id"]) if raw.deduplicated else None
     return Captured(raw, drop, duplicate_of)
-
-
-async def _earlier_drop(store: AtlasStore, raw_id: str, drop_id: str) -> str | None:
-    """The earlier finished drop of the same raw item that made pages. The store has no query for it."""
-    row = await store.db.fetchone(
-        """
-        SELECT id FROM atlas_drops
-        WHERE raw_id = ? AND id != ? AND status = 'done' AND created_nodes_json != '[]'
-        ORDER BY created_at ASC LIMIT 1
-        """,
-        (raw_id, drop_id),
-    )
-    return str(row["id"]) if row is not None else None
 
 
 def _trace(step: str, **detail: Any) -> dict[str, Any]:
@@ -206,44 +193,18 @@ def _search_terms(text: str, limit: int = 16) -> list[str]:
     return list(seen)
 
 
-async def _fts_any(store: AtlasStore, text: str, *, include_sensitive: bool, limit: int) -> list[str]:
-    """Pages matching any of the text's words, best first. :meth:`AtlasStore.search_nodes` requires every
-    word, which is right for a search box and finds nothing for a paragraph."""
-    terms = _search_terms(text)
-    if not terms:
-        return []
-    match = " OR ".join(f'"{t}"*' for t in terms)
-    shield = "" if include_sensitive else " AND n.sensitivity != 'sensitive'"
-    rows = await store.db.fetchall(
-        f"""
-        SELECT n.slug, bm25(atlas_nodes_fts, 0.0, 4.0, 3.0, 2.0, 1.0) AS rank
-        FROM atlas_nodes_fts f JOIN atlas_nodes n ON n.slug = f.slug
-        WHERE atlas_nodes_fts MATCH ? AND n.deleted_at IS NULL{shield}
-        ORDER BY rank ASC, n.slug ASC LIMIT ?
-        """,
-        (match, limit),
-    )
-    return [str(r["slug"]) for r in rows]
-
-
 async def _alias_hits(store: AtlasStore, text: str, *, include_sensitive: bool) -> dict[str, list[str]]:
     """Pages whose title or an alias appears in the text as whole words: slug -> the names found.
 
     A scan over every page's names in Python: a few thousand pages with a handful of names each, and
     no index can answer "which of these names occurs in this paragraph" faster than reading it."""
-    shield = "" if include_sensitive else " AND sensitivity != 'sensitive'"
-    rows = await store.db.fetchall(f"SELECT slug, title, aliases_json FROM atlas_nodes WHERE deleted_at IS NULL{shield}")
     haystack = f" {' '.join(_WORD.findall(normalised(text)))} "
     hits: dict[str, list[str]] = {}
-    for row in rows:
-        try:
-            aliases = json.loads(row["aliases_json"] or "[]")
-        except json.JSONDecodeError:
-            aliases = []
-        for name in [str(row["title"]), *[str(a) for a in aliases if isinstance(a, str)]]:
+    for page in await store.link_targets(include_sensitive=include_sensitive):
+        for name in [page["title"], *page["aliases"]]:
             words = " ".join(_WORD.findall(normalised(name)))
             if len(words) >= 3 and f" {words} " in haystack:
-                hits.setdefault(str(row["slug"]), []).append(name)
+                hits.setdefault(page["slug"], []).append(name)
     return hits
 
 
@@ -263,7 +224,7 @@ async def find_candidates(
     if not text.strip():
         return []
     aliases = await _alias_hits(store, text, include_sensitive=include_sensitive)
-    words = await _fts_any(store, text, include_sensitive=include_sensitive, limit=limit * 2)
+    words = await store.search_any(_search_terms(text), include_sensitive=include_sensitive, limit=limit * 2)
     meaning = await nearest_pages(store, text, embedder, include_sensitive=include_sensitive, limit=limit * 2)
     score: dict[str, float] = {}
     signals: dict[str, list[str]] = {}
@@ -742,12 +703,10 @@ async def apply_proposal(
             applied.patched.append(patch.slug)
         for edge in proposal.edges:
             source, target = slugs.get(edge.source, edge.source), slugs.get(edge.target, edge.target)
-            existed = await store.db.fetchone(
-                "SELECT 1 FROM atlas_edges WHERE from_slug = ? AND to_slug = ? AND relation = ?", (source, target, edge.relation)
-            )
+            existed = await store.edge_exists(source, target, edge.relation)
             made = await store.link_nodes(source, target, edge.relation, edge.why, confidence=edge.confidence, raw_id=raw_id)
             applied.edges.append(made["id"])
-            if existed is None:
+            if not existed:
                 edge_keys.append((source, target, edge.relation))
         for conflict in proposal.conflicts:
             page = slugs.get(conflict.page, conflict.page)
@@ -914,7 +873,7 @@ class AtlasIngest:
             raw = await self.store.get_raw_item(drop["raw_id"]) if drop["raw_id"] else None
             if raw is None:
                 raise ExtractionError("the drop's original is missing")
-            if not confirmed and (earlier := await _earlier_drop(self.store, raw.id, drop_id)) is not None:
+            if not confirmed and (earlier := await self.store.earlier_drop_of_raw(raw.id, drop_id)) is not None:
                 earlier_drop = await self.store.get_drop(earlier)
                 pages = earlier_drop["created_nodes"] if earlier_drop else []
                 trace.append(_trace("done", duplicate_of=earlier))

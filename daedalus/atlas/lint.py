@@ -25,7 +25,7 @@ from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
-from daedalus.atlas.embeddings import Embedder, cosine, refresh_stale, stored_vectors
+from daedalus.atlas.embeddings import Embedder, cosine, refresh_stale
 from daedalus.atlas.graph import recompute_communities
 from daedalus.atlas.ingest import found_dates, normalised
 from daedalus.atlas.markdown import extract_wikilinks
@@ -59,32 +59,11 @@ def _pair(a: str, b: str | None) -> tuple[str, str | None]:
 
 
 async def _pages(store: AtlasStore) -> dict[str, dict[str, Any]]:
-    rows = await store.db.fetchall(
-        "SELECT slug, kind, title, summary, body_md, aliases_json, sensitivity, updated_at FROM atlas_nodes WHERE deleted_at IS NULL"
-    )
-    pages: dict[str, dict[str, Any]] = {}
-    import json  # Lazy: only the alias column needs decoding here
-
-    for row in rows:
-        page = dict(row)
-        try:
-            aliases = json.loads(page.pop("aliases_json") or "[]")
-        except json.JSONDecodeError:
-            aliases = []
-        page["aliases"] = [str(a) for a in aliases if isinstance(a, str)]
-        pages[str(row["slug"])] = page
-    return pages
+    return await store.lint_pages()
 
 
 async def _edges(store: AtlasStore) -> list[dict[str, Any]]:
-    rows = await store.db.fetchall(
-        """
-        SELECT e.id, e.from_slug, e.to_slug, e.relation, e.why, e.confidence FROM atlas_edges e
-        JOIN atlas_nodes nf ON nf.slug = e.from_slug JOIN atlas_nodes nt ON nt.slug = e.to_slug
-        WHERE nf.deleted_at IS NULL AND nt.deleted_at IS NULL ORDER BY e.id
-        """
-    )
-    return [dict(r) for r in rows]
+    return (await store.graph_rows(include_sensitive=True))[1]
 
 
 def _conflicts(edges: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str | None], dict[str, Any]]:
@@ -182,11 +161,10 @@ def _vector_twins(vectors: Mapping[str, Sequence[float]]) -> list[tuple[tuple[st
 async def _stale(store: AtlasStore, pages: Mapping[str, Mapping[str, Any]], edges: Sequence[Mapping[str, Any]], *, now: datetime, stale_days: int) -> dict[tuple[str, str | None], dict[str, Any]]:
     found: dict[tuple[str, str | None], dict[str, Any]] = {}
     today = now.date()
-    reminders = await store.db.fetchall("SELECT node_slug, trigger_value FROM atlas_reminders WHERE trigger_kind = 'date' AND status IN ('active', 'pending', 'fired')")
     dated: dict[str, list[date]] = defaultdict(list)
-    for row in reminders:
+    for node_slug, trigger_value in await store.date_reminders():
         try:
-            dated[str(row["node_slug"])].append(date.fromisoformat(str(row["trigger_value"])[:10]))
+            dated[node_slug].append(date.fromisoformat(trigger_value[:10]))
         except ValueError:
             continue
     for slug, page in pages.items():
@@ -234,7 +212,7 @@ async def run_lint(
     moment = now or datetime.now(UTC)
     pages = await _pages(store)
     edges = await _edges(store)
-    vectors = await stored_vectors(store, embedder.model_id, include_sensitive=True) if embedder is not None else {}
+    vectors = await store.embedding_vectors(embedder.model_id, include_sensitive=True) if embedder is not None else {}
     findings: dict[str, dict[tuple[str, str | None], dict[str, Any]]] = {}
     if "conflict" in wanted:
         findings["conflict"] = _conflicts(edges)
@@ -245,7 +223,7 @@ async def run_lint(
     if "stale" in wanted:
         findings["stale"] = await _stale(store, pages, edges, now=moment, stale_days=stale_days)
 
-    rows = await store.db.fetchall("SELECT id, kind, primary_slug, secondary_slug, status, payload_json FROM atlas_lint_issues WHERE status IN ('open', 'dismissed')")
+    rows = await store.known_lint_issues()
     known: dict[tuple[str, str, str | None], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         known[(str(row["kind"]), *_pair(str(row["primary_slug"]), row["secondary_slug"]))].append(dict(row))
@@ -269,8 +247,7 @@ async def run_lint(
 
 async def open_counts(store: AtlasStore) -> dict[str, int]:
     """The ``atlas.lint.ready`` payload: open issues by kind and in all."""
-    rows = await store.db.fetchall("SELECT kind, COUNT(*) AS c FROM atlas_lint_issues WHERE status = 'open' GROUP BY kind")
-    by_kind = {str(r["kind"]): int(r["c"]) for r in rows}
+    by_kind = await store.open_lint_counts()
     return {
         "open_count": sum(by_kind.values()),
         "conflicts": by_kind.get("conflict", 0),
@@ -319,7 +296,7 @@ async def serendipity(
             near.add(edge["to_slug"])
         if edge["to_slug"] in recent:
             near.add(edge["from_slug"])
-    vectors = await stored_vectors(store, embedder.model_id, include_sensitive=include_sensitive) if embedder is not None else {}
+    vectors = await store.embedding_vectors(embedder.model_id, include_sensitive=include_sensitive) if embedder is not None else {}
     recent_words = {s: _words(pages[s]) for s in recent}
     scored: list[tuple[float, str, str]] = []
     for slug in sorted(forgotten - near - recent):
