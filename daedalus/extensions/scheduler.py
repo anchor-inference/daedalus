@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -62,6 +63,9 @@ class Scheduler:
         self._delivering: dict[str, list[int]] = {}  # session id -> lazy note ids folded into a message not yet started
         self._maintained_at: datetime | None = None  # last database housekeeping pass
         self._retention: asyncio.Task[None] | None = None  # the checkpoint pass, which runs off the tick
+        self.periodic: list[Callable[[datetime], Awaitable[None]]] = []
+        """Other subsystems' periodic work, called on every tick with its time, so the host keeps one clock
+        rather than a loop per subsystem. Each must return quickly and start anything long as its own task."""
 
     @property
     def root(self) -> Path:
@@ -247,6 +251,11 @@ class Scheduler:
         if self.app.notifications is not None:
             await self.app.notifications.prune(self.app.config.notifications.keep_days)
         await self._maintain_database(now)
+        for work in list(self.periodic):
+            try:
+                await work(now)
+            except Exception:  # noqa: BLE001 — one subsystem's clock must not stop the tick
+                logger.exception("periodic work %r failed", work)
 
     async def _archived_projects(self) -> set[str]:
         """The projects the operator archived: nothing of theirs fires until they are restored."""

@@ -87,6 +87,8 @@ EXTENSIONS = (
     "daedalus.extensions.btw",
     "daedalus.extensions.autopilot",
     "daedalus.extensions.remote_relay",
+    "daedalus.extensions.atlas",
+    "daedalus.extensions.api_atlas_telegram",
     "daedalus.extensions.api",
 )
 

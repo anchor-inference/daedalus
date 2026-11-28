@@ -751,13 +751,17 @@ class AtlasStore:
             return _raw_from_row(updated, deduplicated=False)
 
     async def list_raw_items(
-        self, *, source_kind: str | None = None, limit: int = 100, include_sensitive: bool = False
+        self, *, source_kind: str | None = None, source_ref: str | None = None, limit: int = 100,
+        include_sensitive: bool = False,
     ) -> list[RawItemResult]:
         clauses: list[str] = []
         params: list[Any] = []
         if source_kind is not None:
             clauses.append("r.source_kind = ?")
             params.append(source_kind)
+        if source_ref is not None:
+            clauses.append("r.source_ref = ?")
+            params.append(source_ref)
         if not include_sensitive:
             clauses.append(f"NOT ({_SENSITIVE_RAW_SQL})")
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -2591,10 +2595,13 @@ class AtlasStore:
         clarification: dict[str, Any] | None = None,
         created_nodes: Sequence[str] = (),
         error: str = "",
+        drop_id: str | None = None,
     ) -> dict[str, Any]:
+        """Open a drop. ``drop_id`` lets a caller name it first, so the files it registers before the drop
+        exists can already carry ``drop:<id>`` as their source."""
         if status not in VALID_DROP_STATUSES:
             raise AtlasError(f"Unsupported drop status: {status!r}")
-        drop_id = _new_id()
+        drop_id = drop_id or _new_id()
         now = _now_iso()
         async with self.db.transaction() as conn:
             await conn.execute(
@@ -2691,18 +2698,56 @@ class AtlasStore:
         row = await self.db.fetchone("SELECT * FROM atlas_drops WHERE id = ?", (drop_id,))
         return _drop_from_row(row) if row is not None else None
 
-    async def list_drops(self, *, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    async def list_drops(
+        self, *, status: str | None = None, limit: int = 50, before: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Newest first. ``before`` is a ``created_at`` cursor: the stream grows by the minute, so an
+        offset would shift under a reader paging back."""
+        clauses: list[str] = []
+        params: list[Any] = []
         if status is not None:
-            rows = await self.db.fetchall(
-                "SELECT * FROM atlas_drops WHERE status = ? ORDER BY created_at DESC LIMIT ?",
-                (status, limit),
-            )
-        else:
-            rows = await self.db.fetchall(
-                "SELECT * FROM atlas_drops ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            )
+            clauses.append("status = ?")
+            params.append(status)
+        if before:
+            clauses.append("created_at < ?")
+            params.append(before)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = await self.db.fetchall(
+            f"SELECT * FROM atlas_drops {where_sql} ORDER BY created_at DESC, id DESC LIMIT ?", (*params, limit)
+        )
         return [_drop_from_row(r) for r in rows]
+
+    async def list_interrupted_drops(self) -> list[str]:
+        """Ids of the drops a restart cut off (``queued`` or ``processing``), oldest first."""
+        rows = await self.db.fetchall(
+            "SELECT id FROM atlas_drops WHERE status IN ('queued', 'processing') ORDER BY created_at ASC"
+        )
+        return [str(r["id"]) for r in rows]
+
+    async def count_drops(self) -> dict[str, int]:
+        """Drops per status."""
+        rows = await self.db.fetchall("SELECT status, COUNT(*) AS n FROM atlas_drops GROUP BY status")
+        return {str(r["status"]): int(r["n"]) for r in rows}
+
+    async def first_revision_of_raws(self, slug: str, raw_ids: Sequence[str]) -> str | None:
+        """The earliest revision of ``slug`` written from one of ``raw_ids``: undoing to it takes back
+        everything those captures changed on the page."""
+        if not raw_ids:
+            return None
+        marks = ",".join("?" for _ in raw_ids)
+        row = await self.db.fetchone(
+            f"SELECT id FROM atlas_revisions WHERE node_slug = ? AND raw_id IN ({marks}) ORDER BY version ASC LIMIT 1",
+            (slug, *raw_ids),
+        )
+        return str(row["id"]) if row is not None else None
+
+    async def edges_of_raws(self, raw_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """Every edge written from one of ``raw_ids``."""
+        if not raw_ids:
+            return []
+        marks = ",".join("?" for _ in raw_ids)
+        rows = await self.db.fetchall(f"SELECT * FROM atlas_edges WHERE raw_id IN ({marks})", tuple(raw_ids))
+        return [_edge_from_row(r) for r in rows]
 
     async def create_lint_issue(
         self,
