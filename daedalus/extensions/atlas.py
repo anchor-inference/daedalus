@@ -30,8 +30,8 @@ from typing import TYPE_CHECKING, Any
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
-from daedalus.atlas.embeddings import refresh_page
-from daedalus.atlas.ingest import AtlasIngest, DropRefused, Source
+from daedalus.atlas.embeddings import refresh_page, refresh_stale
+from daedalus.atlas.ingest import AtlasIngest, DropRefused, Source, find_candidates
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
 
@@ -64,6 +64,10 @@ class DropFile:
     name: str
     mime: str
     data: bytes
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def drop_files_of(drop: Mapping[str, Any]) -> list[str]:
@@ -108,6 +112,8 @@ class AtlasService:
         self._background: set[asyncio.Task[Any]] = set()
         self._next_nightly: datetime | None = None
         self.last_nightly: dict[str, Any] | None = None
+        self.lint_run: dict[str, Any] = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": None, "last_trigger": None}
+        """The hygiene pass as the screen shows it: whether one runs, and when and why the last one ended."""
 
     @property
     def config(self) -> AtlasConfig:
@@ -422,36 +428,122 @@ class AtlasService:
         """Recompute the communities; announces ``atlas.graph.changed`` with reason ``clusters``."""
         return await atlas_graph.recompute_communities(self.store)
 
-    async def run_lint(self) -> dict[str, Any]:
-        """The four checks now; announces ``atlas.lint.ready``."""
-        result = await atlas_lint.run_lint(self.store, stale_days=self.config.stale_days, embedder=self.ingest.embedder)
-        await self.store._announce("atlas.lint.ready", await atlas_lint.open_counts(self.store))
+    async def run_lint(self, *, trigger: str = "manual") -> dict[str, Any]:
+        """The four checks now; announces ``atlas.lint.ready``. ``lint_run`` says while it runs."""
+        total = (await self.store.counts(include_sensitive=True))["nodes"]
+        self.lint_run.update(running=True, started_at=_now(), checked=0, total=total)
+        try:
+            result = await atlas_lint.run_lint(self.store, stale_days=self.config.stale_days, embedder=self.ingest.embedder)
+            await self.store._announce("atlas.lint.ready", await atlas_lint.open_counts(self.store))
+        finally:
+            self.lint_run.update(running=False, checked=total, last_finished_at=_now(), last_trigger=trigger)
         return result
 
-    async def resolve_issue(self, issue_id: str, *, action: str = "dismiss", status: str = "resolved") -> dict[str, Any]:
-        """Act on a hygiene issue and close it: ``merge`` folds the second page into the first, ``link``
-        writes the suggested edge, ``accept_new``/``keep_both``/``dismiss`` only close it. Returns
-        ``{"issue", "changed": [{slug, action, version}]}``; the changes are ordinary revisions."""
+    async def reindex(self) -> dict[str, Any]:
+        """Read the whole vault again: hand edits carried in, the index rewritten, missing vectors made."""
+        stats = await reconcile_vault(self.store)
+        await self.store.refresh_index()
+        vectors = await refresh_stale(self.store, self.ingest.embedder, limit=5000)
+        return {"reconciled": str(stats), "vectors": vectors}
+
+    async def suggest_links(self, slug: str, *, limit: int = 3) -> list[dict[str, Any]]:
+        """Pages an orphan could link to: the candidate search over its own title and summary."""
+        node = await self.store.get_node(slug, include_sensitive=True)
+        if node is None:
+            return []
+        found = await find_candidates(self.store, f"{node['title']}\n{node['summary']}\n{node['body_md'][:2000]}",
+                                      embedder=self.ingest.embedder, include_sensitive=True, limit=limit + 1)
+        return [{"slug": c.slug, "title": c.title, "relation": "mentions", "why": f"Shares {', '.join(c.signals) or 'words'} with this page."}
+                for c in found if c.slug != slug][:limit]
+
+    async def resolve_issue(self, issue_id: str, *, action: str = "dismiss", status: str = "resolved", target: str | None = None,
+                            relation: str | None = None, why: str = "") -> dict[str, Any]:
+        """Apply a hygiene decision to the pages through the store, then close the issue.
+
+        Every change is an ordinary revision, so the page's Undo takes it back:
+        ``keep_old`` / ``accept_new`` settle a conflict for the first or the second claim (an edge
+        conflict becomes ``supersedes`` from the kept page; a conflict the compiler found has the losing
+        sentence taken out of the page or the new one put in place of the old), ``keep_both`` keeps both
+        and marks each page ``disputed`` with the other, ``merge`` folds one page into ``target`` (the first
+        page when not named), ``link`` writes an edge to ``target`` (the first suggestion when not named),
+        ``delete`` deletes the orphan, ``confirm`` stamps a stale page ``verified`` today, ``archive`` marks it
+        archived, ``dismiss`` changes nothing. Returns ``{"issue", "changed": [{slug, action, version}]}``."""
         issue = await self.store.get_lint_issue(issue_id)
         if issue is None:
             raise AtlasNotFound(f"Lint issue not found: {issue_id}")
+        if issue["status"] != "open":
+            raise AtlasConflict(f"issue {issue_id} is already {issue['status']}")
         changed: list[dict[str, Any]] = []
         primary, secondary = issue["primary_slug"], issue["secondary_slug"]
-        if action == "merge":
+        payload = issue["payload"] or {}
+        reason = f"hygiene: {action} on {issue['kind']} {issue_id}"
+
+        async def stamp(slug: str, **extra: Any) -> None:
+            node = await self.store.get_node(slug, include_sensitive=True)
+            if node is None:
+                return
+            updated = await self.store.patch_node(slug, frontmatter={**node["frontmatter"], **extra}, reason=reason, actor="operator",
+                                                  expected_version=node["version"])
+            changed.append({"slug": slug, "action": "updated", "version": updated["version"]})
+
+        if action in ("keep_old", "accept_new") and issue["kind"] == "conflict":
+            if payload.get("source") == "compiler":
+                node = await self.store.get_node(primary, include_sensitive=True)
+                old, new = str(payload.get("existing") or ""), str(payload.get("incoming") or "")
+                if node is not None:
+                    body = node["body_md"]
+                    if action == "keep_old":
+                        body = body.replace(new, "").rstrip() + "\n" if new and new in body else body
+                    else:
+                        body = body.replace(old, new) if old and old in body else f"{body.rstrip()}\n\n{new}\n"
+                    if body != node["body_md"]:
+                        updated = await self.store.patch_node(primary, body_md=body, reason=reason, actor="operator", expected_version=node["version"])
+                        changed.append({"slug": primary, "action": "updated", "version": updated["version"]})
+            elif secondary:
+                kept, dropped = (primary, secondary) if action == "keep_old" else (secondary, primary)
+                for a, b in ((primary, secondary), (secondary, primary)):
+                    await self.store.unlink_nodes(a, b, "contradicts")
+                edge = await self.store.link_nodes(kept, dropped, "supersedes", why or "The operator kept this page's claim over the other's.")
+                changed.append({"slug": edge["from_slug"], "action": "linked", "version": 0})
+        elif action == "keep_both":
+            others = [s for s in (primary, secondary) if s]
+            for slug in others:
+                await stamp(slug, disputed=[o for o in others if o != slug] or True)
+        elif action == "merge":
             if not secondary:
                 raise AtlasError("this issue names one page; there is nothing to merge")
-            target = await self.store.merge_nodes(secondary, primary, f"merged from hygiene issue {issue_id}", actor="operator")
-            changed.append({"slug": target["slug"], "action": "merged", "version": target["version"]})
+            into = target or primary
+            if into not in (primary, secondary):
+                raise AtlasError(f"{into} is not one of this issue's pages")
+            source = secondary if into == primary else primary
+            kept = await self.store.merge_nodes(source, into, reason, actor="operator")
+            changed += [{"slug": into, "action": "merged", "version": kept["version"]}, {"slug": source, "action": "deleted", "version": 0}]
         elif action == "link":
-            suggested = [s for s in (issue["payload"].get("suggested") or []) if isinstance(s, Mapping)]
-            to_slug = secondary or (str(suggested[0].get("slug")) if suggested else "")
+            to_slug = target or secondary
             if not to_slug:
-                raise AtlasError("this issue suggests no page to link to")
-            relation = str(suggested[0].get("relation") or "mentions") if suggested else "mentions"
-            why = str(suggested[0].get("why") or "") if suggested else ""
-            edge = await self.store.link_nodes(primary, to_slug, relation, why or "Linked by the operator from the hygiene screen.")
+                suggested = await self.suggest_links(primary, limit=1)
+                to_slug = suggested[0]["slug"] if suggested else ""
+            if not to_slug:
+                raise AtlasError("there is no page to link to")
+            edge = await self.store.link_nodes(primary, to_slug, relation or "mentions", why.strip() or "Linked by the operator from the hygiene screen.")
             changed.append({"slug": edge["from_slug"], "action": "linked", "version": 0})
-        resolved = await self.store.resolve_lint_issue(issue_id, status="dismissed" if action == "dismiss" else status)
+        elif action == "delete":
+            gone = await self.store.soft_delete_node(primary, actor="operator", reason=reason)
+            changed.append({"slug": primary, "action": "deleted", "version": gone["version"]})
+        elif action == "confirm":
+            await stamp(primary, verified=_now()[:10])
+        elif action == "archive":
+            await stamp(primary, archived=True)
+        elif action != "dismiss":
+            raise AtlasError(f"unknown decision {action!r}")
+        closing = "dismissed" if action == "dismiss" else status
+        if await self.store.get_lint_issue(issue_id) is None:
+            # A merge deletes the issues between the two pages it joins: the issue is settled by the change
+            # itself, and the answer says so with the row as it was.
+            resolved = {**issue, "status": closing, "resolved_at": _now()}
+        else:
+            resolved = await self.store.resolve_lint_issue(issue_id, status=closing)
+        await self.store._announce("atlas.lint.ready", await atlas_lint.open_counts(self.store))
         return {"issue": resolved, "changed": changed}
 
     async def serendipity(self, *, include_sensitive: bool, count: int = 2) -> list[dict[str, Any]]:
@@ -461,8 +553,13 @@ class AtlasService:
     async def nightly(self, now: datetime | None = None) -> dict[str, Any]:
         """The nightly hygiene in full: vectors, checks, clusters, serendipity. Returns its summary."""
         config = self.config
-        summary = await atlas_lint.nightly(self.store, stale_days=config.stale_days, serendipity_count=config.serendipity_count,
-                                           embedder=self.ingest.embedder, now=now)
+        total = (await self.store.counts(include_sensitive=True))["nodes"]
+        self.lint_run.update(running=True, started_at=_now(), checked=0, total=total)
+        try:
+            summary = await atlas_lint.nightly(self.store, stale_days=config.stale_days, serendipity_count=config.serendipity_count,
+                                               embedder=self.ingest.embedder, now=now)
+        finally:
+            self.lint_run.update(running=False, checked=total, last_finished_at=_now(), last_trigger="nightly")
         self.last_nightly = summary
         return summary
 

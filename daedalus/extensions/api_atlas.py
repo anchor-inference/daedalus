@@ -262,8 +262,11 @@ class EdgeBody(BaseModel):
 class ResolveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["accept_new", "keep_both", "link", "merge", "dismiss"] = "dismiss"
+    action: Literal["keep_old", "accept_new", "keep_both", "merge", "link", "delete", "confirm", "archive", "dismiss"] = "dismiss"
     status: Literal["resolved", "dismissed"] = "resolved"
+    target: str | None = None
+    relation: str | None = None
+    why: str = Field(default="", max_length=2000)
 
 
 # -- the routes -----------------------------------------------------------------------------------
@@ -671,26 +674,56 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     # -- hygiene
 
+    async def issue_view(s: AtlasService, issue: dict[str, Any]) -> dict[str, Any]:
+        """The issue with the payload the screen reads (the contract's names beside the checks' own)."""
+        payload = dict(issue["payload"] or {})
+        primary = await s.store.get_node(issue["primary_slug"], include_sensitive=True)
+        secondary = await s.store.get_node(issue["secondary_slug"], include_sensitive=True) if issue["secondary_slug"] else None
+        if issue["kind"] == "conflict":
+            payload.setdefault("claim_a", payload.get("existing") or (primary or {}).get("summary") or "")
+            payload.setdefault("claim_b", payload.get("incoming") or (secondary or {}).get("summary") or payload.get("why") or "")
+        elif issue["kind"] == "stale":
+            payload.setdefault("fact", (primary or {}).get("summary") or (primary or {}).get("title") or "")
+            payload.setdefault("as_of", payload.get("date") or ((primary or {}).get("updated_at") or "")[:10])
+        elif issue["kind"] == "orphan" and issue["status"] == "open" and "suggested" not in payload:
+            payload["suggested"] = await s.suggest_links(issue["primary_slug"])
+        elif issue["kind"] == "duplicate":
+            payload.setdefault("similarity", 1.0 if payload.get("signal") == "title" and "same" in str(payload.get("reason")) else payload.get("similarity", 0))
+            payload.setdefault("shared_aliases", sorted(set((primary or {}).get("aliases") or []) & set((secondary or {}).get("aliases") or [])))
+        return {**issue, "payload": payload}
+
     @api.get("/api/atlas/lint")
     async def atlas_lint(status: Literal["open", "resolved", "dismissed", "all"] = "open", kind: str | None = None,
                          limit: int = Query(100, ge=1, le=1000), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
         items = await s.store.list_lint_page(status=None if status == "all" else status, kind=kind or None, limit=limit)
-        open_items = await s.store.list_lint_page(status="open", limit=100_000)
-        counts = {"open": len(open_items), **{k: sum(1 for i in open_items if i["kind"] == k) for k in ("conflict", "orphan", "duplicate", "stale")}}
-        return {"items": items, "counts": counts}
+        open_counts = await s.store.open_lint_counts()
+        counts = {"open": sum(open_counts.values()), **{k: open_counts.get(k, 0) for k in ("conflict", "orphan", "duplicate", "stale")}}
+        return {"items": [await issue_view(s, i) for i in items], "counts": counts, "run": dict(s.lint_run)}
 
     @api.post("/api/atlas/lint/run", status_code=202)
     async def atlas_lint_run(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
-        s.in_background(s.run_lint(), "lint")
+        if not s.lint_run["running"]:
+            s.in_background(s.run_lint(), "lint")
         return {"started": True}
 
     @api.post("/api/atlas/lint/{issue_id}/resolve")
     async def atlas_lint_resolve(issue_id: str, body: ResolveBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
         with _answering():
-            return await s.resolve_issue(issue_id, action=body.action, status=body.status)
+            result = await s.resolve_issue(issue_id, action=body.action, status=body.status, target=body.target, relation=body.relation, why=body.why)
+        issue = result["issue"]
+        names = await s.store.node_lites([n for n in (issue["primary_slug"], issue["secondary_slug"]) if n], include_sensitive=True)
+        issue = {**issue, "primary_title": names.get(issue["primary_slug"], {}).get("title", issue["primary_slug"]),
+                 "secondary_title": names.get(issue["secondary_slug"], {}).get("title", issue["secondary_slug"]) if issue["secondary_slug"] else None}
+        return {"issue": issue, "changed": result["changed"]}
+
+    @api.post("/api/atlas/vault/reindex", status_code=202)
+    async def atlas_vault_reindex(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        s = service()
+        s.in_background(s.reindex(), "reindex")
+        return {"started": True}
 
     @api.get("/api/atlas/serendipity")
     async def atlas_serendipity(limit: int = Query(2, ge=1, le=10), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
