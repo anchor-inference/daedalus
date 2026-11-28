@@ -7,10 +7,11 @@
 // that signs the window's app in, which is how its login screen gets past itself. The launcher's status page reads
 // shell to offer the update button. The shell's own message page uses openLog and retry.
 //
-// desk is the app's side of Quick Chat, the appshot and the tray (desk-main.js): the settings page
+// desk is the app's side of Quick Chat, Quick Drop, the appshot and the tray (desk-main.js): the settings page
 // reads and changes their settings and quits the application, and the app in the main window reports what runs for the tray and
-// hears its menu's commands. quick is Quick Chat's own page: hide, grow, open a conversation in the
-// main window, take a picture, collect the voice shortcut's request to dictate. region is the page of
+// hears its menu's commands. quick is the page of the Quick window, Chat and Drop alike: hide, grow,
+// open a conversation in the main window, take a picture, read the clipboard, collect the voice
+// shortcut's request to dictate and the mode the shortcut opened the window in. region is the page of
 // the region appshot's overlay (pages/region.html): the still it draws on and the rectangle chosen.
 // The main process answers each only from the window it belongs to.
 const { contextBridge, ipcRenderer } = require('electron');
@@ -51,6 +52,8 @@ contextBridge.exposeInMainWorld('daedalus', {
     capture: (windowId) => ipcRenderer.invoke('quick:capture', windowId ? String(windowId) : ''),
     region: () => ipcRenderer.invoke('quick:region'),
     voice: () => ipcRenderer.invoke('quick:voice'),
+    mode: () => ipcRenderer.invoke('quick:mode'),
+    clipboard: () => ipcRenderer.invoke('quick:clipboard'),
     onShown: (callback) => listen('quick:shown', (detail) => callback(detail || {})),
   },
   region: {

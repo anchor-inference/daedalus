@@ -1,9 +1,9 @@
 'use strict';
 
-// The decisions behind Quick Chat, the appshot and the tray, kept apart from Electron so that they
-// are tested on their own (test/desk.test.js): what the settings are and what makes them valid,
-// which shortcuts got registered and why the others did not, what the tray says, which screen an
-// appshot is of, and when closing the window only hides it.
+// The decisions behind Quick Chat, Quick Drop, the appshot and the tray, kept apart from Electron so
+// that they are tested on their own (test/desk.test.js): what the settings are and what makes them
+// valid, which shortcuts got registered and why the others did not, what the tray says, which
+// screen an appshot is of, and when closing the window only hides it.
 
 const DEFAULTS = Object.freeze({
   // Alt+Space is Option+Space on a Mac: Electron reads Alt as Option there, so one accelerator is
@@ -15,6 +15,11 @@ const DEFAULTS = Object.freeze({
   region: 'Alt+Shift+S',
   // Quick Chat with the microphone already listening: V as in voice.
   voice: 'Alt+Shift+V',
+  // Quick Drop, the same window in its other mode: D as in drop. Option+Space would have been the
+  // natural key on a Mac, but that is Quick Chat's, and Ctrl+Alt+Space, free on Windows and Linux, is
+  // the Mac's own "next input source", which a Mac with two layouts uses all day. One default on
+  // every system, in the family of the area and voice keys.
+  quickDrop: 'Alt+Shift+D',
   // Whether closing the window leaves the application running in the background: true, false, or
   // null for "as this desktop allows" — on wherever there is a tray icon to come back from and to
   // quit from, off where there is none (plain GNOME, a session with no bus), because there a window
@@ -26,7 +31,7 @@ const DEFAULTS = Object.freeze({
 });
 
 // The shortcuts, in the order they are registered, listed and checked against each other.
-const SHORTCUTS = Object.freeze(['quickChat', 'appshot', 'region', 'voice']);
+const SHORTCUTS = Object.freeze(['quickChat', 'appshot', 'region', 'voice', 'quickDrop']);
 
 const MODIFIERS = new Set(['command', 'cmd', 'control', 'ctrl', 'commandorcontrol', 'cmdorctrl', 'alt', 'option', 'altgr', 'shift', 'super', 'meta']);
 const NAMED_KEYS = new Set([
@@ -228,6 +233,7 @@ function trayTemplate(view, strings, settings, actions, computer) {
     { label: strings.trayAppshot, accelerator: settings.appshot || undefined, registerAccelerator: false, click: actions.appshot },
     { label: strings.trayRegion, accelerator: settings.region || undefined, registerAccelerator: false, click: actions.region },
     { label: strings.trayVoice, accelerator: settings.voice || undefined, registerAccelerator: false, click: actions.voice },
+    { label: strings.trayQuickDrop, accelerator: settings.quickDrop || undefined, registerAccelerator: false, click: actions.quickDrop },
   );
   if (view.status.companion.present) {
     items.push({ type: 'separator' });
@@ -247,10 +253,20 @@ function actionFrom(argv) {
   if (args.includes('--appshot')) return 'appshot';
   if (args.includes('--region')) return 'region';
   if (args.includes('--voice')) return 'voice';
+  if (args.includes('--quick-drop')) return 'quickDrop';
   // The tray's Quit, for a script or an uninstaller: with closing the window only hiding it, there
   // was no way left to end the application but the tray's own menu.
   if (args.includes('--quit')) return 'quit';
   return null;
+}
+
+// The two things the one Quick window is: the conversation box and the drop into Atlas. A press of
+// either shortcut says which, so a window that is already open in the other turns into it rather than
+// being hidden by a key that was not its own.
+const QUICK_MODES = Object.freeze(['chat', 'drop']);
+
+function quickMode(value) {
+  return QUICK_MODES.includes(value) ? value : 'chat';
 }
 
 // quickBounds places Quick Chat on the screen the pointer is on, centred across it and a fifth of the
@@ -306,6 +322,7 @@ function appOrigin(raw) {
 module.exports = {
   DEFAULTS,
   SHORTCUTS,
+  QUICK_MODES,
   QUICK_WIDTH,
   QUICK_MIN_HEIGHT,
   QUICK_MAX_HEIGHT,
@@ -320,6 +337,7 @@ module.exports = {
   trayView,
   trayTemplate,
   actionFrom,
+  quickMode,
   quickBounds,
   quickHeight,
   appPath,

@@ -1,11 +1,11 @@
-// What the desktop shell binds for Quick Chat, the appshot and the tray (desktop/shell/preload.js).
+// What the desktop shell binds for Quick Chat, Quick Drop, the appshot and the tray (desktop/shell/preload.js).
 // Absent in a browser, inside Telegram, and in a desktop application older than these.
 
 /** `background`: closing the window leaves the application running (true), quits it (false), or does
  *  what the desktop allows (null: on with a tray icon to come back from, off without one). */
-export type DeskSettings = { quickChat: string; appshot: string; region: string; voice: string; background: boolean | null };
+export type DeskSettings = { quickChat: string; appshot: string; region: string; voice: string; quickDrop: string; background: boolean | null };
 
-export type ShortcutName = "quickChat" | "appshot" | "region" | "voice";
+export type ShortcutName = "quickChat" | "appshot" | "region" | "voice" | "quickDrop";
 
 export type ShortcutReport = { accelerator: string; ok: boolean; reason: "" | "off" | "invalid" | "taken" };
 
@@ -43,6 +43,16 @@ export type AppshotResult =
 
 export type WindowChoice = { id: string; name: string; thumbnail: string };
 
+/** What the clipboard held: its text, and its picture when it had one (or why the picture could not
+ *  be taken, as an appshot reports it). Nothing at all is `ok: false` with `error: "empty"`. */
+export type ClipboardResult =
+  | { ok: true; text: string; picture: AppshotResult | null }
+  | { ok: false; error: string; detail: string };
+
+/** The two things the one Quick window is: the conversation box, and the drop into Atlas. */
+export type QuickMode = "chat" | "drop";
+
+/** The window is shared by Quick Chat and Quick Drop; the shortcut that opened it says which is shown. */
 export type QuickBridge = {
   hide: () => void;
   resize: (height: number) => void;
@@ -54,5 +64,9 @@ export type QuickBridge = {
   region?: () => Promise<AppshotResult | null>;
   /** Whether the voice shortcut asked for dictation since the page last looked; asking clears it. */
   voice?: () => Promise<boolean>;
-  onShown: (callback: (detail: { appshot?: boolean; voice?: boolean }) => void) => () => void;
+  /** The mode the window was last opened in, for a page that loaded after the event that said so. Absent in a shell older than Quick Drop. */
+  mode?: () => Promise<QuickMode>;
+  /** What the clipboard holds, read by the shell. Absent in a shell older than Quick Drop. */
+  clipboard?: () => Promise<ClipboardResult | null>;
+  onShown: (callback: (detail: { appshot?: boolean; voice?: boolean; mode?: QuickMode }) => void) => () => void;
 };

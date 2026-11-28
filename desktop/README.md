@@ -472,7 +472,7 @@ command line. A launcher built from source, with no application beside it, shows
 browser window with nothing around it (`--app` in Chrome, Edge, Brave or Chromium) or in the
 default browser, as the launcher always did before there was an application.
 
-### Quick Chat, the appshot and the tray
+### Quick Chat, Quick Drop, the appshot and the tray
 
 **Quick Chat** opens over whatever program is in front with a global shortcut — Alt+Space, which is
 Option+Space on a Mac — as a small box on the screen the pointer is on: Enter sends, Esc hides it and
@@ -487,6 +487,21 @@ the same speech recognition as the composer. A shortcut of its own, Alt+Shift+V,
 already listening; pressed again it stops, and the words land in the field. The box is the app's own page (`/app/quick`), signed in
 by the window's session, so nothing new on the host serves it.
 
+**Quick Drop** is the same window in its other mode, for Atlas: its own shortcut,
+Alt+Shift+D (Option+Space is Quick Chat's, and Ctrl+Alt+Space is the Mac's switch between input sources,
+so neither could be the default; change it under Settings → Desktop app), opens the box with the caret in a
+plain text field. Enter drops what is typed into Atlas and the window closes after a short confirmation —
+it does not wait for the Archivist to file the drop, which the host does afterwards; Shift+Enter is a new
+line; Esc hides the window and keeps the draft, which is there again at the next press. A picture pasted
+into the field, or a file let go of on the window, is attached; the **clipboard** button takes what the
+clipboard holds (its text goes into the field, a picture is attached) and the **area** button, which is
+the same rectangle as Quick Chat's, attaches a cut of the screen. If the host does not answer the draft
+stays and the box says so. The drop is a `POST /api/atlas/drops` marked `source=desk`, sent by the page
+with the window's own session, like everything Quick Chat sends. Pressing one mode's shortcut over the
+other mode's open window turns the window into it; each box keeps its own draft meanwhile. The hidden
+window is made a few seconds after the app first answers, so the first press already finds a drawn page
+(it holds one renderer in memory for that).
+
 The **appshot** — a button in Quick Chat, and its own shortcut, Alt+Shift+Space — photographs the
 screen under the pointer and attaches the picture; the button beside it offers the other programs'
 windows as thumbnails to pick one instead. The **area** button, and its shortcut Alt+Shift+S, freeze
@@ -498,16 +513,16 @@ instead of attaching an empty picture.
 
 The **tray** icon shows what is running and what waits for you (a dot, amber while agents work, red
 while a question or an approval waits; on a Mac the number beside it), and its menu has Open, Quick
-Chat, Appshot, the area appshot, dictation into Quick Chat, Pause or Resume the companion when there is one, and Quit. On Linux the icon needs a
+Chat, Appshot, the area appshot, dictation into Quick Chat, Quick Drop, Pause or Resume the companion when there is one, and Quit. On Linux the icon needs a
 desktop that shows StatusNotifierItem icons: KDE, Ubuntu's GNOME and most others do; plain GNOME
 needs the AppIndicator extension, and there closing the window quits unless the background is
 switched on (above).
 
-The four shortcuts, and running in the background, are set in the app under **Settings → Desktop app**, which
+The five shortcuts, and running in the background, are set in the app under **Settings → Desktop app**, which
 records a shortcut from the keys you press and says when another program already holds it. They are
 kept per computer, in the application's own `desk.json`. On a Wayland desktop a program may grab a
 key for the whole desktop only through the desktop's portal, which some desktops refuse; there, bind
-a system shortcut to `daedalus --quick-chat`, `--appshot`, `--region` or `--voice` instead — a second
+a system shortcut to `daedalus --quick-chat`, `--appshot`, `--region`, `--voice` or `--quick-drop` instead — a second
 start with one does what the shortcut would.
 
 ### Links

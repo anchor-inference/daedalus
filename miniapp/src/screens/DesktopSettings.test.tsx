@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Settings → Desktop app: the background switch shows what closing the window does now, tray or no
-// tray, and sends the operator's choice; Quit asks first and then quits the application.
+// tray, and sends the operator's choice; Quit asks first and then quits the application; Quick Drop's
+// key is a row of its own that records a key and is not offered by a shell that has no Quick Drop.
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -15,7 +16,7 @@ import { DesktopPanel } from "./DesktopSettings";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function info(background: boolean | undefined, tray: DeskInfo["tray"]): DeskInfo {
-  const settings = { quickChat: "Alt+Space", appshot: "Alt+Shift+Space", region: "Alt+Shift+S", voice: "Alt+Shift+V", background: null };
+  const settings = { quickChat: "Alt+Space", appshot: "Alt+Shift+Space", region: "Alt+Shift+S", voice: "Alt+Shift+V", quickDrop: "Alt+Shift+D", background: null };
   return { settings, defaults: settings, report: {}, errors: {}, platform: "linux", wayland: false, tray, screen: "granted", ...(background === undefined ? {} : { background }) };
 }
 
@@ -82,6 +83,26 @@ describe("the desktop panel", () => {
     expect(box.querySelector("[data-setting='desktop.background']")).toBeNull();
     expect(box.querySelector("[data-desktop-quit]")).toBeNull();
     done();
+  });
+
+  it("has a row for Quick Drop's key that records a new one, and none for a shell older than Quick Drop", async () => {
+    const { patches } = shell(info(true, { ready: true, note: "" }));
+    const { box, done } = await draw();
+    const row = box.querySelector("[data-setting='desktop.quickDrop']")!;
+    expect(row.textContent).toContain("Alt+Shift+D");
+    await act(async () => row.querySelector<HTMLButtonElement>("button")!.click());
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", key: "k", ctrlKey: true, altKey: true, bubbles: true }));
+    });
+    expect(patches).toEqual([{ quickDrop: "Ctrl+Alt+K" }]);
+    done();
+    const older = info(true, { ready: true, note: "" });
+    delete (older.settings as Partial<DeskInfo["settings"]>).quickDrop;
+    shell(older);
+    const again = await draw();
+    expect(again.box.querySelector("[data-setting='desktop.quickDrop']")).toBeNull();
+    expect(again.box.querySelector("[data-setting='desktop.quickChat']")).not.toBeNull();
+    again.done();
   });
 
   it("quits only once the operator confirms", async () => {

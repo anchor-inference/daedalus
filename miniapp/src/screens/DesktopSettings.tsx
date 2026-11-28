@@ -1,4 +1,4 @@
-// Settings → Desktop app: the shortcuts of Quick Chat, the appshots and dictation, running in the background, and what
+// Settings → Desktop app: the shortcuts of Quick Chat, Quick Drop, the appshots and dictation, running in the background, and what
 // this system allows. The values belong to the desktop shell, not to the host — each computer the
 // application runs on keeps its own — so they are read and written through window.daedalus.desk.
 
@@ -11,7 +11,7 @@ import { Button, Switch, confirmDialog } from "../ui/primitives";
 
 /** What a system shortcut runs where the desktop refuses the application one of its own: a second
  *  start with the flag does what the shortcut would (desktop/shell/main.js). Commands, not words. */
-const COMMANDS = ["daedalus --quick-chat", "daedalus --appshot", "daedalus --region", "daedalus --voice"];
+const COMMANDS = ["daedalus --quick-chat", "daedalus --appshot", "daedalus --region", "daedalus --voice", "daedalus --quick-drop"];
 
 export function DesktopPanel() {
   const desk = window.daedalus?.desk;
@@ -78,10 +78,11 @@ export function DesktopPanel() {
       <SetGroup title={t("settings.desktop.shortcuts")} help={info.wayland ? undefined : t("settings.desktop.shortcuts.sub")}>
         {shortcut({ name: "quickChat", setting: "desktop.quickChat" }, t("settings.desktop.quick.title"), t("settings.desktop.quick.desc"))}
         {shortcut({ name: "appshot", setting: "desktop.appshot" }, t("settings.desktop.appshot.title"), t("settings.desktop.appshot.desc"))}
-        {/* A shell older than the area appshot and the voice shortcut reports neither: no row for a
-            shortcut it would not register. */}
+        {/* A shell older than the area appshot, the voice shortcut or Quick Drop reports none of them:
+            no row for a shortcut it would not register. */}
         {"region" in info.settings && shortcut({ name: "region", setting: "desktop.region" }, t("settings.desktop.region.title"), t("settings.desktop.region.desc"))}
         {"voice" in info.settings && shortcut({ name: "voice", setting: "desktop.voice" }, t("settings.desktop.voice.title"), t("settings.desktop.voice.desc"))}
+        {"quickDrop" in info.settings && shortcut({ name: "quickDrop", setting: "desktop.quickDrop" }, t("settings.desktop.drop.title"), t("settings.desktop.drop.desc"))}
         {info.wayland && (
           <SetBlock className="settings-desktop-wayland">
             <span className="set-hint">{t("settings.desktop.wayland")}</span>
