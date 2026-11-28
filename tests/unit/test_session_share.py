@@ -595,6 +595,11 @@ async def test_the_visitor_s_reading_names_the_model_they_picked_and_the_operato
         assert (await door.get(f"{v}/api/share")).json()["pick"]["preset"] == FALLBACK_PRESET
         theirs = (await own.get(f"/api/sessions/{mine}", headers=OWNER)).json()
         assert (theirs["model"], theirs["provider"]) == (presets[DEFAULT_PRESET].display(DEFAULT_PRESET), presets[DEFAULT_PRESET].provider), theirs
+        # An effort alone is judged on the model the visitor is on now: the other model's entry gives any,
+        # where the value's (no efforts listed beside its own "") would have refused it.
+        effort = await door.post(f"{v}/api/sessions/{mine}/model", json={"thinking": True, "reasoning_effort": "high"})
+        assert effort.status_code == 200 and effort.json()["share_pick"] == {"preset": FALLBACK_PRESET, "effort": "high", "account": ""}, effort.text
+        assert (await door.get(f"{v}/api/sessions/{mine}")).json()["reasoning_effort"] == "high"
 
 
 async def test_the_visitor_is_shown_the_helper_models_the_link_gives_the_agent(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
