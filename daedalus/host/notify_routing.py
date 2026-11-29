@@ -42,7 +42,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from daedalus.config import NotificationsConfig, parse_quiet_hours
+from daedalus.config import NotificationsConfig, NotifyCells, parse_quiet_hours
 from daedalus.host.presence import PresenceSnapshot
 
 TelegramRoute = Literal["off", "handled", "none", "orchestrator", "project", "detached", "session", "general"]
@@ -72,6 +72,10 @@ class Candidate:
     level_rose: bool = False
     """The repeat raised the entry's level, which is worth a sound again."""
     force: bool = False
+    cells: NotifyCells | None = None
+    """The channels a producer's own setting names, in place of the category's row of the matrix: the
+    Atlas brief goes where the mode's two switches say, while its suggestions follow the matrix. Every
+    other rule (quiet hours, presence, mutes, the budgets) holds for it as for any other."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +230,7 @@ def decide(
     if c.level == "quiet":
         return Decision(telegram=kept("off"), reasons={"in_app": "recorded: quiet", "push": "skipped: quiet", "desktop": "skipped: quiet", "telegram": "handled" if handled else "skipped: quiet"})
 
-    cells = preferences.cells(c.category)
+    cells = c.cells or preferences.cells(c.category)
 
     def on(cell: str) -> bool:
         return cell == "on" or (cell == "urgent" and urgent)

@@ -144,6 +144,7 @@ from daedalus.extensions import (
     api_workflows,
     api_workspace_archive,
     api_worktrees,
+    atlas_assistant,
     guest_door,
     keyproxy_clients,
     launcher_updates,
@@ -1918,6 +1919,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_atlas_telegram.register(api, app, auth)
             # The Archivist's chat: its one session, made the first time, and a fresh one on request.
             api_atlas_chat.register(api, app, auth)
+            # Atlas speaking first: Today's brief, its suggestions and their answers.
+            atlas_assistant.register(api, app, auth)
             # Canvases: a chat's and its project's boards, their history, files and public links.
             api_canvases.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.

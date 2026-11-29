@@ -90,6 +90,7 @@ EXTENSIONS = (
     "daedalus.extensions.atlas",
     "daedalus.extensions.api_atlas_telegram",
     "daedalus.extensions.api_atlas_chat",
+    "daedalus.extensions.atlas_assistant",
     "daedalus.extensions.api",
 )
 
