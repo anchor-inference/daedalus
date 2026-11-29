@@ -209,7 +209,11 @@ async def write_days(ctx: RunContext, *, today: date | None = None, minimum: int
     tz = getattr(ctx.service, "timezone", None)
     day_now = today or (ctx.now.astimezone(tz) if tz is not None else ctx.now.astimezone()).date()
     before = datetime.combine(day_now, datetime.min.time(), tzinfo=tz or ctx.now.astimezone().tzinfo).astimezone(UTC).isoformat()
-    raws = [r for r in await store.unsealed_raws(level="day", before=before, limit=2000) if r.extracted_text.strip()]
+    # A raw item whose drop is still waiting to be filed is left to its filing: an import's day is sealed by its
+    # batch, and an episode written over it first would take the day from under the batch.
+    waiting = {str(r["raw_id"]) for r in await store.db.fetchall(
+        "SELECT raw_id FROM atlas_drops WHERE status IN ('queued', 'processing', 'failed') AND raw_id IS NOT NULL")}
+    raws = [r for r in await store.unsealed_raws(level="day", before=before, limit=2000) if r.extracted_text.strip() and r.id not in waiting]
     when = await times(store, raws)
     by_day: dict[date, list[RawItemResult]] = {}
     for raw in raws:
