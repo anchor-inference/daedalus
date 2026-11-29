@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import json
 import logging
 import re
 import secrets
@@ -31,10 +32,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from daedalus.atlas import budget as atlas_budget
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
 from daedalus.atlas import settle as atlas_settle
 from daedalus.atlas import spend as atlas_spend
+from daedalus.atlas.background import register_jobs
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.embeddings import refresh_page, refresh_stale
 from daedalus.atlas.extract import LASTING_REASONS
@@ -45,6 +48,7 @@ from daedalus.atlas.ingest import (
     Source,
     _live_slugs,
     _named_slugs,
+    batch_of,
     doubt_of,
     find_candidates,
     mark_unsettled,
@@ -131,9 +135,7 @@ class AtlasService:
         self._workers: list[asyncio.Task[None]] = []
         self._watcher: asyncio.Task[None] | None = None
         self._stop_watch = asyncio.Event()
-        self._nightly: asyncio.Task[Any] | None = None
         self._background: set[asyncio.Task[Any]] = set()
-        self._next_nightly: datetime | None = None
         self.last_nightly: dict[str, Any] | None = None
         self.suggestions: dict[str, dict[str, Any]] = {}
         """What the Archivist offered under its latest answer, per conversation (``SuggestNext``); cleared when
@@ -142,8 +144,20 @@ class AtlasService:
         self._chooser = chooser
         self._vision = vision
         self._wake = asyncio.Event()
-        self.life = Life(self)
+        self.life = Life(self, publish=self.store._announce)
         """The background jobs, registered by name by each part of the assistant that owns one."""
+        register_jobs(self.life)
+        self.timezone: Any = None
+        """The operator's zone for "a day" and "the night"; None is the machine's, as the nightly hour always was."""
+        self.presence: Callable[[], tuple[bool, str | None]] | None = None
+        """Whether the operator is here now and since when he was away, for the morning's early brief."""
+        self.host_budget_exceeded: Callable[[], bool] = lambda: False
+        """The host's own daily cap (``BUDGET_EXCEEDED``), above every cap of the mode."""
+        self.memory: Callable[[], Any] | None = None
+        """The chats' long-term memory entries, read only by the profile job; None when there is none."""
+        self.memory_paused: Callable[[], bool] = lambda: False
+        self._batching = asyncio.Lock()
+        self._claimed: set[str] = set()
         self.pause: dict[str, Any] | None = None
         """Why compiling waits now (``operator``, ``no_model``, ``daily_cap``, ``import_cap``), or None while it runs."""
         self._finished: collections.deque[float] = collections.deque(maxlen=30)
@@ -188,8 +202,6 @@ class AtlasService:
         by the pipeline and picked up again on the next start."""
         self._stop_watch.set()
         tasks = [*self._workers, *self._background]
-        if self._nightly is not None:
-            tasks.append(self._nightly)
         for task in tasks:
             task.cancel()
         if self._watcher is not None:
@@ -237,21 +249,113 @@ class AtlasService:
                 # The drop stays queued (and counted as waiting) while compiling is held: by the operator,
                 # by a spend cap, or because no model may be used. Nothing is marked failed for it.
                 await self._gate(drop_id)
+                batch = await self._batch_for(drop_id)
             except asyncio.CancelledError:
                 self._queue.task_done()
                 raise
+            except Exception:  # noqa: BLE001 — a batch that cannot be formed leaves the drop to be filed alone
+                logger.warning("atlas drop %s: no batch formed", drop_id, exc_info=True)
+                batch = None
             self._queued.discard(drop_id)
-            self._compiling.add(drop_id)
+            if batch == []:
+                # Another worker's batch holds this drop; it is filed there.
+                self._queue.task_done()
+                continue
+            ids = batch or [drop_id]
+            self._compiling.update(ids)
             try:
-                ended = await self.ingest.process(drop_id)
-                self._count_finished(ended)
+                if batch:
+                    for ended in await self.ingest.process_batch(batch):
+                        self._count_finished(ended)
+                    head = await self.store.get_drop(drop_id)
+                    if head is not None and head["status"] == "queued":
+                        # Left for the day's next batch, or put back by this one (no model could be used): the
+                        # queue takes it up again.
+                        self._queued.discard(drop_id)
+                        self._enqueue(drop_id)
+                else:
+                    ended = await self.ingest.process(drop_id)
+                    self._count_finished(ended)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 — one drop failing must not end the worker
                 logger.warning("atlas drop %s could not be processed", drop_id, exc_info=True)
             finally:
-                self._compiling.discard(drop_id)
+                self._compiling.difference_update(ids)
+                self._claimed.difference_update(ids)
                 self._queue.task_done()
+
+    # -- batch filing: an import's messages of one local day compiled together ------------------------
+
+    BATCH_WAIT_SECONDS = 30.0
+    """How long a batch waits for more messages of its day while the import still reads and none arrives."""
+
+    def _local_day(self, moment: str) -> str:
+        at = datetime.fromisoformat(moment)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        return (at.astimezone(self.timezone) if self.timezone is not None else at.astimezone()).date().isoformat()
+
+    async def _job_drops(self, job: str, *, status: str | None = "queued") -> list[dict[str, Any]]:
+        """An import's drops, oldest message first, with the length of what they say."""
+        where = "AND d.status = ?" if status else ""
+        rows = await self.store.db.fetchall(
+            "SELECT d.id, d.status, d.trace_json, d.created_at, length(d.author_input) + coalesce(length(r.extracted_text), 600) chars"
+            " FROM atlas_drops d LEFT JOIN atlas_raw_items r ON r.id = d.raw_id"
+            f" WHERE json_extract(d.trace_json, '$[0].import') = ? {where}"
+            " ORDER BY coalesce(json_extract(d.trace_json, '$[0].at'), d.created_at), d.created_at", (job, status) if status else (job,))
+        out = []
+        for row in rows:
+            at = str(json.loads(row["trace_json"])[0].get("at") or row["created_at"])
+            out.append({"id": str(row["id"]), "status": str(row["status"]), "at": at, "day": self._local_day(at), "chars": int(row["chars"] or 0)})
+        return out
+
+    async def _batch_for(self, drop_id: str) -> list[str] | None:
+        """The drops to file together with ``drop_id``: the queued messages of its import and its local day, up
+        to ``batch_messages`` and ``batch_chars``; None for a drop filed alone (by hand, or with no model that
+        can write a batch), [] for one another worker's batch already holds. A batch is closed once its day is complete: a message of a later day of the same
+        import has arrived (the importer reads oldest first), the import stopped, or nothing came for a while."""
+        if getattr(self.ingest.compiler, "ask", None) is None:
+            return None
+        if drop_id in self._claimed:
+            return []
+        drop = await self.store.get_drop(drop_id)
+        if drop is None or drop["status"] != "queued" or not (job := _import_of(drop)):
+            return None
+        earlier = batch_of(drop)
+        if earlier is not None:
+            # Taken up again after a restart: exactly the batch it was in, so nothing is filed twice.
+            members = [d for d in earlier["drops"] if d not in self._claimed]
+            self._claimed.update(members)
+            return members
+        config = self.config
+        day = self._local_day(str(drop["trace"][0].get("at") or drop["created_at"]))
+        waited, last_count = 0.0, -1
+        while True:
+            queued = [d for d in await self._job_drops(job) if d["day"] == day and d["id"] not in self._claimed]
+            chars = sum(d["chars"] for d in queued)
+            later = any(d["day"] > day for d in await self._job_drops(job, status=None))
+            running = (await self.store.get_import_job(job) or {}).get("status") in ("running", "queued")
+            if len(queued) >= config.batch_messages or chars >= config.batch_chars or later or not running or waited >= self.BATCH_WAIT_SECONDS:
+                break
+            if len(queued) != last_count:
+                waited, last_count = 0.0, len(queued)
+            await asyncio.sleep(1.0)
+            waited += 1.0
+        async with self._batching:
+            members, chars = [], 0
+            for found in [d for d in await self._job_drops(job) if d["day"] == day and d["id"] not in self._claimed]:
+                if members and (len(members) >= config.batch_messages or chars + found["chars"] > config.batch_chars):
+                    break
+                members.append(found["id"])
+                chars += found["chars"]
+            if drop_id in self._claimed:
+                # Another worker took this drop's day while this one waited; the drop is filed with that batch.
+                return []
+            # The oldest messages of the day go first; a drop past this batch's size stays queued and is put
+            # back by the worker, to lead the day's next batch.
+            self._claimed.update(members)
+            return members
 
     # -- what compiling costs, and when it waits ----------------------------------------------------
 
@@ -280,7 +384,7 @@ class AtlasService:
         allow = held.get("allow") or {}
         day = atlas_spend.midnight_utc()[:10]
         if config.usd_per_day > 0:
-            spent = (await self.store.atlas_spend_since(atlas_spend.midnight_utc()))["usd"]
+            spent = (await atlas_budget.compile_spend_since(self.store.db, atlas_spend.midnight_utc()))["usd"]
             cap = config.usd_per_day + float(allow.get(f"day:{day}") or 0.0)
             if spent >= cap:
                 return {"reason": "daily_cap", "spent_usd": round(spent, 4), "cap_usd": round(cap, 4)}
@@ -388,7 +492,7 @@ class AtlasService:
             pause = await self.pause_reason(None)
         rate = measure["drops_per_minute"]
         config = self.config
-        today = await self.store.atlas_spend_since(atlas_spend.midnight_utc())
+        today = await atlas_budget.compile_spend_since(self.store.db, atlas_spend.midnight_utc())
         view: dict[str, Any] = {
             "compiler": choice.to_dict() if choice is not None else None,
             "vision": reader.to_dict() if reader is not None else None,
@@ -431,40 +535,80 @@ class AtlasService:
         return closed
 
     async def unsettled_pages(self, *, limit: int = 500) -> list[str]:
-        """The pages filed in doubt (``settled: false``), oldest change first."""
-        rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
-        found = []
-        for row in reversed(rows):
-            node = await self.store.get_node(row["slug"], include_sensitive=True)
-            if node is not None and node["frontmatter"].get("settled") is False:
-                found.append(row["slug"])
-                if len(found) >= limit:
-                    break
-        return found
+        """The pages filed in doubt, oldest change first; episodes, the maps and the profile are not filed, so not settled."""
+        rows = await self.store.db.fetchall(
+            "SELECT slug FROM atlas_nodes WHERE deleted_at IS NULL AND settled = 0 AND role = '' ORDER BY updated_at LIMIT ?", (limit,))
+        return [str(r["slug"]) for r in rows]
 
     async def import_pages(self, job: str) -> list[str]:
-        """The pages one import made."""
-        rows = await self.store.list_drops(limit=100_000)
+        """The pages one import made (its episodes left out: they are sealed, not settled)."""
         slugs = []
-        for drop in rows:
+        for drop in await self.store.list_drops(limit=100_000):
             if _import_of(drop) == job:
                 slugs += [str(s).removeprefix("patched:") for s in drop["created_nodes"]]
-        return list(dict.fromkeys(slugs))
+        slugs = list(dict.fromkeys(slugs))
+        if not slugs:
+            return []
+        rows = await self.store.db.fetchall(
+            f"SELECT slug FROM atlas_nodes WHERE role = '' AND deleted_at IS NULL AND slug IN ({','.join('?' for _ in slugs)})", tuple(slugs))
+        live = {str(r["slug"]) for r in rows}
+        return [s for s in slugs if s in live]
 
-    async def settle(self, *, job: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    async def finished_imports(self) -> list[str]:
+        return [str(j["id"]) for j in await self.store.list_import_jobs(status="done", limit=50)]
+
+    async def import_digest(self, job: str) -> dict[str, Any]:
+        """What an import became, counted: messages, the day episodes it was filed into, its pages, the merges."""
+        found = await self.store.get_import_job(job) or {}
+        drops = [d for d in await self.store.list_drops(limit=100_000) if _import_of(d) == job]
+        episodes: list[str] = []
+        for drop in drops:
+            entry = next((e for e in reversed(drop["trace"]) if isinstance(e, Mapping) and e.get("episode")), None)
+            if entry is not None:
+                episodes.append(str(entry["episode"]))
+        episodes = list(dict.fromkeys(episodes))
+        pages = await self.import_pages(job)
+        title = str(found.get("chat_title") or found.get("chat_id") or job)
+        summary = (f"Import {title}: {len(drops)} messages filed into {len(episodes)} day episodes and {len(pages)} pages")
+        return {"summary": summary, "messages": len(drops), "episodes": episodes, "pages": pages}
+
+    def background_ask(self) -> Any:
+        """The call every background job makes: the compiling model's, booked under the purpose the job's
+        budget names (``atlas.life.*``); None with no model."""
+        return getattr(self.ingest.compiler, "ask", None)
+
+    async def settle(self, *, job: str = "", limit: int = 50, run_id: str | None = None, budget: Any = None,
+                     report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """The settle pass over one import's pages, or over the pages filed in doubt: grouped, judged by the
         compiling model, applied by itself (a merge only when sure), written to the journal. Bounded by
-        ``limit`` groups and held by the same pause and spend caps as compiling."""
-        ask = getattr(self.ingest.compiler, "ask", None)
+        ``limit`` groups; every call is booked as background work and asked of the life's budget first."""
+        ask = self.background_ask()
         if ask is None:
+            if report is not None:
+                report.update(groups=0, calls=0, stopped=False)
             return []
+        gate = budget if budget is not None else self.life.budget
         slugs = await self.import_pages(job) if job else await self.unsettled_pages()
 
         async def may_call() -> bool:
-            return await self.pause_reason(None) is None
+            return await gate.allow(atlas_budget.PURPOSE_SETTLE, 0.003)
 
-        return await atlas_settle.settle(self.store, atlas_settle.ModelJudge(ask), slugs, embedder=self.ingest.embedder, limit=limit,
-                                         before_call=may_call)
+        with gate.booked(atlas_budget.PURPOSE_SETTLE):
+            return await atlas_settle.settle(self.store, atlas_settle.ModelJudge(ask), slugs, embedder=self.ingest.embedder, limit=limit,
+                                             before_call=may_call, run_id=run_id, report=report)
+
+    async def undo_journal(self, entry_id: str) -> dict[str, Any]:
+        """Undo one journal entry; 409 (``UndoRefused`` with the revisions in the way) when its pages changed since."""
+        row = await self.store.db.fetchone("SELECT * FROM atlas_journal WHERE id = ?", (entry_id,))
+        if row is None:
+            raise AtlasNotFound(f"no journal entry {entry_id}")
+        entry = journal_row(row)
+        if entry["undone_at"]:
+            raise AtlasConflict(f"journal entry {entry_id} is already undone")
+        reverted = await atlas_settle.undo_entry(self.store, entry)
+        at = datetime.now(UTC).isoformat(timespec="seconds")
+        await self.store.db.execute("UPDATE atlas_journal SET undone_at = ? WHERE id = ?", (at, entry_id))
+        return {"entry": {**entry, "undone_at": at, "can_undo": False}, "reverted": reverted}
 
     async def retitle(self) -> list[dict[str, Any]]:
         """Give every page titled by a stored file's path (``d02188…-received_file.xls``) the name of what the
@@ -737,6 +881,8 @@ class AtlasService:
             raise AtlasNotFound(f"Drop not found: {drop_id}")
         if drop["status"] in ("processing",) or drop_id in self._compiling:
             raise AtlasConflict(f"drop {drop_id} is still being compiled")
+        if (batch := batch_of(drop)) is not None and any(isinstance(e, Mapping) and e.get("batch") and e.get("step") == "done" for e in drop["trace"]):
+            return await self._undo_batch(drop, batch)
         raw_ids = drop_files_of(drop)
         undone: list[dict[str, Any]] = []
         for entry in drop["created_nodes"]:
@@ -759,6 +905,90 @@ class AtlasService:
         trace = [*drop["trace"], {"step": "undo", "at": datetime.now(UTC).isoformat(timespec="milliseconds"), "undone": undone}]
         updated = await self.store.update_drop(drop_id, trace=trace, created_nodes=[])
         return {"drop": updated, "undone": undone}
+
+    async def _undo_batch(self, drop: Mapping[str, Any], batch: Mapping[str, Any]) -> dict[str, Any]:
+        """A drop filed in a batch shares its pages and its day episode with the batch's other messages, so its
+        undo is the batch's: every page the batch created deleted, every patch reverted, its edges removed,
+        its day episode archived with the reason (which unseals its messages), and every drop of the batch
+        told in its trace. The answer names the batch, so the page can say the others went with it."""
+        members = [d for d in [await self.store.get_drop(i) for i in batch["drops"]] if d is not None]
+        if any(d["status"] == "processing" or d["id"] in self._compiling for d in members):
+            raise AtlasConflict(f"the batch of drop {drop['id']} is still being filed")
+        raw_ids = list(dict.fromkeys(r for d in members for r in drop_files_of(d)))
+        undone: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        episodes: set[str] = set()
+        for member in members:
+            for entry in member["trace"]:
+                if isinstance(entry, Mapping) and entry.get("episode"):
+                    episodes.add(str(entry["episode"]))
+            for ref in member["created_nodes"]:
+                patched = ref.startswith("patched:")
+                slug = ref.split(":", 1)[1] if patched else ref
+                if slug in seen or slug in episodes:
+                    continue
+                seen.add(slug)
+                node = await self.store.get_node(slug, include_sensitive=True)
+                if node is None:
+                    continue
+                if patched:
+                    revision = await self.store.first_revision_of_raws(slug, raw_ids)
+                    if revision is None:
+                        continue
+                    node = await self.store.undo_node(slug, revision)
+                    undone.append({"slug": slug, "action": "reverted", "version": node["version"]})
+                else:
+                    node = await self.store.soft_delete_node(slug, actor="operator", reason=f"undo of the batch {batch['batch']}")
+                    undone.append({"slug": slug, "action": "deleted", "version": node["version"]})
+        for edge in await self.store.edges_of_raws(raw_ids):
+            await atlas_graph.unlink(self.store, edge["from_slug"], edge["to_slug"], edge["relation"])
+        for slug in sorted(episodes):
+            if await self.store.get_node(slug, include_sensitive=True) is not None:
+                node = await self.store.archive_node(slug, reason=f"undo of the batch {batch['batch']}", actor="operator")
+                undone.append({"slug": slug, "action": "archived", "version": node["version"]})
+        at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        updated: dict[str, Any] = dict(drop)
+        for member in members:
+            trace = [*member["trace"], {"step": "undo", "at": at, "undone": undone, "batch": batch["batch"], "with": len(members) - 1,
+                                        "asked_on": drop["id"]}]
+            changed = await self.store.update_drop(member["id"], trace=trace, created_nodes=[])
+            if member["id"] == drop["id"]:
+                updated = changed
+        return {"drop": updated, "undone": undone, "batch": {"id": batch["batch"], "drops": [m["id"] for m in members]}}
+
+    async def import_days(self, job: str) -> list[dict[str, Any]]:
+        """An import's local days with how many messages each holds, oldest first: what a dry run can be asked for."""
+        days: dict[str, int] = {}
+        for found in await self._job_drops(job, status=None):
+            days[found["day"]] = days.get(found["day"], 0) + 1
+        return [{"day": d, "messages": n} for d, n in sorted(days.items())]
+
+    async def dry_run_day(self, job: str, day: str = "") -> dict[str, Any]:
+        """One day of an import filed as a batch would be, written nowhere: which pages, which episode, which
+        quotes, at what cost. The day is the first of the import when none is named. It makes one compile
+        call (booked like any) and changes nothing in the wiki, whether or not the day was filed already."""
+        if self.background_ask() is None:
+            raise AtlasConflict("no model is chosen to compile with; a dry run needs one")
+        pause = await self.pause_reason(None)
+        if pause is not None and pause.get("reason") != "operator":
+            raise AtlasConflict(f"compiling is held ({pause['reason']}); a dry run is a compile call and waits with it")
+        found = await self._job_drops(job, status=None)
+        if not found:
+            raise AtlasNotFound(f"import {job} has no messages")
+        chosen = day or found[0]["day"]
+        config = self.config
+        members, chars = [], 0
+        for item in [f for f in found if f["day"] == chosen]:
+            if members and (len(members) >= config.batch_messages or chars + item["chars"] > config.batch_chars):
+                break
+            members.append(item["id"])
+            chars += item["chars"]
+        if not members:
+            raise AtlasNotFound(f"import {job} has no messages on {chosen}")
+        drops = [d for d in [await self.store.get_drop(i) for i in members] if d is not None]
+        result = await self.ingest.dry_run_batch(drops)
+        return {"job": job, "day": chosen, "days": await self.import_days(job), "of_day": sum(1 for f in found if f["day"] == chosen),
+                "dry_run": True, **result}
 
     # -- the wiki ---------------------------------------------------------------------------------
 
@@ -976,8 +1206,9 @@ class AtlasService:
         """Forgotten pages worth seeing again, each with why."""
         return await atlas_lint.serendipity(self.store, count=count, include_sensitive=include_sensitive, embedder=self.ingest.embedder)
 
-    async def nightly(self, now: datetime | None = None) -> dict[str, Any]:
-        """The nightly hygiene in full: vectors, checks, clusters, serendipity. Returns its summary."""
+    async def hygiene(self, now: datetime | None = None) -> dict[str, Any]:
+        """The nightly hygiene: vectors, checks, clusters, serendipity, unread drops read again, moot questions
+        closed. The first job of the night's wake; code and the local encoder only. Returns its summary."""
         config = self.config
         total = (await self.store.counts(include_sensitive=True))["nodes"]
         self.lint_run.update(running=True, started_at=_now(), checked=0, total=total)
@@ -994,35 +1225,16 @@ class AtlasService:
             summary = {**summary, "closed_questions": await self.close_moot_questions()}
         except Exception:  # noqa: BLE001 — they stay asked until the next night
             logger.warning("atlas: moot questions not closed", exc_info=True)
-        try:
-            summary = {**summary, "settled": len(await self.settle())}
-        except Exception:  # noqa: BLE001 — the pages filed in doubt wait for the next night
-            logger.warning("atlas: the settle pass did not run", exc_info=True)
         self.last_nightly = summary
         return summary
 
     async def tick(self, now: datetime) -> None:
-        """Called by the scheduler's tick: start the nightly pass once its hour has come, never twice at once."""
-        config = self.config
-        if not config.nightly:
-            self._next_nightly = None
-            return
-        local = now.astimezone()
-        if self._next_nightly is None:
-            self._next_nightly = atlas_lint.next_run(local, config.nightly_hour)
-            return
-        if local < self._next_nightly or (self._nightly is not None and not self._nightly.done()):
-            return
-        self._next_nightly = atlas_lint.next_run(local, config.nightly_hour)
-        self._nightly = asyncio.create_task(self._run_nightly(), name="atlas-nightly")
-
-    async def _run_nightly(self) -> None:
+        """Called by the scheduler's tick, the one clock: the background life starts what has come (the night's
+        hygiene among it), never two runs at once."""
         try:
-            await self.nightly()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the next night tries again
-            logger.warning("atlas nightly hygiene failed", exc_info=True)
+            await self.life.tick(now)
+        except Exception:  # noqa: BLE001 — the next tick looks again
+            logger.warning("atlas: the background life's tick failed", exc_info=True)
 
     def in_background(self, work: Awaitable[Any], name: str) -> None:
         """Run a long operation (clusters, lint) after the route answered 202."""
@@ -1041,6 +1253,13 @@ _PEER_FORWARD = re.compile(r"Forwarded from peer -?\d+")
 """What the importer wrote before it named a forward's origin: an id the operator cannot read."""
 
 _TELEGRAM_FILE_NAMES = TELEGRAM_NAMES
+
+
+def journal_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A journal row as the routes and the undo read it."""
+    return {"id": str(row["id"]), "run_id": row["run_id"], "at": row["at"], "actor": row["actor"], "action": row["action"],
+            "summary": row["summary"], "slugs": json.loads(row["slugs_json"] or "[]"), "revision_ids": json.loads(row["revision_ids_json"] or "[]"),
+            "undo": json.loads(row["undo_json"] or "{}"), "undone_at": row["undone_at"]}
 
 
 def _import_of(drop: Mapping[str, Any]) -> str:
@@ -1093,13 +1312,19 @@ def build_service(app: Application) -> AtlasService:
     assert manager is not None
     store = store_of(app)
     ingest = AtlasIngest.for_host(store, manager, speech=app.speech, search=app.search)
-    return AtlasService(
+    service = AtlasService(
         store, ingest, config=lambda: app.config.atlas,
         cipher=AtlasCipher(key_path_for(app.settings.secrets_dir)),
         concurrency=app.config.atlas.concurrent_drops,
         chooser=lambda: atlas_spend.compiler_choice(manager) if manager.config.presets else atlas_spend.RULES,
         vision=lambda: atlas_spend.vision_choice(manager),
     )
+    # The background life reads the chats' long-term memory (read only, and only the records about the
+    # operator and people) and stops for the host's own daily cap like every other caller of a model.
+    service.memory = lambda: getattr(manager, "memory_entries", None)
+    service.memory_paused = lambda: bool(manager.config.memory.paused)
+    service.host_budget_exceeded = lambda: bool(manager.budget_exceeded())
+    return service
 
 
 class AtlasSwitch:
