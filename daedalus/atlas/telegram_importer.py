@@ -63,7 +63,7 @@ FINISHED = ("done", "failed", "cancelled")
 
 
 class Submit(Protocol):
-    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str: ...
+    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str: ...
 
 
 Publish = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -203,6 +203,17 @@ class TelegramImporter:
             logger.debug("atlas.import.progress not published: %s", type(exc).__name__)
 
     # control
+
+    async def pending(self, chat_id: str = "saved") -> int:
+        """How many messages a new import of ``chat_id`` would read: the chat's count less what earlier jobs
+        took. Asked before an import starts, so the page can say what compiling them will cost."""
+        bridge = await self._bridge()
+        chat = await bridge.describe_chat(chat_id)
+        taken = sum(int(job["processed_count"]) for job in await self.store.list_import_jobs(limit=500) if job["chat_id"] == chat.id)
+        try:
+            return max(await bridge.count_messages(chat.id) - taken, 0)
+        except TelegramError:
+            return 0
 
     async def start(
         self,
@@ -502,7 +513,7 @@ class TelegramImporter:
         if len(real) > 1:
             stats["albums"] += 1
         source_ref = f"tg:{first.chat_id}:{first.id}" + (f"-{real[-1].id}" if len(real) > 1 else "")
-        await self._submit(text, files, "tg", source_ref, first.date)
+        await self._submit(text, files, "tg", source_ref, first.date, job["id"])
         stats["drops"] += 1
 
     @staticmethod
@@ -517,9 +528,11 @@ def queued_drop_submit(store: AtlasStore) -> Submit:
     """A ``submit`` that only queues a drop in the store, for an installation whose ingest engine has not
     registered its own: the message is kept, and the engine picks the queued drops up when it arrives."""
 
-    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str:
+    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
+        # Marked as the engine marks it, so the engine taking it up later fences it and files it without asking.
         drop = await store.create_drop(raw_id=files[0].id if files else None, author_input=text, status="queued",
-                                       trace=[{"source": source_ref, "files": [f.id for f in files], "at": when.isoformat()}])
+                                       trace=[{"source": source_ref, "files": [f.id for f in files], "untrusted": source_kind, "import": job or None,
+                                               "at": when.isoformat()}])
         return str(drop["id"])
 
     return submit

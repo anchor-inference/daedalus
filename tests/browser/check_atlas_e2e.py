@@ -50,6 +50,7 @@ import wave
 import zipfile
 import zlib
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -59,7 +60,7 @@ from urllib.parse import quote
 
 import httpx
 from playwright.sync_api import Page, expect, sync_playwright
-from protocore.contracts.llm import LLMResponse, ProviderDelta, ProviderDeltaKind
+from protocore.contracts.llm import LLMResponse, LLMResponseUsage, ProviderDelta, ProviderDeltaKind
 from protocore.contracts.types import Message, MessageRole, StopReason, TextBlock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -165,6 +166,8 @@ class Model(ScriptedProvider):
         self.hold.set()
         self.compiling = threading.Event()
         self.compile_prompts: list[str] = []
+        self.db: Any = None
+        """The host's database, set once it runs: each call is booked in Usage as the real provider books it."""
 
     def accepts_images(self, model: str) -> bool:
         # The real provider answers from the preset's Images switch; the vision path refuses a provider
@@ -181,7 +184,9 @@ class Model(ScriptedProvider):
                 "aliases": [], "sensitivity": "normal"}
         answer: dict[str, Any] = {"summary": title, "sensitivity": "normal", "confidence": 0.95, "patch": [], "edges": [], "dates": [],
                                   "conflicts": [], "create": [page], "question": ""}
-        if "MARK-unsure" in mark:
+        if "MARK-unsure" in mark or "[message from tg" in drop or "[message's file from tg" in drop:
+            # An imported message is one the scripted compiler would ask about, every time: the import must
+            # still end with no question and the pages filed in doubt.
             answer |= {"confidence": 0.5, "question": "Это о работе или о личном?"}
         if "MARK-date" in mark:
             answer["dates"] = [{"page": "new", "date": "2027-01-20", "what": "Проверить визу"}]
@@ -196,17 +201,27 @@ class Model(ScriptedProvider):
     async def complete_text(self, request: Any) -> LLMResponse:  # type: ignore[override]
         purpose = getattr(request.observability, "call_purpose", "") if request.observability else ""
         text = "\n".join(b.text for m in request.messages for b in m.content_blocks if isinstance(b, TextBlock))
-        if purpose == "atlas_compile":
+        if purpose == "atlas.compile":
             self.compile_prompts.append(text)
             self.compiling.set()
             while not self.hold.is_set():
                 await asyncio.sleep(0.05)
             reply = json.dumps(self.compile_answer(text), ensure_ascii=False)
-        elif "DESCRIPTION" in text or purpose.startswith("atlas_vision") or purpose == "atlas_picture":
+        elif "DESCRIPTION" in text or purpose == "atlas.vision":
             reply = "DESCRIPTION: a receipt from a cafe\nTEXT: Капучино 350 ₽ квитанция"
         else:
             reply = "summary"
-        return LLMResponse(message=Message(role=MessageRole.assistant, content_blocks=[TextBlock(text=reply)]), stop_reason=StopReason.end_turn)
+        usage = LLMResponseUsage(input_tokens=2000, output_tokens=500)
+        if purpose.startswith("atlas."):
+            # Priced as the fake endpoint's table says ($0.10 per million each way), and booked under the
+            # call's own purpose, as the provider books a call of category "atlas".
+            cost = (2000 * 0.1 + 500 * 0.1) / 1_000_000
+            usage = LLMResponseUsage(input_tokens=2000, output_tokens=500, response_cost_usd=cost)
+            if self.db is not None:
+                await self.db.execute("INSERT INTO usage_events(at, provider_id, model, purpose, input_tokens, output_tokens, cost_usd, raw)"
+                                      " VALUES (?, 'fake', 'fake-model', ?, 2000, 500, ?, '{}')",
+                                      (datetime.now(UTC).isoformat(timespec="microseconds"), purpose, cost))
+        return LLMResponse(message=Message(role=MessageRole.assistant, content_blocks=[TextBlock(text=reply)]), stop_reason=StopReason.end_turn, usage=usage)
 
     async def stream_with_tools(self, request: Any) -> AsyncIterator[ProviderDelta]:  # type: ignore[override]
         names = {tool.name for tool in request.tools}
@@ -333,6 +348,7 @@ class Host:
         self.loop = asyncio.get_running_loop()
         try:
             await app.start()
+            self.model.db = app.db
             service = app.extensions.get("atlas")
             if service is not None:
                 service.ingest.extractors.pages.client = httpx.AsyncClient(transport=HomeTransport(self.clip_port), follow_redirects=False)
@@ -500,17 +516,20 @@ def part_kept(page: Page, host: Host) -> None:
 
 
 def part_clarify(page: Page, host: Host) -> None:
-    """A drop under the threshold and one with a date, each answered in its card; the date goes to the calendar."""
+    """An unsure drop is filed with its doubt and asks nothing; a drop with a future date is filed at once and
+    asks only whether the date goes to the calendar, which it then does."""
     open_app(page, host, "/atlas")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Созвон с Kenji про проект MARK-unsure")
-    card = settled_card(page, "MARK-unsure", "needs_clarification")
-    expect(card.locator(".atlas-clarify")).to_contain_text("работе")
-    card.locator(".atlas-clarify [data-option='apply']").click()
-    settled_card(page, "MARK-unsure")
-    expect(card.locator(".atlas-made").first).to_contain_text("MARK-unsure")
+    card = settled_card(page, "MARK-unsure", "done")
+    assert card.locator(".atlas-clarify").count() == 0, "an unsure drop asked a question"
+    unsure = page_by_title(host, "MARK-unsure")
+    full = ok(host.api.get(f"/api/atlas/nodes/{quote(unsure['slug'])}"))["node"]
+    assert full["frontmatter"]["settled"] is False and full["frontmatter"]["doubt"]["question"], full["frontmatter"]
     send_drop(page, "Проверить визу до 20 января MARK-date")
     card = settled_card(page, "MARK-date", "needs_clarification")
+    assert card.locator(".atlas-made").count() >= 1, "the dated drop's page is written before the question"
+    assert sorted(card.locator(".atlas-clarify [data-option]").evaluate_all("els => els.map(e => e.dataset.option)")) == ["calendar", "wiki"]
     card.locator(".atlas-clarify [data-option='calendar']").click()
     settled_card(page, "MARK-date")
     slug = card.locator(".atlas-made").first.get_attribute("data-slug")
@@ -884,6 +903,10 @@ def part_telegram(page: Page, host: Host) -> None:
     channel.locator("[role='switch']").click()
     expect(page.locator(".atlas-tg-chat.on", has_text="ML notes")).to_have_count(1)
     shot(page, "telegram")
+    # The import says before it starts which model compiles it and what that will cost, from the host's count.
+    estimate = ok(host.api.get("/api/atlas/telegram/import/estimate"))
+    assert estimate["messages"] == 160 and estimate["compiler"]["preset"] == "fake" and not estimate["confirm"], estimate
+    expect(page.locator(".atlas-tg-estimate")).to_contain_text("fake")
     page.locator("[data-action='tg-import']").click()
     page.wait_for_selector(".atlas-tg-job[data-status='running']", timeout=15000)
     page.locator("[data-action='tg-pause']").click()
@@ -903,6 +926,14 @@ def part_telegram(page: Page, host: Host) -> None:
     voice = [d for d in drops if any(r.get("mime", "").startswith("audio/") for r in d["raws"])]
     assert album, "no album arrived as one drop of its pictures"
     assert voice, "no voice note arrived"
+    asking = [d for d in drops if d["status"] == "needs_clarification"]
+    assert not asking, f"an import asked {len(asking)} questions; it must file everything without asking"
+    filed = [d for d in drops if d["status"] == "done" and d["nodes"]]
+    doubted = 0
+    for drop in filed[:30]:
+        node = ok(host.api.get(f"/api/atlas/nodes/{quote(drop['nodes'][0]['slug'])}"))["node"]
+        doubted += node["frontmatter"].get("settled") is False
+    assert doubted >= 10, f"the scripted compiler doubted every message, yet only {doubted} of 30 pages are marked unsettled"
     failed = [d for d in drops if d["status"] == "failed"]
     print(f"    telegram: {len(drops)} drops, {len(failed)} failed: {sorted({d['error'][:80] for d in failed})[:4]}")
     open_app(page, host, "/atlas")
@@ -956,6 +987,64 @@ def part_quick(page: Page, host: Host) -> None:
         time.sleep(0.3)
     page_by_title(host, "MARK-desk")
     quick.close()
+
+
+def atlas_settings(host: Host, **change: Any) -> dict[str, Any]:
+    """Save ``[atlas]`` fields through the settings route, as the screen does."""
+    current = ok(host.api.get("/api/settings"))
+    return ok(host.api.put("/api/settings", json={"atlas": {**current["atlas"], **change}, "base_revision": current["revision"]}))
+
+
+def part_spend(page: Page, host: Host) -> None:
+    """The model and the spend the page shows are the ones the host recorded; the daily cap pauses compiling
+    and "continue" resumes it."""
+    open_app(page, host, "/atlas")
+    page.wait_for_selector(".atlas-composer-field")
+    send_drop(page, "Сколько стоит этот дроп MARK-spend")
+    card = settled_card(page, "MARK-spend")
+    drop_id = card.get_attribute("data-drop") or ""
+    recorded = next(e["spend"] for e in reversed(host.call(lambda app: app.extensions["atlas"].store.get_drop(drop_id))["trace"]) if e.get("spend"))
+    assert recorded["model"] == "fake-model" and recorded["cost_usd"] == 0.00025, recorded
+    expect(card.locator(".atlas-drop-spend")).to_contain_text("fake-model")
+    expect(card.locator(".atlas-drop-spend")).to_contain_text("$0.0003")
+    side = page.locator(".atlas-drops-side [data-side='compile']")
+    expect(side.locator("[data-link='compile-model']")).to_contain_text("fake")
+    today = host.call(lambda app: app.extensions["atlas"].store.atlas_spend_since(datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()))
+    shown = ok(host.api.get("/api/atlas/status"))["compile"]["today"]
+    assert shown["usd"] == today["usd"] and shown["calls"] == today["calls"] > 0, (shown, today)
+    shot(page, "import-drops-side")
+    # A cap below what has been spent today: the next drop waits, the page says so, and continue lets it through.
+    atlas_settings(host, usd_per_day=today["usd"] / 2)
+    send_drop(page, "Этот подождёт лимита MARK-capped")
+    held = drop_card(page, "MARK-capped")
+    expect(page.locator(".atlas-drops-side .atlas-compile-paused")).to_be_visible(timeout=30000)
+    time.sleep(1)
+    assert held.get_attribute("data-status") == "queued", held.get_attribute("data-status")
+    page.locator(".atlas-drops-side [data-action='continue-compiling']").click()
+    settled_card(page, "MARK-capped")
+    atlas_settings(host, usd_per_day=1.0)
+
+
+def part_mode_settings(page: Page, host: Host) -> None:
+    """The mode's own Settings entry, last in its column, opens its settings inside the mode; a change sticks
+    and is the same row the general Settings shows."""
+    open_app(page, host, "/atlas")
+    page.locator(".atlas-sidebar [data-nav='atlas-settings']").click()
+    page.wait_for_selector(".atlas-settings [data-setting='atlas.usd_per_day'] input", timeout=15000)
+    assert page.locator(".atlas-sidebar").count() == 1
+    field = page.locator(".atlas-settings [data-setting='atlas.usd_per_import'] input").first
+    field.fill("7")
+    field.press("Tab")
+    end = time.monotonic() + 10
+    while time.monotonic() < end and ok(host.api.get("/api/settings"))["atlas"]["usd_per_import"] != 7:
+        time.sleep(0.3)
+    assert ok(host.api.get("/api/settings"))["atlas"]["usd_per_import"] == 7
+    expect(page.locator(".atlas-settings [data-link='compile-model']")).to_contain_text("fake")
+    shot(page, "import-mode-settings")
+    page.reload()
+    expect(page.locator(".atlas-settings [data-setting='atlas.usd_per_import'] input").first).to_have_value("7")
+    open_app(page, host, "/settings/atlas")
+    expect(page.locator("[data-setting='atlas.usd_per_import'] input").first).to_have_value("7")
 
 
 def part_settings(page: Page, host: Host) -> None:
@@ -1065,6 +1154,8 @@ PARTS: list[tuple[str, Callable[[Page, Host], None]]] = [
     ("sensitive", part_sensitive),
     ("telegram", part_telegram),
     ("quick", part_quick),
+    ("spend", part_spend),
+    ("mode_settings", part_mode_settings),
     ("settings", part_settings),
 ]
 

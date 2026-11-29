@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { onEvent, useStreamUp } from "../events";
-import { relTime } from "../format";
+import { relTime, usd } from "../format";
 import { plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { go, Page, PageHeader } from "../shell";
@@ -15,7 +15,8 @@ import { errorText } from "../ui";
 import { Banner, Button, EmptyState, RowSkeleton, Segmented, Switch, confirmDialog } from "../ui/primitives";
 import { STATUS_KEY } from "./api";
 import { applyProgress, importProgress, phoneStage, skippedSummary, tgChatsKey, tgErrorKey, tgErrorOf, TG_IMPORTS_KEY, TG_STATUS_KEY, wizardStep, type TgAccount, type TgChat, type TgError, type TgJob, type TgLogin, type TgPolicy, type TgStatus } from "./telegram";
-import type { Page as Listing, RawItem } from "./types";
+import type { CompileEstimate, CompileView, Page as Listing, RawItem } from "./types";
+import { CompilePanel, modelWords, money } from "./compile";
 
 type ProgressEvent = Partial<TgJob> & { job_id?: string };
 
@@ -328,10 +329,18 @@ function JobCard({ job, onChange, toast }: { job: TgJob; onChange: (job: TgJob) 
   );
 }
 
+function estimateWords(e: CompileEstimate): string {
+  const model = t("atlas.compile.with", { model: modelWords(e.compiler) });
+  if (e.compiler?.billing !== "metered") return `${model} · ${t("atlas.tg.costPlan")}`;
+  if (e.messages) return `${model} · ${t("atlas.tg.costAbout", { usd: money(e.usd), n: e.messages })}`;
+  return `${model} · ${t("atlas.tg.costPer", { usd: money(e.usd_per_drop) })}`;
+}
+
 function Importer({ status, toast }: { status: TgStatus; toast: (text: string) => void }) {
   const live = useStreamUp();
   const { data } = useQuery<{ jobs: TgJob[] }>(TG_IMPORTS_KEY, { staleMs: 5000 });
   const [current, setCurrent] = useState<TgJob | null>(status.imports.running);
+  const compile = useQuery<CompileView>(`/api/atlas/compile${current ? `?job=${encodeURIComponent(current.id)}` : ""}`, { staleMs: 5000, pollMs: 15000 });
   const [since, setSince] = useState("");
   const [media, setMedia] = useState(true);
   const [maxMb, setMaxMb] = useState("25");
@@ -355,7 +364,16 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
   useEffect(() => {
     if (current && current.status !== "running" && current.status !== "paused") invalidate(TG_IMPORTS_KEY);
   }, [current?.status]);
+  // What the import will cost, said before it starts: the model that compiles it and the measured (or a
+  // default) cost of a drop times the messages the chat has that no earlier import read. An estimate over
+  // the threshold in the mode's settings asks to be confirmed.
+  const estimate = useQuery<CompileEstimate>(current?.status === "running" || current?.status === "paused" ? null : "/api/atlas/telegram/import/estimate?chat_id=saved", { staleMs: 10000 });
   const start = async () => {
+    const e = estimate.data;
+    if (e?.confirm) {
+      const body = t("atlas.tg.costBody", { model: modelWords(e.compiler), usd: usd(e.usd), n: e.messages });
+      if (!(await confirmDialog({ title: t("atlas.tg.costTitle"), body, action: t("atlas.tg.startImport") }))) return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -373,6 +391,7 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
   return (
     <section className="atlas-src-sec" aria-labelledby="atlas-tg-import">
       <h3 id="atlas-tg-import" className="atlas-src-h">{t("atlas.tg.import")}</h3>
+      {compile.data && <CompilePanel view={compile.data} toast={toast} compact />}
       {current && <JobCard job={current} onChange={setCurrent} toast={toast} />}
       {!active && (
         <form className="atlas-tg-importform" onSubmit={(e) => {
@@ -383,6 +402,7 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
           <label className="atlas-tg-field"><span>{t("atlas.tg.maxMb")}</span><input className="field" inputMode="numeric" value={maxMb} onChange={(e) => setMaxMb(e.target.value.replace(/\D/g, ""))} disabled={!media} /></label>
           <span className="atlas-tg-switch"><Switch checked={media} onChange={setMedia} label={t("atlas.tg.withMedia")} /><span>{t("atlas.tg.withMedia")}</span></span>
           <Button type="submit" variant="primary" icon="download" busy={busy} data-action="tg-import">{t("atlas.tg.startImport")}</Button>
+          {estimate.data && <p className="atlas-tg-estimate" data-estimate={estimate.data.usd}>{estimateWords(estimate.data)}</p>}
         </form>
       )}
       <ErrorLine error={error} />

@@ -65,7 +65,17 @@ def main() -> int:
         page.wait_for_selector(".atlas-tg-chat[data-chat='1000001'].on")
         assert "1000001" in tg.policy["allowlist"]
         # The importer: a flood wait counted down, a pause, a resume.
+        # Before it starts: the model that will compile it and what that costs, and a confirmation when the
+        # estimate is over the threshold (4,200 messages at $0.0011 is about $4.62, over $0.50).
+        estimate = page.locator(".atlas-tg-estimate")
+        estimate.wait_for()
+        assert "DeepSeek V4 Flash" in estimate.inner_text() and "4200" in estimate.inner_text().replace(" ", "").replace("\u00a0", ""), estimate.inner_text()
+        assert "DeepSeek V4 Flash" in page.locator(".atlas-compile [data-link='compile-model']").first.inner_text()
         page.locator("[data-action='tg-import']").click()
+        dialog = page.locator(".confirm .dialog")
+        dialog.wait_for()
+        assert "DeepSeek V4 Flash" in dialog.inner_text() and "$4.62" in dialog.inner_text(), dialog.inner_text()
+        dialog.locator(".btn.primary").click()
         page.wait_for_selector(".atlas-tg-job[data-status='running']")
         page.wait_for_selector(".atlas-tg-flood", timeout=15000)
         left = int(page.locator(".atlas-tg-flood").get_attribute("data-flood"))

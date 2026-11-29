@@ -3158,6 +3158,66 @@ class AtlasStore:
         rows = await self.db.fetchall("SELECT * FROM atlas_drops WHERE status = 'done' AND step = 'kept' ORDER BY created_at ASC LIMIT ?", (limit,))
         return [_drop_from_row(r) for r in rows]
 
+    async def atlas_spend_since(self, since: str) -> dict[str, Any]:
+        """What Atlas's model calls booked in Usage since ``since``: money (None rows, unpriced, left out
+        and counted), tokens and calls. Read from the ledger the provider writes, so it is what Usage says."""
+        row = await self.db.fetchone(
+            "SELECT coalesce(sum(cost_usd), 0) usd, coalesce(sum(input_tokens + output_tokens), 0) tokens, count(*) calls,"
+            " coalesce(sum(cost_usd IS NULL), 0) unpriced FROM usage_events WHERE purpose LIKE 'atlas.%' AND at >= ?", (since,))
+        if row is None:
+            return {"usd": 0.0, "tokens": 0, "calls": 0, "unpriced": 0}
+        return {"usd": round(float(row["usd"]), 6), "tokens": int(row["tokens"]), "calls": int(row["calls"]), "unpriced": int(row["unpriced"])}
+
+    async def import_drops_spend(self, job: str) -> dict[str, Any]:
+        """The drops one import made and what compiling them cost, summed from each drop's trace."""
+        rows = await self.db.fetchall(
+            "SELECT status, trace_json FROM atlas_drops WHERE json_extract(trace_json, '$[0].import') = ?", (job,))
+        usd, tokens, compiled, waiting = 0.0, 0, 0, 0
+        for row in rows:
+            if row["status"] == "queued":
+                waiting += 1
+            for entry in _json_loads(row["trace_json"], []):
+                if isinstance(entry, dict) and isinstance(entry.get("spend"), dict):
+                    spent = entry["spend"]
+                    usd += float(spent.get("cost_usd") or 0.0)
+                    tokens += int(spent.get("input_tokens") or 0) + int(spent.get("output_tokens") or 0)
+                    compiled += 1
+        return {"drops": len(rows), "compiled": compiled, "waiting": waiting, "usd": round(usd, 6), "tokens": tokens}
+
+    async def recent_drop_spend(self, limit: int = 40) -> list[dict[str, Any]]:
+        """The spend entries of the drops finished last, newest first: the measured cost and pace of a drop."""
+        rows = await self.db.fetchall(
+            "SELECT trace_json, updated_at FROM atlas_drops WHERE status IN ('done', 'needs_clarification') AND trace_json LIKE '%\"spend\"%'"
+            " ORDER BY updated_at DESC LIMIT ?", (limit,))
+        out = []
+        for row in rows:
+            trace = _json_loads(row["trace_json"], [])
+            entry = next((e for e in reversed(trace) if isinstance(e, dict) and isinstance(e.get("spend"), dict)), None)
+            if entry is not None:
+                out.append({**entry["spend"], "at": str(row["updated_at"])})
+        return out
+
+    async def questions_among_last(self, count: int) -> int:
+        """How many of the last ``count`` drops asked the operator something."""
+        row = await self.db.fetchone(
+            "SELECT count(*) n FROM (SELECT trace_json FROM atlas_drops ORDER BY created_at DESC LIMIT ?) WHERE trace_json LIKE '%\"clarify\"%'", (count,))
+        return int(row["n"]) if row is not None else 0
+
+    async def kv_get(self, key: str) -> Any:
+        row = await self.db.fetchone("SELECT value FROM kv WHERE key = ?", (key,))
+        return _json_loads(row["value"], None) if row is not None else None
+
+    async def kv_set(self, key: str, value: Any) -> None:
+        await self.db.execute("INSERT INTO kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                              (key, json.dumps(value, ensure_ascii=False)))
+
+    async def waiting_import_questions(self) -> list[dict[str, Any]]:
+        """Drops from an import still waiting on a question: an import never asks now, and these are converted."""
+        rows = await self.db.fetchall(
+            "SELECT * FROM atlas_drops WHERE status = 'needs_clarification' AND (json_extract(trace_json, '$[0].untrusted') IS NOT NULL"
+            " OR json_extract(trace_json, '$[0].import') IS NOT NULL) ORDER BY created_at ASC")
+        return [_drop_from_row(r) for r in rows]
+
     async def count_drops(self) -> dict[str, int]:
         """Drops per status."""
         rows = await self.db.fetchall("SELECT status, COUNT(*) AS n FROM atlas_drops GROUP BY status")

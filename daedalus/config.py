@@ -1594,6 +1594,18 @@ class AtlasConfig(BaseModel):
     model at all a drop is kept as one page and waits for the operator to confirm it."""
     compile_effort: TaskEffort = ""
     """How hard the compiling model thinks. Empty is no thinking, as a short helper call wants."""
+    auto_usd_per_mtok: float = Field(default=1.0, ge=0)
+    """With ``compile_preset`` empty, the dearest a metered model chosen for the operator may be, in dollars
+    per million tokens (the dearer of input and output). The choice goes to ``[translation]``'s model, then
+    ``[vision]``'s, then the cheapest; one over this, or with no known price, is never chosen silently, and
+    with nothing under it the drops wait until a model is chosen (:mod:`daedalus.atlas.spend`)."""
+    usd_per_day: float = Field(default=1.0, ge=0)
+    """What Atlas's model calls may cost in a UTC day, summed from Usage. Reached, compiling pauses, the
+    drops stay queued, and the Drops page offers to continue; 0 = no cap."""
+    usd_per_import: float = Field(default=3.0, ge=0)
+    """What compiling one import may cost; reached, that import's drops wait the same way. 0 = no cap."""
+    confirm_import_usd: float = Field(default=0.5, ge=0)
+    """An import whose estimated compiling cost is above this asks to be confirmed before it starts."""
     vision_preset: str = ""
     """A preset with ``images = true`` that reads a dropped picture; empty = the one ``[vision]`` names, as
     ImageView uses. Whatever text the picture holds is what this model reads off it: there is no separate OCR."""
@@ -1612,7 +1624,13 @@ class AtlasConfig(BaseModel):
     """A dropped picture is scaled down to this many pixels on its long side before a model reads it;
     the original stays in ``raw/`` at full size."""
     clarify_below: float = Field(default=0.80, ge=0.0, le=1.0)
-    """A compiled drop less certain than this waits for the operator instead of changing the wiki."""
+    """A compiled drop less certain than this is filed anyway and marked ``settled: false`` with its doubt,
+    for the settle pass to re-file; it never waits for the operator."""
+    questions_open: int = Field(default=5, ge=0, le=100)
+    """The question budget: at most this many questions wait at once (only a date still to come, offered
+    for the calendar, is asked at all, after its pages are written). Past it the wiki decides alone; 0 = never ask."""
+    question_every: int = Field(default=100, ge=1, le=100_000)
+    """At most one question among this many drops, so an import or a busy day does not become a queue."""
     nightly: bool = True
     """Run the nightly hygiene: the four checks, the clusters recomputed, a forgotten page or two brought back."""
     nightly_hour: int = Field(default=3, ge=0, le=23)

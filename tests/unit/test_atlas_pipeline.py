@@ -298,11 +298,12 @@ async def test_a_picture_is_scaled_down_read_by_the_vision_model_and_compiled(st
     assert (store.vault_dir / raw.path).stat().st_size == len(png(3000, 2000)), "the original stays untouched"
 
 
-async def test_a_picture_without_a_vision_model_is_kept_and_waits_for_the_operator(store: AtlasStore) -> None:
+async def test_a_picture_without_a_vision_model_is_filed_with_its_doubt(store: AtlasStore) -> None:
     drop = await pipeline(store, RuleCompiler()).run(data=png(50, 50), filename="screen.png", mime="image/png", text="скрин ошибки")
-    assert drop["status"] == "needs_clarification"
-    assert drop["clarification"]["reasons"] == ["low_confidence"]
-    assert drop["clarification"]["proposal"]["create"][0]["kind"] == "image"
+    assert drop["status"] == "done" and drop["clarification"] is None, "the rule compiler's unsure page is filed, not asked about"
+    page = await store.get_node(drop["created_nodes"][0], include_sensitive=True)
+    assert page is not None and page["kind"] == "image"
+    assert page["frontmatter"]["settled"] is False and page["frontmatter"]["doubt"]["confidence"] == 0.5
     reading = next(t for t in drop["trace"] if t["step"] == "resolving")["reading"]
     assert "no vision model" in reading["note"]
 
@@ -484,7 +485,7 @@ async def test_the_compiler_prompt_shows_a_sensitive_page_by_name_only(store: At
 # -- compiling and writing ------------------------------------------------------------------------
 
 
-async def test_a_dated_drop_waits_and_writes_pages_edges_and_a_reminder_once_answered(store: AtlasStore, events: Events) -> None:
+async def test_a_dated_drop_is_written_at_once_and_only_asks_about_the_calendar(store: AtlasStore, events: Events) -> None:
     named = await big_wiki(store, count=20)
     events.seen.clear()
     compiler = Scripted(propose(
@@ -497,64 +498,68 @@ async def test_a_dated_drop_waits_and_writes_pages_edges_and_a_reminder_once_ans
     ))
     ingest = pipeline(store, compiler, embedder=FakeEmbedder())
     drop = await ingest.run(text="Саша Петров советует рёкан Hoshinoya в Киото, бронировать до 2027-01-02")
-    assert drop["status"] == "needs_clarification" and drop["clarification"]["reasons"] == ["date"]
+    # The pages are written before anything is asked: the one open question is whether the date also
+    # becomes a calendar event, an act outside the wiki.
+    assert drop["status"] == "needs_clarification" and drop["clarification"]["reasons"] == ["date"] and drop["clarification"]["filed"] is True
+    assert drop["clarification"]["options"] == ["calendar", "wiki"]
     assert "2027-01-02" in drop["clarification"]["question"]
-    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes WHERE title LIKE 'Рёкан%'")) == (0,), "nothing is written while it waits"
-
-    done = await ingest.answer(drop["id"], {"action": "apply"})
-    assert done["status"] == "done" and done["clarification"] is None
-    ryokan = next(s for s in done["created_nodes"] if s != named["trip"])
+    ryokan = next(s for s in drop["created_nodes"] if s != named["trip"])
     trip = await store.get_node(named["trip"])
     assert trip is not None and trip["body_md"].endswith("- Рёкан в Киото по совету Саши") and "Япония 2027" in trip["aliases"]
-    assert trip["version"] == 2 and done["created_nodes"] == [ryokan, named["trip"]]
+    assert trip["version"] == 2 and drop["created_nodes"] == [ryokan, named["trip"]]
     edges = await store.db.fetchall("SELECT relation, why FROM atlas_edges WHERE from_slug = ? ORDER BY relation", (ryokan,))
     assert [tuple(e) for e in edges] == [("part_of", "Ночёвка в Киото входит в поездку"), ("recommended_by", "Саша посоветовал его за обедом")]
     reminders = await store.list_reminders(node_slug=ryokan)
     assert [(r["trigger_kind"], r["trigger_value"]) for r in reminders] == [("date", "2027-01-02")]
     assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_embeddings WHERE node_slug IN (?, ?)", (ryokan, named["trip"]))) == (2,)
+
+    done = await ingest.answer(drop["id"], {"action": "apply"})
+    assert done["status"] == "done" and done["clarification"] is None
+    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes WHERE title LIKE 'Рёкан%'")) == (1,), "answering writes no page twice"
     names = events.names()
     assert {"atlas.drop.updated", "atlas.node.changed", "atlas.graph.changed"} <= set(names)
-    statuses = [p["status"] for n, p in events.seen if n == "atlas.drop.updated"]
-    assert statuses[0] == "queued" and "needs_clarification" in statuses and statuses[-1] == "done"
     changed = [p for n, p in events.seen if n == "atlas.node.changed"]
     assert {(p["slug"], p["action"]) for p in changed} == {(ryokan, "created"), (named["trip"], "updated")}
-
     with pytest.raises(AtlasConflict):
         await ingest.answer(drop["id"], {"action": "apply"})
-    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes WHERE title LIKE 'Рёкан%'")) == (1,)
 
 
-async def test_two_answers_at_once_write_the_pages_once(store: AtlasStore) -> None:
-    ingest = pipeline(store, Scripted(propose(confidence=0.5, create=[{"ref": "n", "title": "Мысль", "kind": "thought"}])))
-    drop = await ingest.run(text="какая-то мысль")
+async def test_a_date_already_gone_by_asks_nothing(store: AtlasStore) -> None:
+    ingest = pipeline(store, Scripted(propose(confidence=0.9, create=[{"ref": "n", "title": "Рейс в августе", "kind": "event"}],
+                                              dates=[{"date": "2026-08-31", "what": "рейс", "page": "n"}])))
+    drop = await ingest.run(text="Посадочный на 31.08.2026")
+    assert drop["status"] == "done" and drop["clarification"] is None
+
+
+async def test_two_answers_at_once_settle_the_question_once(store: AtlasStore) -> None:
+    ingest = pipeline(store, Scripted(propose(confidence=0.9, create=[{"ref": "n", "title": "Встреча", "kind": "event"}],
+                                              dates=[{"date": "2027-03-01", "what": "встреча", "page": "n"}])))
+    drop = await ingest.run(text="встреча 2027-03-01")
     results = await asyncio.gather(ingest.answer(drop["id"], {"action": "apply"}), ingest.answer(drop["id"], {"action": "apply"}), return_exceptions=True)
     assert sum(isinstance(r, AtlasConflict) for r in results) == 1
     assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes")) == (1,)
 
 
-async def test_an_answer_can_edit_discard_or_recompile(store: AtlasStore) -> None:
-    compiler = Scripted(
-        propose(confidence=0.4, create=[{"ref": "n", "title": "Непонятно", "kind": "thought"}]),
-        propose(confidence=0.6, create=[{"ref": "n", "title": "Про марафон", "kind": "project"}]),
-    )
+async def test_an_unsure_drop_is_filed_with_its_doubt_and_the_wiki_answer_cancels_the_reminder(store: AtlasStore) -> None:
+    other = await store.create_node(title="Марафон в Казани", kind="event")
+    compiler = Scripted(propose(confidence=0.4, create=[{"ref": "n", "title": "Непонятно", "kind": "thought"}],
+                                question="Это про марафон?"))
     ingest = pipeline(store, compiler)
     first = await ingest.run(text="готовиться к марафону?")
-    redone = await ingest.answer(first["id"], {"action": "recompile", "note": "это про марафон в апреле"})
-    assert redone["status"] == "done", "a confirmed drop no longer asks about its confidence"
-    assert "это про марафон в апреле" in compiler.requests[-1].text
-    assert (await store.get_node(redone["created_nodes"][0]))["kind"] == "project"
+    assert first["status"] == "done", "doubt is a property of the record, not a reason to stop"
+    page = await store.get_node(first["created_nodes"][0], include_sensitive=True)
+    assert page is not None and page["frontmatter"]["settled"] is False
+    doubt = page["frontmatter"]["doubt"]
+    assert doubt["question"] == "Это про марафон?" and doubt["drop"] == first["id"] and other["slug"] in doubt.get("alternatives", [])
 
-    compiler.answers = [propose(confidence=0.3, create=[{"ref": "n", "title": "Шум", "kind": "thought"}])]
-    second = await ingest.run(text="шум")
-    discarded = await ingest.answer(second["id"], {"action": "discard"})
-    assert discarded["status"] == "done" and discarded["step"] == "discarded" and discarded["created_nodes"] == []
-
-    third = await ingest.run(text="ещё шум")
-    edited = await ingest.answer(third["id"], {"action": "edit", "proposal": propose(create=[{"ref": "n", "title": "Своё название", "kind": "quote"}])})
-    assert (await store.get_node(edited["created_nodes"][0]))["title"] == "Своё название"
-    fourth = await ingest.run(text="и ещё")
-    refused = await ingest.answer(fourth["id"], {"action": "edit", "proposal": propose(edges=[{"from": "x", "to": "y", "relation": "uses", "why": "w"}])})
-    assert refused["status"] == "failed" and "edge names 'x'" in refused["error"]
+    compiler.answers = [propose(confidence=0.9, create=[{"ref": "n", "title": "Забег", "kind": "event"}], dates=[{"date": "2027-04-10", "what": "забег", "page": "n"}])]
+    dated = await ingest.run(text="забег 2027-04-10")
+    assert dated["status"] == "needs_clarification"
+    kept = await ingest.answer(dated["id"], {"action": "apply", "remind": False, "note": "только в вики"})
+    assert kept["status"] == "done"
+    slug = kept["created_nodes"][0]
+    assert [r["status"] for r in await store.list_reminders(node_slug=slug)] == ["cancelled"]
+    assert (await store.get_node(slug))["body_md"].endswith("только в вики")  # type: ignore[index]
 
 
 async def test_a_model_answer_that_is_not_json_is_retried_once_then_keeps_the_drop_unread(store: AtlasStore) -> None:
@@ -667,20 +672,50 @@ async def test_a_sensitive_drop_makes_the_page_it_patches_sensitive(store: Atlas
     assert (await store.get_node(person["slug"], include_sensitive=True))["sensitivity"] == "sensitive"
 
 
-async def test_a_conflict_with_a_page_always_asks_and_is_kept_as_a_lint_issue(store: AtlasStore) -> None:
+async def test_a_conflict_with_a_page_is_filed_in_doubt_and_kept_as_a_lint_issue(store: AtlasStore) -> None:
     trip = await store.create_node(title="Поездка в Токио", kind="event", body_md="Вылет весной")
     compiler = Scripted(propose(confidence=0.95, create=[{"ref": "n", "title": "Перенос поездки", "kind": "decision"}],
                                 edges=[{"from": "n", "to": trip["slug"], "relation": "supersedes", "why": "Поездку перенесли на осень"}],
                                 conflicts=[{"page": trip["slug"], "existing": "весной", "incoming": "осенью"}]))
     ingest = pipeline(store, compiler)
-    drop = await ingest.run(text="Токио переносим на осень")
-    assert drop["clarification"]["reasons"] == ["conflict"]
-    done = await ingest.answer(drop["id"], {"action": "apply"})
+    done = await ingest.run(text="Токио переносим на осень")
+    assert done["status"] == "done" and done["clarification"] is None
     issues = await store.list_lint_issues()
     assert [(i["kind"], i["primary_slug"], i["payload"]["source"]) for i in issues] == [("conflict", trip["slug"], "compiler")]
     assert issues[0]["secondary_slug"] == done["created_nodes"][0]
+    made = await store.get_node(done["created_nodes"][0])
+    assert made is not None and made["frontmatter"]["settled"] is False and made["frontmatter"]["doubt"]["reasons"] == ["conflict"]
     await atlas_lint.run_lint(store)
-    assert len(await store.list_lint_issues()) == 1, "a compiler's conflict stays until the operator settles it"
+    assert len(await store.list_lint_issues()) == 1, "a compiler's conflict stays in the journal"
+
+
+async def test_a_compiler_that_wants_to_ask_about_every_drop_leaves_at_most_the_budget_open(store: AtlasStore) -> None:
+    """500 drops, each with a question and a future date: all 500 are filed, at most the budget waits."""
+    compiler = Scripted(propose(confidence=0.3, question="Что это такое?", create=[{"ref": "n", "title": "Заметка", "kind": "thought"}],
+                                dates=[{"date": "2027-05-01", "what": "что-то", "page": "n"}]))
+    ingest = pipeline(store, compiler)
+    ingest.questions_open, ingest.question_every = 5, 100
+    for n in range(500):
+        await ingest.run(text=f"заметка {n} без смысла")
+    counts = await store.count_drops()
+    assert counts.get("needs_clarification", 0) <= 5
+    assert counts.get("needs_clarification", 0) >= 1, "the budget allows a question, so one is asked"
+    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes WHERE deleted_at IS NULL")) == (500,), "every drop is filed"
+
+
+async def test_an_imported_message_never_asks_even_with_a_future_date(store: AtlasStore) -> None:
+    compiler = Scripted(propose(confidence=0.3, question="Чей это билет?", create=[{"ref": "n", "title": "Билет", "kind": "file"}],
+                                dates=[{"date": "2027-05-01", "what": "рейс", "page": "n"}]))
+    ingest = pipeline(store, compiler)
+    note = await store.register_raw("Билет на рейс 2027-05-01".encode(), "tg", "tg:1:5", "text/plain", "message.txt", ocr_json={"form": "text"},
+                                    extracted_text="Билет на рейс 2027-05-01")
+    drop = await store.create_drop(raw_id=note.id, status="queued", step="queued",
+                                   trace=[{"step": "queued", "files": [], "source": "tg:1:5", "untrusted": "tg", "import": "job-1", "at": "2025-05-01T00:00:00+00:00"}])
+    done = await ingest.process(drop["id"])
+    assert done["status"] == "done" and done["clarification"] is None
+    page = await store.get_node(done["created_nodes"][0], include_sensitive=True)
+    assert page is not None and page["frontmatter"]["settled"] is False and page["frontmatter"]["doubt"]["question"] == "Чей это билет?"
+    assert await store.list_reminders(node_slug=page["slug"]) == [], "an old message's date is noted on the page, not turned into reminders"
 
 
 async def test_the_tools_path_uses_the_same_validation_and_writing(store: AtlasStore) -> None:

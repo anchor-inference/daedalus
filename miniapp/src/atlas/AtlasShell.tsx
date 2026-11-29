@@ -1,4 +1,4 @@
-// Atlas mode's frame: its column (the seven destinations by name, the clusters, the pages touched
+// Atlas mode's frame: its column (the eight destinations by name, its own settings last, the clusters, the pages touched
 // last and what the Archivist is doing), and the screen that picks the destination from the address.
 // The column is the other modes' frame — head, pinned block, foot — around this mode's own list, so a
 // change of mode changes the list and nothing around it, and the phone's drawer is this same column.
@@ -23,8 +23,9 @@ const KnowledgeGraph = lazy(retried(() => import("./KnowledgeGraph"), (m) => ({ 
 const ArchivistChat = lazy(retried(() => import("./ArchivistChat"), (m) => ({ default: m.ArchivistChat })));
 const SourcesView = lazy(retried(() => import("./SourcesView"), (m) => ({ default: m.SourcesView })));
 const LintDashboard = lazy(retried(() => import("./LintDashboard"), (m) => ({ default: m.LintDashboard })));
+const AtlasSettingsScreen = lazy(retried(() => import("../screens/AtlasSettings"), (m) => ({ default: m.AtlasSettingsScreen })));
 
-export const VIEW_ICONS: Record<AtlasView, IconName> = { drop: "download", wiki: "book", kinds: "shapes", graph: "graph", chat: "chat", sources: "plug", lint: "broom" };
+export const VIEW_ICONS: Record<AtlasView, IconName> = { drop: "download", wiki: "book", kinds: "shapes", graph: "graph", chat: "chat", sources: "plug", lint: "broom", settings: "settings" };
 
 /** The count beside a destination, from the one status read: what the operator would count there. */
 function countOf(view: AtlasView, status: AtlasStatus | undefined): { n: number; urgent: boolean } {
@@ -138,6 +139,7 @@ export function AtlasScreen({ route, toast }: { route: Route; toast: (text: stri
       {view === "chat" && <ArchivistChat toast={toast} />}
       {view === "sources" && <SourcesView toast={toast} />}
       {view === "lint" && <LintDashboard toast={toast} />}
+      {view === "settings" && <AtlasSettingsScreen toast={toast} />}
     </Suspense>
   );
 }

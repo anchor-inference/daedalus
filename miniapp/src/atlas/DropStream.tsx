@@ -22,6 +22,7 @@ import { Button, EmptyState, IconButton, RowSkeleton } from "../ui/primitives";
 import { recordingName, clock } from "../voicenote";
 import { byId, firstUrl, invalidateAll, postDrop, primeDrop, rawKind, useAtlasStatus, useDrops } from "./api";
 import { RawList } from "./raws";
+import { CompilePanel, dropSpendWords } from "./compile";
 import { openQuickCapture } from "./QuickCaptureModal";
 import { QUICK_KEY } from "./AtlasShell";
 import type { Drop, DropNode, RawItem } from "./types";
@@ -248,9 +249,23 @@ function Hero({ composer }: { composer: ReactNode }) {
   );
 }
 
-/** Beside the stream on a wide screen: what the mode knows, and what waits for the operator. */
-function KnowsSide() {
+/** Beside the stream on a wide screen: who compiles and what it costs, what the mode knows, and the few
+ *  questions under the budget. */
+function KnowsSide({ toast }: { toast: (text: string) => void }) {
   const { data } = useAtlasStatus();
+  const [filing, setFiling] = useState(false);
+  async function fileAll() {
+    setFiling(true);
+    try {
+      const done = await api.post<{ filed: number }>("/api/atlas/drops/file-all", {});
+      toast(plural("atlas.drop.filedAll", done.filed));
+      invalidateAll();
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setFiling(false);
+    }
+  }
   if (!data) return <aside className="atlas-drops-side" aria-busy="true" />;
   const c = data.counts;
   const chat = atlasPath("chat");
@@ -264,6 +279,15 @@ function KnowsSide() {
           <span>{data.archivist.needs_you ? plural("atlas.drop.sideAsks", data.archivist.needs_you) : data.archivist.compiling ? plural("atlas.drop.sideCompiling", data.archivist.compiling) : t("atlas.drop.sideIdle")}</span>
         </span>
       </a>
+      {data.archivist.needs_you > 0 && (
+        <Button size="sm" icon="check" disabled={filing} onClick={() => void fileAll()} data-action="file-all">{t("atlas.drop.fileAll")}</Button>
+      )}
+      {data.compile && (
+        <section className="atlas-side-sec" data-side="compile">
+          <h2 className="atlas-side-h">{t("atlas.compile.title")}</h2>
+          <CompilePanel view={data.compile} toast={toast} />
+        </section>
+      )}
       <section className="atlas-side-sec">
         <h2 className="atlas-side-h">{t("atlas.drop.sideKnows")}</h2>
         <dl className="atlas-knows">
@@ -447,9 +471,10 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
           <Button size="sm" variant="primary" icon="reload" disabled={busy} onClick={() => void act("retry", t("atlas.drop.retried"))} data-action="drop-retry">{t("common.retry")}</Button>
         </div>
       )}
-      {!local && drop.status !== "processing" && drop.status !== "queued" && drop.nodes.some((n) => !n.deleted) && (
+      {!local && drop.status !== "processing" && drop.status !== "queued" && (drop.nodes.some((n) => !n.deleted) || drop.spend) && (
         <footer className="atlas-drop-foot">
-          <Button size="sm" variant="quiet" icon="undo" disabled={busy} onClick={() => void act("undo", t("atlas.drop.undone"))} data-action="drop-undo">{t("atlas.drop.undo")}</Button>
+          {drop.spend && <span className="atlas-drop-spend" data-spend-model={drop.spend.model} title={t("atlas.compile.dropSpend")}>{dropSpendWords(drop.spend)}</span>}
+          {drop.nodes.some((n) => !n.deleted) && <Button size="sm" variant="quiet" icon="undo" disabled={busy} onClick={() => void act("undo", t("atlas.drop.undone"))} data-action="drop-undo">{t("atlas.drop.undo")}</Button>}
         </footer>
       )}
     </article>
@@ -508,7 +533,7 @@ export function DropStream({ focus, toast }: { focus: string | null; toast: (tex
               {cursor && <div className="atlas-more"><Button onClick={() => void more()}>{t("atlas.drop.older")}</Button></div>}
               {phone && <div className="atlas-composer-dock">{composer}</div>}
             </div>
-            {wide && <KnowsSide />}
+            {wide && <KnowsSide toast={toast} />}
           </div>
         )}
       </Page>

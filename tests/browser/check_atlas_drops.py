@@ -78,6 +78,14 @@ def main() -> int:
         side = page.locator(".atlas-drops-side")
         side.wait_for()
         assert side.locator("[data-count='pages'] dd").inner_text().strip().isdigit()
+        # Who compiles and what it costs, each model line a link to the mode's settings, and the queue's pause.
+        compile_side = side.locator("[data-side='compile']")
+        assert "DeepSeek V4 Flash" in compile_side.locator("[data-link='compile-model']").inner_text()
+        assert "DeepSeek V4 Flash" in compile_side.locator("[data-link='vision-model']").inner_text()
+        assert compile_side.locator("[data-link='compile-model']").get_attribute("href", timeout=2000).endswith("/atlas/settings")
+        assert "$" in compile_side.locator("[data-spend='today']").inner_text()
+        spent = page.locator(".atlas-drop-spend").first
+        assert "deepseek-flash" in spent.inner_text() and "$0.0011" in spent.inner_text(), spent.inner_text()
         composer = page.locator(".atlas-composer").bounding_box()
         header = page.locator(".page-header, header").first.bounding_box()
         assert composer and header and composer["y"] - (header["y"] + header["height"]) >= 12, "the composer is stuck to the header"
