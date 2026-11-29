@@ -218,10 +218,17 @@ class HostSpeech:
         self.manager = manager
 
     async def transcribe(self, path: Path) -> str:
-        from daedalus.speech.service import transcribe_recording  # Lazy: the speech stack loads only for a voice note
+        from daedalus.speech.service import note_transcribers, transcribe_recording  # Lazy: the speech stack loads only for a voice note
 
+        # The host always hands the pipeline this reader, so "no transcriber" is a fact of the settings, not
+        # of the reader's absence: asked without one, the voice note read "could not be transcribed" when
+        # the truth, and what the operator can act on, is that nothing is set up to hear it.
+        # The settings as they are now: the ones this reader was built with go stale at the first save.
+        config = getattr(self.manager, "config", None) or self.config
+        if not note_transcribers(self.speech, config):
+            raise ExtractionError("no speech recognition is set up", "no_transcriber")
         try:
-            return await transcribe_recording(self.speech, self.config, self.manager, path)
+            return await transcribe_recording(self.speech, config, self.manager, path)
         except Exception as exc:  # noqa: BLE001 — TranscriptionError and the engine's own errors read the same here
             raise ExtractionError(f"the recording could not be transcribed: {exc}", "transcription_failed") from exc
 

@@ -937,7 +937,16 @@ class AtlasStub:
         data = self.raw_bytes[raw["id"]]
         if one.get("variant") == "thumb":
             if raw["mime"].startswith("image/"):
-                return 200, raw["mime"], data
+                # As the host: a thumbnail is always a JPEG it made, whatever the original was.
+                import io
+
+                from PIL import Image
+
+                with Image.open(io.BytesIO(data)) as picture:
+                    picture.thumbnail((480, 480))
+                    out = io.BytesIO()
+                    picture.convert("RGB").save(out, "JPEG", quality=80)
+                return 200, "image/jpeg", out.getvalue()
             return _err(404, "no thumbnail for this kind of file")
         return 200, raw["mime"], data
 

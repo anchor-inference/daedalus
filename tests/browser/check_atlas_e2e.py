@@ -55,6 +55,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from playwright.sync_api import Page, expect, sync_playwright
@@ -433,6 +434,7 @@ def part_drops(page: Page, host: Host) -> None:
     page.locator(".atlas-side-tabs button").nth(2).click()
     page.wait_for_selector(".atlas-rev")
     page.locator(".atlas-rev-toggle").first.click()
+    expect(page.locator(".atlas-rev .atlas-diff").first).to_contain_text("Дописано в приложении")
     page.locator(".atlas-rev [data-action='rev-undo']").first.click()
     confirm = page.locator("[role=alertdialog] .btn.danger, .confirm .btn.danger, [role=dialog] .btn.primary")
     if confirm.count():
@@ -459,6 +461,42 @@ def part_files(page: Page, host: Host) -> None:
     card.locator(".atlas-made").first.click()
     page.wait_for_selector(".atlas-article")
     expect(page.locator(".atlas-article")).to_contain_text("MARK-link")
+
+
+def part_kept(page: Page, host: Host) -> None:
+    """A voice note with nothing set up to hear it: kept as a page with its reason, played, downloaded, read
+    again; the export downloads as a ZIP."""
+    open_app(page, host, "/atlas")
+    page.wait_for_selector(".atlas-composer-field")
+    page.locator(".atlas-composer input[type=file]").set_input_files([{"name": "voice-e2e.wav", "mimeType": "audio/wav", "buffer": wav(1.0)}])
+    page.locator("[data-action='drop-send']").click()
+    card = page.locator(".atlas-drop:has(.atlas-unread[data-unread='no_transcriber'])").first
+    expect(card).to_have_attribute("data-status", "done", timeout=60000)
+    expect(card.locator(".atlas-unread")).to_contain_text(word("No speech recognition is set up", "Распознавание речи не настроено"))
+    card.locator(".atlas-audio-play").first.click()
+    page.wait_for_function("() => { const a = document.querySelector('.atlas-drop .atlas-audio audio'); return a && a.readyState >= 2 }", timeout=15000)
+    drop = ok(host.api.get(f"/api/atlas/drops/{card.get_attribute('data-drop')}"))
+    raw = drop["raws"][0]
+    got = host.api.get(raw["url"], params={"download": 1})
+    assert got.status_code == 200 and got.headers["content-type"].startswith("audio/") and len(got.content) == raw["size"], (got.status_code, got.headers)
+    ranged = host.api.get(raw["url"], headers={"range": "bytes=0-99"})
+    assert ranged.status_code == 206 and len(ranged.content) == 100, ranged.status_code
+    card.locator(".atlas-made").first.click()
+    page.wait_for_selector(".atlas-article")
+    expect(page.locator(".atlas-article .atlas-unread[data-unread='no_transcriber']")).to_be_visible()
+    shot(page, "kept-page")
+    page.locator("[data-action='page-read-again']").click()
+    end = time.monotonic() + 20
+    seen = set()
+    while time.monotonic() < end:
+        state = ok(host.api.get(f"/api/atlas/drops/{drop['id']}"))
+        seen.add(state["trace"][-1]["step"])
+        if "retry" in [t["step"] for t in state["trace"]] and state["step"] == "kept":
+            break
+        time.sleep(0.2)
+    assert state["step"] == "kept" and state["unread"]["slug"] == drop["unread"]["slug"], state
+    export = host.api.get("/api/atlas/export")
+    assert export.status_code == 200 and "zip" in export.headers["content-type"] and export.content[:2] == b"PK", export.headers
 
 
 def part_clarify(page: Page, host: Host) -> None:
@@ -581,6 +619,28 @@ def part_archivist(page: Page, host: Host) -> None:
         folded.click()
     for name in ("WikiSearch", "WikiCreate", "GraphLink"):
         expect(main).to_contain_text(name)
+    # Outside the mode the Archivist's conversation is nowhere: not in the sidebar, not in the palette, while an
+    # ordinary chat made beside it is in both (so the selectors are known to find a chat when there is one).
+    archivist = ok(host.api.get("/api/atlas/chat"))
+    title = ok(host.api.get(f"/api/sessions/{archivist['session_id']}"))["title"]
+    control = ok(host.api.post("/api/sessions", json={"title": f"{title} обычный чат"}))
+    control_id = (control.get("session") or control)["id"]
+    listed = {s["id"] for s in ok(host.api.get("/api/sessions"))["sessions"]}
+    assert archivist["session_id"] not in listed and control_id in listed, "the host lists the Archivist"
+    open_app(page, host, "/agents")
+    page.wait_for_selector(f"nav.sidebar [data-session='{control_id}']")
+    expect(page.locator(f"nav.sidebar [data-session='{archivist['session_id']}']")).to_have_count(0)
+    page.keyboard.press("Control+k")
+    page.wait_for_selector(".palette-sheet .combo-input")
+    page.locator(".palette-sheet .combo-input").fill(title)
+    expect(page.locator(".palette-row", has_text="обычный чат").first).to_be_visible(timeout=5000)
+    # A chat's row starts with its title; the mode's own "Atlas: Archivist" entry is navigation, not the chat.
+    leaked = [r for r in page.locator(".palette-row").all_inner_texts() if r.split("\n", 1)[0].strip() == title]
+    assert not leaked, f"the palette offers the Archivist's conversation: {leaked}"
+    page.keyboard.press("Escape")
+    open_app(page, host, "/atlas/chat")
+    expect(page.locator(".atlas-chat-main")).to_contain_text("Готово: завёл страницу", timeout=20000)
+    main = page.locator(".atlas-chat-main")
     made = page_by_title(host, "Архив переписки с Kenji")
     assert any(target["slug"] in (e.get("to"), e.get("to_slug")) for e in ok(host.api.get(f"/api/atlas/nodes/{made['slug']}"))["outgoing"]), "GraphLink drew no edge"
     shot(page, "archivist")
@@ -647,6 +707,35 @@ def part_hygiene(page: Page, host: Host) -> None:
         assert f"[[{second['slug']}]]" in ok(host.api.get(f"/api/atlas/nodes/{citing_slug}"))["node"]["body_md"]
     open_app(page, host, f"/atlas/wiki/{gone['slug']}")
     expect(page.locator(".atlas-article")).to_contain_text("Метка:")
+    # Keep both and archive, decided on the hygiene screen's cards and seen on the pages themselves.
+    first_slug, second_slug = first["slug"], second["slug"]
+    issue = host.call(lambda app: app.extensions["atlas"].store.create_lint_issue(
+        kind="conflict", primary_slug=first_slug, secondary_slug=second_slug, payload={"source": "compiler", "existing": "весной", "incoming": "осенью"}))
+    stale = host.call(lambda app: app.extensions["atlas"].store.create_lint_issue(kind="stale", primary_slug=citing_slug, payload={"reason": "old"}))
+    open_app(page, host, "/atlas/lint")
+    page.locator(".atlas-lint-tabs [data-tab='conflict']").click()
+    page.locator(f".atlas-lint-card[data-issue='{issue['id']}'] [data-action='keep-both']").first.click()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and "Disputed" not in ok(host.api.get(f"/api/atlas/nodes/{first_slug}"))["node"]["body_md"]:
+        time.sleep(0.2)
+    for here, there in ((first_slug, second_slug), (second_slug, first_slug)):
+        open_app(page, host, f"/atlas/wiki/{here}")
+        article = page.locator(".atlas-article .atlas-md")
+        expect(article).to_contain_text("Disputed", timeout=15000)
+        expect(article.locator(f"a[href*='{quote(there)}']").first).to_be_visible()
+    open_app(page, host, "/atlas/lint")
+    page.locator(".atlas-lint-tabs [data-tab='stale']").click()
+    page.locator(f".atlas-lint-card[data-issue='{stale['id']}'] [data-action='archive']").first.click()
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not ok(host.api.get(f"/api/atlas/nodes/{citing_slug}"))["node"]["frontmatter"].get("archived"):
+        time.sleep(0.2)
+    open_app(page, host, f"/atlas/wiki/{citing_slug}")
+    expect(page.locator(".atlas-article [data-archived]")).to_contain_text(word("archived", "в архиве"))
+    assert citing_slug not in {n["slug"] for n in ok(host.api.get("/api/atlas/nodes", params={"limit": 1000}))["items"]}
+    assert citing_slug not in {n["slug"] for n in ok(host.api.get("/api/atlas/graph"))["nodes"]}
+    page.locator("[data-action='page-restore']").click()
+    expect(page.locator(".atlas-article [data-archived]")).to_have_count(0, timeout=15000)
+    assert citing_slug in {n["slug"] for n in ok(host.api.get("/api/atlas/nodes", params={"limit": 1000}))["items"]}
 
 
 def part_sensitive(page: Page, host: Host) -> None:
@@ -726,6 +815,22 @@ def prepare_telegram(client: Any) -> None:
     their first 160 (two albums, voice notes, a PDF, a forwarded injection), each download takes a
     moment so an import can be paused and cut off by a restart while it runs."""
     client.qr_outcomes.append("ok")
+    login = client.qr_login
+
+    async def scanned_later() -> Any:
+        # Scanned after a moment, not at once: long enough for the page to draw the code, which the check
+        # then asserts is a picture the browser decoded (a namespace-less SVG once drew as a broken image).
+        qr = await login()
+        wait = qr.wait
+
+        async def later(timeout: float | None = None) -> Any:
+            await asyncio.sleep(3)
+            return await wait(timeout)
+
+        qr.wait = later
+        return qr
+
+    client.qr_login = scanned_later
     client.chats[fake_telegram.ME_ID] = client.chats[fake_telegram.ME_ID][:160]
     read = client.iter_messages
 
@@ -749,6 +854,10 @@ def part_telegram(page: Page, host: Host) -> None:
     host.telegram.prepare = prepare_telegram
     open_app(page, host, "/atlas/sources")
     page.locator("[data-action='tg-qr']").click()
+    qr = page.locator(".atlas-tg-qrbox img")
+    qr.wait_for(timeout=15000)
+    page.wait_for_function("() => { const i = document.querySelector('.atlas-tg-qrbox img'); return i && i.complete }", timeout=10000)
+    assert qr.evaluate("i => i.naturalWidth") > 0, "the sign-in QR did not draw as a picture"
     try:
         page.wait_for_selector(".atlas-tg-account", timeout=20000)
     except Exception:
@@ -932,6 +1041,7 @@ def part_phone(page: Page, host: Host) -> None:
 PARTS: list[tuple[str, Callable[[Page, Host], None]]] = [
     ("drops", part_drops),
     ("files", part_files),
+    ("kept", part_kept),
     ("clarify", part_clarify),
     ("twice", part_twice),
     ("graph", part_graph),
@@ -947,6 +1057,30 @@ AFTER: list[tuple[str, Callable[[Page, Host], None]]] = [
     ("logout", part_logout),
     ("phone", part_phone),
 ]
+
+
+def part_started_off(page: Page, host: Host) -> None:
+    """A host started with the mode switched off: switching it on in Settings starts it, no restart."""
+    assert host.api.get("/api/atlas/status").status_code == 404
+    open_app(page, host, "/agents")
+    page.locator("nav.sidebar .sidebar-head .sb-mode").click()
+    expect(page.locator(".menu [role=menuitem], .menu-sheet [role=menuitem]")).to_have_count(2)
+    page.keyboard.press("Escape")
+    open_app(page, host, "/settings/atlas")
+    expect(page.locator("[data-setting='atlas.enabled']")).to_contain_text(word("no restart", "без перезапуска"))
+    page.locator("[data-setting='atlas.enabled'] [role=switch]").first.click()
+    end = time.monotonic() + 20
+    while time.monotonic() < end and host.api.get("/api/atlas/status").status_code != 200:
+        time.sleep(0.3)
+    ok(host.api.get("/api/atlas/status"))
+    open_app(page, host, "/agents")
+    page.locator("nav.sidebar .sidebar-head .sb-mode").click()
+    expect(page.locator(".menu [role=menuitem], .menu-sheet [role=menuitem]")).to_have_count(3)
+    page.keyboard.press("Escape")
+    open_app(page, host, "/atlas")
+    page.wait_for_selector(".atlas-composer-field")
+    send_drop(page, "Записано после включения режима MARK-switched")
+    settled_card(page, "MARK-switched")
 
 
 def main() -> int:
@@ -996,6 +1130,20 @@ def main() -> int:
                 print(f"  restart: ok ({time.monotonic() - started:.1f} s)")
             run(page, second, AFTER)
             context.close()
+        if not ONLY or "started_off" in ONLY:
+            path = second.settings().config_path
+            config = RuntimeConfig.load(path)
+            config.model_copy(update={"atlas": config.atlas.model_copy(update={"enabled": False})}).save(path)
+            third = Host(root, model, clip.server_address[1], telegram)
+            CURRENT[:] = [third]
+            with third:
+                context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
+                page = context.new_page()
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                started = time.monotonic()
+                part_started_off(page, third)
+                print(f"  started_off: ok ({time.monotonic() - started:.1f} s)")
+                context.close()
         assert not errors, f"the page threw: {errors[:3]}"
         browser.close()
     clip.shutdown()

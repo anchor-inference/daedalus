@@ -249,3 +249,16 @@ async def test_read_again_that_still_cannot_read_keeps_one_page(service: AtlasSe
     await asyncio.sleep(0.1)
     again = await settle(client, drop["id"], "kept")
     assert again["unread"]["slug"] == drop["unread"]["slug"] and (await service.store.counts(include_sensitive=True))["nodes"] == 1
+
+
+async def test_the_hosts_transcriber_says_none_is_set_up_rather_than_that_it_failed(store: AtlasStore, settings: Settings) -> None:
+    """The host always hands the pipeline its transcriber; with nothing configured to hear, the reason is
+    that none is set up (which the operator can fix), not that a transcription failed."""
+    from daedalus.atlas.extract import HostSpeech
+    from daedalus.config import RuntimeConfig
+    from daedalus.speech.service import LocalSpeech
+
+    config = RuntimeConfig()
+    speech = HostSpeech(LocalSpeech(settings.state_dir, config), config, SimpleNamespace(config=config))
+    done = await ingest(store, speech=speech).run(data=voice() + b"host", filename="voice-9.ogg", mime="audio/ogg")
+    assert done["step"] == "kept" and done["trace"][-1]["reason"] == "no_transcriber", done["trace"][-1]
