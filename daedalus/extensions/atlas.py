@@ -56,6 +56,7 @@ from daedalus.atlas.ingest import (
 )
 from daedalus.atlas.life import Life
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
+from daedalus.atlas.model import NodeFilter
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
 
@@ -158,6 +159,9 @@ class AtlasService:
         self.memory_paused: Callable[[], bool] = lambda: False
         self._batching = asyncio.Lock()
         self._claimed: set[str] = set()
+        self._job_locks: dict[str, asyncio.Lock] = {}
+        self._jobs_of: dict[str, str] = {}
+        """The import job of each drop in a batch being formed or filed, for the job's lock."""
         self.pause: dict[str, Any] | None = None
         """Why compiling waits now (``operator``, ``no_model``, ``daily_cap``, ``import_cap``), or None while it runs."""
         self._finished: collections.deque[float] = collections.deque(maxlen=30)
@@ -265,8 +269,11 @@ class AtlasService:
             self._compiling.update(ids)
             try:
                 if batch:
-                    for ended in await self.ingest.process_batch(batch):
-                        self._count_finished(ended)
+                    # One import's days are filed one after another, oldest first, so a person met on Monday is
+                    # a candidate page on Tuesday: two days filed at once each wrote the person anew.
+                    async with self._import_lock(batch[0]):
+                        for ended in await self.ingest.process_batch(batch):
+                            self._count_finished(ended)
                     head = await self.store.get_drop(drop_id)
                     if head is not None and head["status"] == "queued":
                         # Left for the day's next batch, or put back by this one (no model could be used): the
@@ -283,9 +290,16 @@ class AtlasService:
             finally:
                 self._compiling.difference_update(ids)
                 self._claimed.difference_update(ids)
+                for found in ids:
+                    self._jobs_of.pop(found, None)
                 self._queue.task_done()
 
     # -- batch filing: an import's messages of one local day compiled together ------------------------
+
+    def _import_lock(self, drop_id: str) -> asyncio.Lock:
+        # Keyed by the import job, read from the drop's first trace entry when it was queued.
+        job = self._jobs_of.get(drop_id, "")
+        return self._job_locks.setdefault(job, asyncio.Lock())
 
     BATCH_WAIT_SECONDS = 30.0
     """How long a batch waits for more messages of its day while the import still reads and none arrives."""
@@ -327,6 +341,7 @@ class AtlasService:
             # Taken up again after a restart: exactly the batch it was in, so nothing is filed twice.
             members = [d for d in earlier["drops"] if d not in self._claimed]
             self._claimed.update(members)
+            self._jobs_of.update(dict.fromkeys(members, job))
             return members
         config = self.config
         day = self._local_day(str(drop["trace"][0].get("at") or drop["created_at"]))
@@ -355,6 +370,7 @@ class AtlasService:
             # The oldest messages of the day go first; a drop past this batch's size stays queued and is put
             # back by the worker, to lead the day's next batch.
             self._claimed.update(members)
+            self._jobs_of.update(dict.fromkeys(members, job))
             return members
 
     # -- what compiling costs, and when it waits ----------------------------------------------------
@@ -537,7 +553,8 @@ class AtlasService:
     async def unsettled_pages(self, *, limit: int = 500) -> list[str]:
         """The pages filed in doubt, oldest change first; episodes, the maps and the profile are not filed, so not settled."""
         rows = await self.store.db.fetchall(
-            "SELECT slug FROM atlas_nodes WHERE deleted_at IS NULL AND settled = 0 AND role = '' ORDER BY updated_at LIMIT ?", (limit,))
+            "SELECT slug FROM atlas_nodes WHERE settled = 0 AND role = '' AND deleted_at IS NULL AND archived_at IS NULL ORDER BY updated_at ASC LIMIT ?",
+            (limit,))
         return [str(r["slug"]) for r in rows]
 
     async def import_pages(self, job: str) -> list[str]:
@@ -728,6 +745,11 @@ class AtlasService:
             trace=[{"step": "queued", "files": [f.id for f in files[1:]], "source": source_ref, "untrusted": source_kind,
                     "import": job or None, "at": when.isoformat()}],
         )
+        # A saved message happened when it was sent, not when the import read it: the chronicle files it under
+        # that day, and an import of three years would otherwise be one day's episode.
+        ids = [raw_id, *[f.id for f in files[1:]]]
+        await self.store.db.execute(f"UPDATE atlas_raw_items SET occurred_at = ? WHERE occurred_at IS NULL AND id IN ({','.join('?' for _ in ids)})",
+                                    (when.isoformat(), *ids))
         self._enqueue(str(drop["id"]))
         return str(drop["id"])
 
@@ -993,9 +1015,10 @@ class AtlasService:
     # -- the wiki ---------------------------------------------------------------------------------
 
     async def search(self, query: str, *, include_sensitive: bool, kinds: Sequence[str] | None = None,
-                     cluster_id: str | None = None, limit: int = 12) -> list[dict[str, Any]]:
+                     cluster_id: str | None = None, limit: int = 12, f: NodeFilter | None = None) -> list[dict[str, Any]]:
         """Ranked pages for a query: the store's hybrid search (words, aliases and, when the encoder is
-        idle, meaning). Each result is a node dict plus ``score`` (higher is better)."""
+        idle, meaning). Each result is a node dict plus ``score`` (higher is better). With ``f`` its fields
+        are the filter, the shield among them."""
         vector = None
         embedder = self.ingest.embedder
         if embedder is not None and query.strip():
@@ -1004,7 +1027,7 @@ class AtlasService:
                 vector = found[0] if found else None
         model = getattr(embedder, "model_id", None) if vector is not None else None
         return await self.store.search_hybrid(query, query_vector=vector, model=model, kinds=kinds, cluster_id=cluster_id,
-                                              include_sensitive=include_sensitive, limit=limit)
+                                              include_sensitive=include_sensitive, limit=limit, f=f)
 
     async def read_page(self, slug: str, *, include_sensitive: bool) -> dict[str, Any] | None:
         """One live page, or None (absent, deleted, or sensitive outside the mode)."""
@@ -1178,7 +1201,9 @@ class AtlasService:
         elif action == "confirm":
             await stamp(primary, verified=_now()[:10])
         elif action == "archive":
-            await stamp(primary, archived=True)
+            archived = await self.store.archive_node(primary, reason=why.strip() or f"{issue['kind']}: {issue['payload'].get('reason') or 'archived from hygiene'}",
+                                                     actor="operator")
+            changed.append({"slug": primary, "action": "updated", "version": archived["version"]})
         elif action != "dismiss":
             raise AtlasError(f"unknown decision {action!r}")
         closing = "dismissed" if action == "dismiss" else status
@@ -1193,14 +1218,7 @@ class AtlasService:
 
     async def restore_page(self, slug: str) -> dict[str, Any]:
         """Take an archived page out of the archive (an ordinary revision, so Undo archives it again)."""
-        node = await self.store.get_node(slug, include_sensitive=True)
-        if node is None:
-            raise AtlasNotFound(f"Atlas node not found: {slug}")
-        if not node["frontmatter"].get("archived"):
-            raise AtlasConflict(f"{slug} is not archived")
-        frontmatter = {k: v for k, v in node["frontmatter"].items() if k != "archived"}
-        return await self.store.patch_node(slug, frontmatter=frontmatter, reason="restored from the archive", actor="operator",
-                                           expected_version=node["version"])
+        return await self.store.restore_node(slug, actor="operator")
 
     async def serendipity(self, *, include_sensitive: bool, count: int = 2) -> list[dict[str, Any]]:
         """Forgotten pages worth seeing again, each with why."""
@@ -1324,6 +1342,18 @@ def build_service(app: Application) -> AtlasService:
     service.memory = lambda: getattr(manager, "memory_entries", None)
     service.memory_paused = lambda: bool(manager.config.memory.paused)
     service.host_budget_exceeded = lambda: bool(manager.budget_exceeded())
+    seen: dict[str, datetime | None] = {"last": None}
+
+    def presence() -> tuple[bool, str | None]:
+        # Presence keeps no history, so the time the operator was last seen is kept here, tick by tick: on the
+        # tick he is back, it is how long he was away (a restart forgets it, and the brief then waits for its time).
+        here = bool(getattr(manager, "presence", None) is not None and manager.presence.present())
+        now, last = datetime.now(UTC), seen["last"]
+        if here:
+            seen["last"] = now
+        return here, last.isoformat() if here and last is not None else None
+
+    service.presence = presence
     return service
 
 

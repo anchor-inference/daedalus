@@ -52,14 +52,17 @@ from daedalus.atlas.extract import (
 )
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
 from daedalus.atlas.model import EpisodeItem
+from daedalus.atlas.profile import append_line, ensure_profile
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import (
     VALID_RAW_SOURCES,
+    AlreadySealed,
     AtlasConflict,
     AtlasError,
     AtlasNotFound,
     AtlasStore,
     RawItemResult,
+    VocabularyRefused,
     raw_name,
     without_stored_id,
 )
@@ -459,9 +462,9 @@ def parse_proposal(answer: str | Mapping[str, Any], existing: Sequence[str]) -> 
         title = str(item.get("title") or "").strip()
         if not title:
             raise ProposalInvalid(f"create {ref} has no title")
-        kind = str(item.get("kind") or "")
-        if kind not in VALID_KINDS:
-            raise ProposalInvalid(f"create {ref}: kind must be one of {', '.join(VALID_KINDS)}, not {kind!r}")
+        kind = str(item.get("kind") or "").strip()
+        if not kind:
+            raise ProposalInvalid(f"create {ref} has no kind; the usual ones are {', '.join(VALID_KINDS)}")
         page_sensitivity = item.get("sensitivity")
         if page_sensitivity is not None and page_sensitivity not in VALID_SENSITIVITIES:
             raise ProposalInvalid(f"create {ref}: unknown sensitivity {page_sensitivity!r}")
@@ -479,8 +482,8 @@ def parse_proposal(answer: str | Mapping[str, Any], existing: Sequence[str]) -> 
                 raise ProposalInvalid(f"edge names {end!r}, which is neither an existing page nor a page this proposal creates")
         if source == target:
             raise ProposalInvalid(f"edge from {source} to itself")
-        if relation not in VALID_RELATIONS:
-            raise ProposalInvalid(f"edge {source} -> {target}: relation must be one of {', '.join(VALID_RELATIONS)}, not {relation!r}")
+        if not relation.strip():
+            raise ProposalInvalid(f"edge {source} -> {target} has no relation; the usual ones are {', '.join(VALID_RELATIONS)}")
         why = str(item.get("why") or "").strip()
         if not why:
             raise ProposalInvalid(f"edge {source} -> {target} has no 'why'; every edge says why it exists")
@@ -713,6 +716,16 @@ def _stricter(a: str, b: str | None) -> str:
     return a if SENSITIVITY_RANK[a] >= SENSITIVITY_RANK[b] else b
 
 
+async def _word(store: AtlasStore, axis: str, word: str, actor: str) -> str:
+    """The vocabulary's word for what the model wrote. A word it cannot take (ill-formed, or past the caps) files
+    the page as a thought or the link as a mention rather than failing the drop: the material is what matters,
+    and the nightly vocabulary review sees the plain word."""
+    try:
+        return await store.normalise_word(axis, word, actor=actor)
+    except VocabularyRefused:
+        return "thought" if axis == "kind" else "mentions"
+
+
 async def apply_proposal(
     store: AtlasStore,
     proposal: Proposal,
@@ -741,8 +754,9 @@ async def apply_proposal(
     try:
         for create in proposal.creates:
             node = await store.create_node(
-                title=create.title, kind=create.kind, body_md=create.body_md, summary=create.summary, aliases=create.aliases,
-                raw_refs=list(create.raw_refs if create.raw_refs is not None else raw_refs), sensitivity=_stricter(proposal.sensitivity, create.sensitivity),
+                title=create.title, kind=await _word(store, "kind", create.kind, actor), body_md=create.body_md, summary=create.summary,
+                aliases=create.aliases, raw_refs=list(create.raw_refs if create.raw_refs is not None else raw_refs),
+                sensitivity=_stricter(proposal.sensitivity, create.sensitivity),
                 confidence=proposal.confidence, actor=actor, reason=why_default, raw_id=raw_id,
             )
             slugs[create.ref] = node["slug"]
@@ -766,11 +780,12 @@ async def apply_proposal(
             applied.patched.append(patch.slug)
         for edge in proposal.edges:
             source, target = slugs.get(edge.source, edge.source), slugs.get(edge.target, edge.target)
-            existed = await store.edge_exists(source, target, edge.relation)
-            made = await store.link_nodes(source, target, edge.relation, edge.why, confidence=edge.confidence, raw_id=raw_id)
+            relation = await _word(store, "relation", edge.relation, actor)
+            existed = await store.edge_exists(source, target, relation)
+            made = await store.link_nodes(source, target, relation, edge.why, confidence=edge.confidence, raw_id=raw_id)
             applied.edges.append(made["id"])
             if not existed:
-                edge_keys.append((source, target, edge.relation))
+                edge_keys.append((source, target, relation))
         for conflict in proposal.conflicts:
             page = slugs.get(conflict.page, conflict.page)
             other = next((slugs[c.ref] for c in proposal.creates), None) or next((p.slug for p in proposal.patches if p.slug != page), None)
@@ -1233,10 +1248,22 @@ class AtlasIngest:
         at once (as a single drop would be) and left out; a raw item read before (a restart) is not read
         again, so a picture's vision call is never paid twice."""
         messages: list[BatchMessage] = []
+        taken: set[str] = set()
         for drop in drops:
             raw = await self.store.get_raw_item(drop["raw_id"], include_sensitive=True) if drop.get("raw_id") else None
             if raw is None:
                 continue
+            earlier = await self.store.earlier_drop_of_raw(raw.id, drop["id"]) if keep_unread else None
+            if raw.id in taken or earlier is not None:
+                # The same bytes again (a message saved twice): filed once, as a single drop's duplicate is,
+                # and the store would refuse to seal one raw item twice at a level anyway.
+                if keep_unread:
+                    done = await self.store.get_drop(earlier) if earlier else None
+                    trace = [*drop["trace"], _trace("done", duplicate_of=earlier or "the same batch")]
+                    await self.store.update_drop(drop["id"], status="done", step="done", trace=trace,
+                                                 created_nodes=done["created_nodes"] if done else [], error="")
+                continue
+            taken.add(raw.id)
             with spend.booked_as(spend.PURPOSE_VISION):
                 if raw.status == "done" and (raw.extracted_text or raw.ocr_json.get("form")):
                     extracted = Extracted(raw.extracted_text, str(raw.ocr_json.get("form") or "text"), str(raw.ocr_json.get("description") or ""))
@@ -1353,7 +1380,7 @@ class AtlasIngest:
                         for fact in proposal.proposal.dates:
                             with contextlib.suppress(AtlasError):
                                 await self.store.put_date(made.get(fact.page, fact.page), fact.on, fact.what, raw_id=messages[0].raw.id)
-                        await self._note_threads(proposal, made)
+                        await self._note_threads(proposal, made, batch)
                         record["made"] = made
                     record |= {"state": "applied", "created": applied.created, "patched": applied.patched}
                     await self.store.kv_set(key, record)
@@ -1391,7 +1418,7 @@ class AtlasIngest:
             spent = record.get("spend") or (spend.summed(calls) if calls else None)
         return await self._finish_batch(batch, drop_ids, messages, proposal, record, spent)
 
-    async def _note_threads(self, proposal: BatchProposal, made: Mapping[str, str]) -> None:
+    async def _note_threads(self, proposal: BatchProposal, made: Mapping[str, str], batch: str) -> None:
         """An open thread (an intention or a question the operator wrote to himself) is kept on its page's
         frontmatter, where the suggestions find it; it is a mark, not a rewrite of the page."""
         for thread in proposal.threads:
@@ -1402,11 +1429,29 @@ class AtlasIngest:
             mark = {"open": bool(thread.get("open", True)), "what": str(thread.get("what"))[:300], "since": self.today().isoformat()}
             await self.store.patch_node(slug, frontmatter={**node["frontmatter"], "thread": mark}, reason="an open thread", actor="agent",
                                         expected_version=node["version"])
+        if proposal.wishes:
+            # A standing wish ("keep in touch with mum weekly") is the operator's about himself: it goes to the
+            # profile's wishes, appended with where it was said, never into the page it happened to mention.
+            sections = await ensure_profile(self.store, None)
+            for wish in proposal.wishes:
+                what = str(wish.get("what") or "").strip()
+                every = wish.get("contact_every")
+                text = f"{what} (every {int(every)} days)" if isinstance(every, int | float) and every else what
+                await append_line(self.store, sections["wishes"], text, f"batch:{batch}", run_id=None, today=self.today().isoformat())
 
     async def _seal_day(self, messages: Sequence[BatchMessage], proposal: BatchProposal) -> str:
         """The day's episode over every message of the batch, each with its quote checked against its own raw
         text. Messages already sealed at the day level (a restart after the seal) mean the episode exists: it
         is found and reused."""
+        ids = [m.raw.id for m in messages]
+        rows = await self.store.db.fetchall(
+            f"SELECT raw_id, episode_slug FROM atlas_episode_items WHERE level = 'day' AND raw_id IN ({','.join('?' for _ in ids)})", tuple(ids))
+        sealed = {str(r["raw_id"]): str(r["episode_slug"]) for r in rows}
+        fresh = [m for m in messages if m.raw.id not in sealed]
+        if not fresh:
+            # Sealed already: a restart after the seal, or every message one an earlier episode holds.
+            return sealed[ids[0]]
+        messages = fresh
         items = [EpisodeItem(raw_id=m.raw.id, quote=checked_quote(m.raw, proposal.quotes.get(m.ref, ""))) for m in messages]
         day = min(m.at for m in messages)[:10]
         last = max(m.at for m in messages)[:10]
@@ -1414,9 +1459,7 @@ class AtlasIngest:
             node = await self.store.seal_episode(title=proposal.title or default_title("day", date.fromisoformat(day)), level="day",
                                                  period_from=day, period_to=last, summary_md=proposal.summary_md or "",
                                                  items=items, actor="agent")
-        except AtlasError as exc:
-            if type(exc).__name__ != "AlreadySealed":
-                raise
+        except AlreadySealed:
             row = await self.store.db.fetchone("SELECT episode_slug FROM atlas_episode_items WHERE raw_id = ? AND level = 'day'", (messages[0].raw.id,))
             if row is None:
                 raise
@@ -1476,7 +1519,9 @@ class AtlasIngest:
                 pages.append({"action": "create", "title": create.title, "kind": create.kind, "summary": create.summary,
                               "items": proposal.cites.get(create.ref, [])})
             for patch in proposal.proposal.patches:
-                pages.append({"action": "patch", "slug": patch.slug, "append_md": patch.append_md[:600], "items": proposal.cites.get(patch.slug, [])})
+                title = next((c.title for c in candidates if c.slug == patch.slug), patch.slug)
+                pages.append({"action": "patch", "slug": patch.slug, "title": title, "append_md": patch.append_md[:600],
+                              "items": proposal.cites.get(patch.slug, [])})
         return {
             "messages": [{"ref": m.ref, "drop_id": m.drop_id, "at": m.at, "text": m.raw.extracted_text[:400]} for m in messages],
             "episode": {"title": proposal.title, "summary_md": proposal.summary_md,

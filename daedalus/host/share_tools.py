@@ -108,7 +108,7 @@ GOES: dict[str, str] = {
                      "PagePublish", "PageRead", "PageRemove", "PageRollback", "PageShow", "PageStorage", "PageWrite"), "pages"),
     # The ordinary chats' reader of the wiki, and the Archivist's own registry (whose conversation is never
     # shared at all; classified anyway, so a tool moved between registries is still decided).
-    **dict.fromkeys(("AtlasAsk", "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge",
+    **dict.fromkeys(("AtlasAsk", "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "Timeline", "WikiRead", "WikiCreate", "WikiPatch", "WikiReshape", "WikiMerge",
                      "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext", "RemindMe",
                      "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages"), "wiki"),
 }

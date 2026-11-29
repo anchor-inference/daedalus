@@ -593,10 +593,12 @@ async def test_a_proposal_naming_a_missing_page_or_an_edge_without_why_writes_no
                                                     edges=[{"from": "a", "to": "b", "relation": "supports", "why": "  "}]))).run(text="рёбра")
     # A proposal the compiler could not make valid keeps the drop as its own unread page, and writes none of itself.
     assert no_why["step"] == "kept" and "has no 'why'" in no_why["trace"][-1]["error"]
-    bad_kind = await pipeline(store, Scripted(propose(create=[{"ref": "a", "title": "A", "kind": "essay"}]))).run(text="вид")
-    assert bad_kind["step"] == "kept" and "kind must be one of" in bad_kind["trace"][-1]["error"]
+    # A kind is an open word: a new one is filed as itself and joins the vocabulary as new.
+    new_kind = await pipeline(store, Scripted(propose(create=[{"ref": "a", "title": "A", "kind": "essay"}]))).run(text="вид")
+    assert new_kind["step"] == "done" and (await store.get_node(new_kind["created_nodes"][0], include_sensitive=True))["kind"] == "essay"  # type: ignore[index]
+    assert {w["word"]: w["status"] for w in await store.vocabulary("kind")}["essay"] == "new"
     titles = {row[0] for row in await store.db.fetchall("SELECT title FROM atlas_nodes")}
-    assert titles == {"Есть такая", "рёбра", "вид"}
+    assert titles == {"Есть такая", "рёбра", "A"}
     with pytest.raises(ProposalInvalid, match="between 0 and 1"):
         parse_proposal(propose(confidence=1.5, create=[{"title": "x", "kind": "thought"}]), [])
 

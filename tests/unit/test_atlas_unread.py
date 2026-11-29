@@ -237,7 +237,7 @@ async def test_the_nightly_pass_reads_again_what_may_now_be_read_and_leaves_a_sc
     scan_drop = await settle(client, (await client.post("/api/atlas/drops", files={"files": ("scan.pdf", scan(), "application/pdf")})).json()["drop"]["id"])
     assert voice_drop["unread"]["reason"] == "no_transcriber" and scan_drop["unread"]["reason"] == "pdf_no_text"
     service.ingest.extractors.speech = Hears()
-    summary = await service.nightly()
+    summary = await service.hygiene()
     assert summary["read_again"] == 1
     assert (await settle(client, voice_drop["id"], "done"))["unread"] is None
     assert (await client.get(f"/api/atlas/drops/{scan_drop['id']}")).json()["unread"]["reason"] == "pdf_no_text"

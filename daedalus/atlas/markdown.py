@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The built-in words: the vocabulary's seed and the words the app has labels for. They are not a limit; a
+# kind or relation outside them is taken through :meth:`daedalus.stores.atlas.AtlasStore.normalise_word`.
 VALID_KINDS: tuple[str, ...] = (
     "thought",
     "image",
@@ -67,6 +69,8 @@ CANONICAL_FRONTMATTER_ORDER: tuple[str, ...] = (
     "id",
     "slug",
     "kind",
+    "role",
+    "parent",
     "title",
     "aliases",
     "cluster",
@@ -76,6 +80,9 @@ CANONICAL_FRONTMATTER_ORDER: tuple[str, ...] = (
     "raw_refs",
     "version",
     "updated_at",
+    "settled",
+    "archived",
+    "archive_reason",
 )
 
 FRONTMATTER_MAX_BYTES = 64 * 1024

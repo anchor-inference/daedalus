@@ -274,8 +274,11 @@ async def test_links_and_all_nine_relations(db: Database, settings: Settings) ->
         edge = await store.link_nodes(hub["slug"], target["slug"], relation, f"valid why for {relation}")
         assert edge["relation"] == relation
 
+    # A relation is an open word: a new one is taken, a synonym is stored as its word, a non-word is refused.
+    assert (await store.link_nodes(hub["slug"], "target-0", "invalid_rel", "why"))["relation"] == "invalid_rel"
+    assert (await store.link_nodes(hub["slug"], "target-1", "related", "why"))["relation"] == "mentions"
     with pytest.raises(ValueError):
-        await store.link_nodes(hub["slug"], "target-0", "invalid_rel", "why")
+        await store.link_nodes(hub["slug"], "target-0", "не связь", "why")
 
     graph = await store.neighbors(hub["slug"], depth=1, relations=["supports", "contradicts"])
     assert len(graph["edges"]) == 2
