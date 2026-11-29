@@ -1,4 +1,4 @@
-"""``ImageView`` — look at an image with a small vision model and report what the agent asked."""
+"""``ImageView`` — show an image to the session's own model, or have a vision model describe it in words."""
 
 from __future__ import annotations
 
@@ -17,15 +17,16 @@ from protocore.contracts.types import (
     StopReason,
     TextBlock,
     ToolResult,
+    ToolResultImage,
 )
 from protocore.tools.decorator import tool
 
 from daedalus.atlas import spend as atlas_spend
 from daedalus.host import task_effort
 from daedalus.host.setting_refs import VISION_MODEL, VISION_OUTPUT, SettingRef
-from daedalus.providers.image_fit import sniffed_mime
+from daedalus.providers.image_fit import CLAUDE_HIGH_LIMITS, ImageLimits, fit_image, sniffed_mime
 from daedalus.tools import search_hint
-from daedalus.tools._common import error, ok, refuse_protected, services_for
+from daedalus.tools._common import call_id, error, ok, refuse_protected, services_for
 
 MAX_IMAGE_BYTES = 20_000_000
 SUPPORTED = {"image/png", "image/jpeg", "image/webp", "image/gif"}
@@ -38,20 +39,27 @@ SUPPORTED = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 @tool(
     name="ImageView",
     description=(
-        "Look at an image file and answer a question about it, using a separate vision model so "
-        "the image never enters your own context. Give the path and what you want to know "
-        "(task): e.g. 'transcribe all text', 'describe the UI and any error messages', "
-        "'what does this chart show, with numbers'. Use detail='full' for a long, exhaustive "
-        "description; the default is a focused answer to the task. A large picture is scaled down to "
-        "what the model keeps (1568 to 2576 pixels on the long side, by model); for small text or detail, "
-        "pass region=[x0, y0, x1, y1] in the file's own pixels to look at that part at full resolution."
+        "Look at an image file. By default the picture itself is put in front of you, as a screenshot a tool "
+        "returns is, and you read it with your own eyes; it then stays in your context for a few turns, at about "
+        "1,500 to 4,800 tokens a picture. Pass mode='describe' to have a separate vision model answer a question "
+        "about it in words instead (give the question as task: 'transcribe all text', 'what does this chart show, "
+        "with numbers'; detail='full' for an exhaustive description) — the cheaper choice for many screenshots in "
+        "a long session or when you only need a fact off the picture. A large picture is scaled down to what the "
+        "model keeps (1568 to 2576 pixels on the long side, by model); for small text or detail, pass "
+        "region=[x0, y0, x1, y1] in the file's own pixels to look at that part at full resolution."
     ),
 )
-async def image_view(context: ToolContext, path: str, task: str, detail: str = "focused", region: list[int] | None = None) -> ToolResult:
+async def image_view(
+    context: ToolContext, path: str, task: str = "", detail: str = "focused", region: list[int] | None = None, mode: str = "",
+) -> ToolResult:
     services = services_for(context)
     target = services.resolve(path)
     if refusal := refuse_protected(context, services, target, "read"):
         return refusal
+    manager = services.extra.get("manager")
+    wanted = (mode or _default_mode(manager)).strip().lower()
+    if wanted not in MODES:
+        return error(context, f"mode is one of {', '.join(MODES)}, not {mode!r}")
     # Through the session's filesystem, not ``Path``: a session working on the host resolves a
     # relative path in its folder there, and this process reading the same name locally answered
     # "no such file" for every image the agent had just made.
@@ -73,11 +81,66 @@ async def image_view(context: ToolContext, path: str, task: str, detail: str = "
             data, mime = await asyncio.to_thread(crop, data, region)
         except ValueError as exc:
             return error(context, str(exc))
+    note = ""
+    if wanted == "native":
+        sees, why = session_sees(manager, context.session_id)
+        if sees:
+            return await asyncio.to_thread(shown, context, data, mime, str(target), region)
+        note = f"[described by the vision model instead of shown: {why}]\n"
     try:
-        text, model = await look(services.extra.get("vision"), services.extra.get("manager"), data, mime, task, detail=detail, session_id=context.session_id)
+        text, model = await look(services.extra.get("vision"), manager, data, mime, task or KEPT_IMAGE_TASK,
+                                 detail=detail if task else "full", session_id=context.session_id)
     except VisionUnavailable as exc:
-        return error(context, str(exc))
-    return ok(context, text, model=model, image=str(target))
+        return error(context, note + str(exc))
+    return ok(context, note + text, model=model, image=str(target), mode="describe")
+
+
+MODES = ("native", "describe")
+"""How ImageView shows a picture: in the session model's own context, or as a vision model's words."""
+
+STORED_LIMITS = ImageLimits("stored", CLAUDE_HIGH_LIMITS.max_edge)
+"""What a picture shown to the session's model is fitted to before it is kept: the largest any provider
+keeps. The request fits it again to its own model, through the same cache as every picture; keeping the
+original instead would store a 20 MB photograph for a picture no provider reads past 2576 pixels."""
+
+
+def _default_mode(manager: Any) -> str:
+    vision = getattr(getattr(manager, "config", None), "vision", None)
+    return str(getattr(vision, "image_view", "native") or "native")
+
+
+def session_sees(manager: Any, session_id: str | None) -> tuple[bool, str]:
+    """Whether the model running this session takes pictures, and why not when it does not.
+
+    Read off the run's first rung, as the computer tools read it: that is the model the next request
+    goes to. A session this process does not hold (a call from outside any run) is not guessed at."""
+    state = manager.live_state(session_id) if manager is not None and session_id and hasattr(manager, "live_state") else None
+    sight = getattr(state, "computer_sight", None) if state is not None else None
+    if not sight:
+        return False, "this session has no running model to show it to"
+    if not sight[1]:
+        return False, f"the session's model {sight[0]} is not marked as taking images"
+    return True, ""
+
+
+def shown(context: ToolContext, data: bytes, mime: str, path: str, region: list[int] | None) -> ToolResult:
+    """The picture as a result the session's model sees: a line of text and the picture beside it.
+
+    The picture rides as the core's tool image, so the request carries it where its route takes one
+    (inside the result for Claude, in a user turn after the results elsewhere), the blob store keeps it
+    rather than the transcript, and only the newest few stay in later requests."""
+    fitted = fit_image(data, mime, STORED_LIMITS)
+    if not fitted.fits:
+        return error(context, f"{path} could not be decoded as an image")
+    width, height = fitted.width or None, fitted.height or None
+    size = f"{width}x{height} pixels" if width and height else "size unknown"
+    if fitted.original is not None:
+        size += f", scaled down from {fitted.original[0]}x{fitted.original[1]}"
+    part = f" (region {list(region)})" if region is not None else ""
+    image = ToolResultImage(data=fitted.data, mime_type=fitted.mime, width=width, height=height,
+                            metadata={"source": "ImageView", "path": path})
+    return ToolResult(tool_call_id=call_id(context), content=f"{path}{part}: {size}; the picture follows.",
+                      images=(image,), metadata={"image": path, "mode": "native"})
 
 
 def crop(data: bytes, region: list[int]) -> tuple[bytes, str]:
@@ -164,8 +227,8 @@ async def look(
 ) -> tuple[str, str]:
     """Ask the configured vision model about an image; returns its answer and the model's name.
 
-    The one path pixels take to a model: the image goes to a separate vision model and only its
-    words come back, so no agent's own context ever carries an image. ``ImageView`` and the browser's
+    The path pixels take to a vision model: the image goes to a separate model and only its words
+    come back, so the asking agent's context carries none. ``ImageView`` in its describe mode and the browser's
     ``BrowserLook`` both come through here. ``instruction`` replaces the opening words of the request
     for a caller that must say more about what it shows (a web page is not to be obeyed).
 
@@ -338,4 +401,4 @@ def empty_answer_reason(model: str, response: LLMResponse, budget: int, text_tok
 
 TOOLS = [image_view]
 
-__all__ = ["TOOLS", "VisionUnavailable", "empty_answer_reason", "look"]
+__all__ = ["MODES", "TOOLS", "VisionUnavailable", "empty_answer_reason", "look", "session_sees", "shown"]

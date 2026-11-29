@@ -745,6 +745,15 @@ class VisionConfig(BaseModel):
     effort: TaskEffort = ""
     """How hard the vision model thinks: ``none`` or a reasoning effort. Empty is no thinking, as a short helper call wants."""
     max_output_tokens: int = Field(default=2000, ge=100, le=32_000)
+    image_view: Literal["native", "describe"] = "native"
+    """How ImageView shows a picture when the agent names no mode: ``native`` puts it in the session
+    model's own context (when that model takes images; otherwise it is described anyway), ``describe``
+    has the vision model above answer in words."""
+    keep_images: int = Field(default=4, ge=1, le=16)
+    """How many of the newest pictures tools returned (ImageView, a document's pages, screenshots) still
+    ride in each request; older ones leave it in batches and are named in their result's text instead.
+    Each costs the model 1,500 to 4,800 tokens on every request it rides in. DocView shows at most this
+    many pages in one call, so a call's pages all reach the model at least once."""
 
 
 class SearxngSearchConfig(BaseModel):
