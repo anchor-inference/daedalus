@@ -25,7 +25,7 @@ type AtlasSection = NonNullable<Settings["atlas"]>;
 const DEFAULTS: AtlasSection = {
   enabled: true, concurrent_drops: 2, compile_preset: "", compile_effort: "", vision_preset: "", vision_effort: "",
   max_file_mb: 25, max_drop_mb: 100, nightly: true, nightly_hour: 3,
-  usd_per_day: 1, usd_per_import: 3, confirm_import_usd: 0.5, auto_usd_per_mtok: 1, questions_open: 5, question_every: 100,
+  usd_per_day: 1, usd_per_import: 3, confirm_import_usd: 0.5, auto_usd_per_mtok: 2, questions_open: 5, question_every: 100,
 };
 
 export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<Settings>) => void }) {
@@ -84,7 +84,7 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         <NumRow id="atlas-confirm" setting="atlas.confirm_import_usd" title={t("settings.atlas.confirm")} desc={t("settings.atlas.confirm.sub")} unit="$"
           value={atlas.confirm_import_usd ?? 0.5} min={0} max={1000} step={0.1} onSave={(confirm_import_usd) => put({ confirm_import_usd })} />
         <NumRow id="atlas-auto" setting="atlas.auto_usd_per_mtok" title={t("settings.atlas.auto")} desc={t("settings.atlas.auto.sub")} unit={t("settings.atlas.perMtok")}
-          value={atlas.auto_usd_per_mtok ?? 1} min={0} max={100} step={0.1} onSave={(auto_usd_per_mtok) => put({ auto_usd_per_mtok })} />
+          value={atlas.auto_usd_per_mtok ?? 2} min={0} max={100} step={0.1} onSave={(auto_usd_per_mtok) => put({ auto_usd_per_mtok })} />
       </SetGroup>
       <SetGroup title={t("settings.atlas.group.questions")} note={t("settings.atlas.group.questions.note")}>
         <NumRow id="atlas-questions" setting="atlas.questions_open" title={t("settings.atlas.questions")} desc={t("settings.atlas.questions.sub")}

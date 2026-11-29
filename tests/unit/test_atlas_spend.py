@@ -68,6 +68,17 @@ def manager(atlas: dict[str, Any] | None = None, *, translation: str = "", visio
     return SimpleNamespace(config=config, providers=Providers(endpoints))
 
 
+def test_the_default_bound_takes_a_flash_model_and_keeps_out_an_opus() -> None:
+    m = manager(translation="deepseek.flash")
+    m.providers.endpoints["deepseek"].price = (0.3, 1.2)
+    choice = spend.compiler_choice(m)
+    assert choice is not None and choice.preset == "deepseek.flash" and m.config.atlas.auto_usd_per_mtok == 2.0
+    m = manager(translation="anthropic.opus")
+    for pid in ("deepseek.flash", "plan.glm", "home.qwen"):
+        del m.config.presets[pid]
+    assert spend.compiler_choice(m) is None, "the live stand's choice: a metered Opus at $25 per million is never chosen silently"
+
+
 def test_an_empty_compile_preset_takes_the_translator_when_it_is_cheap() -> None:
     choice = spend.compiler_choice(manager(translation="deepseek.flash"))
     assert choice is not None and (choice.preset, choice.chosen_by, choice.billing) == ("deepseek.flash", "translation", "metered")

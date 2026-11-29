@@ -1594,11 +1594,13 @@ class AtlasConfig(BaseModel):
     model at all a drop is kept as one page and waits for the operator to confirm it."""
     compile_effort: TaskEffort = ""
     """How hard the compiling model thinks. Empty is no thinking, as a short helper call wants."""
-    auto_usd_per_mtok: float = Field(default=1.0, ge=0)
+    auto_usd_per_mtok: float = Field(default=2.0, ge=0)
     """With ``compile_preset`` empty, the dearest a metered model chosen for the operator may be, in dollars
     per million tokens (the dearer of input and output). The choice goes to ``[translation]``'s model, then
     ``[vision]``'s, then the cheapest; one over this, or with no known price, is never chosen silently, and
-    with nothing under it the drops wait until a model is chosen (:mod:`daedalus.atlas.spend`)."""
+    with nothing under it the drops wait until a model is chosen (:mod:`daedalus.atlas.spend`). Two dollars
+    lets in the cheap helper models (DeepSeek's flash model writes at $1.20) and keeps out every model priced
+    like a strong one (Claude Opus writes at $25)."""
     usd_per_day: float = Field(default=1.0, ge=0)
     """What Atlas's model calls may cost in a UTC day, summed from Usage. Reached, compiling pauses, the
     drops stay queued, and the Drops page offers to continue; 0 = no cap."""

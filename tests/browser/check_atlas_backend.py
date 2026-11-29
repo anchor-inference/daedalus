@@ -83,7 +83,7 @@ class AtlasModel(ScriptedProvider):
     async def complete_text(self, request: Any) -> LLMResponse:  # type: ignore[override]
         purpose = getattr(request.observability, "call_purpose", "") if request.observability else ""
         text = "\n".join(b.text for m in request.messages for b in m.content_blocks if isinstance(b, TextBlock))
-        if purpose == "atlas_compile":
+        if purpose == "atlas.compile":
             self.compiles += 1
             self.compiling.set()
             while not self.hold.is_set():
