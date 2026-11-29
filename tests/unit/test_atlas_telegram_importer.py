@@ -18,6 +18,18 @@ from daedalus.stores.database import Database
 from tests.support.fake_telegram import CHANNEL_ID, ME_ID, PERSON_ID, FakeMessage, FakeTelegramClient, File, Media
 
 
+@pytest.fixture(autouse=True)
+def fresh_pace() -> Any:
+    """The account's flood wait is one object for the whole process, as it is for the host's one account. A test
+    here that meets a flood wait held it for the tests after it, and the lookups of the next module's tests then
+    filed a forwarded post "from its own words" without reading it, failing only when this module ran first."""
+    from daedalus.atlas.enrich import TELEGRAM_PACE
+
+    before = TELEGRAM_PACE.until
+    yield
+    TELEGRAM_PACE.until = before
+
+
 class Ingest:
     """The fake ingest engine: records every drop, can be slow, and checks it is never called twice at once."""
 
