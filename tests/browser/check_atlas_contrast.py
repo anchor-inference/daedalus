@@ -12,6 +12,11 @@ by eye after every other check had passed:
   section heads);
 - an element drawn with the browser's defaults: a button with the default grey face or outset border,
   a list with bullets and the default 40 px indent.
+
+And on a phone (390 x 844), as the operator holds it: each screen's primary control (the composer, the
+drop field, the search) inside the viewport without scrolling, and the page itself never scrolling — the
+lists scroll inside it. The Archivist's composer once ended below the fold of a page that grew with its
+conversation.
 """
 
 from __future__ import annotations
@@ -92,6 +97,33 @@ AUDIT = r"""
 }
 """
 
+PRIMARY = {
+    "/atlas": ".atlas-composer",
+    "/atlas/chat": ".atlas-chat .composer",
+    "/atlas/wiki": ".atlas-tree-filter, .atlas-wiki input[type=search], .page-header input",
+    "/atlas/kinds": ".atlas-kind-card",
+    "/atlas/graph": ".atlas-graph canvas, .atlas-graph svg, .atlas-graph-canvas",
+    "/atlas/sources": ".atlas-sources .btn, .atlas-sources button",
+    "/atlas/lint": ".atlas-lint-tabs, .atlas-lint .tabs-list",
+}
+"""Each screen's primary control: what a phone must show without the page being scrolled."""
+
+PHONE = r"""
+(selector) => {
+  const el = [...document.querySelectorAll(selector)].find((e) => e.getBoundingClientRect().height > 0);
+  const faults = [];
+  if (!el) faults.push(`no ${selector} on the screen`);
+  else {
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > innerHeight + 1 || r.left < -1 || r.right > innerWidth + 1) faults.push(`${selector} is outside the viewport (${Math.round(r.top)}..${Math.round(r.bottom)} of ${innerHeight})`);
+  }
+  const page = document.scrollingElement;
+  if (page.scrollHeight > innerHeight + 1) faults.push(`the page itself scrolls (${page.scrollHeight} > ${innerHeight})`);
+  if (page.scrollWidth > innerWidth + 1) faults.push(`the page is wider than the screen (${page.scrollWidth})`);
+  return faults;
+}
+"""
+
 SCREENS = ["/atlas", "/atlas/wiki", "/atlas/wiki/tokyo-trip-2027", "/atlas/kinds", "/atlas/graph", "/atlas/chat", "/atlas/sources", "/atlas/lint", "/settings/atlas"]
 
 
@@ -114,11 +146,15 @@ def main() -> int:
                 for path in SCREENS:
                     page.goto(f"{BASE}{path}?token=t&lang=ru")
                     audit(page, f"{width} {scheme} {path}", faults)
+                    if width < 500 and path in PRIMARY:
+                        faults += [f"{width} {scheme} {path}: {f}" for f in page.evaluate(PHONE, PRIMARY[path])]
                 ATLAS.empty = True
                 try:
                     page.goto(f"{BASE}/atlas?token=t&lang=ru")
                     page.wait_for_selector(".atlas-hero")
                     audit(page, f"{width} {scheme} /atlas (empty)", faults)
+                    if width < 500:
+                        faults += [f"{width} {scheme} /atlas (empty): {f}" for f in page.evaluate(PHONE, ".atlas-hero .atlas-composer")]
                 finally:
                     ATLAS.empty = False
                 page.goto(f"{BASE}/atlas?token=t&lang=ru")

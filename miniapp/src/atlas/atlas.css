@@ -538,3 +538,17 @@ a.atlas-lint-page:hover { text-decoration: underline; }
   .atlas-composer-dock .atlas-composer-field, .atlas-hero .atlas-composer-field { height: calc(var(--row-h) * 1.75); min-height: calc(var(--row-h) * 1.75); }
   .atlas-composer-row [data-action="drop-send"] { margin-left: auto; }
 }
+.atlas-side-archivist { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--surface-2); color: var(--fg); text-decoration: none; }
+.atlas-side-archivist:hover { background: var(--surface-3, var(--surface-2)); }
+.atlas-side-archivist-t { display: flex; flex-direction: column; min-width: 0; font-size: var(--fs-13); }
+.atlas-side-archivist-t span { color: var(--fg-2); font-size: var(--fs-12); }
+.atlas-side-archivist.tone-waiting .ic { color: var(--state-waiting); }
+.atlas-side-archivist.tone-running .ic { color: var(--state-working); }
+/* An offered action names its date and title; on a narrow screen it wraps inside its button rather than
+   running past the screen's edge. */
+.atlas-chat-actions { max-width: 100%; min-width: 0; }
+.atlas-chat-actions .btn { max-width: 100%; height: auto; min-height: var(--ctl-h-sm, var(--ctl-h)); padding-block: var(--space-1); white-space: normal; text-align: left; overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
+  /* Four controls in one row at a phone's width: "Ask" keeps its icon and gives up its word. */
+  .atlas-ask-label { display: none; }
+}

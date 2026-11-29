@@ -13,7 +13,9 @@ import { api } from "../api";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { absDate, relTime, fullTime } from "../format";
-import { atlasPath } from "../router";
+import { messageBody } from "../project/goalmodel";
+import { atlasPath, navigate } from "../router";
+import { invalidate } from "../store";
 import { go, Page, PageHeader, useMedia } from "../shell";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton } from "../ui/primitives";
@@ -129,6 +131,20 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
       setProgress(null);
     }
   };
+  // The same words asked of the Archivist instead of filed: the mode's two uses, side by side on one field.
+  const ask = async () => {
+    const words = text.trim();
+    if (!words) return;
+    try {
+      const { session_id } = await api.post<{ session_id: string }>("/api/atlas/chat", {});
+      await api.post(`/api/sessions/${session_id}/messages`, messageBody(words, {}));
+      setText("");
+      invalidate("/api/atlas/chat");
+      navigate(atlasPath("chat"));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
   const url = firstUrl(text);
   const hint = (id: (typeof HINTS)[number]["id"]) => {
     if (id === "voice") return void recorder.start();
@@ -189,6 +205,7 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
         <button type="button" className="iconbtn flat" onClick={() => picker.current?.click()} aria-label={t("atlas.drop.attach")} title={t("atlas.drop.attach")}><Icon name="attach" /></button>
         <button type="button" className="iconbtn flat" onClick={() => void recorder.start()} disabled={!recorder.supported || recorder.recording} aria-label={t("atlas.drop.record")} title={t(recorder.supported ? "atlas.drop.record" : "session.mic.none")}><Icon name="mic" /></button>
         <span className="atlas-composer-hint">{progress !== null ? t("atlas.drop.uploading", { n: Math.round(progress * 100) }) : t("atlas.drop.hint")}</span>
+        <Button icon="chat" onClick={() => void ask()} disabled={!text.trim() || files.length > 0} data-action="drop-ask" title={t("atlas.drop.askTitle")} aria-label={t("atlas.drop.askTitle")}><span className="atlas-ask-label">{t("atlas.drop.ask")}</span></Button>
         <Button variant="primary" icon="up" onClick={() => void send()} disabled={!text.trim() && !files.length} data-action="drop-send">{t("atlas.drop.send")}</Button>
       </div>
     </div>
@@ -212,6 +229,7 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
 function Hero({ composer }: { composer: ReactNode }) {
   const sources = atlasPath("sources");
   const wiki = atlasPath("wiki");
+  const chat = atlasPath("chat");
   return (
     <section className="atlas-hero" data-state="empty" aria-labelledby="atlas-hero-title">
       <div className="atlas-hero-head">
@@ -224,6 +242,7 @@ function Hero({ composer }: { composer: ReactNode }) {
       <p className="atlas-hero-links">
         <a href={sources} onClick={(e) => go(e, sources)} data-link="telegram"><Icon name="send" size={14} />{t("atlas.drop.fromTelegram")}</a>
         <a href={wiki} onClick={(e) => go(e, wiki)} data-link="vault"><Icon name="folder" size={14} />{t("atlas.drop.fromVault")}</a>
+        <a href={chat} onClick={(e) => go(e, chat)} data-link="archivist"><Icon name="chat" size={14} />{t("atlas.drop.toArchivist")}</a>
       </p>
     </section>
   );
@@ -234,9 +253,17 @@ function KnowsSide() {
   const { data } = useAtlasStatus();
   if (!data) return <aside className="atlas-drops-side" aria-busy="true" />;
   const c = data.counts;
+  const chat = atlasPath("chat");
   const rows: [string, number, string][] = [["pages", c.nodes, atlasPath("wiki")], ["links", c.edges, atlasPath("graph")], ["clusters", c.clusters, atlasPath("graph")], ["needs", c.needs_you, atlasPath("drop")], ["lint", c.lint_open, atlasPath("lint")]];
   return (
     <aside className="atlas-drops-side" aria-label={t("atlas.drop.sideLabel")}>
+      <a className={`atlas-side-archivist tone-${data.archivist.needs_you ? "waiting" : data.archivist.compiling ? "running" : "idle"}`} href={chat} onClick={(e) => go(e, chat)} data-link="archivist">
+        <Icon name="chat" size={16} />
+        <span className="atlas-side-archivist-t">
+          <b>{t("atlas.view.chat")}</b>
+          <span>{data.archivist.needs_you ? plural("atlas.drop.sideAsks", data.archivist.needs_you) : data.archivist.compiling ? plural("atlas.drop.sideCompiling", data.archivist.compiling) : t("atlas.drop.sideIdle")}</span>
+        </span>
+      </a>
       <section className="atlas-side-sec">
         <h2 className="atlas-side-h">{t("atlas.drop.sideKnows")}</h2>
         <dl className="atlas-knows">
