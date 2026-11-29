@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 from daedalus.atlas import brief as atlas_brief
+from daedalus.atlas import review as atlas_review
 from daedalus.atlas.model import Brief, JobResult, Nudge, RunContext
 from daedalus.atlas.nudges import NudgeBook, nudge_dict, ordinary, scan_nudges
 from daedalus.config import NotifyCells
@@ -51,7 +52,7 @@ REF = "atlas-nudge"
 HOOK = "atlas_assistant"
 GRACE = timedelta(hours=1)
 """How late a reminder may still fire: a restart or a sleeping machine, not an outage (as the calendar's)."""
-JOBS = ("nudge_scan", "brief_prepare", "brief_publish")
+JOBS = ("nudge_scan", "brief_prepare", "brief_publish", "weekly_review")
 PUBLISHED_KEY = "atlas.brief.published"
 """kv: the local day the brief was last posted for, so a second publish the same day posts nothing."""
 OUTSIDE_PENDING_KEY = "atlas.brief.outside_pending"
@@ -113,6 +114,7 @@ class Assistant:
         life.register("nudge_scan", needs_model=False, run=self.scan)
         life.register("brief_prepare", needs_model=False, run=self.prepare_brief)
         life.register("brief_publish", needs_model=False, run=self.publish_brief)
+        life.register("weekly_review", needs_model=False, run=self.weekly_review)
         self._registered = id(life)
 
     async def scan(self, ctx: RunContext) -> JobResult:
@@ -271,6 +273,23 @@ class Assistant:
             await self.app.notifications.tell_telegram(render("atlas.brief.ready", self.language()), atlas_brief.outside_brief(made, self.language()))
         return True
 
+    async def weekly_review(self, ctx: RunContext) -> JobResult:
+        """The week on Today, counted by code (no model call), and one Inbox entry saying it is there. Its
+        notification has no text and no channels of its own: the category's matrix keeps it in the app unless the
+        operator turned more on. A week with nothing in it is not posted."""
+        made = await atlas_review.gather_week(self.app.db, now=ctx.now)
+        if atlas_review.empty(made):
+            return JobResult("idle", "nothing happened this week")
+        await self.app.db.kv_set(atlas_review.KV_KEY, made)
+        if self.app.notifications is not None:
+            await self.app.notifications.post(Draft(
+                "assistant", render("atlas.review.ready", self.language()), "", kind="atlas_review", link="/app/atlas",
+                dedupe_key=f"atlas-review:{made['to']}", source="atlas",
+            ))
+        await self._publish("atlas.today", {"changed": True})
+        added = made["added"]
+        return JobResult("done", f"week to {made['to']}: {added['pages']} pages, {added['episodes']} episodes, {len(made['threads'])} open threads")
+
     async def offer_telegram(self) -> bool:
         """Whether Today offers, this once, to send the brief to Telegram: a bot is bound, it is off, never answered."""
         notifications = self.app.notifications
@@ -394,6 +413,7 @@ class Assistant:
             next_run = await next_run()
         return {
             "brief": atlas_brief.brief_dict(made, lang=lang, offer_telegram=await self.offer_telegram()) if made is not None else None,
+            "review": atlas_review.current(await db.kv_get(atlas_review.KV_KEY, None), now=datetime.now(UTC)),
             "nudges": nudges,
             "did": did,
             "state": {

@@ -236,8 +236,18 @@ export type Brief = { date: string; items: BriefItem[]; text_md: string; prepare
   offer_telegram?: boolean };
 export type JournalEntry = { id: string; run_id?: string | null; at: string; actor?: string; action: string; summary: string; slugs?: string[];
   undone_at?: string | null; can_undo?: boolean };
+/** The week on Today, counted by the host (no model call); it lives inside the mode, so it may name any page. */
+export type WeekReview = {
+  from: string; to: string; at: string;
+  added: { pages: number; episodes: number; drops: number };
+  settled: Record<string, number>;
+  pages: { slug: string; title: string }[];
+  threads: { slug: string; title: string; what: string }[];
+  people: { slug: string; title: string; n: number }[];
+};
 export type Today = {
   brief: Brief | null;
+  review?: WeekReview | null;
   nudges: Nudge[];
   did: { run_id: string | null; at: string | null; summary: string; entries: JournalEntry[] } | null;
   state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; caps: { compile: number; life: number } }; next_run_at: string | null };

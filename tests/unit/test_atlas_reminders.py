@@ -260,3 +260,27 @@ async def test_titles_follow_the_operators_language_not_the_last_window(db: Data
     await host.assistant.publish_brief(ctx())
     (row,) = [r for r in await entries(db, "assistant") if r["kind"] == "atlas_brief"]
     assert row["title"] == render("atlas.brief.ready", "ru") != render("atlas.brief.ready", "en")
+
+
+async def test_the_weekly_review_counts_the_week_by_code_and_stays_in_the_app(db: Database, store: AtlasStore) -> None:
+    """The review kind and its job were named in the wakes and never built: the week passed unremarked."""
+    from daedalus.atlas import review
+
+    host = Host(db)
+    assert (await host.assistant.weekly_review(ctx())).status == "idle", "an empty week posts nothing"
+    assert await entries(db, "assistant") == []
+    person = await store.create_node(title="Маша Иванова", kind="person")
+    trip = await store.create_node(title="Поездка в Казань", kind="event", frontmatter={"thread": {"open": True, "what": "купить билеты", "since": "2026-11-01"}})
+    await store.link_nodes(trip["slug"], person["slug"], "mentions", "едет с ней")
+    await store.create_node(title="Анализы", kind="thought", sensitivity="sensitive")
+    await store.journal_add({"action": "merged", "summary": "merged two pages"})
+    result = await host.assistant.weekly_review(ctx())
+    assert result.status == "done"
+    made = await db.kv_get(review.KV_KEY)
+    assert made["added"]["pages"] == 3 and made["settled"] == {"merged": 1}
+    assert [t["what"] for t in made["threads"]] == ["купить билеты"] and made["people"][0]["title"] == "Маша Иванова"
+    (row,) = await entries(db, "assistant")
+    assert (row["kind"], row["body"]) == ("atlas_review", ""), "the words are on Today, not in the notification"
+    assert host.outside() == [], "a default installation keeps the review in the app"
+    assert review.current(made, now=datetime.now(UTC)) is not None
+    assert review.current(made, now=datetime.now(UTC) + timedelta(days=8)) is None, "last week's review leaves Today"
