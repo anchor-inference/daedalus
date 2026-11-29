@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from daedalus.atlas.markdown import VALID_RELATIONS
+from daedalus.atlas.words import say
 from daedalus.stores.atlas import AtlasError, AtlasStore
 
 CLUSTER_COLOURS: tuple[str, ...] = (
@@ -158,7 +160,55 @@ def _hub(members: Sequence[str], graph: Graph) -> dict[str, Any] | None:
     return sorted(candidates, key=lambda n: (-degree[n["slug"]], -len(str(n["summary"] or "")), n["slug"]))[0]
 
 
-def name_clusters(groups: Sequence[Sequence[str]], graph: Graph, previous: Mapping[str, Sequence[str]]) -> list[dict[str, Any]]:
+_URL = re.compile(r"<?https?://\S+>?|\bwww\.\S+", re.IGNORECASE)
+_WRAPPER = re.compile(r"^\s*(source|forwarded from|переслано от|пересланное от|источник|ссылка|link|заметка|note|фото|photo|picture|"
+                      r"screenshot|скриншот|video|видео|voice note|голосовое)\s*[:\-—]?\s*", re.IGNORECASE)
+_HEAD = re.compile(r"\s*(?::|—|–|\s-\s|\||\(|\[)\s*")
+_TOPIC_WORD = re.compile(r"[^\W\d_][\w'-]{2,}", re.UNICODE)
+_STOP = frozenset((
+    "the and for with from about into that this what how why your you are was were not new one two "
+    "и в во на с со по о об от до за из к ко у для про что как это эта этот эти или но не ни же ли бы "
+    "заметка заметки note notes page страница источник source ссылка link"
+).split())
+TOPIC_WORDS = 3
+"""A cluster's name is a short topic: at most this many words."""
+
+
+def _head(title: str) -> str:
+    """A title without addresses and wrapper words, cut at its first separator: "Ремонт ванной: заметка 1" → "Ремонт ванной"."""
+    text = _WRAPPER.sub("", _URL.sub(" ", title)).strip(" <>\"'«»")
+    head = _HEAD.split(text, maxsplit=1)[0].strip() if text else ""
+    return head or text
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in _TOPIC_WORD.findall(text) if w.lower() not in _STOP]
+
+
+def topic_name(titles: Sequence[str], hub: str, lang: str) -> str:
+    """A short topic for pages with these titles: the words most of them share, in the hub's order, at most
+    :data:`TOPIC_WORDS`; else the hub's head; never an address, a wrapper word ("Source:") or a whole long title.
+    Cluster names used to be the hub page's title as it was, so the sidebar read "Source: <https://wiki.example.or…"
+    and five topics in a row "Ремонт ванной: заметка 1 о пли…"."""
+    heads = [_head(t) for t in titles]
+    counts: dict[str, int] = defaultdict(int)
+    for head in heads:
+        for word in {w.lower() for w in _words(head)}:
+            counts[word] += 1
+    need = max(2, (len(heads) + 1) // 2)
+    order = _words(_head(hub)) + [w for head in heads for w in _words(head)]
+    shared: list[str] = []
+    for word in order:
+        if counts[word.lower()] >= need and word.lower() not in {s.lower() for s in shared}:
+            shared.append(word)
+    chosen = shared[:TOPIC_WORDS] or _words(_head(hub))[:TOPIC_WORDS]
+    if not chosen:
+        return say(lang, "cluster.unnamed")
+    name = " ".join(chosen)
+    return name[:1].upper() + name[1:]
+
+
+def name_clusters(groups: Sequence[Sequence[str]], graph: Graph, previous: Mapping[str, Sequence[str]], *, lang: str = "") -> list[dict[str, Any]]:
     """Clusters as ``replace_clusters`` takes them: a stable id, a name, a colour, a summary and the members.
 
     A cluster is named after its hub page and never after a sensitive page: the cluster names land in
@@ -184,12 +234,13 @@ def name_clusters(groups: Sequence[Sequence[str]], graph: Graph, previous: Mappi
         taken.add(cid)
         hub = _hub(members, graph)
         if hub is None:
-            name, summary = "Private pages", f"{len(members)} sensitive pages"
+            name, summary = say(lang, "cluster.private"), say(lang, "cluster.private.summary", n=len(members))
         else:
             title = str(hub["title"])
-            name = title if len(title) <= 60 else title[:59].rstrip() + "…"
-            visible = sum(1 for s in members if graph.nodes[s]["sensitivity"] != "sensitive")
-            summary = f"{visible} pages around {title}"
+            # Named from the pages a reader outside may see: a sensitive title is never a name by another route.
+            visible = [str(graph.nodes[s]["title"]) for s in members if graph.nodes[s]["sensitivity"] != "sensitive"]
+            name = topic_name(visible, title, lang)
+            summary = say(lang, "cluster.summary", n=len(visible), title=name)
         out.append({
             "id": cid,
             "name": name,
@@ -218,7 +269,7 @@ def find_bridges(clusters: Sequence[Mapping[str, Any]], edges: Sequence[Mapping[
     return sorted(bridges, key=lambda b: (-b["cross_edges"], -b["weight"], b["slug"]))
 
 
-async def recompute_communities(store: AtlasStore, *, seed: int = SEED) -> dict[str, Any]:
+async def recompute_communities(store: AtlasStore, *, seed: int = SEED, lang: str = "") -> dict[str, Any]:
     """Find the clusters over every page and edge, write them with ``replace_clusters``, and return them with the bridges.
 
     Sensitive pages are clustered like any other — the operator's own view needs them in their topic
@@ -230,7 +281,7 @@ async def recompute_communities(store: AtlasStore, *, seed: int = SEED) -> dict[
         if node.get("cluster_id"):
             previous[str(node["cluster_id"])].append(slug)
     labels = detect_communities(list(graph.nodes), graph.edges, seed=seed)
-    clusters = name_clusters(_group(labels), graph, previous)
+    clusters = name_clusters(_group(labels), graph, previous, lang=lang)
     await store.replace_clusters(clusters)
     return {
         "clusters": [{k: v for k, v in c.items() if k != "node_slugs"} | {"node_count": len(c["node_slugs"])} for c in clusters],

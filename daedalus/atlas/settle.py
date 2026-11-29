@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 from daedalus.atlas.ingest import Ask, find_candidates, normalised
 from daedalus.atlas.model import SplitPart
+from daedalus.atlas.words import list_names, say
 from daedalus.memory.polarity import differ
 from daedalus.stores.atlas import AtlasError, AtlasStore, page_sections
 
@@ -193,7 +194,7 @@ def _polarity_differs(pages: Sequence[Mapping[str, Any]]) -> bool:
 
 async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embedder: Any = None, merge_above: float = MERGE_ABOVE,
                  batch: int = 10, limit: int = 50, before_call: Callable[[], Awaitable[bool]] | None = None,
-                 run_id: str | None = None, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+                 run_id: str | None = None, report: dict[str, Any] | None = None, lang: str = "") -> list[dict[str, Any]]:
     """Group, judge in batches, apply; returns the journal entries it wrote. ``before_call`` is asked before
     each model call and stops the pass when it answers False (a spend cap reached).
 
@@ -231,9 +232,9 @@ async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embed
                 continue
             survivor = decision.survivor if decision.survivor in everyone else group.members[0]
             if decision.action == "merge" and decision.confidence >= merge_above and not _polarity_differs(view["pages"]):
-                entry = await _merge(store, survivor, everyone, decision, run_id)
+                entry = await _merge(store, survivor, everyone, decision, run_id, lang)
             else:
-                entry = await _mark(store, everyone, decision, run_id)
+                entry = await _mark(store, everyone, decision, run_id, lang)
             if entry is not None:
                 entry["id"] = await store.journal_add(entry)
                 entries.append(entry)
@@ -259,7 +260,14 @@ async def operator_wrote(store: AtlasStore, slug: str) -> bool:
     return row is not None
 
 
-async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], decision: Decision, run_id: str | None) -> dict[str, Any] | None:
+async def _titles(store: AtlasStore, slugs: Sequence[str]) -> list[str]:
+    """The pages' titles for a journal sentence; a page gone since is named by what it was called, never its slug."""
+    rows = await store.db.fetchall(f"SELECT slug, title FROM atlas_nodes WHERE slug IN ({','.join('?' for _ in slugs)})", tuple(slugs)) if slugs else []
+    found = {str(r["slug"]): str(r["title"]) for r in rows}
+    return [found[s] for s in slugs if s in found]
+
+
+async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], decision: Decision, run_id: str | None, lang: str = "") -> dict[str, Any] | None:
     # The operator's own page is the one that stays, under the title he gave it: a merge folds the others into
     # his words rather than his words into a page the wiki wrote, and never renames what he named.
     mine = [s for s in everyone if await operator_wrote(store, s)]
@@ -282,14 +290,14 @@ async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], deci
     title = node["title"] if keep_title else decision.title.strip() or node["title"]
     node = await store.patch_node(survivor, title=title, frontmatter=frontmatter, reason="settle: merged", actor="agent",
                                   expected_version=node["version"], run_id=run_id)
-    titles = ", ".join(merged)
-    return {"actor": "agent", "action": "merged", "run_id": run_id, "summary": f"merged {titles} into {survivor}: {decision.why}"[:500],
+    return {"actor": "agent", "action": "merged", "run_id": run_id,
+            "summary": say(lang, "journal.merged", pages=list_names(await _titles(store, merged)), into=node["title"])[:500],
             "slugs": [survivor, *merged], "revision_ids": [r for r in [await _revision_at(store, survivor, node["version"])] if r],
             "undo": {"op": "unmerge", "into": survivor, "merged": merged, "versions": {survivor: node["version"]},
                      "confidence": decision.confidence}}
 
 
-async def _mark(store: AtlasStore, everyone: Sequence[str], decision: Decision, run_id: str | None) -> dict[str, Any] | None:
+async def _mark(store: AtlasStore, everyone: Sequence[str], decision: Decision, run_id: str | None, lang: str = "") -> dict[str, Any] | None:
     """Below the bar the pages are linked as probably the same (an edge of its own relation, drawn on the
     graph), not merged: a later pass or the operator upgrades the link to a merge or removes it."""
     live = [s for s in dict.fromkeys(everyone) if await store.get_node(s, include_sensitive=True) is not None]
@@ -310,7 +318,7 @@ async def _mark(store: AtlasStore, everyone: Sequence[str], decision: Decision, 
     if not made:
         return None
     marked = sorted({s for pair in made for s in pair})
-    return {"actor": "agent", "action": "marked_same", "run_id": run_id, "summary": f"probably one thing: {', '.join(marked)}: {decision.why}"[:500],
+    return {"actor": "agent", "action": "marked_same", "run_id": run_id, "summary": say(lang, "journal.marked_same", pages=list_names(await _titles(store, marked)))[:500],
             "slugs": marked, "revision_ids": [], "undo": {"op": "unlink", "edges": made, "versions": {}, "confidence": decision.confidence}}
 
 
@@ -333,7 +341,7 @@ Rules:
 
 
 async def split_oversized(store: AtlasStore, ask: Ask, *, before_call: Callable[[], Awaitable[bool]] | None = None, run_id: str | None = None,
-                          limit: int = 5, sure: float = SPLIT_SURE, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+                          limit: int = 5, sure: float = SPLIT_SURE, report: dict[str, Any] | None = None, lang: str = "") -> list[dict[str, Any]]:
     """Pages that grew into several things, cut into parts under them when the judge is sure (the store's split, one
     journal entry each, undone as one operation by :func:`undo_entry`). A page the operator wrote is never cut: what
     he wrote is appended to, never reshaped by the wiki. Each page is asked about once per version, so with
@@ -380,7 +388,7 @@ async def split_oversized(store: AtlasStore, ask: Ask, *, before_call: Callable[
             continue
         seen[slug] = int(hub["version"])
         entry = {"actor": "agent", "action": "split", "run_id": run_id,
-                 "summary": f"split {slug} into {', '.join(p['slug'] for p in made)}"[:500],
+                 "summary": say(lang, "journal.split", title=hub["title"], n=len(made))[:500],
                  "slugs": [slug, *[p["slug"] for p in made]], "revision_ids": [r for r in [await _revision_at(store, slug, hub["version"])] if r],
                  "undo": {"op": "unsplit", "hub": slug, "parts": [p["slug"] for p in made],
                           "versions": {slug: hub["version"], **{p["slug"]: p["version"] for p in made}}}}

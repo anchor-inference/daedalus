@@ -62,6 +62,7 @@ from daedalus.atlas.ingest import (
 from daedalus.atlas.life import Life
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
 from daedalus.atlas.model import NodeFilter
+from daedalus.atlas.words import say
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
 
@@ -137,6 +138,7 @@ class AtlasService:
     ) -> None:
         self.store = store
         self.ingest = ingest
+        store.language = self.language
         self.cipher = cipher
         self._config = config
         self.concurrency = max(1, concurrency)
@@ -593,8 +595,12 @@ class AtlasService:
         episodes = list(dict.fromkeys(episodes))
         pages = await self.import_pages(job)
         title = str(found.get("chat_title") or found.get("chat_id") or job)
-        summary = (f"Import {title}: {len(drops)} messages filed into {len(episodes)} day episodes and {len(pages)} pages")
-        return {"summary": summary, "messages": len(drops), "episodes": episodes, "pages": pages}
+        summary = say(self.language(), "journal.digest", title=title, messages=len(drops), episodes=len(episodes), pages=len(pages))
+        return {"summary": summary, "title": title, "messages": len(drops), "episodes": episodes, "pages": pages}
+
+    def language(self) -> str:
+        """The operator's language setting, what the wiki's own sentences about itself are worded in."""
+        return str(self.ingest.language() or "")
 
     def background_ask(self) -> Any:
         """The call every background job makes: the compiling model's, booked under the purpose the job's
@@ -619,7 +625,7 @@ class AtlasService:
 
         with gate.booked(atlas_budget.PURPOSE_SETTLE):
             return await atlas_settle.settle(self.store, atlas_settle.ModelJudge(ask), slugs, embedder=self.ingest.embedder, limit=limit,
-                                             before_call=may_call, run_id=run_id, report=report)
+                                             before_call=may_call, run_id=run_id, report=report, lang=self.language())
 
     async def split_oversized(self, *, run_id: str | None = None, budget: Any = None, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """Pages that grew into several things cut into parts when the judge is sure; each call asked of the
@@ -635,7 +641,7 @@ class AtlasService:
             return await gate.allow(atlas_budget.PURPOSE_SETTLE, 0.003)
 
         with gate.booked(atlas_budget.PURPOSE_SETTLE):
-            return await atlas_settle.split_oversized(self.store, ask, before_call=may_call, run_id=run_id, report=report)
+            return await atlas_settle.split_oversized(self.store, ask, before_call=may_call, run_id=run_id, report=report, lang=self.language())
 
     async def undo_journal(self, entry_id: str) -> dict[str, Any]:
         """Undo one journal entry; 409 (``UndoRefused`` with the revisions in the way) when its pages changed since."""
@@ -1247,7 +1253,7 @@ class AtlasService:
 
     async def recompute_clusters(self) -> dict[str, Any]:
         """Recompute the communities; announces ``atlas.graph.changed`` with reason ``clusters``."""
-        return await atlas_graph.recompute_communities(self.store)
+        return await atlas_graph.recompute_communities(self.store, lang=self.language())
 
     async def run_lint(self, *, trigger: str = "manual") -> dict[str, Any]:
         """The four checks now; announces ``atlas.lint.ready``. ``lint_run`` says while it runs."""
@@ -1396,7 +1402,7 @@ class AtlasService:
         self.lint_run.update(running=True, started_at=_now(), checked=0, total=total)
         try:
             summary = await atlas_lint.nightly(self.store, stale_days=config.stale_days, serendipity_count=config.serendipity_count,
-                                               embedder=self.ingest.embedder, now=now)
+                                               embedder=self.ingest.embedder, now=now, lang=self.language())
         finally:
             self.lint_run.update(running=False, checked=total, last_finished_at=_now(), last_trigger="nightly")
         try:

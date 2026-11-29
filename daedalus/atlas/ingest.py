@@ -40,7 +40,7 @@ from typing import Any, Protocol
 from daedalus.atlas import enrich as atlas_enrich
 from daedalus.atlas import spend
 from daedalus.atlas.embeddings import Embedder, SearchIndexEmbedder, nearest_pages, refresh_page
-from daedalus.atlas.episodes import checked_quote, default_title
+from daedalus.atlas.episodes import checked_quote
 from daedalus.atlas.extract import (
     LASTING_REASONS,
     Extracted,
@@ -56,6 +56,7 @@ from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIO
 from daedalus.atlas.model import EpisodeItem
 from daedalus.atlas.nudges import NudgeBook
 from daedalus.atlas.profile import append_line, ensure_profile
+from daedalus.atlas.words import period_title
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import (
     VALID_RAW_SOURCES,
@@ -1571,7 +1572,7 @@ class AtlasIngest:
         day = min(m.at for m in messages)[:10]
         last = max(m.at for m in messages)[:10]
         try:
-            node = await self.store.seal_episode(title=proposal.title or default_title("day", date.fromisoformat(day)), level="day",
+            node = await self.store.seal_episode(title=proposal.title or period_title("day", date.fromisoformat(day), self.language()), level="day",
                                                  period_from=day, period_to=last, summary_md=proposal.summary_md or "",
                                                  items=items, actor="agent")
         except AlreadySealed:

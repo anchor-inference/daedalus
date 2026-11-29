@@ -214,7 +214,7 @@ function NudgeCard({ nudge, sessionId, toast }: { nudge: Nudge; sessionId: strin
     <article className="atlas-nudge" data-nudge={nudge.id} data-kind={nudge.kind}>
       <div className="atlas-nudge-head">
         <Icon name={nudge.kind === "date" ? "calendar" : nudge.kind === "person" ? "user" : nudge.kind === "contradiction" ? "alert" : nudge.kind === "synthesis" ? "shapes" : "flag"} size={16} />
-        <span className="atlas-nudge-kind">{t(`atlas.nudge.kind.${nudge.kind}`)}</span>
+        <span className="atlas-nudge-kind">{t(`atlas.nudge.kind.${nudge.kind}`)}{nudge.kind === "synthesis" && (nudge.count ?? 0) > 1 ? ` · ${plural("atlas.nudge.count", nudge.count ?? 0)}` : ""}</span>
       </div>
       <h3 className="atlas-nudge-title">{nudge.title}</h3>
       {nudge.body && <p className="atlas-nudge-body">{nudge.body}</p>}

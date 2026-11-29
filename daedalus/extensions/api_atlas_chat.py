@@ -24,6 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 
 from daedalus.atlas.context import FULL_OPEN, assistant_context, delta
 from daedalus.atlas.spend import price_of
+from daedalus.extensions.api_atlas import refused
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import atlas_service
 from daedalus.memory.privacy import PRIVATE_KEY
@@ -252,7 +253,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                 node = await service.create_page(title=action["title"], kind="thought", body_md=action.get("body") or "", reason="saved from an answer of the assistant")
                 result = {"slug": node["slug"]}
         except (AtlasError, ValueError) as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise refused(exc) from None
         action["done"] = result
         await service.offer(session, found)  # type: ignore[arg-type]
         return {"action": action}

@@ -22,6 +22,7 @@ from typing import Any
 from daedalus.atlas import budget as life_budget
 from daedalus.atlas.episodes import estimate_usd
 from daedalus.atlas.model import JobResult, RunContext
+from daedalus.atlas.words import say, waiting
 
 SEEN_KEY = "atlas.life.memory_versions"
 """The fingerprint of the memory records last read, per entry, and each record's version then."""
@@ -110,23 +111,23 @@ async def refresh(ctx: RunContext) -> JobResult:
     store = service.store
     read = await memory_records(service)
     if read is None:
-        return JobResult(status="idle", summary="no long-term memory to read")
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"))
     state, records = read
     if state == "paused":
-        return JobResult(status="idle", summary="the long-term memory is paused")
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"))
     seen: dict[str, Any] = dict(await store.kv_get(SEEN_KEY) or {})
     if seen.get("fingerprint") == fingerprint(records):
-        return JobResult(status="idle", summary="the memory about you has not changed")
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"))
     versions: Mapping[str, Any] = seen.get("versions") or {}
     changed = [r for r in records if versions.get(r.id) != getattr(r, "version", 0)]
     if not changed:
         await store.kv_set(SEEN_KEY, {"fingerprint": fingerprint(records), "versions": {r.id: getattr(r, "version", 0) for r in records}})
-        return JobResult(status="idle", summary="only removals in the memory about you")
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"))
     ask = service.background_ask()
     material = {"records": [{"id": r.id, "text": r.text[:600], "kind": r.kind} for r in changed[:60]]}
     with ctx.budget.booked(life_budget.PURPOSE_PROFILE):
         if ask is None or not await ctx.budget.allow(life_budget.PURPOSE_PROFILE, estimate_usd(ctx.budget.model(), len(json.dumps(material)), 800)):
-            return JobResult(status="capped", summary=f"{len(changed)} changed memory records wait ({ctx.budget.refused or 'no model'})")
+            return JobResult(status="capped", summary=say(ctx.lang, "profile.capped", n=len(changed), why=waiting(ctx.lang, ctx.budget.refused or "no model")))
         answer = await ask([{"role": "system", "content": PROFILE_PROMPT}, {"role": "user", "content": json.dumps(material, ensure_ascii=False)}])
     try:
         data = json.JSONDecoder().raw_decode(answer[answer.find("{"):])[0] if "{" in answer else {}
@@ -153,8 +154,8 @@ async def refresh(ctx: RunContext) -> JobResult:
             added += 1
             touched.add(slug)
     await store.kv_set(SEEN_KEY, {"fingerprint": fingerprint(records), "versions": {r.id: getattr(r, "version", 0) for r in records}})
-    journal = [{"actor": "agent", "action": "profile", "summary": f"{added} lines from your chats' memory", "slugs": sorted(touched), "undo": {}}] if added else []
-    return JobResult(status="done", summary=f"{len(changed)} memory records read, {added} lines added", journal=journal)
+    journal = [{"actor": "agent", "action": "profile", "summary": say(ctx.lang, "journal.profile", n=added), "slugs": sorted(touched), "undo": {}}] if added else []
+    return JobResult(status="done", summary=say(ctx.lang, "profile.done", n=len(changed), added=added), journal=journal)
 
 
 async def _person_page(store: Any, name: str, run_id: str | None) -> str:

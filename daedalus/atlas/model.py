@@ -90,6 +90,8 @@ class RunContext:
     now: datetime
     budget: Budget
     service: Any
+    lang: str = ""
+    """The operator's language: what the run's summary and its journal entries are worded in."""
 
 
 @dataclass(slots=True)

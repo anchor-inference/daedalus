@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
@@ -34,6 +34,7 @@ from daedalus.atlas import brief as atlas_brief
 from daedalus.atlas import review as atlas_review
 from daedalus.atlas.model import Brief, JobResult, Nudge, RunContext
 from daedalus.atlas.nudges import NudgeBook, nudge_dict, ordinary, scan_nudges
+from daedalus.atlas.words import day_title, say
 from daedalus.config import NotifyCells
 from daedalus.extensions.api_atlas_chat import archivist_of
 from daedalus.extensions.atlas import atlas_service
@@ -209,7 +210,7 @@ class Assistant:
         if not self.app.config.atlas.brief:
             return JobResult("idle")
         made = await self.regenerate(ctx.now, service=ctx.service)
-        return JobResult("done", f"brief of {made.date}: {len(made.items)} items")
+        return JobResult("done", say(self.language(), "brief.prepared", day=day_title(date.fromisoformat(made.date), self.language()), n=len(made.items)))
 
     async def publish_brief(self, ctx: RunContext) -> JobResult:
         """Post the brief once for its day: Today's notification, and Telegram or a push only when chosen."""
@@ -225,7 +226,7 @@ class Assistant:
         await self.app.db.kv_set(PUBLISHED_KEY, day)
         if not [item for item in made.items if item["section"] != "overnight"]:
             # Nothing needs him: Today says so, and nothing is posted.
-            return JobResult("done", "nothing needs the operator today; not posted")
+            return JobResult("done", say(self.language(), "brief.empty", day=day_title(date.fromisoformat(made.date), self.language())))
         if (atlas.brief_push or atlas.brief_telegram) and self._quiet(ctx.now):
             # Quiet hours hold the phone back; before, the brief's Telegram message and push were simply lost for
             # that day. Today shows the brief at once; its notification (Inbox, push, Telegram) is owed until the
@@ -233,12 +234,12 @@ class Assistant:
             # later post for a repeat of the open row and sounds nothing.
             await self.app.db.kv_set(OUTSIDE_PENDING_KEY, made.date)
             await self._publish("atlas.today", {"changed": True})
-            return JobResult("done", f"brief of {made.date} on Today; its notification after quiet hours")
+            return JobResult("done", say(self.language(), "brief.quiet", day=day_title(date.fromisoformat(made.date), self.language())))
         await self._post_brief(made, push=atlas.brief_push)
         if atlas.brief_telegram:
             await self.app.notifications.tell_telegram(render("atlas.brief.ready", self.language()), atlas_brief.outside_brief(made, self.language()))
         await self._publish("atlas.today", {"changed": True})
-        return JobResult("done", f"brief of {made.date} posted")
+        return JobResult("done", say(self.language(), "brief.posted", day=day_title(date.fromisoformat(made.date), self.language())))
 
     def _quiet(self, now: datetime) -> bool:
         return in_quiet_hours(self.app.config.notifications.quiet_hours, self.zone(), now)
@@ -279,7 +280,7 @@ class Assistant:
         operator turned more on. A week with nothing in it is not posted."""
         made = await atlas_review.gather_week(self.app.db, now=ctx.now)
         if atlas_review.empty(made):
-            return JobResult("idle", "nothing happened this week")
+            return JobResult("idle", say(self.language(), "run.idle"))
         await self.app.db.kv_set(atlas_review.KV_KEY, made)
         if self.app.notifications is not None:
             await self.app.notifications.post(Draft(
@@ -288,7 +289,8 @@ class Assistant:
             ))
         await self._publish("atlas.today", {"changed": True})
         added = made["added"]
-        return JobResult("done", f"week to {made['to']}: {added['pages']} pages, {added['episodes']} episodes, {len(made['threads'])} open threads")
+        return JobResult("done", say(self.language(), "review.done", day=day_title(date.fromisoformat(made["to"]), self.language()), pages=added["pages"],
+                                     episodes=added["episodes"], threads=len(made["threads"])))
 
     async def offer_telegram(self) -> bool:
         """Whether Today offers, this once, to send the brief to Telegram: a bot is bound, it is off, never answered."""

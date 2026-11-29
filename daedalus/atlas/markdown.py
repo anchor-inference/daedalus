@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from watchfiles import Change, awatch
 
+from daedalus.atlas.words import kind_label, say, sensitivity_word
 from daedalus.host.filesystem import write_untranslated
 from daedalus.slugs import PAGE_SLUG_MAX, is_page_slug, page_slug_from
 
@@ -361,8 +362,14 @@ def write_node_file(
 def render_index_md(
     nodes: Sequence[Mapping[str, Any]],
     clusters: Sequence[Mapping[str, Any]],
+    *,
+    lang: str = "",
+    labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
-    """Render deterministic ``index.md`` grouped by cluster with wikilinks and metadata."""
+    """Render deterministic ``index.md`` grouped by cluster with wikilinks and metadata, in the operator's language
+    and with the vocabulary's labels for the kinds: the vault is his, and it read "Atlas Index … `concept`"."""
+    labels = labels or {}
+    outside = say(lang, "index.unclustered")
     cluster_names: dict[str, str] = {}
     for cluster in clusters:
         cid = str(cluster.get("id") or "")
@@ -372,20 +379,20 @@ def render_index_md(
     grouped: dict[str, list[Mapping[str, Any]]] = {}
     for node in nodes:
         cid = str(node.get("cluster_id") or "")
-        group_label = cluster_names.get(cid, cid) if cid else "Unclustered"
+        group_label = cluster_names.get(cid, cid) if cid else outside
         grouped.setdefault(group_label, []).append(node)
 
     lines = [
-        "# Atlas Index",
+        f"# {say(lang, 'index.title')}",
         "",
-        f"Total nodes: {len(nodes)} | Clusters: {len(clusters)}",
+        say(lang, "index.totals", n=len(nodes), clusters=len(clusters)),
         "",
     ]
     if not nodes:
-        lines.append("_No nodes yet._")
+        lines.append(f"_{say(lang, 'index.empty')}_")
         return "\n".join(lines) + "\n"
 
-    sorted_groups = sorted(grouped.keys(), key=lambda name: (name == "Unclustered", name.lower()))
+    sorted_groups = sorted(grouped.keys(), key=lambda name: (name == outside, name.lower()))
     for group in sorted_groups:
         lines.append(f"## {group}")
         lines.append("")
@@ -396,9 +403,9 @@ def render_index_md(
             kind = str(node.get("kind") or "thought")
             sensitivity = str(node.get("sensitivity") or "normal")
             aliases = node.get("aliases") or []
-            badge = f" [{sensitivity}]" if sensitivity != "normal" else ""
-            alias_note = f" — aliases: {', '.join(str(a) for a in aliases)}" if aliases else ""
-            lines.append(f"- [[{slug}|{title}]] (`{kind}`{badge}){alias_note}")
+            badge = f", {sensitivity_word(sensitivity, lang)}" if sensitivity != "normal" else ""
+            alias_note = f" — {say(lang, 'index.aliases')}: {', '.join(str(a) for a in aliases)}" if aliases else ""
+            lines.append(f"- [[{slug}|{title}]] ({kind_label(kind, labels, lang)}{badge}){alias_note}")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from daedalus.atlas import budget as life_budget
 from daedalus.atlas.model import EpisodeItem, JobResult, RunContext
+from daedalus.atlas.words import period_title, say, waiting
 from daedalus.stores.atlas import AtlasConflict, RawItemResult
 
 if TYPE_CHECKING:
@@ -114,17 +115,6 @@ def parent_level(level: str) -> str | None:
     return {"day": "week", "week": "month", "month": "quarter"}.get(level)
 
 
-def default_title(level: str, start: date) -> str:
-    if level == "day":
-        return start.isoformat()
-    if level == "week":
-        year, week, _ = start.isocalendar()
-        return f"{year}-W{week:02d}"
-    if level == "month":
-        return start.strftime("%Y-%m")
-    return f"{start.year}-Q{(start.month - 1) // 3 + 1}"
-
-
 EPISODE_PROMPT = """You keep the operator's chronicle: what happened when. Write one episode of the period below from its material.
 Answer with one JSON object and nothing else:
 {"title": "a short title naming what the period was about", "summary_md": "a few sentences of what happened, in the language of the material",
@@ -178,7 +168,7 @@ async def _sensitive(store: Any, raws: Sequence[RawItemResult]) -> bool:
 
 
 async def seal(store: Any, *, level: str, start: date, end: date, raws: Sequence[RawItemResult], written: Written | None,
-               run_id: str, parent: str | None = None, quote_all: bool = False) -> dict[str, Any]:
+               run_id: str, parent: str | None = None, quote_all: bool = False, lang: str = "") -> dict[str, Any]:
     """Seal one period: the raw items in time order, each with its checked quote, the summary as written.
     A sensitive raw item makes the episode sensitive before anything reads it, so the chronicle never
     shows outside the mode what only a sensitive page held."""
@@ -188,7 +178,8 @@ async def seal(store: Any, *, level: str, start: date, end: date, raws: Sequence
     for raw in sorted(raws, key=lambda r: when[r.id]):
         quote = checked_quote(raw, proposed.get(raw.id, "")) if (quote_all or raw.id in proposed) else ""
         items.append(EpisodeItem(raw_id=raw.id, quote=quote))
-    title = (written.title if written is not None and written.title else "") or default_title(level, start)
+    # With nothing written, the period in words ("1 января 2024"); an ISO string was a title nobody reads.
+    title = (written.title if written is not None and written.title else "") or period_title(level, start, lang)
     summary = written.summary_md if written is not None and written.summary_md else ""
     node = await store.seal_episode(title=title, level=level, period_from=start.isoformat(), period_to=end.isoformat(),
                                     summary_md=summary, items=items, parent_slug=parent, actor="agent", run_id=run_id)
@@ -220,7 +211,7 @@ async def write_days(ctx: RunContext, *, today: date | None = None, minimum: int
         by_day.setdefault(local_day(when[raw.id], tz), []).append(raw)
     days = sorted(d for d, items in by_day.items() if len(items) >= minimum)[:PER_RUN]
     if not days:
-        return JobResult(status="idle", summary="no day with enough new drops", journal=[])
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"), journal=[])
     ask = ctx.service.background_ask()
     written_days, journal = 0, []
     for day in days:
@@ -228,12 +219,13 @@ async def write_days(ctx: RunContext, *, today: date | None = None, minimum: int
         with ctx.budget.booked(life_budget.PURPOSE_EPISODE):
             if ask is None or not await ctx.budget.allow(life_budget.PURPOSE_EPISODE, estimate_usd(ctx.budget.model(), len(json.dumps(material)))):
                 return JobResult(status="capped" if written_days == 0 or ask is not None else "idle",
-                                 summary=f"{written_days} day episodes written; the rest wait ({ctx.budget.refused or 'no model'})", journal=journal)
+                                 summary=say(ctx.lang, "episodes.capped", n=written_days, why=waiting(ctx.lang, ctx.budget.refused or "no model")), journal=journal)
             written = await write(ask, material)
-        node = await seal(store, level="day", start=day, end=day, raws=by_day[day], written=written, run_id=ctx.run_id, quote_all=True)
+        node = await seal(store, level="day", start=day, end=day, raws=by_day[day], written=written, run_id=ctx.run_id, quote_all=True, lang=ctx.lang)
         written_days += 1
-        journal.append({"actor": "agent", "action": "episode", "summary": f"day {day.isoformat()}: {node['title']}", "slugs": [node["slug"]]})
-    return JobResult(status="done", summary=f"{written_days} day episodes", journal=journal)
+        journal.append({"actor": "agent", "action": "episode", "summary": say(ctx.lang, "journal.episode", period=period_title("day", day, ctx.lang), title=node["title"]),
+                        "slugs": [node["slug"]]})
+    return JobResult(status="done", summary=say(ctx.lang, "episodes.done", n=written_days), journal=journal)
 
 
 async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None = None) -> JobResult:
@@ -273,9 +265,9 @@ async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None 
                 if ask is None or not await ctx.budget.allow(life_budget.PURPOSE_ROLLUP, estimate_usd(ctx.budget.model(), len(json.dumps(material)))):
                     status = "capped" if ask is not None else "idle"
                     return JobResult(status=status if sealed == 0 else "capped",
-                                     summary=f"{sealed} episodes rolled up; the rest wait ({ctx.budget.refused or 'no model'})", journal=journal)
+                                     summary=say(ctx.lang, "rollup.capped", n=sealed, why=waiting(ctx.lang, ctx.budget.refused or "no model")), journal=journal)
                 written = await write(ask, material)
-            node = await seal(store, level=level, start=start, end=end, raws=items, written=written, run_id=ctx.run_id)
+            node = await seal(store, level=level, start=start, end=end, raws=items, written=written, run_id=ctx.run_id, lang=ctx.lang)
             for child in children:
                 if child.get("parent_slug") != node["slug"]:
                     try:
@@ -287,11 +279,11 @@ async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None 
                         # refused move failed the whole roll-up and every period after it.
                         logger.info("atlas: %s not moved under %s: %s", child["slug"], node["slug"], exc)
             sealed += 1
-            journal.append({"actor": "agent", "action": "episode", "summary": f"{level} {start.isoformat()}: {node['title']}",
+            journal.append({"actor": "agent", "action": "episode", "summary": say(ctx.lang, "journal.episode", period=period_title(level, start, ctx.lang), title=node["title"]),
                             "slugs": [node["slug"], *[c["slug"] for c in children]]})
     if not sealed:
-        return JobResult(status="idle", summary="no period to roll up", journal=[])
-    return JobResult(status="done", summary=f"{sealed} episodes rolled up", journal=journal)
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"), journal=[])
+    return JobResult(status="done", summary=say(ctx.lang, "rollup.done", n=sealed), journal=journal)
 
 
 __all__ = ["DAY_MINIMUM", "EPISODE_PROMPT", "ROLLUPS", "Written", "checked_quote", "even", "exact", "first_words", "parse_written",

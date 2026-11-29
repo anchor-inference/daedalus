@@ -167,13 +167,16 @@ Publish = Callable[..., Awaitable[Any]]
 
 
 class AtlasError(ValueError):
-    """Base validation/domain error for Atlas operations."""
+    """Base validation/domain error for Atlas operations. ``code`` is what a route sends for the app to word: the
+    message is an internal sentence (with a slug in it), never the text the operator reads."""
 
     status = 400
+    code = "atlas.refused"
 
 
 class AtlasNotFound(AtlasError):
     status = 404
+    code = "atlas.not_found"
 
 
 class QuoteNotFound(AtlasError):
@@ -190,6 +193,7 @@ class VocabularyRefused(AtlasError):
 
 class AtlasConflict(AtlasError):
     status = 409
+    code = "atlas.conflict"
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,6 +661,8 @@ class AtlasStore:
         self.raw_dir = self.vault_dir / "raw"
         self.publish = publish
         self.index_interval = index_interval
+        self.language: Callable[[], str] = lambda: ""
+        """The operator's language, what ``index.md`` is written in; the Atlas service sets it from his setting."""
         self._vault_lock = asyncio.Lock()
         self._index_written_at = float("-inf")
         self._index_task: asyncio.Task[None] | None = None
@@ -743,7 +749,10 @@ class AtlasStore:
         self._index_written_at = time.monotonic()
         self.ensure_ready()
         index_path = self.vault_dir / "index.md"
-        rendered = render_index_md(await self._index_rows_conn(conn, include_sensitive=True), await self._clusters_conn(conn))
+        words = await (await conn.execute("SELECT word, label_ru, label_en FROM atlas_vocabulary WHERE axis = 'kind'")).fetchall()
+        labels = {str(w["word"]): {"label_ru": str(w["label_ru"] or ""), "label_en": str(w["label_en"] or "")} for w in words}
+        rendered = render_index_md(await self._index_rows_conn(conn, include_sensitive=True), await self._clusters_conn(conn),
+                                   lang=self.language(), labels=labels)
         try:
             if index_path.read_text(encoding="utf-8") == rendered:
                 return

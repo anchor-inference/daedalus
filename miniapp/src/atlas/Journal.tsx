@@ -73,7 +73,8 @@ export function JournalScreen({ toast }: { toast: (text: string) => void }) {
   const loose = useQuery<{ entries: JournalEntry[]; next: string | null }>(JOURNAL_KEY, { staleMs: 10000 }).data;
   // Entries made outside a run (the operator's own undo, a hand edit the journal keeps) stand on their own.
   const free = (loose?.entries ?? []).filter((e) => !e.run_id).slice(0, 10);
-  const listed = runs?.runs ?? [];
+  // A run that found nothing to do did nothing: "what I did" lists only the runs that did something.
+  const listed = (runs?.runs ?? []).filter((r) => r.status !== "idle");
   const nothing = !!runs && !!loose && listed.length === 0 && free.length === 0;
   const sub = runs?.next_run_at ? t("atlas.journal.next", { when: relTime(runs.next_run_at) }) : undefined;
   return (
