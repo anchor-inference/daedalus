@@ -59,6 +59,7 @@ STEP_VIEW = {
     "answered": ("clarify", "", "Answered"),
     "retry": ("retry", "", "Tried again"),
     "undo": ("undo", "", "Changes of this drop undone"),
+    "batched": ("compile", "WikiCreate", "Filed together with the day's other messages"),
     "failed": ("failed", "", "Failed"),
     "kept": ("kept", "RawStore", "Kept unread"),
 }
@@ -117,10 +118,15 @@ def trace_view(drop: Mapping[str, Any]) -> list[dict[str, Any]]:
             text = str(entry["error"])
         if step == "compiling" and isinstance(entry.get("candidates"), list):
             text = f"Found {len(entry['candidates'])} related pages; writing"
+        if step == "done" and entry.get("batch") and entry.get("episode"):
+            text = f"Filed with {entry.get('filed_with', 0)} others in [[{entry['episode']}]]"
+        if step == "undo" and entry.get("batch"):
+            text = f"Undone with its batch of {int(entry.get('with') or 0) + 1}"
         last = index == len(entries) - 1
         status = "failed" if step == "failed" else "running" if last and running else "done"
         # A kept step names its page too, but its line is the app's own sentence, not the page's title.
-        out.append({"step": shown, "tool": tool, "status": status, "text": text, "slug": entry.get("slug") if step != "kept" else None,
+        slug = entry.get("episode") if step == "done" and entry.get("batch") else entry.get("slug") if step != "kept" else None
+        out.append({"step": shown, "tool": tool, "status": status, "text": text, "slug": slug,
                     "at": entry.get("at"), "ms": entry.get("ms")})
     return out
 
@@ -503,7 +509,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         s = service()
         with _answering():
             result = await s.undo_drop(drop_id)
-        return {"drop": await drop_view(s, result["drop"]), "undone": result["undone"]}
+        # A drop filed in a batch is undone with its batch; ``batch`` names the others, so the page can say so.
+        return {"drop": await drop_view(s, result["drop"]), "undone": result["undone"], "batch": result.get("batch")}
 
     # -- nodes
 

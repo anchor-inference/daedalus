@@ -813,6 +813,13 @@ class AtlasNudge(TypedDict):
     status: str
 
 
+class AtlasRun(TypedDict):
+    """A background run of the wiki ended: its row in ``atlas_runs`` and how it ended."""
+
+    id: str
+    status: str
+
+
 class AtlasTelegramLogin(TypedDict):
     """The Telegram login's state, exactly the ``Login`` shape the routes answer; never a secret."""
 
@@ -971,6 +978,8 @@ REGISTRY: dict[str, EventSpec] = {
     # Live only: Today reads itself again on either; the nudge rows and the brief are the record.
     "atlas.today": EventSpec(AtlasToday, persist=False),
     "atlas.nudge": EventSpec(AtlasNudge, persist=False),
+    # Live only: the run's row is the record, and the page reads it again on this.
+    "atlas.run": EventSpec(AtlasRun, persist=False),
     # Live only: a login under way lives in memory and a restart forgets it.
     "atlas.telegram.login": EventSpec(AtlasTelegramLogin, persist=False),
 }
