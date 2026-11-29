@@ -377,6 +377,8 @@ async def test_start_reconciles_resumes_watches_a_hand_edit_and_stops(store: Atl
 @pytest.mark.parametrize("method,path", [
     ("GET", "/api/atlas/status"), ("GET", "/api/atlas/nodes"), ("GET", "/api/atlas/nodes/some-page"), ("POST", "/api/atlas/drops"),
     ("GET", "/api/atlas/raw/abc"), ("GET", "/api/atlas/export"), ("GET", "/api/atlas/telegram/status"), ("POST", "/api/atlas/chat"),
+    ("GET", "/api/atlas/vocabulary"), ("POST", "/api/atlas/nodes/some-page/reshape"), ("GET", "/api/atlas/people"),
+    ("GET", "/api/atlas/timeline"),
 ])
 def test_no_door_reaches_an_atlas_route(method: str, path: str) -> None:
     """A live link's visitor and the side panel's door forward only what is on their lists; the mode is on neither."""
@@ -540,3 +542,32 @@ async def test_switching_the_mode_in_settings_starts_and_stops_it_without_a_rest
         keeper.cancel()
         await asyncio.gather(keeper, return_exceptions=True)
     assert atlas_extension.atlas_service(app) is None  # type: ignore[arg-type]
+
+
+async def test_the_memory_routes_answer_at_their_shapes(service: AtlasService, client: httpx.AsyncClient) -> None:
+    store = service.store
+    gran = await store.create_node(title="Бабушка Нина", kind="person", summary="бабушка", aliases=["Нина"])
+    dish = await store.create_node(title="Борщ", kind="recipe")
+    await store.link_nodes(dish["slug"], gran["slug"], "related", "её рецепт")
+    words = (await client.get("/api/atlas/vocabulary")).json()
+    recipe = next(k for k in words["kinds"] if k["word"] == "recipe")
+    assert set(recipe) == {"word", "label_ru", "label_en", "count", "canonical", "status"} and recipe["count"] == 1
+    assert {"word", "label_ru", "label_en", "inverse", "count"} <= set(words["relations"][0])
+
+    hub = await store.create_node(title="Кулинария", kind="concept")
+    moved = await client.post(f"/api/atlas/nodes/{dish['slug']}/reshape", json={"op": "move", "parent": hub["slug"], "reason": "рецепты"})
+    assert moved.status_code == 200 and moved.json()["node"]["parent_slug"] == hub["slug"]
+    stale = await client.post(f"/api/atlas/nodes/{dish['slug']}/reshape", json={"op": "rename", "title": "x", "reason": "r", "expected_version": 1})
+    assert stale.status_code == 409
+    assert (await client.post(f"/api/atlas/nodes/{dish['slug']}/reshape", json={"op": "move", "reason": ""})).status_code == 422
+    listed = (await client.get("/api/atlas/nodes", params={"parent": hub["slug"]})).json()
+    assert [n["slug"] for n in listed["items"]] == [dish["slug"]] and listed["next"] is None
+    assert {"role", "parent_slug", "settled", "occurred_from", "occurred_to"} <= set(listed["items"][0])
+    split = await client.post(f"/api/atlas/nodes/{hub['slug']}/reshape", json={"op": "split", "reason": "выросла",
+                                                                               "parts": [{"title": "Супы", "kind": "concept"}]})
+    assert split.status_code == 200 and split.json()["created"][0]["parent_slug"] == hub["slug"]
+
+    people = (await client.get("/api/atlas/people", params={"query": "нина"})).json()
+    assert [p["slug"] for p in people["people"]] == [gran["slug"]] and people["next"] is None
+    assert set(people["people"][0]) >= {"slug", "title", "summary", "aliases", "last_seen_at", "mentions_30d", "open_threads", "wish"}
+    assert (await client.get("/api/atlas/timeline", params={"from": "2025-01-01", "to": "2025-12-31"})).json() == {"episodes": []}
