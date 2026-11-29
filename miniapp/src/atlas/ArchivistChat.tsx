@@ -2,47 +2,26 @@
 // attachments, stop and model are the chat's own), opened the way the main chat is: the mode asks for
 // its session and draws `SessionScreen` around it. What is the mode's own sits around the chat: its
 // `[[wikilinks]]` become links with the wiki's hover card, its tools carry their own names, an answer
-// offers what to do next, and the side lists the nineteen tools the Archivist has.
+// offers what to do next. The tools themselves are not listed for the reader: they are the agent's
+// means, seen where they are used, as steps of an answer.
 
 import { Suspense, useEffect, useState } from "react";
 import { api } from "../api";
 import { SessionScreen } from "../chunks";
 import { t } from "../i18n";
-import { Icon } from "../icons";
 import { setWikilinkResolver } from "../md";
 import { messageBody } from "../project/goalmodel";
 import { atlasPath, navigate } from "../router";
-import { PageHeader, useMedia } from "../shell";
+import { PageHeader } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
-import { Button, EmptyState, Sheet } from "../ui/primitives";
+import { Button, EmptyState } from "../ui/primitives";
 import type { SessionDetail } from "../api";
 import { resolveWikilinks, useLinks } from "./api";
-import { ATLAS_TOOL_GROUPS, suggestedActions } from "./tools";
+import { suggestedActions } from "./tools";
 import { PreviewCard, usePreview } from "./WikiView";
 
 const CHAT_KEY = "/api/atlas/chat";
-
-function ToolList() {
-  return (
-    <div className="atlas-tools" data-tools={ATLAS_TOOL_GROUPS.reduce((n, g) => n + g.tools.length, 0)}>
-      <p className="atlas-tools-note">{t("atlas.chat.toolsNote")}</p>
-      {ATLAS_TOOL_GROUPS.map((group, gi) => (
-        <section key={group.id} className="atlas-tools-group" aria-labelledby={`atlas-tools-${group.id}`}>
-          <h3 id={`atlas-tools-${group.id}`} className="atlas-tools-h"><span className="num">{gi + 1}.</span>{t(`atlas.chat.group.${group.id}`)}<span className="num">{group.tools.length}</span></h3>
-          <ul>
-            {group.tools.map((tool) => (
-              <li key={tool} className="atlas-tools-row" data-tool={tool}>
-                <code className="atlas-tool">{tool}</code>
-                <span className="atlas-tools-line">{t(`atlas.tool.${tool}.line`)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-    </div>
-  );
-}
 
 const EXAMPLES = ["atlas.chat.ex1", "atlas.chat.ex2", "atlas.chat.ex3", "atlas.chat.ex4"];
 
@@ -90,8 +69,6 @@ function Flow({ sessionId, toast }: { sessionId: string; toast: (text: string) =
 export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
   const { data, error, refresh } = useQuery<{ session_id: string; model: string; busy: boolean }>(CHAT_KEY, { staleMs: 30000 });
   const [opening, setOpening] = useState<string | null>(null);
-  const [tools, setTools] = useState(false);
-  const wide = useMedia("(min-width: 1280px)");
   const { index } = useLinks();
   const [at, over, out, keys] = usePreview();
   const sessionId = data?.session_id || opening || "";
@@ -126,7 +103,7 @@ export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
     return <>{header}<div className="screen page-list"><EmptyState icon="alert" tone="bad" title={t("atlas.chat.error")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} /></div></>;
   }
   // The session draws its own head (title, model, stop); a second page header over it would be a
-  // second title. What the mode adds sits in the side column, or in one slim row when there is none.
+  // second title. What the mode adds sits in one slim row above it.
   return (
     <>
       <div className="screen page-full atlas-chat" data-atlas-view="chat">
@@ -140,12 +117,10 @@ export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
           out();
           navigate(link.getAttribute("href")!);
         }}>
-          {!wide && (
-            <div className="atlas-chat-bar">
-              <Button size="sm" icon="wrench" onClick={() => setTools(true)} data-action="chat-tools">{t("atlas.chat.tools", { n: 19 })}</Button>
-              <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>
-            </div>
-          )}
+          <div className="atlas-chat-bar">
+            <span className="atlas-chat-model">{data?.model ? t("atlas.chat.model", { model: data.model }) : t("atlas.chat.subtitle")}</span>
+            <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>
+          </div>
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("drop"))} toast={toast}
@@ -154,18 +129,7 @@ export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
           )}
           {at && <PreviewCard at={at} />}
         </div>
-        {wide && (
-          <aside className="atlas-chat-side" aria-label={t("atlas.chat.toolsTitle")}>
-            <div className="atlas-chat-side-top">
-              <span className="atlas-chat-side-model">{data?.model ? t("atlas.chat.model", { model: data.model }) : t("atlas.chat.subtitle")}</span>
-              <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>
-            </div>
-            <h2 className="atlas-chat-side-h"><Icon name="wrench" size={16} />{t("atlas.chat.toolsTitle")}<span className="num">19</span></h2>
-            <ToolList />
-          </aside>
-        )}
       </div>
-      {tools && <Sheet title={t("atlas.chat.toolsTitle")} onClose={() => setTools(false)} size="md"><ToolList /></Sheet>}
     </>
   );
 }
