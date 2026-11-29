@@ -140,3 +140,20 @@ async def test_days_a_pass_left_are_still_placed_under_their_week(store: AtlasSt
     parents = await db.fetchall("SELECT n.parent_slug FROM atlas_nodes n JOIN atlas_episode_items i ON i.episode_slug = n.slug WHERE i.level = 'day'"
                                 " GROUP BY n.slug")
     assert None not in {r["parent_slug"] for r in parents}
+
+
+async def test_a_day_the_reshape_rules_hold_does_not_fail_the_roll_up(store: AtlasStore, db: Database) -> None:
+    """A day already under another page and stamped since was refused its move, and the refusal failed the whole
+    roll-up job: no week and no month was written. It stays where it is; the weeks are sealed."""
+    days = await days_sealed(store)
+    other = await store.create_node(title="Чужой раздел", kind="concept")
+    await store.reshape_node(days[0]["slug"], "move", actor="operator", reason="his choice", parent=other["slug"])
+    held = await store.get_node(days[0]["slug"], include_sensitive=True)
+    await db.execute("INSERT INTO atlas_runs(id, wake, job, started_at, status) VALUES ('r0', 'night', 'settle', ?, 'done')", (NOW.isoformat(),))
+    await db.execute("INSERT INTO atlas_runs(id, wake, job, started_at, status) VALUES ('r1', 'night', 'rollup', ?, 'running')", (NOW.isoformat(),))
+    await store.stamp(held["slug"], held["version"], run_id="r0")
+    result = await episodes.rollup(context(store, ScriptedAsk(db), run_id="r1"))
+    assert result.status == "done"
+    weeks = await db.fetchall("SELECT DISTINCT episode_slug FROM atlas_episode_items WHERE level = 'week'")
+    assert len(weeks) == 3
+    assert (await store.get_node(held["slug"], include_sensitive=True))["parent_slug"] == other["slug"]

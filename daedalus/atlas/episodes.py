@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from daedalus.atlas import budget as life_budget
 from daedalus.atlas.model import EpisodeItem, JobResult, RunContext
-from daedalus.stores.atlas import RawItemResult
+from daedalus.stores.atlas import AtlasConflict, RawItemResult
 
 if TYPE_CHECKING:
     from daedalus.atlas.ingest import Ask
@@ -278,8 +278,14 @@ async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None 
             node = await seal(store, level=level, start=start, end=end, raws=items, written=written, run_id=ctx.run_id)
             for child in children:
                 if child.get("parent_slug") != node["slug"]:
-                    await store.reshape_node(child["slug"], "move", actor="agent", reason=f"part of the {level} {node['title']}",
-                                             run_id=ctx.run_id, parent=node["slug"])
+                    try:
+                        await store.reshape_node(child["slug"], "move", actor="agent", reason=f"part of the {level} {node['title']}",
+                                                 run_id=ctx.run_id, parent=node["slug"])
+                    except AtlasConflict as exc:
+                        # The episode seals the child's items whatever its parent; a child the reshape rules hold
+                        # (moved too often, or already under another period's page) stays where it is. Before, one
+                        # refused move failed the whole roll-up and every period after it.
+                        logger.info("atlas: %s not moved under %s: %s", child["slug"], node["slug"], exc)
             sealed += 1
             journal.append({"actor": "agent", "action": "episode", "summary": f"{level} {start.isoformat()}: {node['title']}",
                             "slugs": [node["slug"], *[c["slug"] for c in children]]})
