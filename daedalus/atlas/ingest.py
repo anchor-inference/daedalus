@@ -1285,7 +1285,9 @@ def _question(reasons: Sequence[str], proposal: Proposal) -> str:
     if "conflict" in reasons:
         parts.append("This contradicts what a page already says; which is right?")
     if "date" in reasons:
-        parts.append("It names a date: " + ", ".join(d.on for d in proposal.dates) + ". Remind you then?")
+        # The question states what was done, so leaving it unanswered is an answer too.
+        parts.append("Filed in the wiki with the date " + ", ".join(d.on for d in proposal.dates)
+                     + "; it stays there unless you also want it in the calendar.")
     if "low_confidence" in reasons:
         parts.append(f"Not sure where this belongs ({proposal.confidence:.0%}); is this right?")
     return " ".join(parts)

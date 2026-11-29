@@ -413,6 +413,20 @@ class AtlasService:
                 "minutes": int(messages / rate) if rate else None,
                 "confirm": bool(paid and usd > self.config.confirm_import_usd), "threshold_usd": self.config.confirm_import_usd}
 
+    async def close_moot_questions(self, today: date | None = None) -> int:
+        """Close the wiki's own calendar questions whose dates have all gone by, as "only in the wiki": the
+        answer can no longer change anything, so the question should not wait for one."""
+        day = (today or datetime.now(UTC).date()).isoformat()
+        closed = 0
+        for drop in await self.store.list_drops(status="needs_clarification", limit=1000):
+            waiting = drop.get("clarification") or {}
+            dates = [str(d.get("date") or "")[:10] for d in (waiting.get("proposal") or {}).get("dates") or [] if isinstance(d, Mapping)]
+            if waiting.get("filed") and dates and all(d < day for d in dates):
+                with contextlib.suppress(AtlasConflict):
+                    await self.ingest.answer(drop["id"], {"action": "apply", "remind": False})
+                    closed += 1
+        return closed
+
     async def unsettled_pages(self, *, limit: int = 500) -> list[str]:
         """The pages filed in doubt (``settled: false``), oldest change first."""
         rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
@@ -973,6 +987,10 @@ class AtlasService:
             summary = {**summary, "read_again": await self.read_unread_again()}
         except Exception:  # noqa: BLE001 — the hygiene is done; the unread drops wait for the next night
             logger.warning("atlas: unread drops not queued again", exc_info=True)
+        try:
+            summary = {**summary, "closed_questions": await self.close_moot_questions()}
+        except Exception:  # noqa: BLE001 — they stay asked until the next night
+            logger.warning("atlas: moot questions not closed", exc_info=True)
         try:
             summary = {**summary, "settled": len(await self.settle())}
         except Exception:  # noqa: BLE001 — the pages filed in doubt wait for the next night

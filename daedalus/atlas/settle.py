@@ -33,6 +33,8 @@ MERGE_ABOVE = 0.9
 """How sure a merge must be; below it the pages are only marked as probably the same."""
 MAX_GROUP = 6
 JOURNAL_KEY = "atlas.journal"
+ABSORBED_KEY = "atlas.settle.absorbed"
+"""Each page the pass has taken in, with the version it had then."""
 JOURNAL_SIZE = 1000
 
 
@@ -193,11 +195,25 @@ async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embed
     each model call and stops the pass when it answers False (a spend cap reached). Running it twice on an
     unchanged wiki changes nothing more: merged pages are gone from the scope, and a mark already there is
     not written again."""
-    groups = (await group_pages(store, slugs, embedder=embedder))[:limit]
+    # Only what changed since the pass last took a page in: a page is stamped with the version it was absorbed
+    # at, and is looked at again only once it has a newer one. With nothing new the pass makes no call at all,
+    # and the same pages are not relabelled back and forth night after night.
+    absorbed: dict[str, int] = dict(await store.kv_get(ABSORBED_KEY) or {})
+    fresh = []
+    for slug in dict.fromkeys(slugs):
+        node = await store.get_node(slug, include_sensitive=True)
+        if node is not None and absorbed.get(slug) != node["version"]:
+            fresh.append(slug)
+    # The groups are built over the whole scope and kept only where they touch a changed page, so an edited
+    # page is still judged together with the unchanged pages it belongs with.
+    changed = set(fresh)
+    groups = [g for g in await group_pages(store, slugs, embedder=embedder) if changed & {*g.members, *g.neighbours}][:limit] if fresh else []
     entries: list[dict[str, Any]] = []
+    stopped = False
     for start in range(0, len(groups), batch):
         part = groups[start:start + batch]
         if before_call is not None and not await before_call():
+            stopped = True
             break
         decisions = {d.group: d for d in await judge.judge([await _view(store, g) for g in part])}
         for group in part:
@@ -245,6 +261,12 @@ async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embed
                                 "confidence": decision.confidence, "why": decision.why})
     if entries:
         await _write_journal(store, entries)
+    if not stopped:
+        for slug in fresh:
+            node = await store.get_node(slug, include_sensitive=True)
+            if node is not None:
+                absorbed[slug] = node["version"]
+        await store.kv_set(ABSORBED_KEY, absorbed)
     return entries
 
 

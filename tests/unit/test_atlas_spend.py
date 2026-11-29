@@ -331,3 +331,22 @@ async def test_drops_left_waiting_on_a_question_are_filed_at_start(store: AtlasS
         assert (await store.get_drop(by_hand["id"]))["status"] == "done", "a question held back by hand is converted by the same rule"  # type: ignore[index]
     finally:
         await s.stop()
+
+
+async def test_a_calendar_question_closes_itself_once_its_date_has_gone_by(store: AtlasStore, db: Database) -> None:
+    s = service(store, Metered(db))
+    s.ingest.questions_open = 5
+
+    class Dated:
+        async def compile(self, request: CompileRequest) -> Proposal:
+            return parse_proposal({"summary": "встреча", "sensitivity": "normal", "confidence": 0.9,
+                                   "create": [{"ref": "n", "title": "Встреча", "kind": "event"}], "dates": [{"date": "2026-12-01", "what": "встреча", "page": "n"}]}, [])
+
+    s.ingest.compiler = Dated()
+    captured = await s.ingest.submit(text="встреча 2026-12-01")
+    asked = await s.ingest.process(captured.drop["id"])
+    assert asked["status"] == "needs_clarification"
+    assert await s.close_moot_questions(date(2026, 11, 30)) == 0, "a date still to come keeps its question"
+    assert await s.close_moot_questions(date(2026, 12, 2)) == 1
+    closed = await store.get_drop(asked["id"])
+    assert closed is not None and closed["status"] == "done" and closed["created_nodes"], "the page stays; only the question goes"

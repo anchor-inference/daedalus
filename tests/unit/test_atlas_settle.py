@@ -96,7 +96,15 @@ async def test_settle_merges_only_when_sure_marks_the_rest_and_journals_it(store
         assert node["frontmatter"]["doubt"]["same_as"] == [s for s in plan["shots"] if s != slug], "in doubt they are marked, not merged"
     assert None not in [await store.get_node(s, include_sensitive=True) for s in plan["look_alike"]]
     assert await journal(store) == entries
-    assert await settle(store, Judge(plan["person"], plan["shots"]), scope) == [], "a second pass changes nothing more"
+    second = Judge(plan["person"], plan["shots"])
+    assert await settle(store, second, scope) == [], "a second pass changes nothing more"
+    assert second.seen == [], "with nothing new since the last pass, no call is made at all"
+    node = await store.get_node(plan["shots"][0], include_sensitive=True)
+    await store.patch_node(plan["shots"][0], body_md="Тот же роутер, новый пароль", reason="the operator's edit", actor="operator",
+                           expected_version=node["version"])  # type: ignore[index]
+    third = Judge(plan["person"], plan["shots"])
+    await settle(store, third, scope)
+    assert len(third.seen) == 1 and {p["slug"] for g in third.seen[0] for p in g["pages"]} >= {plan["shots"][0]}, "a changed page is taken in again"
 
 
 async def test_a_merge_under_the_bar_is_only_a_mark(store: AtlasStore) -> None:

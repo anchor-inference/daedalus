@@ -502,7 +502,7 @@ async def test_a_dated_drop_is_written_at_once_and_only_asks_about_the_calendar(
     # becomes a calendar event, an act outside the wiki.
     assert drop["status"] == "needs_clarification" and drop["clarification"]["reasons"] == ["date"] and drop["clarification"]["filed"] is True
     assert drop["clarification"]["options"] == ["calendar", "wiki"]
-    assert "2027-01-02" in drop["clarification"]["question"]
+    assert "2027-01-02" in drop["clarification"]["question"] and "unless you" in drop["clarification"]["question"], "it says what was done"
     ryokan = next(s for s in drop["created_nodes"] if s != named["trip"])
     trip = await store.get_node(named["trip"])
     assert trip is not None and trip["body_md"].endswith("- Рёкан в Киото по совету Саши") and "Япония 2027" in trip["aliases"]
