@@ -17,11 +17,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 
-from daedalus.atlas.prompts import turn_state
+from daedalus.atlas.context import FULL_OPEN, assistant_context, delta
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import atlas_service
 from daedalus.memory.privacy import PRIVATE_KEY
@@ -42,6 +43,8 @@ PROJECT_KIND = "atlas"
 PROJECT_DIR = "atlas-archivist"
 TITLE = "Archivist"
 ROLE_KEY = "atlas"
+CONTEXT_KEY = "atlas_context"
+"""Session metadata: the hash of each context section as the model was last told it."""
 
 
 class Archivist:
@@ -119,7 +122,9 @@ class Archivist:
         return {"session_id": session_id, "model": model, "busy": self.manager.is_running(session_id)}
 
     async def turn_notes(self, state: SessionState) -> str | None:
-        """The manager's turn-notes hook: the vault's counts and the operator's ``schema.md``, every Archivist turn."""
+        """The manager's turn-notes hook: the assistant's context block (:mod:`daedalus.atlas.context`). The whole
+        block goes with the first run, and again once the history no longer holds it (a compaction summarised it,
+        a revert cut it); every other run carries only the sections that changed, or nothing."""
         if not state.metadata.get(ROLE_KEY):
             return None
         service = atlas_service(self.app)
@@ -129,10 +134,25 @@ class Archivist:
         service.suggestions.pop(state.session.id, None)
         try:
             self._attach_telegram()
-            return "\n" + await turn_state(service)
-        except Exception:  # noqa: BLE001 — a turn starts without the counts rather than not at all
+            told = dict(state.metadata.get(CONTEXT_KEY) or {})
+            if told and not await self._history_holds_block(state):
+                told = {}
+            text, hashes = delta(told, await assistant_context(service, now=datetime.now(UTC)))
+            if hashes != told:
+                for meta in (state.metadata, state.session.metadata):
+                    meta[CONTEXT_KEY] = hashes
+                await self.manager.sessions.update_metadata(state.session.id, state.session.metadata)
+            return "\n" + text if text else ""
+        except Exception:  # noqa: BLE001 — a turn starts without the block rather than not at all
             logger.warning("could not prepare the Archivist's turn", exc_info=True)
             return None
+
+    async def _history_holds_block(self, state: SessionState) -> bool:
+        for message in await self.manager._working_history(state):
+            for block in message.content_blocks:
+                if FULL_OPEN in (getattr(block, "text", "") or ""):
+                    return True
+        return False
 
     def _attach_telegram(self) -> None:
         # Looked up at the Archivist's first turn and not at install: built before the Atlas service had

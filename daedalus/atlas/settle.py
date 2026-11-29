@@ -12,7 +12,7 @@ what it was unsure of. This pass is the coming back. It is deterministic up to t
    reason and a confidence.
 3. :func:`settle` applies it through the store. A merge only at ``merge_above`` or more: a wrong merge is
    the one mistake that silently poisons retrieval (two people of one name become one page), so in doubt
-   the pages are not merged but marked with each other under ``doubt.same_as``, which a later pass can
+   the pages are not merged but linked as ``probably_same``, which a later pass can
    upgrade to a merge or drop. Every merge is the store's merge, with its revision. What it did goes to the
    journal, each entry naming what to undo.
 """
@@ -243,19 +243,30 @@ async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embed
                     entries.append({"id": f"{group.id}:merge", "at": at, "action": "merged", "into": survivor, "pages": merged,
                                     "confidence": decision.confidence, "why": decision.why})
                 continue
+            # Not sure enough to merge: the pages are linked as probably the same, which the graph draws and a
+            # later pass can upgrade to a merge or drop, and each stays unsettled until one does.
             marked = []
             for slug in everyone:
                 node = await store.get_node(slug, include_sensitive=True)
                 if node is None:
                     continue
-                doubt = dict(node["frontmatter"].get("doubt") or {})
-                same = sorted({*doubt.get("same_as", []), *(s for s in everyone if s != slug)})
-                if same == sorted(doubt.get("same_as", [])):
-                    continue
-                doubt["same_as"] = same
-                await store.patch_node(slug, frontmatter={**node["frontmatter"], "settled": False, "doubt": doubt},
-                                       reason="settle: probably the same as " + ", ".join(same), actor="agent", expected_version=node["version"])
-                marked.append(slug)
+                linked = False
+                for other in everyone:
+                    first, second = sorted((slug, other))
+                    if other == slug or slug != first or await store.edge_exists(first, second, "probably_same"):
+                        continue
+                    if await store.get_node(other, include_sensitive=True) is None:
+                        continue
+                    await store.link_nodes(first, second, "probably_same", f"settle: {decision.why or 'probably the same'}",
+                                           confidence=decision.confidence)
+                    linked = True
+                if node["settled"]:
+                    await store.patch_node(slug, frontmatter={**node["frontmatter"], "settled": False},
+                                           reason="settle: probably the same as " + ", ".join(s for s in everyone if s != slug),
+                                           actor="agent", expected_version=node["version"])
+                    linked = True
+                if linked:
+                    marked.append(slug)
             if marked:
                 entries.append({"id": f"{group.id}:same", "at": at, "action": "marked_same", "pages": marked,
                                 "confidence": decision.confidence, "why": decision.why})
