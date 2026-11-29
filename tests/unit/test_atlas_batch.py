@@ -298,3 +298,21 @@ async def test_the_life_routes_journal_undo_runs_think_now_and_the_dry_run(filed
         back = (await client.post(f"/api/atlas/drops/{drop['id']}/undo")).json()
         assert back["batch"] and len(back["batch"]["drops"]) == 10
     assert ask.calls["atlas.compile"] == 7
+
+
+async def test_a_standing_wish_goes_to_the_profile_and_an_open_thread_to_its_page(store: AtlasStore, db: Database) -> None:
+    ask = ScriptedAsk(db, wish="Звонить маме раз в неделю")
+    service = build(store, ask)
+    items = messages()[:10]
+    items[5] = (items[5][0], "Звонить маме раз в неделю, не забывать")
+    await imported(service, store, items)
+    await service.start()
+    try:
+        await asyncio.wait_for(service.drain(), 30)
+    finally:
+        await service.stop()
+    wishes = await store.db.fetchone("SELECT body_md, parent_slug FROM atlas_nodes WHERE role = 'profile' AND kind = 'wishes'")
+    assert wishes is not None and "Звонить маме раз в неделю (every 7 days)" in wishes["body_md"] and wishes["parent_slug"]
+    person = await store.db.fetchone("SELECT slug FROM atlas_nodes WHERE title = 'Макс Петров'")
+    node = await store.get_node(person["slug"], include_sensitive=True)  # type: ignore[index]
+    assert node is not None and node["frontmatter"]["thread"]["what"] == "договориться о плитке" and node["frontmatter"]["thread"]["open"] is True
