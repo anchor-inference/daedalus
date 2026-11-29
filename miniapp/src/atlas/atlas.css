@@ -702,7 +702,7 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
   .atlas-episode-row { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
   /* The header holds the title, the chip and the new conversation on one row: the model's name gives way
      before its price does, since the price is what the chip is for. */
-  .pagehead .atlas-model-chip { max-width: 62vw; }
+  .pagehead .atlas-model-chip { max-width: 46vw; }
 }
 .atlas-run-head .atlas-month-chev { grid-area: auto; }
 
