@@ -14,7 +14,7 @@ import { relTime, fullTime, absDate } from "../format";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { atlasPath, navigate } from "../router";
-import { go, PageHeader, useMedia } from "../shell";
+import { go, Page as PageBody, PageHeader, useMedia } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton, Segmented, Select, confirmDialog } from "../ui/primitives";
@@ -560,6 +560,27 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
   const showTree = wide || (!slug && !file && !create);
   const showPage = !!(slug || file || create);
   const back = !wide && showPage ? atlasPath("pages") : undefined;
+  // An empty vault is the place's first screen, not a tree that found nothing beside a pane asking to pick.
+  if (status && status.counts.nodes === 0 && !showPage) {
+    const today = atlasPath("today");
+    const telegram = atlasPath("telegram");
+    return (
+      <>
+        <PageHeader title={t("atlas.view.wiki")} actions={<VaultActions toast={toast} />} />
+        <PageBody width="list" className="atlas-page atlas-wiki-empty">
+          <div className="atlas-hero" data-state="empty">
+            <span className="atlas-hero-mark" aria-hidden><Icon name="brain" size={28} /></span>
+            <h2 className="atlas-hero-title">{t("atlas.memory.empty")}</h2>
+            <p className="atlas-hero-body">{t("atlas.memory.emptyBody")}</p>
+            <div className="atlas-hero-starters">
+              <a className="atlas-starter" href={today} onClick={(e) => go(e, today)} data-starter="today"><span className="atlas-starter-t">{t("atlas.memory.toToday")}</span></a>
+              <a className="atlas-starter" href={telegram} onClick={(e) => go(e, telegram)} data-starter="import"><span className="atlas-starter-t">{t("atlas.today.start.import")}</span></a>
+            </div>
+          </div>
+        </PageBody>
+      </>
+    );
+  }
   return (
     <>
       <PageHeader title={t("atlas.view.wiki")} subtitle={status ? plural("atlas.wiki.count", status.counts.nodes) : undefined} back={back} actions={<VaultActions toast={toast} />} ruled />
