@@ -168,8 +168,19 @@ computer, so the link decides whether the agent gets it at all. ``Verify`` runs 
 SHELLS = ("all", "container", "none")
 """A link's ``shell``: every command tool, only while the session's commands run in its container, none."""
 
-_shell: weakref.WeakKeyDictionary[Any, dict[str, str]] = weakref.WeakKeyDictionary()
-"""Per session manager: the strictest ``shell`` of the links over each session, read with :data:`_held`."""
+FILE_READ_TOOLS: frozenset[str] = frozenset({"Read", "Find", "Search", "DocView", "ImageView", "AttachMedia", "NoteAttach"})
+"""The tools that read the session's folder: what a link's ``files: none`` takes away with the writing ones."""
+
+FILE_WRITE_TOOLS: frozenset[str] = frozenset({"Write", "AppendFile", "FinalizeFile", "Edit", "BrowserDownload"})
+"""The tools that change the session's folder: what ``files: read`` takes away. ``BrowserDownload`` is here
+because it copies what the browser fetched into the folder, which is writing a file there by another name."""
+
+FILES = ("all", "read", "none")
+"""A link's ``files``: every file tool, the reading ones alone, none."""
+
+_reach: weakref.WeakKeyDictionary[Any, dict[str, frozenset[str]]] = weakref.WeakKeyDictionary()
+"""Per session manager: the tools the strictest live link over each session takes away (its commands and
+file tools), read with :data:`_held` at a turn's start."""
 
 
 def shell_of(policy: Mapping[str, Any], place: str) -> str:
@@ -184,6 +195,26 @@ def shell_of(policy: Mapping[str, Any], place: str) -> str:
     if value == "container":
         return "all" if place == "container" else "none"
     return value
+
+
+def files_of(policy: Mapping[str, Any]) -> str:
+    """What a link's policy leaves the agent of the session's files: ``all``, ``read`` or ``none``. A link
+    without the field keeps every file tool, which is what links meant before it existed."""
+    value = policy.get("files", "all")
+    return value if value in FILES else "none"
+
+
+def taken(policy: Mapping[str, Any], place: str) -> frozenset[str]:
+    """The tools one link's policy takes away on a session in ``place``: its commands and its file tools."""
+    out: set[str] = set()
+    if shell_of(policy, place) == "none":
+        out |= SHELL_TOOLS
+    reach = files_of(policy)
+    if reach != "all":
+        out |= FILE_WRITE_TOOLS
+    if reach == "none":
+        out |= FILE_READ_TOOLS
+    return frozenset(out)
 
 
 def _snapshot(manager: Any) -> dict[str, bool]:
@@ -254,17 +285,17 @@ async def refresh(manager: Any, state: Any) -> bool:
     lineage = _lineage(manager, session_id, state.metadata)
     try:
         shared = await live_links(manager.db, lineage) > 0
-        shells = await _shells(manager, state, lineage) if shared else "all"
+        away = await _taken(manager, state, lineage) if shared else frozenset()
     except Exception:  # noqa: BLE001 — see above
         logger.exception("could not read the live links of session %s", session_id)
         return held.get(session_id, False)
     held[session_id] = shared
-    _shell.setdefault(manager, {})[session_id] = shells
+    _reach.setdefault(manager, {})[session_id] = away
     return shared
 
 
-async def _shells(manager: Any, state: Any, lineage: Sequence[str]) -> str:
-    """The strictest ``shell`` of the live links over the session's lineage: one link saying none is none."""
+async def _taken(manager: Any, state: Any, lineage: Sequence[str]) -> frozenset[str]:
+    """What the live links over the session's lineage take away together: one link saying none is none."""
     marks = ", ".join("?" for _ in lineage)
     rows = await manager.db.fetchall(f"SELECT revoked_at, expires_at, policy FROM session_shares WHERE revoked_at IS NULL AND session_id IN ({marks})", tuple(lineage))
     try:
@@ -272,10 +303,10 @@ async def _shells(manager: Any, state: Any, lineage: Sequence[str]) -> str:
     except Exception:  # noqa: BLE001 — a place that cannot be told is the host's, the stricter reading
         place = "host"
     now = datetime.now(UTC)
-    found = "all"
+    found: frozenset[str] = frozenset()
     for row in rows:
-        if live(dict(row), now) and shell_of(_policy(row["policy"]), place) == "none":
-            found = "none"
+        if live(dict(row), now):
+            found |= taken(_policy(row["policy"]), place)
     return found
 
 
@@ -285,32 +316,36 @@ def _policy(stored: Any) -> dict[str, Any]:
         found = json.loads(stored or "{}")
     except ValueError:
         found = None
-    return found if isinstance(found, dict) else {"shell": "none"}
+    return found if isinstance(found, dict) else {"shell": "none", "files": "none"}
 
 
-def mark_shell(manager: Any, session_id: str, policy: Mapping[str, Any], place: str) -> None:
-    """A link was made or changed: a stricter ``shell`` holds from the next call of a turn already running."""
-    if shell_of(policy, place) != "none":
+def mark_reach(manager: Any, session_id: str, policy: Mapping[str, Any], place: str) -> None:
+    """A link was made or changed: what it takes away holds from the next call of a turn already running,
+    in the session and its loaded helpers. Only ever adds: a loosened link frees nothing until the next
+    turn reads every link again, since another link may still hold it."""
+    away = taken(policy, place)
+    if not away:
         return
-    shells = _shell.setdefault(manager, {})
+    reach = _reach.setdefault(manager, {})
     for other, state in getattr(manager, "_states", {}).items():
         if session_id in _lineage(manager, other, getattr(state, "metadata", None)):
-            shells[other] = "none"
-    shells[session_id] = "none"
+            reach[other] = reach.get(other, frozenset()) | away
+    reach[session_id] = reach.get(session_id, frozenset()) | away
 
 
-def shell_withheld(manager: Any, session_id: str, metadata: Mapping[str, Any] | None = None) -> frozenset[str]:
-    """The command tools a link over the session takes away this turn: :data:`SHELL_TOOLS` or nothing.
+def link_withheld(manager: Any, session_id: str, metadata: Mapping[str, Any] | None = None) -> frozenset[str]:
+    """The command and file tools the links over the session take away this turn.
 
     A helper whose own turn has not started yet answers by the sessions it was made from, as :func:`held` does."""
-    shells = _shell.get(manager)
-    if not shells or not held(manager, session_id, metadata):
+    reach = _reach.get(manager)
+    if not reach or not held(manager, session_id, metadata):
         return frozenset()
-    if session_id in shells:
-        return SHELL_TOOLS if shells[session_id] == "none" else frozenset()
-    if any(shells.get(parent) == "none" for parent in _lineage(manager, session_id, metadata)[1:]):
-        return SHELL_TOOLS
-    return frozenset()
+    if session_id in reach:
+        return reach[session_id]
+    found: frozenset[str] = frozenset()
+    for parent in _lineage(manager, session_id, metadata)[1:]:
+        found |= reach.get(parent, frozenset())
+    return found
 
 
 def mark_shared(manager: Any, session_id: str) -> None:
@@ -350,8 +385,19 @@ SHELL_REFUSAL = (
 )
 
 
-def shell_refusal(tool: str) -> str:
-    return SHELL_REFUSAL.format(tool=tool)
+FILES_REFUSAL = (
+    "{tool} is not available: the person who shared this conversation by a link chose that the agent {what} "
+    "while the link lives. Tell the person you are working with that this is off here; do not try to get the "
+    "same result another way."
+)
+
+
+def link_refusal(tool: str) -> str:
+    """The sentence the agent is told when a link's ``shell`` or ``files`` took ``tool`` away."""
+    if tool in SHELL_TOOLS:
+        return SHELL_REFUSAL.format(tool=tool)
+    what = "changes no files" if tool in FILE_WRITE_TOOLS else "neither reads nor changes the conversation's files"
+    return FILES_REFUSAL.format(tool=tool, what=what)
 
 
 def kind_of(tool: str) -> str:
@@ -437,6 +483,9 @@ __all__ = [
     "KINDS",
     "REFUSAL",
     "RULE",
+    "FILES",
+    "FILE_READ_TOOLS",
+    "FILE_WRITE_TOOLS",
     "SHELLS",
     "SHELL_TOOLS",
     "STAYS",
@@ -444,14 +493,16 @@ __all__ = [
     "held",
     "kind_of",
     "live_links",
+    "files_of",
+    "link_refusal",
+    "link_withheld",
+    "mark_reach",
     "mark_shared",
-    "mark_shell",
     "refresh",
     "refusal",
     "shared_windows",
     "shell_of",
-    "shell_refusal",
-    "shell_withheld",
+    "taken",
     "turn_note",
     "within",
     "withheld",

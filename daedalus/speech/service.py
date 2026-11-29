@@ -374,7 +374,7 @@ def note_transcribers(speech: LocalSpeech, config: RuntimeConfig) -> list[Transc
     return chain
 
 
-async def transcribe_recording(speech: LocalSpeech, config: RuntimeConfig, manager: object, path: Path) -> str:
+async def transcribe_recording(speech: LocalSpeech, config: RuntimeConfig, manager: object, path: Path, *, local_only: bool = False) -> str:
     """The words in a recording, by the chosen transcriber and then by the fallback.
 
     The composer microphone, a Telegram voice note and the voice page's recorded utterance all come
@@ -382,11 +382,12 @@ async def transcribe_recording(speech: LocalSpeech, config: RuntimeConfig, manag
     the second is tried; when both fail, both reasons are in the one error.
 
     Raises ``TranscriptionError`` either way, so every call site keeps the one exception it already
-    catches. The recording itself is the caller's, and is never deleted here.
+    catches. The recording itself is the caller's, and is never deleted here. ``local_only`` leaves the
+    endpoint out: a live link that counts its dollars cannot count it, since nothing knows its price.
     """
     from daedalus.transport.telegram.voice import TranscriptionError  # Lazy: the transport imports this module
 
-    chain = note_transcribers(speech, config)
+    chain = [who for who in note_transcribers(speech, config) if not (local_only and who.kind == CLOUD)]
     if not chain:
         raise TranscriptionError("no speech-to-text endpoint is configured")
     failures: list[str] = []

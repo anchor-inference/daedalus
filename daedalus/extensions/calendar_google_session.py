@@ -365,8 +365,15 @@ class GoogleCalendars:
                     cursors: dict[str, Any], pending: dict[str, Any]) -> int:
         by_id = {row["id"]: row for row in calendars}
         rows = await self.db.fetchall(
-            "SELECT * FROM calendar_events WHERE account_id=? AND dirty!='' AND conflict='' AND series_id IS NULL ORDER BY updated_at", (account_id,),
+            "SELECT * FROM calendar_events WHERE account_id=? AND dirty!='' AND conflict='' ORDER BY updated_at", (account_id,),
         )
+        # Google's editor is driven for one plain event at a time; a repeating series or one changed
+        # occurrence of it has no way through it. Those stayed pending with nothing to say why (and a
+        # series would have gone out as a single event), so they are held back by name instead: the
+        # account lists them and the event says it, and they wait for a way that can write them.
+        held = [row["id"] for row in rows if row["recurrence"] or row["series_id"]]
+        credentials["held"] = held
+        rows = [row for row in rows if not (row["recurrence"] or row["series_id"])]
         if not rows:
             return 0
         web = self._browser(credentials)

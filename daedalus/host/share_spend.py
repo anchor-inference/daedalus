@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -188,6 +189,105 @@ async def exhausted(app: Application, share_id: str) -> str | None:
     return None
 
 
+HOLD_SECONDS = 600.0
+"""How long a hold outlives a call whose usage never came back (a failed or cut request): long enough for
+the longest call to finish, short enough that a lost one does not keep a link refusing for long."""
+
+HELD = ("This link's limit is close, and calls already under way may spend what is left of it; this one was "
+        "not started. It can be sent again once they finish.")
+
+HOLDS = "_link_holds"
+"""The session manager's attribute that keeps, per link, ``(until, dollars, weekly points)`` of each call
+admitted and not yet counted: kept on the manager so that it lives and dies with the installation's runs."""
+
+
+def _links(manager: Any) -> dict[str, list[tuple[float, float, float]]]:
+    found = getattr(manager, HOLDS, None)
+    if found is None:
+        found = {}
+        setattr(manager, HOLDS, found)
+    return found
+
+
+def _live_holds(manager: Any, share_id: str) -> list[tuple[float, float, float]]:
+    links = _links(manager)
+    now = time.monotonic()
+    kept = [hold for hold in links.get(share_id, []) if hold[0] > now]
+    if kept:
+        links[share_id] = kept
+    else:
+        links.pop(share_id, None)
+    return kept
+
+
+def held(manager: Any, share_id: str) -> tuple[float, float]:
+    """What the calls under way of a link may still spend: ``(dollars, weekly points)``."""
+    found = _live_holds(manager, share_id)
+    return sum(hold[1] for hold in found), sum(hold[2] for hold in found)
+
+
+def release(manager: Any, share_id: str) -> None:
+    """A call of the link was counted: its hold goes. The oldest goes first, since calls are not told apart
+    here; what matters is the sum, and every admitted call is counted once or times out."""
+    found = _live_holds(manager, share_id)
+    if found:
+        found.pop(0)
+
+
+def _request_tokens(request: Any) -> int:
+    """A dear guess at a request's input tokens: its serialized text at four characters a token, which
+    counts pictures and markup as text and so errs on the side a limit must."""
+    try:
+        return len(request.model_dump_json()) // 4
+    except Exception:  # noqa: BLE001 — a request that cannot be measured is held at its output alone
+        return 0
+
+
+async def bound(db: Database, config: Any, endpoint: Any, request: Any) -> tuple[float, float]:
+    """The most one call may spend before it is made: its input (guessed dear) and every output token it
+    may write, at the model's price in dollars or at the weekly share's price in points. Unpriced and free
+    calls bound nothing a limit counts."""
+    tokens = _request_tokens(request) + int(getattr(request, "max_tokens", 0) or 0)
+    provider = str(getattr(endpoint, "id", "") or "")
+    if provider and billing_of(config, provider) == "subscription":
+        conf = config.providers.get(provider)
+        upstream = keyproxy_upstream(conf.base_url) if conf is not None else ""
+        price = await weekly_price(db, config, upstream, "") if upstream else None
+        return 0.0, tokens * (price if price is not None else FALLBACK_POINTS_PER_TOKEN)
+    if endpoint.kind == "llamacpp" or endpoint.plan_for(request.model):
+        return 0.0, 0.0
+    price = endpoint.pricing_for(request.model)
+    if price is None or price.input is None or price.output is None:
+        return 0.0, 0.0
+    output = int(getattr(request, "max_tokens", 0) or 0)
+    return ((tokens - output) * price.input + output * price.output) / 1_000_000, 0.0
+
+
+async def reserve(app: Any, share_id: str, usd: float, pct: float) -> str | None:
+    """Admit one call of a link and hold what it may spend, or say why not.
+
+    The limit is checked before every call, but spend is known only after one, so calls running side by
+    side (the leader's and its helpers') were each admitted against the same remainder and could all cross
+    it together. Holding each admitted call's bound makes the next one see the remainder as already
+    promised: a call starts only while what is spent and what is held stays under the limit. A lone call
+    is always admitted while anything is left, so the most a link can pass its limit by is one call's
+    bound, never one per call in flight."""
+    db = app.db if hasattr(app, "db") else app
+    found = await spent_of(db, share_id)
+    if found is None:
+        return None
+    policy, spent_usd, spent_pct = found
+    held_usd, held_pct = held(app, share_id)
+    money, weekly = policy.get("budget_usd"), policy.get("budget_weekly_pct")
+    if held_usd and isinstance(money, int | float) and not isinstance(money, bool) and spent_usd + held_usd >= float(money):
+        return HELD
+    if held_pct and isinstance(weekly, int | float) and not isinstance(weekly, bool) and spent_pct + held_pct >= float(weekly):
+        return HELD
+    if (usd or pct) and (money is not None or weekly is not None):
+        _links(app).setdefault(share_id, []).append((time.monotonic() + HOLD_SECONDS, usd, pct))
+    return None
+
+
 UNPRICED = ("This link has a spending limit, and the model {model} has no known price, so what it spends could not be "
             "counted; the call was refused. The person who shared it can allow unpriced models or choose another one.")
 
@@ -243,6 +343,8 @@ class LinkUsageSink(UsageSink):
             await charge(self.manager.db, self.manager.config, share, record)
         except Exception:  # noqa: BLE001
             logger.warning("could not count a call against live link %s", share, exc_info=True)
+        finally:
+            release(self.manager, share)
 
 
-__all__ = ["FALLBACK_POINTS_PER_TOKEN", "STOPPED", "UNPRICED", "LinkUsageSink", "billing_of", "charge", "exhausted", "quota_account", "spent_of", "unpriced", "weekly_window", "unpriced_refused", "weekly_price"]
+__all__ = ["FALLBACK_POINTS_PER_TOKEN", "HELD", "STOPPED", "UNPRICED", "LinkUsageSink", "billing_of", "bound", "charge", "exhausted", "held", "release", "reserve", "quota_account", "spent_of", "unpriced", "weekly_window", "unpriced_refused", "weekly_price"]

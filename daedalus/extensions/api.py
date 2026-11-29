@@ -238,7 +238,7 @@ from daedalus.speech import tts_catalog
 from daedalus.speech.embedding_catalog import MODEL as SEARCH_MODEL
 from daedalus.speech.engine import CACHE as ENGINE_CACHE
 from daedalus.speech.engine import SAMPLE_RATE, SpeechError, clamp_rate
-from daedalus.speech.service import note_transcribers, recogniser_available, transcribe_recording
+from daedalus.speech.service import CLOUD, note_transcribers, recogniser_available, transcribe_recording
 from daedalus.speech.tts_engine import CACHE as VOICE_CACHE
 from daedalus.speech.tts_engine import MAX_SPEED, MIN_SPEED, TtsError
 from daedalus.speech.tts_service import MEDIA_TYPE_HEADER, SEQUENCE_TYPE
@@ -3152,7 +3152,12 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # The door narrows the stream to the link's session; what of that session the visitor may see
             # is narrowed here, by type and by the link's terminal setting (``events.visitor_keeps``).
             row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
-            keep = visitor_keeps(share_policy.terminals(share_policy.parse(row["policy"] if row is not None else None)))
+            terminals = share_policy.terminals(share_policy.parse(row["policy"] if row is not None else None))
+            boxed: set[str] = set()
+            if terminals == "container":
+                rows = await app.db.fetchall("SELECT id FROM terminals WHERE owner_kind = 'session' AND owner_id = ? AND env = 'container'", (session,))
+                boxed = {str(found["id"]) for found in rows}
+            keep = visitor_keeps(terminals, boxed)
         frames = event_stream(
             manager.bus, flt, after=cursor, is_disconnected=request.is_disconnected, client=client, kind=kind,
             on_open=opened, on_close=closed, keep=keep,
@@ -3622,7 +3627,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "local": app.speech.state(),
         }
 
-    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str) -> dict[str, Any]:
+    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str, *, local_only: bool = False) -> dict[str, Any]:
         """A recording from the site's microphone → its words, marked as a transcript, for a composer.
 
         A recording that could not be transcribed is kept in ``kept``, not deleted: the error names
@@ -3658,7 +3663,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         else:
             raise HTTPException(422, "send the audio, or the name of a kept recording")
         try:
-            transcript = await transcribe_recording(app.speech, app.config, manager, target)
+            transcript = await transcribe_recording(app.speech, app.config, manager, target, local_only=local_only)
         except TranscriptionError as exc:
             logger.warning("voice note %s kept after a failed transcription: %s", target.name, exc)
             raise HTTPException(502, {"message": str(exc), "recording": target.name}) from exc
@@ -3691,8 +3696,22 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         recording: str = Form(""),
         _: dict[str, Any] = Depends(auth),
     ) -> dict[str, Any]:
-        """A voice note in a session's composer; see ``transcribe_into``."""
-        return await transcribe_into(await session_recordings(session_id), audio, recording)
+        """A voice note in a session's composer; see ``transcribe_into``.
+
+        A live link's visitor's note is the link's spending like any call their turn makes. A local model
+        costs nothing and is counted as nothing. The endpoint is priced by nobody here, so under a money
+        limit it is what an unpriced model is: left out unless the link allows unpriced models, and the
+        note refused when nothing else can hear it. Before, it ran outside the link's spend whatever the
+        link said."""
+        local_only = False
+        if _.get("via") == "share":
+            row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
+            policy = share_policy.parse(row["policy"] if row is not None else None)
+            local_only = policy.get("budget_usd") is not None and policy.get("allow_unpriced") is False
+            if local_only and not any(who.kind != CLOUD for who in note_transcribers(app.speech, app.config)):
+                raise HTTPException(403, {"message": "this link counts what it spends and the speech-to-text service has no known price; type the message instead",
+                                          "code": "unpriced"})
+        return await transcribe_into(await session_recordings(session_id), audio, recording, local_only=local_only)
 
     @api.delete("/api/sessions/{session_id}/transcribe/{recording}")
     async def forget_recording(session_id: str, recording: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

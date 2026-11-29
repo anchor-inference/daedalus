@@ -1536,17 +1536,27 @@ the wiki and agent-to-agent messages. A type added tomorrow is not on this list,
 somebody decides it may be."""
 
 
-def visitor_keeps(terminals: str) -> Callable[["AppEvent"], bool]:
+def visitor_keeps(terminals: str, container_terminals: set[str] | None = None) -> Callable[["AppEvent"], bool]:
     """Whether an event of the link's session reaches its visitor, under the link's ``terminals`` setting.
 
     ``none`` takes every terminal event away (their titles, commands and working folders name what runs in
-    the terminals the link hides). A project's notes and canvases are the project's, not the chat's."""
+    the terminals the link hides). ``container`` keeps only the events of the session's container terminals,
+    by the rule the terminal listing uses: ``container_terminals`` holds the ids of those that existed when
+    the stream opened, and a ``terminal.created`` of a container terminal adds its id as it arrives. Before,
+    only ``none`` was narrowed, so the host terminals' commands and folders reached a visitor whose listing
+    and sockets left those terminals out. A project's notes and canvases are the project's, not the chat's."""
+    known = container_terminals if container_terminals is not None else set()
 
     def keep(event: "AppEvent") -> bool:
         if event.type not in VISITOR_TYPES:
             return False
         if terminals == "none" and event.type.startswith("terminal."):
             return False
+        if terminals == "container" and event.type.startswith("terminal."):
+            if event.type == "terminal.created" and event.payload.get("env") == "container" and event.terminal_id:
+                known.add(event.terminal_id)
+            if event.terminal_id not in known:
+                return False
         if event.type in ("notes.changed", "canvas.changed") and event.payload.get("scope") != "chat":
             return False
         return True

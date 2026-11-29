@@ -5,9 +5,11 @@ the value a visitor's turn uses and the picks the visitor may switch to; a role 
 own, free as it always was. ``budget_usd`` and ``budget_weekly_pct`` bound what the visitor's turns may
 spend, ``terminals`` says which of the session's terminals the link shows, ``shell`` whether the agent may
 run commands at all (on a session in a host folder those run on the operator's computer), and
-``allow_unpriced`` whether a model with no known price may run under a money limit. ``{}`` is a link with
-no limits, which is what every link made before the policy existed carries; a missing ``shell`` is every
-command and a missing ``allow_unpriced`` lets unpriced models run, which is what those links meant.
+``files`` whether the agent and the visitor may change the session's files, only read them, or neither (on
+a host folder those are the operator's own), and ``allow_unpriced`` whether a model with no known price may
+run under a money limit. ``{}`` is a link with no limits, which is what every link made before the policy
+existed carries; a missing ``shell`` is every command, a missing ``files`` every file tool, and a missing
+``allow_unpriced`` lets unpriced models run, which is what those links meant.
 
 Everything here is pure: the stored text in, a checked dict out. A policy is checked once, when the
 operator writes it, against the roles and presets the session has then; what is read back later is
@@ -22,6 +24,7 @@ import math
 from typing import Any
 
 TERMINALS = ("all", "container", "none")
+FILES = ("all", "read", "none")
 BUDGET_USD_MAX = 100_000.0
 ROLES_MAX = 64
 ALLOWED_MAX = 64
@@ -59,7 +62,7 @@ def validate(raw: Any, roles: list[dict[str, Any]], place: str) -> dict[str, Any
         return {}
     if not isinstance(raw, dict):
         raise PolicyError("policy", "an object")
-    extra = set(raw) - {"roles", "budget_usd", "budget_weekly_pct", "terminals", "shell", "allow_unpriced"}
+    extra = set(raw) - {"roles", "budget_usd", "budget_weekly_pct", "terminals", "shell", "files", "allow_unpriced"}
     if extra:
         raise PolicyError(f"policy.{sorted(extra)[0]}", "not a setting of a link")
     kept: dict[str, Any] = {}
@@ -131,6 +134,11 @@ def validate(raw: Any, roles: list[dict[str, Any]], place: str) -> dict[str, Any
         raise PolicyError("policy.shell", f"one of {', '.join(terminal_choices(place))} for a session on the {place}")
     if shell != "all":
         kept["shell"] = shell
+    reach = raw.get("files", "all")
+    if reach not in FILES:
+        raise PolicyError("policy.files", f"one of {', '.join(FILES)}")
+    if reach != "all":
+        kept["files"] = reach
     unpriced = raw.get("allow_unpriced")
     if unpriced is not None and not isinstance(unpriced, bool):
         raise PolicyError("policy.allow_unpriced", "true or false")
@@ -156,13 +164,20 @@ def parse(stored: str | None) -> dict[str, Any]:
     except ValueError:
         found = None
     if not isinstance(found, dict):
-        return {"terminals": "none", "shell": "none", "budget_usd": 0.0, "budget_weekly_pct": 0.0, "allow_unpriced": False, "roles": {}, "broken": True}
+        return {"terminals": "none", "shell": "none", "files": "none", "budget_usd": 0.0, "budget_weekly_pct": 0.0, "allow_unpriced": False, "roles": {}, "broken": True}
     return found
 
 
 def terminals(policy: dict[str, Any]) -> str:
     value = policy.get("terminals", "all")
     return value if value in TERMINALS else "none"
+
+
+def files(policy: dict[str, Any]) -> str:
+    """What a link leaves of the session's files: ``all``, ``read`` or ``none``. A link without the field is
+    one made before it existed and keeps every file tool, as it did; a value that cannot be read is none."""
+    value = policy.get("files", "all")
+    return value if value in FILES else "none"
 
 
 def role(policy: dict[str, Any], role_id: str) -> dict[str, Any] | None:
@@ -215,7 +230,8 @@ def limits(policy: dict[str, Any], spent_usd: float, spent_weekly_pct: float) ->
         },
         "terminals": terminals(policy),
         "shell": policy.get("shell", "all") if policy.get("shell", "all") in TERMINALS else "none",
+        "files": files(policy),
     }
 
 
-__all__ = ["TERMINALS", "PolicyError", "allows", "limits", "parse", "presets_allowed", "role", "terminal_choices", "terminals", "validate"]
+__all__ = ["FILES", "TERMINALS", "PolicyError", "allows", "files", "limits", "parse", "presets_allowed", "role", "terminal_choices", "terminals", "validate"]
