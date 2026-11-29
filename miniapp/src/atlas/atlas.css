@@ -22,8 +22,8 @@
 /* Shared bits */
 /* The accent as text over its own tint: the bare accent read 3.3:1 on a dark card, under what body text
    needs; drawn part of the way to the text colour it keeps its hue and reads in both themes. */
-.atlas-page, .atlas-chat, .atlas-graph, .atlas-lint, .atlas-sources, .atlas-capture, .atlas-pagewrap { --atlas-ink: color-mix(in srgb, var(--primary) 55%, var(--fg)); }
-.atlas-nav .sb-nav.on .sb-nav-n, .atlas-lint .tab.on .tab-count { color: var(--fg-2); }
+.atlas-page, .atlas-today, .atlas-graph, .atlas-findings, .atlas-sources, .atlas-capture, .atlas-pagewrap { --atlas-ink: color-mix(in srgb, var(--primary) 55%, var(--fg)); }
+.atlas-nav .sb-nav.on .sb-nav-n, .atlas-findings .tab.on .tab-count { color: var(--fg-2); }
 .atlas-page { padding-bottom: var(--space-8); }
 .atlas-kind-chip { display: inline-flex; align-items: center; height: var(--chip-h-dense); padding: 0 var(--space-2); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--atlas-ink); font-size: var(--fs-12); font-weight: 500; white-space: nowrap; }
 .atlas-cluster-chip { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; height: var(--chip-h-dense); padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--fg-2); font-size: var(--fs-12); }
@@ -343,17 +343,8 @@ h1.atlas-article-title { margin: 0 0 var(--space-2); font-size: var(--fs-22); li
   .atlas-graph-body.has-insp, .atlas-graph-body:has(.atlas-graph-insp) { grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 380px); }
 }
 
-/* The Archivist's chat: the app's own conversation under one slim row of the mode's own. */
-.screen.atlas-chat { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; }
-.atlas-chat-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.atlas-chat-main > .chat, .atlas-chat-main > div:last-child { flex: 1; min-height: 0; }
-.atlas-chat-empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-6) 0; }
-.atlas-chat-examples, .atlas-chat-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
-.atlas-chat-actions { justify-content: flex-start; padding: var(--space-2) 0; }
-/* At every width the chat fills the screen and scrolls inside itself, so the composer stays at the
-   bottom edge: left to grow with its content on a phone, it ended below the fold. */
-.main:has(.atlas-chat) { overflow: hidden; }
-.screen.atlas-chat { flex: 1; min-height: 0; overflow: hidden; }
+/* What the assistant offered under its answer: buttons in the conversation's flow. */
+.atlas-chat-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: var(--space-2); padding: var(--space-2) 0; }
 
 /* Sources */
 .atlas-sources { display: flex; flex-direction: column; gap: var(--space-4); }
@@ -426,7 +417,6 @@ h1.atlas-article-title { margin: 0 0 var(--space-2); font-size: var(--fs-22); li
 .atlas-tg-past-m { color: var(--fg-3); }
 
 /* Hygiene */
-.atlas-lint { display: flex; flex-direction: column; gap: var(--space-4); }
 .atlas-lint-progress { display: flex; flex-direction: column; gap: var(--space-1); color: var(--fg-2); font-size: var(--fs-13); }
 .atlas-lint-list { display: flex; flex-direction: column; gap: var(--space-3); }
 .atlas-lint-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); min-width: 0; }

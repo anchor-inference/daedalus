@@ -869,7 +869,7 @@ def telegram_drops(host: Host) -> list[dict[str, Any]]:
 def part_telegram(page: Page, host: Host) -> None:
     """Sources → Telegram: QR sign-in, a channel allowed, Saved Messages imported (paused, resumed), the drops in, signed out."""
     host.telegram.prepare = prepare_telegram
-    open_app(page, host, "/atlas/sources")
+    open_app(page, host, "/atlas/sources/telegram")
     page.locator("[data-action='tg-qr']").click()
     qr = page.locator(".atlas-tg-qrbox img")
     qr.wait_for(timeout=15000)
@@ -926,7 +926,7 @@ def part_telegram(page: Page, host: Host) -> None:
 
 def part_logout(page: Page, host: Host) -> None:
     """Signed out of Telegram from Sources; the sign-in comes back."""
-    open_app(page, host, "/atlas/sources")
+    open_app(page, host, "/atlas/sources/telegram")
     page.locator("[data-action='tg-logout']").click()
     page.locator("[role='alertdialog'] .btn.danger, .confirm .btn.danger").last.click()
     page.wait_for_selector(".atlas-tg-signin[data-step='choose']", timeout=15000)
