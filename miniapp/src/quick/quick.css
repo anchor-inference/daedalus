@@ -6,6 +6,10 @@
 html:has(.quick), body:has(.quick) { background: var(--card); overflow: hidden; }
 body:has(.quick) #root { min-height: 0; }
 
+/* The box not in front: Quick Chat's while Quick Drop is shown, or the reverse (QuickWindow.tsx).
+   `display: flex` below would otherwise win over the attribute. */
+.quick[hidden] { display: none; }
+
 /* The window is 680 px wide, which the app's own rules take for a phone (40 px controls, 16 px prose).
    It is a desktop window driven with a mouse, so the desktop's control heights come back for it, as
    they do for the Chrome side panel. */
@@ -196,3 +200,13 @@ body:has(.quick) #root { min-height: 0; }
 .quick-computer.open { grid-template-rows: 1fr; opacity: 1; }
 .quick-computer-inner { min-height: 0; overflow: hidden; }
 .quick-computer.open .quick-computer-inner { padding-bottom: 2px; }
+
+/* Quick Drop is the same box with a plain text field: no code cards, no completion lists, so the
+   field is a textarea that grows with what is typed up to the cap Quick Chat's field has. */
+.quick-drop-title { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-1); font-size: var(--fs-13); font-weight: 500; color: var(--fg-2); }
+.quick-drop-field { box-sizing: border-box; width: 100%; resize: none; field-sizing: content; overflow-y: auto; }
+/* A failed drop says why and that the draft is kept: a sentence or two, not a line cut short. */
+.quick-drop .quick-status-text { white-space: normal; }
+
+/* The Quick window while hidden: see QuickWindow, which lifts this as the next mode is drawn. */
+html.quick-veiled body { visibility: hidden; }

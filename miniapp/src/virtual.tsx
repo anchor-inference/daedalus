@@ -358,9 +358,12 @@ export type WindowedRowsProps = {
   overscan?: number;
   /** Below this many rows nothing is windowed and the rows are rendered exactly as they were. */
   threshold?: number;
+  /** A row that is rendered wherever it is, as the focused one is: the row an address names (a deep
+   *  link to one drop, the page open beside the tree), which scrolls itself into view. */
+  pin?: number;
 };
 
-export function WindowedRows({ keys, render, host, rowSelector, estimate = 64, overscan = 400, threshold = 24 }: WindowedRowsProps) {
+export function WindowedRows({ keys, render, host, rowSelector, estimate = 64, overscan = 400, threshold = 24, pin = -1 }: WindowedRowsProps) {
   const sizes = useRef(new Map<string, number>());
   const scroller = useRef<HTMLElement | null>(null);
   /** The row the reader is on, so the window never unmounts it from under them. */
@@ -420,8 +423,12 @@ export function WindowedRows({ keys, render, host, rowSelector, estimate = 64, o
       start = Math.min(start, focused.current);
       end = Math.max(end, focused.current + 1);
     }
+    if (pin >= 0 && pin < keys.length) {
+      start = Math.min(start, pin);
+      end = Math.max(end, pin + 1);
+    }
     setRange((r) => (r.start === start && r.end === end ? r : { start, end }));
-  }, [keys.length, heights, host, overscan, resolve, rowSelector, windowed]);
+  }, [keys.length, heights, host, overscan, resolve, rowSelector, windowed, pin]);
 
   useEffect(() => {
     if (windowed) recompute();

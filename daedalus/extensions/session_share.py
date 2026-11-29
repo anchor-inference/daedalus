@@ -172,9 +172,13 @@ class SessionShares:
     async def create(self, session_id: str, *, expires_hours: float | None = None, label: str = "", password: str | None = None,
                      policy: dict[str, Any] | None = None) -> dict[str, Any]:
         """A new link. ``policy`` is one :func:`daedalus.extensions.share_policy.validate` already checked."""
-        found = await self.app.db.fetchone("SELECT id FROM sessions WHERE id = ?", (session_id,))
+        found = await self.app.db.fetchone("SELECT id, metadata FROM sessions WHERE id = ?", (session_id,))
         if found is None:
             raise KeyError(session_id)
+        if json.loads(found["metadata"] or "{}").get("atlas"):
+            # The Archivist's history holds the operator's sensitive pages as it read them; withholding its
+            # tools would still show a visitor every page already in the transcript.
+            raise ValueError("the Archivist's conversation is never shared by a link: it reads the wiki's sensitive pages")
         if expires_hours is not None and not 0 < expires_hours <= EXPIRY_HOURS_MAX:
             raise ValueError(f"a link expires within {EXPIRY_HOURS_MAX} hours, or never")
         hashed = await asyncio.to_thread(hash_password, check_new_password(password)) if password is not None else None

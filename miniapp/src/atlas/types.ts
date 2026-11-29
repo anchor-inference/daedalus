@@ -1,0 +1,158 @@
+// What the Atlas routes answer, field for field as the host's store returns them (daedalus/stores/
+// atlas.py); the contract that fixes each shape is written down once beside the routes. A list row is
+// the page without its body, so a listing of three hundred pages stays small.
+
+export const KINDS = ["thought", "image", "link", "file", "concept", "decision", "quote", "event", "person", "project"] as const;
+export type Kind = (typeof KINDS)[number];
+
+export const RELATIONS = ["supports", "contradicts", "mentions", "inspired_by", "part_of", "recommended_by", "derived_from", "uses", "supersedes"] as const;
+export type Relation = (typeof RELATIONS)[number];
+
+export type Sensitivity = "normal" | "private" | "sensitive";
+
+export type NodeRow = {
+  id: string;
+  slug: string;
+  kind: Kind;
+  title: string;
+  summary: string;
+  aliases: string[];
+  raw_refs: string[];
+  cluster_id: string | null;
+  sensitivity: Sensitivity;
+  confidence: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  /** Search answers only: the host's fused rank (higher is better) and the matched words in brackets. */
+  score?: number;
+  snippet?: string;
+};
+
+export type AtlasNode = NodeRow & {
+  body_md: string;
+  frontmatter: Record<string, unknown>;
+  file_hash: string;
+  deleted_at: string | null;
+};
+
+/** A page named by another answer: enough to draw a link with its title. */
+export type NodeLite = { slug: string; title: string; kind: Kind; sensitivity: Sensitivity; aliases?: string[]; updated_at?: string };
+
+export type Edge = { id: string; from_slug: string; to_slug: string; relation: Relation; why: string; confidence: number; raw_id: string | null; created_at: string };
+
+export type Cluster = { id: string; name: string; color_token: string; summary: string; node_count: number; updated_at: string };
+
+export type RawItem = {
+  id: string;
+  sha256: string;
+  source_kind: "drop" | "tg" | "web" | "file" | "voice";
+  source_ref: string;
+  path: string;
+  mime: string;
+  size: number;
+  extracted_text: string;
+  status: string;
+  created_at: string;
+  deduplicated: boolean;
+  /** The file's own name, and the one address its bytes are fetched from. */
+  name: string;
+  url: string;
+};
+
+export type Revision = {
+  id: string;
+  node_slug: string;
+  version: number;
+  diff_unified: string;
+  prev_title: string;
+  prev_summary: string;
+  prev_aliases: string[];
+  prev_sensitivity: Sensitivity;
+  actor: "agent" | "operator" | "watcher" | "system";
+  reason: string;
+  raw_id: string | null;
+  created_at: string;
+};
+
+export type TraceStep = {
+  step: string;
+  tool: string;
+  status: "running" | "done" | "failed";
+  text: string;
+  slug: string | null;
+  at: string;
+  ms: number | null;
+};
+
+export type ClarifyOption = { id: string; label: string };
+export type Clarification = {
+  question: string;
+  options: ClarifyOption[];
+  free_text: boolean;
+  default: string | null;
+  context: Record<string, unknown>;
+  answered: { option: string | null; text: string; at: string } | null;
+};
+
+export type DropStatus = "queued" | "processing" | "done" | "needs_clarification" | "failed";
+
+/** Where a drop was made: the app's own stream, the quick capture, or the desktop's Quick Drop window (the `source` field of `POST /api/atlas/drops`). */
+export type DropSource = "app" | "quick" | "desk";
+
+export type DropNode = { slug: string; title: string; kind: Kind; action: "created" | "patched"; version: number; deleted?: boolean };
+
+export type Drop = {
+  id: string;
+  raw_id: string | null;
+  author_input: string;
+  status: DropStatus;
+  step: string;
+  trace: TraceStep[];
+  clarification: Clarification | null;
+  created_nodes: string[];
+  error: string;
+  created_at: string;
+  updated_at: string;
+  raws: RawItem[];
+  nodes: DropNode[];
+};
+
+export type NodeDetail = { node: AtlasNode; backlinks: Edge[]; outgoing: Edge[]; neighbours: NodeLite[]; raws: RawItem[]; cluster: Cluster | null };
+
+export type NodePreview = { slug: string; title: string; kind: Kind; summary: string; cluster_id: string | null; sensitivity: Sensitivity; updated_at: string; excerpt: string };
+
+export type Page<T> = { items: T[]; total: number; offset: number; limit: number };
+
+export type ArchivistState = "idle" | "compiling" | "needs_you" | "error";
+
+export type AtlasStatus = {
+  counts: { nodes: number; edges: number; raws: number; drops_open: number; needs_you: number; lint_open: number; clusters: number };
+  kinds: Record<Kind, number>;
+  archivist: { state: ArchivistState; compiling: number; needs_you: number; detail: string };
+  clusters: Cluster[];
+  recent: NodeLite[];
+  sources: { telegram: string; calendar: string };
+};
+
+export type VaultFile = { name: "index.md" | "log.md" | "schema.md"; body: string; updated_at: string; editable: boolean; truncated?: boolean };
+
+export type GraphNode = { slug: string; title: string; kind: Kind; cluster_id: string | null; sensitivity: Sensitivity; degree: number; updated_at: string };
+export type GraphAnswer = { nodes: GraphNode[]; edges: Omit<Edge, "raw_id" | "created_at">[]; clusters: Cluster[]; total_nodes: number; total_edges: number; truncated: boolean; focus: string | null };
+
+export type LintIssue = {
+  id: string;
+  kind: "conflict" | "orphan" | "duplicate" | "stale";
+  primary_slug: string;
+  secondary_slug: string | null;
+  payload: Record<string, unknown>;
+  status: "open" | "resolved" | "dismissed";
+  created_at: string;
+  resolved_at: string | null;
+  primary_title: string;
+  secondary_title: string | null;
+};
+
+/** The seven destinations of the mode, in the order the column lists them. */
+export const VIEWS = ["drop", "wiki", "kinds", "graph", "chat", "sources", "lint"] as const;
+export type AtlasView = (typeof VIEWS)[number];

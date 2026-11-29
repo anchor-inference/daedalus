@@ -472,6 +472,7 @@ function effortLabel(id: string): string {
  *  efforts and accounts it may use. */
 function AllowedPicker({ role, value: own, allowed, onChange, phone }: { role: ShareRole; value: RoleForm; allowed: AllowedEntry[]; onChange: (next: AllowedEntry[]) => void; phone: boolean }) {
   const value = own.preset;
+  const agent = role.chooser === "agent";
   const [query, setQuery] = useState("");
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const providers = useMemo(() => {
@@ -549,13 +550,20 @@ function AllowedPicker({ role, value: own, allowed, onChange, phone }: { role: S
                   {isOwn && <span className="sub live-allowed-own">{t("live.allowed.own")}</span>}
                   <span className={`live-bill ${preset.billing}`}>{billingWord(preset)}</span>
                 </label>
-                {kept && (preset.efforts.length > 1 || preset.accounts.length > 1) && (
+                {kept && (preset.efforts.length > 1 || (preset.accounts.length > 1 && !(agent && isOwn))) && (
                   <div className="live-allowed-subs">
                     {preset.efforts.length > 1 && (
                       <Chips label={t("live.allowed.efforts")} anyLabel={t("live.allowed.any")} values={preset.efforts.map((id) => ({ id, label: effortLabel(id) }))} chosen={kept.efforts}
                         fixed={isOwn ? own.effort : ""} onToggle={(id, next) => setEntry(preset.id, { efforts: id === "" ? [] : toggleIn(kept.efforts, id, next) })} />
                     )}
-                    {preset.accounts.length > 1 && (
+                    {/* The agent names a model and an effort, never an account: a helper runs on the one account
+                        chosen here, so several would be a promise kept only for the first. On the value's own
+                        preset it runs on the value's account, which is chosen above. */}
+                    {preset.accounts.length > 1 && agent && !isOwn && (
+                      <Chips single label={t("live.allowed.account")} anyLabel={t("live.allowed.account.any")} anyTitle={t("live.allowed.account.any.title")} values={preset.accounts.map((a) => ({ id: a.id, label: a.name }))}
+                        chosen={kept.accounts.slice(0, 1)} fixed="" onToggle={(id) => setEntry(preset.id, { accounts: id === "" ? [] : [id] })} />
+                    )}
+                    {preset.accounts.length > 1 && !agent && (
                       <Chips label={t("live.allowed.accounts")} anyLabel={t("live.allowed.any")} values={preset.accounts.map((a) => ({ id: a.id, label: a.name }))} chosen={kept.accounts}
                         fixed={isOwn ? own.account : ""} onToggle={(id, next) => setEntry(preset.id, { accounts: id === "" ? [] : toggleIn(kept.accounts, id, next) })} />
                     )}
@@ -572,17 +580,18 @@ function AllowedPicker({ role, value: own, allowed, onChange, phone }: { role: S
 
 /** A row of toggles where nothing pressed means "any": the host reads an empty list that way. `fixed` is
  *  the value's own effort or account on the value's own preset: drawn pressed and not to be pressed off,
- *  because the value is always allowed whatever the set says. */
-function Chips({ label, anyLabel, values, chosen, fixed, onToggle }: { label: string; anyLabel: string; values: { id: string; label: string }[]; chosen: string[]; fixed: string; onToggle: (id: string, on: boolean) => void }) {
+ *  because the value is always allowed whatever the set says. `single` makes it one choice of several. */
+function Chips({ label, anyLabel, anyTitle, values, chosen, fixed, single, onToggle }: { label: string; anyLabel: string; anyTitle?: string; values: { id: string; label: string }[]; chosen: string[]; fixed: string; single?: boolean; onToggle: (id: string, on: boolean) => void }) {
+  const state = (on: boolean) => (single ? { role: "radio", "aria-checked": on } : { "aria-pressed": on });
   return (
-    <div className="live-chips" role="group" aria-label={label}>
+    <div className="live-chips" role={single ? "radiogroup" : "group"} aria-label={label} data-single={single ? "" : undefined}>
       <span className="sub live-chips-label">{label}</span>
-      <button type="button" className={`live-chipbtn ${chosen.length === 0 ? "on" : ""}`} aria-pressed={chosen.length === 0} onClick={() => onToggle("", true)}>{anyLabel}</button>
+      <button type="button" className={`live-chipbtn ${chosen.length === 0 ? "on" : ""}`} {...state(chosen.length === 0)} title={anyTitle} onClick={() => onToggle("", true)}>{anyLabel}</button>
       {values.map((item) => {
         const own = item.id === fixed;
         const on = own || chosen.includes(item.id);
         return (
-          <button key={item.id} type="button" className={`live-chipbtn ${on ? "on" : ""} ${own ? "own" : ""}`} aria-pressed={on} disabled={own} data-own={own ? "" : undefined}
+          <button key={item.id} type="button" className={`live-chipbtn ${on ? "on" : ""} ${own ? "own" : ""}`} {...state(on)} disabled={own} data-own={own ? "" : undefined}
             title={own ? t("live.allowed.own.fixed") : undefined} onClick={() => onToggle(item.id, !on)}>
             {own && <Icon name="lock" size={11} />}{item.label}
           </button>

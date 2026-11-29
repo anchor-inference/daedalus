@@ -23,7 +23,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from daedalus.model_capabilities import known_image_input
@@ -249,6 +249,10 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     bench_state_dir: Path | None = None
     """State directory the Harbor adapter uses (``BENCH_STATE_DIR``): its own config.toml and database, never the bot's."""
+    atlas_tg_api_id: str = Field(default="", validation_alias=AliasChoices("DAEDALUS_TG_API_ID", "TELEGRAM_API_ID"))
+    """The Telegram application Atlas reads the operator's account as (my.telegram.org); Telegram's usual
+    variable names are accepted second, so an existing setup needs no renaming."""
+    atlas_tg_api_hash: str = Field(default="", repr=False, validation_alias=AliasChoices("DAEDALUS_TG_API_HASH", "TELEGRAM_API_HASH"))
     telegram_api_base: str = "https://api.telegram.org"
     telegram_local_mode: bool = False
     """True when ``telegram_api_base`` points at a local Bot API server (``--local``)."""
@@ -263,7 +267,7 @@ class Settings(BaseSettings):
     """A token for the agent's own GitHub organisation (repositories it creates for its work)."""
     daedalus_github_org: str = ""
     """That organisation's login; empty = the agent has no organisation of its own."""
-    telegram_api_hash: str = ""
+    telegram_api_hash: str = Field(default="", repr=False)
     """Only the local Bot API server needs it; the bot reads it so the redactor can mask it."""
 
     native: bool = Field(default_factory=native_mode)
@@ -439,6 +443,10 @@ class Settings(BaseSettings):
     @property
     def secrets_dir(self) -> Path:
         return self.secrets_override or self.state_dir / "secrets"
+
+    @property
+    def atlas_dir(self) -> Path:
+        return self.state_dir / "atlas"
 
     @property
     def worktrees_dir(self) -> Path:
@@ -1570,6 +1578,51 @@ class CompanionConfig(BaseModel):
     tts: TtsConfig = Field(default_factory=TtsConfig)
 
 
+class AtlasConfig(BaseModel):
+    """The personal wiki: how something dropped into it becomes pages and links (:mod:`daedalus.atlas.ingest`),
+    and the nightly pass that keeps it tidy (:mod:`daedalus.atlas.lint`)."""
+
+    enabled: bool = True
+    """The mode at all. Off, the host starts no watcher, queue or nightly pass, answers 404 on every Atlas
+    route and offers no Atlas tool; the vault and the database rows stay as they were."""
+    concurrent_drops: int = Field(default=2, ge=1, le=8)
+    """Drops compiled at the same time. An import of thousands of messages queues them all and still
+    makes at most this many model calls at once."""
+    compile_preset: str = ""
+    """Preset id of the model that reads a drop and decides which pages it is about, which to write and how
+    they link. Empty = the helper preset the next-message guess uses, a middle one of the table; with no
+    model at all a drop is kept as one page and waits for the operator to confirm it."""
+    compile_effort: TaskEffort = ""
+    """How hard the compiling model thinks. Empty is no thinking, as a short helper call wants."""
+    vision_preset: str = ""
+    """A preset with ``images = true`` that reads a dropped picture; empty = the one ``[vision]`` names, as
+    ImageView uses. Whatever text the picture holds is what this model reads off it: there is no separate OCR."""
+    vision_effort: TaskEffort = ""
+    """How hard the picture's model thinks; empty = ``[vision] effort``."""
+    max_file_mb: int = Field(default=25, ge=1, le=2048)
+    """The largest file a drop takes. A larger one is refused before anything is written, so one upload
+    cannot fill the state volume or keep the transcriber busy for an hour."""
+    max_drop_mb: int = Field(default=100, ge=1, le=8192)
+    """The most one drop of several files takes in all; the upload is refused past it before it is read whole."""
+    max_pdf_pages: int = Field(default=300, ge=1, le=10_000)
+    """Pages of a PDF whose text is read; the rest of the file is kept in ``raw/`` untouched."""
+    max_page_mb: int = Field(default=5, ge=1, le=100)
+    """The largest web page a dropped link is copied from."""
+    picture_edge: int = Field(default=2048, ge=256, le=8192)
+    """A dropped picture is scaled down to this many pixels on its long side before a model reads it;
+    the original stays in ``raw/`` at full size."""
+    clarify_below: float = Field(default=0.80, ge=0.0, le=1.0)
+    """A compiled drop less certain than this waits for the operator instead of changing the wiki."""
+    nightly: bool = True
+    """Run the nightly hygiene: the four checks, the clusters recomputed, a forgotten page or two brought back."""
+    nightly_hour: int = Field(default=3, ge=0, le=23)
+    """The local hour the nightly hygiene starts at."""
+    stale_days: int = Field(default=180, ge=7)
+    """A page not touched for this long while an active page still links to it is reported as stale."""
+    serendipity_count: int = Field(default=2, ge=0, le=10)
+    """How many forgotten pages the nightly pass brings back beside what was touched recently; 0 = none."""
+
+
 class AssistConfig(BaseModel):
     """The small helpers around the operator's own messages: the next message guessed after an
     answer, and notes made from a meeting's audio."""
@@ -1837,6 +1890,18 @@ what it handed over; it never touches files, staff or a board itself, and it nev
 question (no AskUser: a main orchestrator paused on a question could not hear its projects report).
 Its own tools share names with other roles' tools (the companion's Delegate and Projects, the
 project orchestrator's Answer), so they live in a registry of their own and this list is the whole of it."""
+
+ARCHIVIST_TOOLS = [
+    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
+    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate",
+    "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
+    "AskUser", "HistorySearch", "HistoryExpand",
+]
+"""Everything the Archivist of Atlas may call: the wiki's tools, the read-only Telegram tools, and asking the
+operator and reading back its own conversation. No shell, no file tools, no web beyond WebClip, no subagents,
+no MCP, no memory, no tool search: it reads sensitive pages, and anything else on its surface would be a
+way for them to leave. Like the main orchestrator's, its tools live in a registry of their own, so a tool
+added to the host later never reaches it by default; this list is the whole of that registry."""
 
 
 class WebhookConfig(BaseModel):
@@ -2665,6 +2730,7 @@ class RuntimeConfig(BaseModel):
     stt: SttConfig = Field(default_factory=SttConfig)
     companion: CompanionConfig = Field(default_factory=CompanionConfig)
     assist: AssistConfig = Field(default_factory=AssistConfig)
+    atlas: AtlasConfig = Field(default_factory=AtlasConfig)
     autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
     translation: TranslationConfig = Field(default_factory=TranslationConfig)
     goal_risk: GoalRiskConfig = Field(default_factory=GoalRiskConfig)

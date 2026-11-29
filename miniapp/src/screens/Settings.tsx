@@ -33,9 +33,10 @@ import { ADDRESS, PublicAddress, PublicAddressPanel } from "../publicaddress";
 import { AppearancePanel } from "./Appearance";
 import { NavigationSettings } from "./NavigationSettings";
 import { MemorySettings } from "./MemorySettings";
+import { AtlasSettings } from "./AtlasSettings";
 import { HostMemoryRow } from "./HostMemory";
 import { modeHome, storedMode } from "../mode";
-import { useQuery } from "../store";
+import { prime, useQuery } from "../store";
 import { Capabilities, componentsNeedAttention } from "../capabilities";
 import { NotificationSettings } from "./NotificationSettings";
 import { ActionRules, DEFAULT_RULES } from "../actionrules";
@@ -471,7 +472,7 @@ type Section =
   | "appearance" | "text" | "notifications" | "navigation" | "desktop"
   | "voice" | "dictation" | "speech-models"
   | "models" | "tasks" | "accounts" | "keyproxy" | "free-models" | "budget"
-  | "chat" | "rules" | "approvals" | "limits" | "context" | "memory" | "memory-upkeep" | "translation" | "schedules"
+  | "chat" | "rules" | "approvals" | "limits" | "context" | "memory" | "memory-upkeep" | "atlas" | "translation" | "schedules"
   | "tools" | "search" | "browser" | "browser-safety" | "environments"
   | "telegram" | "mcp" | "devices" | "address"
   | "security" | "components" | "dependencies" | "about";
@@ -622,7 +623,11 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
       // An answer without its list of problems still ends in a sentence the operator can read; indexing
       // the missing list put "Cannot read properties of undefined (reading '0')" in a toast.
       if (!validation.valid) throw new Error(validation.problems?.[0]?.message || t("settings.validation.invalid"));
-      take(await api.put<Settings>("/api/settings", { ...patch, base_revision: s.revision }));
+      const saved = await api.put<Settings>("/api/settings", { ...patch, base_revision: s.revision });
+      take(saved);
+      // Other screens read the settings through the shared cache (the mode menu hides Atlas when it is
+      // switched off); without this they kept the old answer until it went stale a minute later.
+      prime("/api/settings", saved);
     } catch (e) {
       toast((e as Error).message);
     }
@@ -929,6 +934,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
         return <MemorySettings s={s} save={save} part="memory" />;
       case "memory-upkeep":
         return <MemorySettings s={s} save={save} part="upkeep" />;
+      case "atlas":
+        return <AtlasSettings s={s} save={save} />;
       case "navigation":
         return <NavigationSettings s={s} save={save} selfdev={caps.data?.selfdev?.mode ?? "server"} />;
       case "environments":

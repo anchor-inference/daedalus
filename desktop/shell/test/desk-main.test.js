@@ -22,6 +22,7 @@ function fakeElectron({ sources = [] } = {}) {
   const windows = [];
   const trays = [];
   const shortcuts = new Map();
+  const clipboardContent = { text: '', image: null };
   class FakeContents {
     constructor() {
       this.sent = [];
@@ -126,6 +127,7 @@ function fakeElectron({ sources = [] } = {}) {
     windows,
     trays,
     shortcuts,
+    clipboardContent,
     module: {
       BrowserWindow,
       Tray,
@@ -144,6 +146,7 @@ function fakeElectron({ sources = [] } = {}) {
         on: (channel, handler) => listeners.set(channel, handler),
       },
       screen: { getCursorScreenPoint: () => ({ x: 5, y: 5 }), getDisplayNearestPoint: () => display, getAllDisplays: () => displays },
+      clipboard: { readText: () => clipboardContent.text, readImage: () => clipboardContent.image || { isEmpty: () => true } },
       shell: { openExternal() {} },
       systemPreferences: { getMediaAccessStatus: () => 'granted' },
       desktopCapturer: { getSources: async () => sources },
@@ -179,7 +182,7 @@ function start(options) {
 
 test('the shortcuts are registered and the tray starts idle', () => {
   const { electron } = start();
-  assert.deepEqual([...electron.shortcuts.keys()].sort(), ['Alt+Shift+S', 'Alt+Shift+Space', 'Alt+Shift+V', 'Alt+Space']);
+  assert.deepEqual([...electron.shortcuts.keys()].sort(), ['Alt+Shift+D', 'Alt+Shift+S', 'Alt+Shift+Space', 'Alt+Shift+V', 'Alt+Space']);
   const tray = electron.trays[0];
   assert.equal(tray.image, 'idle.png');
   assert.equal(tray.tooltip, 'Daedalus — Nothing running');
@@ -211,7 +214,7 @@ test('Quick Chat waits for the app, then loads its page from the app’s own ori
   const quick = electron.windows.find((w) => w.options.frame === false);
   assert.equal(quick.webContents.url, 'http://127.0.0.1:48765/app/quick?lang=en');
   assert.equal(quick.visible, true);
-  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', {}]);
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { mode: 'chat' }]);
   electron.shortcuts.get('Alt+Space')();
   assert.equal(quick.visible, false, 'the shortcut again hides it');
 });
@@ -230,7 +233,7 @@ test('settings change only from the main window, are saved, and re-register the 
   assert.equal(answer.report.quickChat.ok, true);
   assert.ok(electron.shortcuts.has('Ctrl+Shift+K'));
   assert.ok(!electron.shortcuts.has('Alt+Space'));
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(userData, 'desk.json'), 'utf8')), { quickChat: 'Ctrl+Shift+K', appshot: 'Alt+Shift+Space', region: 'Alt+Shift+S', voice: 'Alt+Shift+V', background: false });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(userData, 'desk.json'), 'utf8')), { quickChat: 'Ctrl+Shift+K', appshot: 'Alt+Shift+Space', region: 'Alt+Shift+S', voice: 'Alt+Shift+V', quickDrop: 'Alt+Shift+D', background: false });
   assert.equal(desk.keepOnClose(false), false);
   assert.equal(answer.background, false, 'the page is told what closing does now');
 });
@@ -270,7 +273,7 @@ test('the appshot shortcut hands its picture to Quick Chat once, when it asks', 
   electron.shortcuts.get('Alt+Shift+Space')();
   await new Promise((resolve) => setTimeout(resolve, 20));
   const quick = electron.windows.find((w) => w.options.frame === false);
-  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { appshot: true }]);
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { appshot: true, mode: 'chat' }]);
   const pending = electron.handlers.get('quick:pending');
   const first = await pending(from(quick.webContents));
   assert.equal(first.length, 1);
@@ -330,7 +333,7 @@ test('the region shortcut puts an overlay on every display and attaches the cut 
   await settle();
   assert.ok(overlays.every((w) => w.destroyed), 'every overlay goes once one answered');
   const quick = electron.windows.find((w) => w.options.frame === false && w.file === '');
-  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { appshot: true }]);
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { appshot: true, mode: 'chat' }]);
   const [shot] = await electron.handlers.get('quick:pending')(from(quick.webContents));
   assert.equal(shot.ok, true);
   assert.equal(Buffer.from(shot.bytes).toString(), 'png:right:crop 20,40 60x80');
@@ -376,7 +379,7 @@ test('the voice shortcut opens Quick Chat and the page collects the request once
   electron.shortcuts.get('Alt+Shift+V')();
   const quick = electron.windows.find((w) => w.options.frame === false);
   assert.equal(quick.visible, true);
-  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { voice: true }]);
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { voice: true, mode: 'chat' }]);
   const voice = electron.handlers.get('quick:voice');
   assert.equal(await voice(from(new electron.FakeContents())), false);
   assert.equal(await voice(from(quick.webContents)), true);
@@ -385,4 +388,96 @@ test('the voice shortcut opens Quick Chat and the page collects the request once
   electron.shortcuts.get('Alt+Shift+V')();
   assert.equal(quick.visible, true);
   assert.equal(await voice(from(quick.webContents)), true);
+});
+
+test('Quick Drop is the same window in its other mode, and each shortcut turns it into its own', async () => {
+  const { electron, desk, from } = start();
+  desk.noteAddress('http://127.0.0.1:48765/app/');
+  electron.shortcuts.get('Alt+Shift+D')();
+  const quick = electron.windows.find((w) => w.options.frame === false);
+  assert.equal(quick.webContents.url, 'http://127.0.0.1:48765/app/quick?lang=en', 'one page for both modes');
+  assert.equal(quick.visible, true);
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { mode: 'drop' }]);
+  const mode = electron.handlers.get('quick:mode');
+  assert.equal(await mode(from(quick.webContents)), 'drop', 'a page loaded by this press collects the mode it missed');
+  assert.equal(await mode(from(new electron.FakeContents())), 'chat', 'a page that is not the window is told nothing of it');
+  electron.shortcuts.get('Alt+Space')();
+  assert.equal(quick.visible, true, 'Quick Chat’s key over Quick Drop opens Quick Chat, it does not hide the window');
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { mode: 'chat' }]);
+  electron.shortcuts.get('Alt+Shift+D')();
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { mode: 'drop' }]);
+  electron.shortcuts.get('Alt+Shift+D')();
+  assert.equal(quick.visible, false, 'its own key over it hides it');
+  assert.equal(electron.windows.filter((w) => w.options.frame === false).length, 1, 'no second window was made');
+});
+
+test('Quick Drop waits for the app like Quick Chat, and `--quick-drop` does what the shortcut does', () => {
+  const { electron, desk, shown } = start();
+  electron.shortcuts.get('Alt+Shift+D')();
+  assert.equal(shown(), 1, 'before the app answered the main window is brought forward');
+  desk.noteAddress('http://127.0.0.1:48765/app/');
+  desk.run('quickDrop');
+  const quick = electron.windows.find((w) => w.options.frame === false);
+  assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { mode: 'drop' }]);
+});
+
+test('the clipboard is read in the shell and only for the Quick window', async () => {
+  const { electron, desk, main, from } = start();
+  desk.noteAddress('http://127.0.0.1:48765/app/');
+  electron.shortcuts.get('Alt+Shift+D')();
+  const quick = electron.windows.find((w) => w.options.frame === false);
+  const read = electron.handlers.get('quick:clipboard');
+  assert.equal(await read(from(main.webContents)), null, 'the main window may not read the clipboard through this');
+  assert.equal(await read(from(new electron.FakeContents())), null);
+  assert.deepEqual(await read(from(quick.webContents)), { ok: false, error: 'empty', detail: '' });
+  electron.clipboardContent.text = 'a thought';
+  assert.deepEqual(await read(from(quick.webContents)), { ok: true, text: 'a thought', picture: null });
+  electron.clipboardContent.image = { isEmpty: () => false, getSize: () => ({ width: 3, height: 2 }), toPNG: () => Buffer.from('png:copied') };
+  const both = await read(from(quick.webContents));
+  assert.equal(both.text, 'a thought');
+  assert.equal(Buffer.from(both.picture.bytes).toString(), 'png:copied');
+  assert.match(both.picture.name, /^clipboard-\d{8}-\d{6}\.png$/);
+});
+
+test('the area button hides the window, takes the cut, and brings the window back in the mode it was in', async () => {
+  const { electron, desk, from } = start({ sources: twoScreens });
+  desk.noteAddress('http://127.0.0.1:48765/app/');
+  electron.shortcuts.get('Alt+Shift+D')();
+  const quick = electron.windows.find((w) => w.options.frame === false);
+  const sentBefore = quick.webContents.sent.length;
+  const taking = electron.handlers.get('quick:region')(from(quick.webContents));
+  await settle();
+  assert.equal(quick.visible, false, 'the window is out of the picture while the operator drags');
+  const overlays = electron.windows.filter((w) => w.file === 'region.html');
+  electron.listeners.get('region:ready')(from(overlays[0].webContents));
+  electron.listeners.get('region:done')(from(overlays[0].webContents), { displayId: 1, rect: { x: 0, y: 0, width: 10, height: 10 } });
+  const shot = await taking;
+  assert.equal(shot.ok, true);
+  assert.equal(quick.visible, true, 'and is back, focused, afterwards');
+  assert.equal(quick.webContents.sent.length, sentBefore, 'without a second quick:shown that would reset the page');
+  assert.equal(await electron.handlers.get('quick:mode')(from(quick.webContents)), 'drop');
+});
+
+test('the hidden window is made once the app is known, so the first press finds a page already drawn', async () => {
+  const { mock } = require('node:test');
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { electron, desk } = start();
+    desk.noteAddress('http://127.0.0.1:8770/setup');
+    mock.timers.tick(10000);
+    assert.equal(electron.windows.filter((w) => w.options.frame === false).length, 0, 'the launcher’s page is not the app');
+    desk.noteAddress('http://127.0.0.1:48765/app/');
+    desk.noteAddress('http://127.0.0.1:48765/app/agents');
+    mock.timers.tick(3999);
+    assert.equal(electron.windows.filter((w) => w.options.frame === false).length, 0);
+    mock.timers.tick(1);
+    const warm = electron.windows.filter((w) => w.options.frame === false);
+    assert.equal(warm.length, 1);
+    assert.equal(warm[0].visible, false, 'made, not shown');
+    electron.shortcuts.get('Alt+Shift+D')();
+    assert.equal(electron.windows.filter((w) => w.options.frame === false).length, 1, 'the press uses it');
+    assert.equal(warm[0].visible, true);
+  } finally {
+    mock.timers.reset();
+  }
 });

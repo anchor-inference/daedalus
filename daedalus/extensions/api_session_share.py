@@ -138,6 +138,7 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("POST", _S + f"/services/{_PART}/share", SESSION),
         ("GET", _S + "/agent-talks", SESSION),
         ("GET", _S + "/subagent-models", SESSION),
+        ("GET", _S + "/quick-models", SESSION),
         ("GET", _S + "/mcp", SESSION),
         ("GET", _S + "/policy/standing", SESSION),
         ("GET", _S + f"/tool-results/{_PART}", SESSION),
@@ -641,7 +642,13 @@ async def pick_refused(app: Application, who: dict[str, Any], body: dict[str, An
         return ""
     if body.get("clear") or body.get("provider") or body.get("model"):
         return "this link lets its visitor choose only among the presets it offers"
-    current = next((role.get("current") or {} for role in await share_roles.describe(app, str(who["session_id"])) if role.get("id") == "main"), {})
+    # The preset a pick that names none is about is the one the visitor's turns run on now, their earlier
+    # pick or else the link's value, not the session's: judged against the session's, an effort the link
+    # gives the model the visitor had switched to was refused because the operator's model lacked it.
+    state = await app.manager.get_state(str(who["session_id"])) if app.manager is not None else None
+    current = share_turns.choice(entry, share_turns.pick_of(state.metadata, str(who.get("share") or ""))) if entry is not None and state is not None else {}
+    if not current:
+        current = next((role.get("current") or {} for role in await share_roles.describe(app, str(who["session_id"])) if role.get("id") == "main"), {})
     preset = str(body.get("preset") or current.get("preset") or (entry or {}).get("preset") or "")
     effort = "none" if body.get("thinking") is False else body.get("reasoning_effort")
     account = body.get("account")
@@ -777,8 +784,13 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         found = shares()
         if found is None:
             raise HTTPException(503, "live links are not installed")
-        if await manager.get_state(session_id) is None:
+        state = await manager.get_state(session_id)
+        if state is None:
             raise HTTPException(404, "no such session")
+        if manager.is_atlas(state):
+            # The Archivist's history holds the sensitive pages it read and its tools are the wiki's: a link
+            # withholds the tools, not the history, so its conversation is never shared at all.
+            raise HTTPException(403, "the Archivist's conversation is never shared")
         policy = await policy_of(session_id, body.policy)
         try:
             made = await found.create(session_id, expires_hours=body.expires_hours, label=body.label, password=body.password, policy=policy)

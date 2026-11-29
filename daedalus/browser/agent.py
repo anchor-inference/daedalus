@@ -778,6 +778,12 @@ class Caller:
     """Set for a caller that waits in the call for the operator's answer to a hand-over, a sign-in or the
     move into their Chrome (a quick agent); ``None`` asks and tells the caller to end its turn."""
 
+    def __post_init__(self) -> None:
+        # Every tool resolves its browser through its caller's owner, so refusing a service owner here
+        # is what keeps a service's profile (the operator's Google sign-in) out of every agent's reach.
+        if self.owner.kind == "service":
+            raise Forbidden("a service's browser is the host's own; no agent acts in it", reason="service_browser")
+
     @property
     def scope(self) -> str:
         return self.note_scope if self.note_scope is not None else (self.owner.project_id or "")

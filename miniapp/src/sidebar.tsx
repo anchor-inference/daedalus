@@ -11,14 +11,15 @@
 
 import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { retried } from "./chunks";
-import { type Project } from "./api";
+import { type Project, type Settings } from "./api";
 import { Icon } from "./icons";
 import { plural, t } from "./i18n";
-import { type Mode, modeHome } from "./mode";
+import { type Mode, MODES, modeHome } from "./mode";
 import { type NavItem, type ResolvedNav, currentId } from "./navconfig";
 import { placeItem } from "./navplace";
 import { type Screen, navigate, newAgentPath, pathFor, useRoute } from "./router";
 import { go } from "./shell";
+import { useQuery } from "./store";
 import { openUpdate, releaseVersion, useUpdates } from "./updates";
 import { type MenuItem, Menu, OverflowMenu, Tooltip, useContextActions } from "./ui/primitives";
 import { openImport } from "./imports/ImportExplorer";
@@ -84,9 +85,13 @@ export function SidebarHead({ onSearch, searching = false }: { onSearch?: () => 
   // A phone's orchestration home is its list of projects, a page there, where a desktop holds the list
   // in this column and opens the main chat beside it.
   const home = modeHome(f.mode, !f.drawer);
-  const modes: MenuItem[] = (["agents", "orchestration"] as Mode[]).map((m) => ({
+  // Atlas switched off in Settings leaves the menu: its routes answer 404 then, and a mode that opens on
+  // an error is worse than none. Until the settings have loaded the menu shows every mode.
+  const settings = useQuery<Settings>("/api/settings", { staleMs: 60000 });
+  const shown = MODES.filter((m) => m !== "atlas" || settings.data?.atlas?.enabled !== false || f.mode === "atlas");
+  const modes: MenuItem[] = shown.map((m) => ({
     label: t(`mode.${m}`),
-    icon: m === "agents" ? "bots" : "compass",
+    icon: m === "agents" ? "bots" : m === "atlas" ? "atlas" : "compass",
     // The current mode carries the check; the other says how much waits in it. A checkbox item would
     // keep the menu open, and choosing a mode is a move, not a setting.
     aside: m === f.mode ? <Icon name="check" size={16} /> : m === "orchestration" && f.waiting > 0 ? <span className="sb-mode-wait num" aria-label={plural("mode.waiting", f.waiting)}>{f.waiting}</span> : undefined,

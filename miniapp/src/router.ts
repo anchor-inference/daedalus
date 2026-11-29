@@ -7,19 +7,30 @@ import { anchorHash, parseAnchor } from "./anchor";
 
 export const BASE = "/app";
 
-export type Screen = "agents" | "companion" | "inbox" | "board" | "terminals" | "harnesses" | "changes" | "schedules" | "calendar" | "canvas" | "services" | "memory" | "usage" | "health" | "settings" | "orchestration" | "browser" | "page" | "primitives";
+export type Screen = "agents" | "companion" | "inbox" | "board" | "terminals" | "harnesses" | "changes" | "schedules" | "calendar" | "canvas" | "services" | "memory" | "usage" | "health" | "settings" | "orchestration" | "atlas" | "browser" | "page" | "primitives";
 
 export const SCREENS: Screen[] = ["agents", "companion", "inbox", "board", "terminals", "harnesses", "changes", "schedules", "calendar", "canvas", "services", "memory", "usage", "health", "settings"];
 /** Orchestration is a mode of its own rather than a destination of the menu: the sidebar's mode
  *  menu (the drawer's on a phone) goes there, and so does everything that belongs to it. The primitives page
  *  is reached by its address only: it shows the parts the screens are drawn from. */
-const INNER: Screen[] = ["orchestration", "browser", "primitives"];
+const INNER: Screen[] = ["orchestration", "atlas", "browser", "primitives"];
 
 /** Orchestration mode's home on a desktop: the main orchestrator's chat. */
 export const ORCHESTRATION = `${BASE}/orchestration`;
 /** On a phone, which has no left column, the list the left column holds on a desktop: orchestration's
  *  home there. */
 export const ORCHESTRATION_LIST = `${BASE}/orchestration/projects`;
+
+/** Atlas mode's home: the stream of drops, where anything is thrown in. */
+export const ATLAS = `${BASE}/atlas`;
+
+/** An Atlas destination, `/app/atlas/<view>/<what>`: a page by its slug under `wiki`, a drop by its id
+ *  under `drop`, a kind under `kinds`. `query` carries the rest (the graph's focus, a special file). */
+export function atlasPath(view: string, what?: string | null, query?: Record<string, string | null | undefined>): string {
+  let p = `${ATLAS}/${encodeURIComponent(view)}`;
+  if (what) p += `/${encodeURIComponent(what)}`;
+  return withQuery(p, query);
+}
 
 /** The desktop's page of projects: a table in the conversation's place, where a phone opens the
  *  projects sheet instead. A query on the start screen rather than a screen of its own, because it is
@@ -56,6 +67,10 @@ export function parse(pathname = window.location.pathname, search = window.locat
   // take a screen's address.
   const screen = head === "p" ? "page" : ([...SCREENS, ...INNER] as string[]).includes(head) ? (head as Screen) : ALIASES[head] ?? "agents";
   const detail = rest[0] || null;
+  if (screen === "atlas") {
+    // The view (drop, wiki, kinds, graph, chat, sources, lint) and what it is about: a slug, a drop.
+    return { screen, session: null, with: null, detail, project: null, page: null, inner: rest.slice(1).join("/") || null, query };
+  }
   if (screen === "orchestration") {
     if (detail === "project") {
       const page = rest[2] || null;
@@ -255,14 +270,14 @@ export function useRoute(): Route {
  *  (and `browser_<id>`, the same session with its Browser tab),
  *  /app/project/<id>. A bare /app opens the mode this device was last in, orchestration at
  *  `orchestrationHome` (the main chat on a desktop, the list on a phone). */
-export function migrateLegacyLocation(startParam?: string | null, mode?: "agents" | "orchestration", orchestrationHome = ORCHESTRATION): void {
+export function migrateLegacyLocation(startParam?: string | null, mode?: "agents" | "orchestration" | "atlas", orchestrationHome = ORCHESTRATION): void {
   const here = window.location.pathname + window.location.search;
   if (canonical(here) !== here) {
     navigate(canonical(here), { replace: true, keepHash: true });
     return;
   }
-  if (mode === "orchestration" && /^\/app\/?$/.test(window.location.pathname) && !window.location.hash && !startParam) {
-    navigate(orchestrationHome + window.location.search, { replace: true });
+  if ((mode === "orchestration" || mode === "atlas") && /^\/app\/?$/.test(window.location.pathname) && !window.location.hash && !startParam) {
+    navigate((mode === "atlas" ? ATLAS : orchestrationHome) + window.location.search, { replace: true });
     return;
   }
   // Only the bare app address ever named a screen by its fragment. Read on any page, the fragment that

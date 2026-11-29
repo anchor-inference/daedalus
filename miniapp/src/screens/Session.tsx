@@ -79,7 +79,7 @@ import { ProjectBoard } from "../board/ProjectBoard";
 import { useMain } from "../main/data";
 import { ShareSheet } from "../share";
 import { LiveLinkChip } from "../livelink";
-import { inShare, setVisitPick, visitLimits, visitPick, type VisitPick } from "../visit";
+import { inShare, setVisitPick, visitLimits, type VisitPick } from "../visit";
 import { AgentsTab, TalkApprovals, agentsWaiting, useAgentTalks, useAgentsAutoOpen } from "../agenttalk";
 import { GuestCard, GuestLinksSheet } from "../guestlinks";
 import { deviceSaving, useBrowsers } from "../browser/data";
@@ -118,6 +118,7 @@ import type { DifferenceTarget } from "../overviewfacts";
 import { providerLabel } from "../details";
 import type { ProjectEnvironments, QuickAgentRow, QuickWait } from "../api";
 import { notesKey, type NotesListing } from "../notes/model";
+import { atlasToolDetail, isAtlasTool } from "../atlas/tools";
 
 // The Notes tab's editor and renderer are a chunk of their own, fetched the first time the tab opens.
 const NotesPanel = lazy(() => import("../notes/NotesPanel").then((module) => ({ default: module.NotesPanel })));
@@ -1525,9 +1526,13 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // beside the composer's pill at the far side of the window.
   const openPicker = (anchor?: HTMLElement | null) => composer.current?.openModel(anchor);
 
+  // A visitor's pick is kept beside their link, not on the session. The host's reading of the session
+  // already names it for a visitor; the pick is also kept here because the picker narrows the efforts
+  // from it before its list of presets has loaded.
   async function chooseModel(body: ModelChoice) {
     try {
-      await api.post(`/api/sessions/${id}/model`, body);
+      const answer = await api.post<{ share_pick?: VisitPick }>(`/api/sessions/${id}/model`, body);
+      if (answer?.share_pick) setVisitPick(answer.share_pick);
       load();
     } catch (e) {
       toast(errorText(e));
@@ -1537,8 +1542,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   async function chooseEffort(effort: string) {
     try {
       const answer = await api.post<{ share_pick?: VisitPick }>(`/api/sessions/${id}/model`, effort === "off" ? { thinking: false } : { thinking: true, reasoning_effort: effort });
-      // A visitor's pick is kept beside their link, not on the session, so the reading below still says
-      // the operator's effort: the control shows the pick the host answered with instead.
       if (answer?.share_pick) setVisitPick(answer.share_pick);
       load();
     } catch (e) {
@@ -1548,7 +1551,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
 
   async function chooseAccount(account: string) {
     try {
-      await api.post(`/api/sessions/${id}/model`, { account });
+      const answer = await api.post<{ share_pick?: VisitPick }>(`/api/sessions/${id}/model`, { account });
+      if (answer?.share_pick) setVisitPick(answer.share_pick);
       load();
     } catch (e) {
       toast(errorText(e));
@@ -1898,8 +1902,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   const waitingLine = idleWaiting ? waitingWords(jobsPending, detail?.subagents_running ?? 0) : "";
   // The folder the chat works in, while it is being carried between the container and the host.
   const folderMove = useFolderMove(detail?.folder_id ?? detail?.project?.folders?.[0]?.id);
-  const picked = visit ? visitPick() : null;
-  const effortText = detail ? (picked?.effort ? effortWord(picked.effort === "none" ? undefined : picked.effort, picked.effort !== "none") : effortWord(detail.reasoning_effort, detail.thinking !== false)) : "";
+  // On a live link's page the host's reading already names the visitor's own pick, model and effort both.
+  const effortText = detail ? effortWord(detail.reasoning_effort, detail.thinking !== false) : "";
   // The panel's Overview: the chat's state in one line, what it runs on, and a row a tool with what is
   // behind it; the "+" menu says the same figures beside the tools that are not open.
   const changedFiles = chatChanges.data?.repository ? chatChanges.data.files : [];
@@ -2238,8 +2242,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
             model={detail?.model ?? ""}
             fallback={detail?.fallback ?? null}
             onChooseModel={chooseModel}
-            thinking={picked?.effort ? picked.effort !== "none" : detail?.thinking}
-            reasoningEffort={picked?.effort && picked.effort !== "none" ? picked.effort : detail?.reasoning_effort}
+            thinking={detail?.thinking}
+            reasoningEffort={detail?.reasoning_effort}
             onChooseEffort={chooseEffort}
             account={detail?.account_upstream ? { upstream: detail.account_upstream, chosen: detail.account ?? "", fallback: detail.account_default ?? "", onChoose: chooseAccount } : undefined}
             suggestion={suggestion}
@@ -3554,6 +3558,8 @@ function describe(item: ToolItem, workspace?: string): { verb: string; family: s
       }
       // The names of the agent's own machinery are the tool ids themselves: they are what the agent
       // writes in its own reasoning and what the documentation calls them, so they stay as they are.
+      // The Archivist's tools keep their own names, with the argument that says what each call was about.
+      if (isAtlasTool(item.name)) return { verb: item.name, family: item.name, detail: [t(`atlas.tool.${item.name}.short`), atlasToolDetail(item.name, a)].filter(Boolean).join(" · "), icon: "atlas" };
       if (item.name.startsWith("Self")) return { verb: item.name.replace(/^Self/, "Self: "), family: item.name, detail: str("branch") || str("title") || str("repo"), icon: "wrench" };
       if (item.name.startsWith("Schedule")) return { verb: item.name.replace(/^Schedule/, "Schedule: "), family: item.name, detail: str("name") || str("schedule_id"), icon: "clock" };
       if (item.name.startsWith("Service")) {

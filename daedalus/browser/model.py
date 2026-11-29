@@ -17,7 +17,12 @@ AGENT_ENVS = ("container", "host")
 USER_PROFILE = "user"
 """What the ``user`` daemon's profiles start with: each of the operator's Chromes is a profile of its
 own (:func:`profile_id`), the Chrome profile its extension runs in."""
-OWNER_KINDS = ("session", "staff")
+OWNER_KINDS = ("session", "staff", "service")
+"""A conversation, a command-line staff member, or a service of the host itself (the Google calendar's
+signed-in browser). A service's browser is driven by host code alone: no agent's caller is ever one
+(:class:`daedalus.browser.agent.Caller` refuses it), so its profile's cookies are out of every tool's reach."""
+SERVICES = ("gcal-",)
+"""The id prefixes a service owner may have; each names the host code that owns those browsers."""
 GROUP_STATUSES = ("open", "closed", "lost")
 CONTROL_OWNERS = ("agent", "human", "paused")
 HANDOFF_REASONS = ("login", "captcha", "two_factor", "payment", "confirm", "other")
@@ -81,7 +86,7 @@ def group_id(owner: Owner, *, fresh: bool = False, env: str = "", chrome: str = 
     on when the conversation moves to another. The host makes one group per owner and profile, so two
     sessions of one project share the project's cookies but never see each other's tabs.
     """
-    base = f"{'s' if owner.kind == 'session' else 'm'}-{owner.id}"
+    base = f"{ {'session': 's', 'staff': 'm', 'service': 'v'}[owner.kind]}-{owner.id}"
     if env == USER:
         suffix = f"-u-{chrome}"
         return base[:64 - len(suffix)] + suffix
@@ -95,6 +100,9 @@ def profile_id(owner: Owner, *, fresh: bool = False, env: str = "", chrome: str 
         return f"{USER_PROFILE}-{chrome}"
     if fresh:
         return EPHEMERAL
+    if owner.kind == "service":
+        # Its own profile always: sharing a project's would hand the service's logins to the project.
+        return f"service-{owner.id}"[:64]
     if owner.project_id:
         return f"project-{owner.project_id}"[:64]
     return f"{owner.kind}-{owner.id}"[:64]

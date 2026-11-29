@@ -116,7 +116,7 @@ class Autopilot:
         someone else (staff, a subagent), leads others (an orchestrator, the main one), or lives in a
         window over another chat (a coach, a side question)."""
         manager = self.manager
-        if manager.is_orchestrator(state) or manager.is_dispatcher(state) or manager.is_companion(state):
+        if manager.is_orchestrator(state) or manager.is_dispatcher(state) or manager.is_companion(state) or manager.is_atlas(state):
             return False
         if manager.is_staff(state) or manager.lives_in_window(state):
             return False

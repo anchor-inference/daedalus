@@ -139,8 +139,10 @@ class Host:
             providers={"fake": ProviderConfig(kind="openai_compat", base_url="http://127.0.0.1:1/v1",
                                               pricing={"fake-model": {"input": 0.1, "output": 0.1, "cache_hit": 0.1, "input_limit": 128000,
                                                                       "limit_source": "scripted provider contract"}})},
-            # A model that thinks, so the link can give the visitor efforts of the conversation's own model.
-            presets={"fake": ModelPresetConfig(provider="fake", model="fake-model", thinking=True, reasoning_effort="high", context_window=32000, max_output_tokens=2048)},
+            # A model that thinks, so the link can give the visitor efforts of the conversation's own model, and a
+            # second one beside it for the visitor to switch to.
+            presets={"fake": ModelPresetConfig(provider="fake", model="fake-model", label="Fake One", thinking=True, reasoning_effort="high", context_window=32000, max_output_tokens=2048),
+                     "fake-two": ModelPresetConfig(provider="fake", model="fake-model-2", label="Fake Two", thinking=True, reasoning_effort="high", context_window=32000, max_output_tokens=2048)},
             model=ModelConfig(preset="fake"),
         )
         config.save(settings.config_path)
@@ -183,6 +185,14 @@ class Host:
         self.stop.set()
         self.thread.join(timeout=60)
         self.scratch.cleanup()
+
+
+def wait_idle(api: Any, session_id: str) -> None:
+    for _ in range(300):
+        if api("GET", f"/api/sessions/{session_id}")["status"] == "idle":
+            return
+        time.sleep(0.1)
+    raise AssertionError("the turn did not end")
 
 
 def word(en: str, ru: str) -> str:
@@ -320,6 +330,10 @@ def main() -> None:
         own_row = main_role.locator(".live-allowed-row[data-preset='fake']")
         expect(own_row.locator(".live-chipbtn.own")).to_have_text(word("High", "Высокое"))
         own_row.locator(".live-chipbtn", has_text=word("Low", "Низкое")).click()
+        main_role.locator(".live-allowed-row[data-preset='fake-two'] .live-allowed-main input").check()
+        # The agent's helpers keep the conversation's model only, where the session itself lets them use both.
+        main_helpers = window.locator(".live-role[data-role='subagents']")
+        main_helpers.locator(".live-allowed-row[data-preset='fake-two'] .live-allowed-main input").uncheck()
         shot(own, "window-efforts")
         window.locator(".live-save").click(timeout=15000)
         expect(window.locator(".live-win-row.on")).to_have_count(1, timeout=10000)
@@ -331,8 +345,12 @@ def main() -> None:
         shot(own, "dialog")
         own.keyboard.press("Escape")
         share_token = link.split("/v/")[1].rstrip("/")
-        kept = api("GET", f"/api/sessions/{mine}/live-shares")["links"][0]["policy"]["roles"]["main"]
-        assert kept == {"preset": "fake", "effort": "high", "account": "", "allowed": [{"preset": "fake", "accounts": [], "efforts": ["high", "low"]}]}, kept
+        stored = api("GET", f"/api/sessions/{mine}/live-shares")["links"][0]["policy"]["roles"]
+        kept = stored["main"]
+        assert kept == {"preset": "fake", "effort": "high", "account": "", "allowed": [{"preset": "fake", "accounts": [], "efforts": ["high", "low"]},
+                                                                                       {"preset": "fake-two", "accounts": [], "efforts": []}]}, kept
+        assert stored["subagents"]["preset"] == "fake" and [entry["preset"] for entry in stored["subagents"]["allowed"]] in ([], ["fake"]), stored["subagents"]
+        assert sorted(api("GET", f"/api/sessions/{mine}/subagent-models")["allowed"]) == ["fake", "fake-two"]
 
         # 2. A fresh context, with nothing of the operator's, opens the link.
         guest = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -376,14 +394,13 @@ def main() -> None:
 
         # 3b. The visitor's effort control offers exactly what the link gives the conversation's own model,
         # the pick is kept, shown, and the next turn runs on it; the operator's own effort is not touched.
-        # The first turn ends before the second is sent: the answer's last words arrive before the run has
-        # finished, and a message sent into a run that is ending joins that run instead of starting its own.
-        for _ in range(300):
-            if api("GET", f"/api/sessions/{mine}")["status"] == "idle":
-                break
-            time.sleep(0.1)
-        else:
-            raise AssertionError("the visitor's first turn did not end")
+        # The first turn is let end before the pick. A message sent in a turn's last moment joins that
+        # turn, which keeps the effort it began with, so the effort asserted below would depend on which
+        # side of the ending the send fell. That such a message is delivered at all, where it was once
+        # refused with a 409 the page showed only as a toast, is held by the unit tests of the queue.
+        wait_idle(api, mine)
+        sends: list[Any] = []
+        visit.on("response", lambda r: sends.append(r) if r.request.method == "POST" and r.url.endswith(f"/api/sessions/{mine}/messages") else None)
         visit.locator(".composer button.model-select").click()
         segment = visit.locator(".model-effort-seg")
         expect(segment).to_be_visible(timeout=10000)
@@ -404,10 +421,50 @@ def main() -> None:
         host.provider.started.clear()
         visit.locator(".composer .composer-field").fill(word("And the prices?", "А цены?"))
         visit.locator(".composer .roundbtn.primary").click()
-        assert host.provider.started.wait(30), "the visitor's second turn never reached the model"
+        # Waited for with the page's events still read, so a refused send is seen with its answer.
+        deadline = time.monotonic() + 30
+        while not host.provider.started.is_set() and time.monotonic() < deadline:
+            visit.wait_for_timeout(100)
+        answered = [(r.status, r.text()[:200] if r.status != 200 else "") for r in sends]
+        assert host.provider.started.is_set(), f"the visitor's second turn never reached the model; the sends answered {answered}"
+        assert [status for status, _ in answered] == [200], answered
         expect(visit.locator(".answer").last).to_contain_text("coffee two.", timeout=20000)
         assert len(host.provider.requests) > asked_before and host.provider.requests[-1].extra.get("reasoning_effort") == "low", host.provider.requests[-1].extra
         assert api("GET", f"/api/sessions/{mine}").get("reasoning_effort") in (None, "", "high"), "the visitor's pick reached the operator's model"
+        wait_idle(api, mine)
+
+        # 3c. The visitor switches to the other model of the set in the real picker: the chip names it, a reload
+        # and another browser keep it (the pick is the host's), the operator's page still names the session's
+        # own, the next turn runs on it and its answer says so. The helper models the visitor's page reads are
+        # the link's, the ones the agent is offered in the visitor's turns, not the session's own.
+        chip = visit.locator(".composer .model-select .model-label")
+        expect(chip).to_have_text("Fake One")
+        visit.locator(".composer button.model-select").click()
+        visit.locator(".model-row[data-preset='fake-two']").click()
+        expect(chip).to_have_text("Fake Two", timeout=10000)
+        visit.locator(".composer button.model-select").click()
+        expect(visit.locator(".model-row.on")).to_have_attribute("data-preset", "fake-two")
+        # The other model's entry gives any effort; a pick naming only the effort is judged on the model the
+        # visitor is on now, not on the session's.
+        visit.locator(".model-effort-seg").get_by_role("radio", name=word("Medium", "Среднее")).click()
+        expect(visit.locator(".composer .model-select .model-effort")).to_have_text(word("Medium", "Среднее"), timeout=10000)
+        visit.keyboard.press("Escape")
+        visit.reload()
+        expect(visit.locator(".composer .model-select .model-label")).to_have_text("Fake Two", timeout=15000)
+        own.reload()
+        expect(own.locator(".composer .model-select .model-label")).to_have_text("Fake One", timeout=15000)
+        helpers_seen = visit.evaluate(f"() => fetch('/v/{share_token}/api/sessions/{mine}/subagent-models').then(r => r.json())")
+        assert helpers_seen["allowed"] == ["fake"] and [o["id"] for o in helpers_seen["options"]] == ["fake"], helpers_seen
+        host.provider.started.clear()
+        visit.locator(".composer .composer-field").fill(word("And on the other model?", "А на другой модели?"))
+        visit.locator(".composer .roundbtn.primary").click()
+        assert host.provider.started.wait(30), "the visitor's turn on the other model never reached the model"
+        expect(visit.locator(".answer").last).to_contain_text("coffee two.", timeout=20000)
+        assert (host.provider.requests[-1].model, host.provider.requests[-1].extra.get("reasoning_effort")) == ("fake-model-2", "medium"), host.provider.requests[-1]
+        wait_idle(api, mine)
+        answers = [m for m in api("GET", f"/api/sessions/{mine}")["messages"] if m["role"] == "assistant"]
+        assert answers[-1]["model"] == "fake-model-2" and answers[-1]["fallback"] is None, answers[-1]
+        assert api("GET", f"/api/sessions/{mine}")["model"] == "Fake One", "the visitor's pick reached the operator's model"
 
         # 4. The right panel: the file the agent wrote, opened from the Files tab.
         visit.get_by_role("button", name=word("Session actions", "Действия с сессией")).click()
@@ -439,7 +496,7 @@ def main() -> None:
             answer = request.fetch(f"{v}{path}", method=method, data={"text": "hi"})
             assert answer.status == 404, (method, path, answer.status)
         # An effort the link does not give is refused by the door, whichever way it is asked.
-        for body in ({"thinking": True, "reasoning_effort": "xhigh"}, {"thinking": False}, {"thinking": True, "reasoning_effort": "medium"}):
+        for body in ({"preset": "fake", "thinking": True, "reasoning_effort": "xhigh"}, {"preset": "fake", "thinking": False}, {"preset": "fake", "thinking": True, "reasoning_effort": "medium"}):
             answer = request.post(f"{v}/api/sessions/{mine}/model", data=body)
             assert answer.status == 403 and answer.json()["code"] == "not_allowed", (body, answer.status, answer.text())
         settings = request.get(f"{v}/api/settings").json()

@@ -15,7 +15,7 @@ import { invalidate, prime } from "./store";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function info(background: boolean | undefined): DeskInfo {
-  const settings = { quickChat: "Alt+Space", appshot: "Alt+Shift+Space", region: "Alt+Shift+S", voice: "Alt+Shift+V", background: null };
+  const settings = { quickChat: "Alt+Space", appshot: "Alt+Shift+Space", region: "Alt+Shift+S", voice: "Alt+Shift+V", quickDrop: "Alt+Shift+D", background: null };
   return { settings, defaults: settings, report: {}, errors: {}, platform: "linux", wayland: false, tray: { ready: false, note: "gnome" }, screen: "granted", ...(background === undefined ? {} : { background }) };
 }
 

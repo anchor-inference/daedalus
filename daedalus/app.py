@@ -373,6 +373,11 @@ class Application:
                 await mover.shutdown()
             for task in self.background:
                 task.cancel()
+            # The cancelled tasks run their own clean-up (a watcher stopped, a queue flushed, connections
+            # closed) before the database below closes; left to run later, that clean-up met a closed
+            # database. Bounded, so one clean-up that hangs cannot hold the stop.
+            if self.background:
+                await asyncio.wait(list(self.background), timeout=15)
             await self.search.close()
             await self.speech.downloads.close()
             if self.manager is not None:

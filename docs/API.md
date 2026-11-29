@@ -602,3 +602,44 @@ reaches the conversations started from that terminal or opened from it with `/re
 the installation's settings. `GET /api/models` lists the model presets, providers and efforts without
 any address or key. The pairing, the device list (`/api/cli/devices`), what a device token reaches and
 the relay its tools run over are in [architecture/cli.md](architecture/cli.md).
+
+**Atlas.** The personal wiki ([ATLAS.md](ATLAS.md)) is under `/api/atlas/`, every route of it 404 while
+the mode is off, none of them on a live link's door or the browser side panel's. They are the
+operator's own and answer sensitive pages too; nothing outside the mode reaches them.
+
+- Drops: `POST /api/atlas/drops` (multipart: `text`, `files`, `source` = `app|quick|desk`, `client_id`;
+  a lone address in `text` is a link) answers 201 with the drop at once and compiles it in the
+  background; `GET /api/atlas/drops?status=&limit=&before=` pages the stream by `created_at`;
+  `GET …/drops/{id}`, `POST …/drops/{id}/clarify` (`{option, text}` — option ids `apply`, `calendar`,
+  `wiki`, `recompile`, `discard`; words alone compile it again with them as your note),
+  `POST …/drops/{id}/retry`, `POST …/drops/{id}/undo`.
+- Pages: `GET /api/atlas/nodes?kind=&cluster=&since=&limit=&offset=` (no bodies),
+  `POST /api/atlas/nodes`, `GET|PATCH|DELETE /api/atlas/nodes/{slug}` (a patch names the
+  `expected_version` it edits; a stale one is 409), `GET …/{slug}/preview`, `GET …/{slug}/revisions`,
+  `POST …/{slug}/undo` (`{revision_id}`; undoing a merge brings the merged page back with its edges and
+  the links rewritten to it), `POST …/{source}/merge` (`{target, reason}`).
+- The vault's own files: `GET|PUT /api/atlas/files/{index.md|log.md|schema.md}`, `GET /api/atlas/vault`,
+  `POST /api/atlas/vault/reindex`, `GET /api/atlas/export?include_sensitive=0|1` (a ZIP of `wiki/` and
+  `raw/`; sensitive pages and the files only they cite are left out unless asked for).
+- Search and links: `GET /api/atlas/search?q=&kind=&limit=` (higher score is better; `snippet` has the
+  word found in `[` `]`), `GET /api/atlas/links` (every title and alias, for resolving `[[wikilinks]]`).
+- Originals: `GET /api/atlas/raw?source_kind=&mime=`, `GET /api/atlas/raw/{id}/meta`,
+  `GET /api/atlas/raw/{id}` (ranges, `?variant=thumb` for a picture's JPEG, `?download=1`).
+- The graph: `GET /api/atlas/graph?focus=&depth=`, `POST /api/atlas/edges` (`{from_slug, to_slug,
+  relation, why}` — `why` is required), `DELETE /api/atlas/edges/{id}`, `GET /api/atlas/clusters`,
+  `POST /api/atlas/clusters/recompute`.
+- Hygiene: `GET /api/atlas/lint?status=&kind=`, `POST /api/atlas/lint/run`,
+  `POST /api/atlas/lint/{id}/resolve` (`{action, target, relation, why}` — `keep_old`, `accept_new`,
+  `keep_both`, `merge`, `link`, `delete`, `confirm`, `archive`, `dismiss`), `GET /api/atlas/serendipity`.
+- `GET /api/atlas/status`: counts, the Archivist's state, what waits for you.
+- The Archivist's conversation: `GET /api/atlas/chat`, `POST /api/atlas/chat` (made on first use),
+  `POST /api/atlas/chat/replace` (a new conversation). It is an ordinary session otherwise, except that
+  it cannot be shared (`POST /api/sessions/{id}/live-shares` answers 403).
+- Telegram: `GET /api/atlas/telegram/status`, `GET …/auth/state`, `POST …/auth/qr/start`,
+  `…/auth/send-code`, `…/auth/verify-code`, `…/auth/verify-password`, `…/auth/cancel`, `POST …/logout`,
+  `GET …/chats?query=&kind=&limit=`, `PATCH …/chats/policy`, `GET …/imports`, `POST …/import`
+  (`{chat_id, since_date, include_media, max_file_mb}`), `GET …/import/{id}` and its `pause`, `resume`,
+  `cancel`.
+
+Events on the stream: `atlas.drop.updated`, `atlas.node.changed`, `atlas.graph.changed`,
+`atlas.lint.ready`, `atlas.import.progress`, `atlas.telegram.login`.

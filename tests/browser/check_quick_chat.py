@@ -60,12 +60,14 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAAA4UlEQVR42u3dsQmAMBBAUSMuY
 # What the shell's preload binds in Quick Chat's window and the main one, recording every request.
 BRIDGE = """
 window.__calls = [];
-window.__shown = null;
+// The real preload lets any number of listeners hear quick:shown (the window, Quick Chat, Quick Drop).
+window.__listeners = [];
+window.__shown = (detail) => window.__listeners.slice().forEach((cb) => cb(detail));
 window.__action = null;
 window.__navigate = null;
 const png = Uint8Array.from(atob('__PNG__'), (c) => c.charCodeAt(0));
 const shot = (name) => ({ ok: true, name, type: 'image/png', bytes: png, width: 160, height: 100 });
-window.__desk = { settings: { quickChat: 'Alt+Space', appshot: 'Alt+Shift+Space', region: 'Alt+Shift+S', voice: 'Alt+Shift+V', background: null } };
+window.__desk = { settings: { quickChat: 'Alt+Space', appshot: 'Alt+Shift+Space', region: 'Alt+Shift+S', voice: 'Alt+Shift+V', quickDrop: 'Alt+Shift+D', background: null } };
 window.__region = null;
 window.__voice = false;
 window.daedalus = {
@@ -80,7 +82,7 @@ window.daedalus = {
     capture: async (id) => { window.__calls.push(['capture', id || '']); return shot(id ? 'appshot-window.png' : 'appshot-screen.png'); },
     region: async () => { window.__calls.push(['region']); return window.__region || shot('appshot-region.png'); },
     voice: async () => { const asked = window.__voice; window.__voice = false; return asked; },
-    onShown: (cb) => { window.__shown = cb; return () => {}; },
+    onShown: (cb) => { window.__listeners.push(cb); return () => { window.__listeners = window.__listeners.filter((x) => x !== cb); }; },
   },
   desk: {
     settings: async () => info({}),
@@ -92,7 +94,7 @@ window.daedalus = {
   },
 };
 function info(errors) {
-  return { settings: { ...window.__desk.settings }, defaults: { quickChat: 'Alt+Space', appshot: 'Alt+Shift+Space', region: 'Alt+Shift+S', voice: 'Alt+Shift+V', background: null },
+  return { settings: { ...window.__desk.settings }, defaults: { quickChat: 'Alt+Space', appshot: 'Alt+Shift+Space', region: 'Alt+Shift+S', voice: 'Alt+Shift+V', quickDrop: 'Alt+Shift+D', background: null },
     report: { quickChat: { accelerator: window.__desk.settings.quickChat, ok: true, reason: '' }, appshot: { accelerator: window.__desk.settings.appshot, ok: false, reason: 'taken' } },
     errors, platform: 'linux', wayland: true, tray: { ready: true, note: '' }, background: window.__desk.settings.background !== false, screen: 'granted' };
 }

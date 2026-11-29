@@ -2,7 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { ContextMenuHost } from "./ui/context-menu";
 import { App } from "./App";
-import { QuickChat } from "./quick/QuickChat";
+import { QuickWindow } from "./quick/QuickWindow";
 import { SidePanel } from "./sidepanel/SidePanel";
 import { VisitApp } from "./visitapp";
 import { installShareTransport, shareToken } from "./visit";
@@ -36,13 +36,13 @@ installFileDrop();
 installFocusOrigin();
 
 const root = createRoot(document.getElementById("root")!);
-// The desktop's Quick Chat window loads /app/quick: the box alone, without the app around it. The
+// The desktop's Quick window (Quick Chat and Quick Drop) loads /app/quick: the box alone, without the app around it. The
 // Daedalus extension's side panel frames /app/panel: the conversations of that Chrome alone.
 const route = window.location.pathname.replace(/\/+$/, "");
 const render = () =>
   root.render(
     <React.StrictMode>
-      {visiting ? <><VisitApp /><ContextMenuHost /></> : route === "/app/quick" ? <QuickChat /> : route === "/app/panel" ? <><SidePanel /><ContextMenuHost /></> : <><App /><ContextMenuHost /></>}
+      {visiting ? <><VisitApp /><ContextMenuHost /></> : route === "/app/quick" ? <QuickWindow /> : route === "/app/panel" ? <><SidePanel /><ContextMenuHost /></> : <><App /><ContextMenuHost /></>}
     </React.StrictMode>,
   );
 

@@ -480,3 +480,55 @@ def test_terminals_and_browsers_are_projected_on_one_machine() -> None:
         "browsers": {"cap": 32, "running": 1, "used_rss": 300 * mib, "cost": load.Cost(260 * mib, 15.0, 10)},
     })
     assert heavy["level"] == "bad"
+
+
+SERVICE = Owner("service", "gcal-0123456789abcdef01234567")
+
+
+async def test_a_service_browser_is_the_hosts_alone(db: Database, service: Browsers, owners: FakeOwners, daemon: FakeBrowserd) -> None:
+    """The Google calendar's signed-in browser: its own group and profile, which the operator can watch
+    and no agent's tool can name, and which goes, profile and all, with the connection."""
+    from daedalus.browser.agent import BrowserAgent, Caller
+    from daedalus.browser.model import Forbidden
+    from daedalus.browser.owners import DatabaseOwners
+
+    # Its own profile even when a project is named, so no project's chats share its cookies.
+    assert group_id(SERVICE) == "v-gcal-0123456789abcdef01234567"
+    assert profile_id(Owner("service", "gcal-x", project_id="proj1")) == "service-gcal-x"
+    assert await DatabaseOwners(db).exists(SERVICE) and not await DatabaseOwners(db).exists(Owner("service", "other"))
+    assert await DatabaseOwners(db).label(SERVICE) == "Google Calendar"
+
+    owners.add(SERVICE, "Google Calendar")
+    owners.add(SESSION, "Research")
+    opened = await service.open(SERVICE, url="https://calendar.example.test/", actor="operator")
+    gid = opened["group"]["id"]
+    row = await db.fetchone("SELECT owner_kind, owner_id, session_id, project_id FROM browser_groups WHERE id = ?", (gid,))
+    assert tuple(row) == ("service", SERVICE.id, None, None)
+    assert (await db.fetchone("SELECT scope FROM browser_profiles WHERE id = ?", (f"service-{SERVICE.id}",)))["scope"] == "service"
+    # The operator's live view finds it by id.
+    assert (await service.get(gid))["owner"]["kind"] == "service"
+
+    # No agent caller can be the service: every tool resolves its browser through its caller's owner.
+    with pytest.raises(Forbidden):
+        Caller(owner=SERVICE, actor="agent:x", gate=None, files=None)  # type: ignore[arg-type]
+    # A session's tools see only the session's own groups: not the service's, whatever the ids, and
+    # not in a listing by session, staff member or project.
+    agent = BrowserAgent(service)
+    twin = Owner("session", SERVICE.id, session_id=SERVICE.id)
+    with pytest.raises(NotFound):
+        await agent._group(Caller(owner=twin, actor="agent:x", gate=None, files=None))  # type: ignore[arg-type]
+    await service.open(SESSION, actor="agent:sess1")
+    for listing in (await service.list(session_id="sess1"), await service.list(project_id="proj1"), await service.list(staff_id="m1")):
+        assert gid not in {view["id"] for view in listing}
+    assert await service.find(twin) is None
+
+    # A live link's door and the side panel find a browser by the session it belongs to; this one has none.
+    assert row["session_id"] is None
+
+    # Closing the connection closes the group and deletes its profile.
+    from daedalus.extensions.calendar_google_web import ContourGoogleWeb
+
+    await ContourGoogleWeb(service, SERVICE).forget()
+    assert (await db.fetchone("SELECT status FROM browser_groups WHERE id = ?", (gid,)))["status"] != "open"
+    assert await db.fetchone("SELECT 1 FROM browser_profiles WHERE id = ?", (f"service-{SERVICE.id}",)) is None
+    assert f"service-{SERVICE.id}" not in daemon.profiles

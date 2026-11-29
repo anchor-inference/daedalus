@@ -4224,6 +4224,298 @@ async def _share_limits(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _share_limits))
 
+# The Atlas wiki's tables, and the calendar tables made ready for a Google account connected through
+# a browser session, which shows several calendars under one account.
+# atlas_nodes_fts keeps its own copy of the text (it is not contentless): atlas_nodes has a text primary
+# key whose implicit rowid VACUUM may renumber, and a contentless table returns NULL for an UNINDEXED
+# column such as slug.
+# The two calendar tables are rebuilt, not altered: the new provider and kind are in CHECK constraints,
+# and one account with several calendars needs calendars.account_id to lose its UNIQUE, and neither a
+# CHECK nor a UNIQUE can be changed by ALTER TABLE. The rebuild runs with foreign_keys=OFF, or dropping
+# the old tables would cascade-delete every calendar_events and calendar_remote_instances row.
+ATLAS_MIGRATION_SQL = """
+CREATE TABLE IF NOT EXISTS atlas_raw_items (
+    id TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL UNIQUE,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('drop', 'tg', 'web', 'file', 'voice')),
+    source_ref TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    mime TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0 CHECK (size >= 0),
+    extracted_text TEXT NOT NULL DEFAULT '',
+    ocr_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(ocr_json)),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS atlas_raw_items_by_created ON atlas_raw_items(created_at DESC);
+CREATE INDEX IF NOT EXISTS atlas_raw_items_by_source ON atlas_raw_items(source_kind, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS atlas_clusters (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    color_token TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    node_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS atlas_nodes (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('thought', 'image', 'link', 'file', 'concept', 'decision', 'quote', 'event', 'person', 'project')),
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL DEFAULT '',
+    aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(aliases_json)),
+    frontmatter_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(frontmatter_json)),
+    raw_refs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(raw_refs_json)),
+    cluster_id TEXT REFERENCES atlas_clusters(id) ON DELETE SET NULL,
+    sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN ('normal', 'private', 'sensitive')),
+    confidence REAL NOT NULL DEFAULT 1.0,
+    version INTEGER NOT NULL DEFAULT 1,
+    file_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS atlas_nodes_active ON atlas_nodes(deleted_at, sensitivity, updated_at DESC);
+CREATE INDEX IF NOT EXISTS atlas_nodes_by_kind ON atlas_nodes(kind, sensitivity) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS atlas_nodes_by_cluster ON atlas_nodes(cluster_id) WHERE deleted_at IS NULL;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS atlas_nodes_fts USING fts5(
+    slug UNINDEXED,
+    title,
+    aliases,
+    summary,
+    body_md,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS atlas_embeddings (
+    node_slug TEXT PRIMARY KEY REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    model TEXT NOT NULL,
+    dimension INTEGER NOT NULL CHECK (dimension > 0),
+    content_hash TEXT NOT NULL DEFAULT '',
+    vector BLOB NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS atlas_edges (
+    id TEXT PRIMARY KEY,
+    from_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    to_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    relation TEXT NOT NULL CHECK (relation IN ('supports', 'contradicts', 'mentions', 'inspired_by', 'part_of', 'recommended_by', 'derived_from', 'uses', 'supersedes')),
+    why TEXT NOT NULL CHECK (length(trim(why)) > 0),
+    confidence REAL NOT NULL DEFAULT 0.9,
+    raw_id TEXT REFERENCES atlas_raw_items(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(from_slug, to_slug, relation)
+);
+CREATE INDEX IF NOT EXISTS atlas_edges_from ON atlas_edges(from_slug);
+CREATE INDEX IF NOT EXISTS atlas_edges_to ON atlas_edges(to_slug);
+CREATE INDEX IF NOT EXISTS atlas_edges_relation ON atlas_edges(relation);
+
+CREATE TABLE IF NOT EXISTS atlas_drops (
+    id TEXT PRIMARY KEY,
+    raw_id TEXT REFERENCES atlas_raw_items(id) ON DELETE SET NULL,
+    author_input TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processing', 'done', 'needs_clarification', 'failed')),
+    step TEXT NOT NULL DEFAULT '',
+    trace_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(trace_json)),
+    clarification_json TEXT CHECK (clarification_json IS NULL OR json_valid(clarification_json)),
+    created_nodes_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(created_nodes_json)),
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS atlas_drops_by_status ON atlas_drops(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS atlas_revisions (
+    id TEXT PRIMARY KEY,
+    node_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    version INTEGER NOT NULL,
+    diff_unified TEXT NOT NULL DEFAULT '',
+    prev_body_md TEXT NOT NULL DEFAULT '',
+    prev_title TEXT NOT NULL DEFAULT '',
+    prev_summary TEXT NOT NULL DEFAULT '',
+    prev_aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(prev_aliases_json)),
+    prev_frontmatter_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(prev_frontmatter_json)),
+    prev_sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (prev_sensitivity IN ('normal', 'private', 'sensitive')),
+    actor TEXT NOT NULL CHECK (actor IN ('agent', 'operator', 'watcher', 'system')),
+    reason TEXT NOT NULL DEFAULT '',
+    raw_id TEXT REFERENCES atlas_raw_items(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS atlas_revisions_by_node ON atlas_revisions(node_slug, version DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS atlas_lint_issues (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('conflict', 'orphan', 'duplicate', 'stale')),
+    primary_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    secondary_slug TEXT REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    payload_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(payload_json)),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'dismissed')),
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS atlas_lint_issues_open ON atlas_lint_issues(status, kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS atlas_lint_issues_primary ON atlas_lint_issues(primary_slug, status);
+
+CREATE TABLE IF NOT EXISTS atlas_reminders (
+    id TEXT PRIMARY KEY,
+    node_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('date', 'context')),
+    trigger_value TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'fired', 'dismissed', 'cancelled')),
+    calendar_event_id TEXT REFERENCES calendar_events(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    fired_at TEXT
+);
+CREATE INDEX IF NOT EXISTS atlas_reminders_pending ON atlas_reminders(status, trigger_kind, trigger_value);
+
+CREATE TABLE IF NOT EXISTS atlas_tg_sessions (
+    id TEXT PRIMARY KEY,
+    account_label TEXT NOT NULL DEFAULT '',
+    phone_masked TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    session_encrypted BLOB NOT NULL,
+    api_id INTEGER,
+    api_hash_encrypted BLOB,
+    allowlist_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(allowlist_json)),
+    denylist_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(denylist_json)),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('pending', '2fa_required', 'active', 'logged_out', 'error')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS atlas_import_jobs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT REFERENCES atlas_tg_sessions(id) ON DELETE SET NULL,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('tg_saved', 'tg_chat')),
+    chat_id TEXT NOT NULL DEFAULT '',
+    chat_title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'paused', 'done', 'failed', 'cancelled')),
+    total_estimated INTEGER NOT NULL DEFAULT 0,
+    processed_count INTEGER NOT NULL DEFAULT 0,
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    stats_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(stats_json)),
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS atlas_import_jobs_status ON atlas_import_jobs(status, updated_at DESC);
+
+CREATE TABLE calendar_accounts_rebuilt (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL CHECK (provider IN ('google', 'google_session', 'outlook', 'caldav', 'ics')),
+    name TEXT NOT NULL,
+    credentials_json TEXT NOT NULL,
+    remote_calendar_id TEXT NOT NULL DEFAULT 'primary',
+    cursor TEXT NOT NULL DEFAULT '',
+    last_sync_at TEXT,
+    sync_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0,
+    next_sync_at TEXT,
+    status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'reauth_required', 'error'))
+);
+INSERT INTO calendar_accounts_rebuilt(id, provider, name, credentials_json, remote_calendar_id, cursor, last_sync_at, sync_error, created_at, failures, next_sync_at, status)
+SELECT id, provider, name, credentials_json, remote_calendar_id, cursor, last_sync_at, sync_error, created_at, failures, next_sync_at,
+       CASE WHEN sync_error != '' THEN 'error' ELSE 'ok' END
+FROM calendar_accounts;
+DROP TABLE calendar_accounts;
+ALTER TABLE calendar_accounts_rebuilt RENAME TO calendar_accounts;
+
+CREATE TABLE calendars_rebuilt (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#4f7cff',
+    kind TEXT NOT NULL CHECK (kind IN ('local', 'google', 'google_session', 'outlook', 'caldav', 'ics')),
+    account_id TEXT REFERENCES calendar_accounts(id) ON DELETE CASCADE,
+    remote_calendar_id TEXT NOT NULL DEFAULT 'primary',
+    visible INTEGER NOT NULL DEFAULT 1,
+    writable INTEGER NOT NULL DEFAULT 1,
+    position INTEGER NOT NULL DEFAULT 0,
+    default_reminders TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    UNIQUE(account_id, remote_calendar_id)
+);
+INSERT INTO calendars_rebuilt(id, name, color, kind, account_id, remote_calendar_id, visible, writable, position, default_reminders, created_at)
+SELECT c.id, c.name, c.color, c.kind, c.account_id,
+       COALESCE((SELECT a.remote_calendar_id FROM calendar_accounts a WHERE a.id = c.account_id), 'primary'),
+       c.visible, c.writable, c.position, c.default_reminders, c.created_at
+FROM calendars c;
+DROP TABLE calendars;
+ALTER TABLE calendars_rebuilt RENAME TO calendars;
+"""
+
+MIGRATIONS.append((ATLAS_MIGRATION_SQL, True))
+
+# A browser can now belong to a host service as well as to a session or a staff member: the Google
+# calendar's signed-in browser is one, so its cookies live in a profile no conversation's tools can
+# name. Both owner columns are CHECK constraints, which SQLite changes only by rebuilding the table.
+# Every row is copied with its own key: a profile row names a directory the browser daemon keeps the
+# operator's site logins in, and a row lost or re-keyed here is a set of logins gone. Nothing
+# references either table by foreign key, and neither has a trigger; the indexes are recreated as
+# they were.
+BROWSER_SERVICE_OWNER_SQL = """
+CREATE TABLE browser_profiles_rebuilt (
+    id TEXT NOT NULL,
+    env TEXT NOT NULL CHECK (env IN ('container', 'host', 'user')),
+    scope TEXT NOT NULL CHECK (scope IN ('project', 'session', 'staff', 'ephemeral', 'service')),
+    project_id TEXT,
+    session_id TEXT,
+    staff_id TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL,
+    PRIMARY KEY (env, id)
+);
+INSERT INTO browser_profiles_rebuilt(id, env, scope, project_id, session_id, staff_id, created_at, last_used_at)
+SELECT id, env, scope, project_id, session_id, staff_id, created_at, last_used_at FROM browser_profiles;
+DROP TABLE browser_profiles;
+ALTER TABLE browser_profiles_rebuilt RENAME TO browser_profiles;
+
+CREATE TABLE browser_groups_rebuilt (
+    id TEXT PRIMARY KEY,
+    env TEXT NOT NULL CHECK (env IN ('container', 'host', 'user')),
+    profile TEXT NOT NULL,
+    browser_id TEXT NOT NULL DEFAULT '',
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('session', 'staff', 'service')),
+    owner_id TEXT NOT NULL,
+    project_id TEXT,
+    session_id TEXT,
+    staff_id TEXT,
+    fresh INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed', 'lost')),
+    close_reason TEXT NOT NULL DEFAULT '',
+    control_owner TEXT NOT NULL DEFAULT 'agent' CHECK (control_owner IN ('agent', 'human', 'paused')),
+    control_reason TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    tabs INTEGER NOT NULL DEFAULT 0,
+    daemon_instance TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_activity_at TEXT NOT NULL,
+    closed_at TEXT,
+    needs_json TEXT,
+    last_action_json TEXT
+);
+INSERT INTO browser_groups_rebuilt(id, env, profile, browser_id, owner_kind, owner_id, project_id, session_id, staff_id, fresh, status, close_reason,
+    control_owner, control_reason, url, title, tabs, daemon_instance, created_by, created_at, last_activity_at, closed_at, needs_json, last_action_json)
+SELECT id, env, profile, browser_id, owner_kind, owner_id, project_id, session_id, staff_id, fresh, status, close_reason,
+    control_owner, control_reason, url, title, tabs, daemon_instance, created_by, created_at, last_activity_at, closed_at, needs_json, last_action_json FROM browser_groups;
+DROP TABLE browser_groups;
+ALTER TABLE browser_groups_rebuilt RENAME TO browser_groups;
+CREATE INDEX browser_groups_by_owner ON browser_groups(owner_kind, owner_id);
+CREATE INDEX browser_groups_by_session ON browser_groups(session_id);
+CREATE INDEX browser_groups_by_staff ON browser_groups(staff_id);
+CREATE INDEX browser_groups_by_project ON browser_groups(project_id);
+CREATE INDEX browser_groups_by_status ON browser_groups(status, env);
+"""
+
+MIGRATIONS.append((BROWSER_SERVICE_OWNER_SQL, True))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

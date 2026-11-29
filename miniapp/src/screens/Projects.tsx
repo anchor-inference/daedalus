@@ -10,7 +10,7 @@ import { api, Project, ProjectFolder, SessionList } from "../api";
 import { ProjectSettingsSheet, useProjects } from "../projects";
 import { openNewProject } from "../project/NewProject";
 import { projectPath, projectReachable } from "../folders";
-import { agentsListingOf, isMainProject, modeHome } from "../mode";
+import { agentsListingOf, isModeProject, modeHome } from "../mode";
 import { isProject, kindOf } from "../grouping";
 import { relTime } from "../format";
 import { EnvPill } from "../envpill";
@@ -44,7 +44,7 @@ export function ProjectsPage({ toast, onPickProject }: { toast: (text: string) =
 
   const all = projects.data ?? [];
   // Agents mode's projects: kept on purpose, not orchestrated, not the main orchestrator's own.
-  const mine = all.filter((p) => isProject(p) && !p.settings.orchestrator?.enabled && !isMainProject(p));
+  const mine = all.filter((p) => isProject(p) && !p.settings.orchestrator?.enabled && !isModeProject(p));
   const listed = mine.filter((p) => !p.settings.archived);
   const archived = mine.filter((p) => p.settings.archived);
   const elsewhere = all.filter((p) => !!p.settings.orchestrator?.enabled && !p.settings.archived);

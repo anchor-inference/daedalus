@@ -46,8 +46,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "timezone": "",
     "show_weekends": True,
 }
-KINDS = ("local", "google", "outlook", "caldav", "ics")
-PROVIDER_COLORS = {"google": "#34a853", "outlook": "#0078d4", "caldav": "#fc3f1d", "ics": "#8e8e93"}
+KINDS = ("local", "google", "google_session", "outlook", "caldav", "ics")
+PROVIDER_COLORS = {"google": "#34a853", "google_session": "#34a853", "outlook": "#0078d4", "caldav": "#fc3f1d", "ics": "#8e8e93"}
 CALDAV_PRESETS = {"yandex": "https://caldav.yandex.ru", "icloud": "https://caldav.icloud.com"}
 """Providers that are plain CalDAV servers at a known address: connecting one is CalDAV with the
 address filled in. Yandex wants an app password and iCloud an app-specific password; both are the
@@ -134,6 +134,14 @@ def color_of(value: Any, allow_empty: bool = False) -> str:
     return text.lower()
 
 
+def _color_or(value: Any, fallback: str) -> str:
+    """A colour a provider gave, or ``fallback`` when it is not one this calendar can show."""
+    try:
+        return color_of(value) if value else fallback
+    except ValueError:
+        return fallback
+
+
 def _name(value: Any, what: str, limit: int = 100) -> str:
     text = str(value or "").strip()
     if not text or len(text) > limit:
@@ -214,7 +222,7 @@ def type_view(row: Any) -> dict[str, Any]:
     return {"id": row["id"], **definition, "name": row["name"], "version": row["version"], "owner": row["owner"], "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
 
-def account_view(row: Any, calendar_id: str | None = None, conflicts: int = 0) -> dict[str, Any]:
+def account_view(row: Any, calendar_id: str | None = None, conflicts: int = 0, calendars: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     view = {key: row[key] for key in ("id", "provider", "name", "remote_calendar_id", "last_sync_at", "sync_error", "created_at", "failures", "next_sync_at")}
     credentials = json.loads(row["credentials_json"] or "{}")
     # The server address of a CalDAV account is shown; an ICS address often carries a private token
@@ -223,8 +231,13 @@ def account_view(row: Any, calendar_id: str | None = None, conflicts: int = 0) -
         view["server_url"] = credentials.get("server_url", "")
         view["username"] = credentials.get("username", "")
     elif row["provider"] == "ics":
-        view["host"] = urlparse(credentials.get("url", "")).hostname or ""
+        # A sealed address keeps its host beside it, so the sheet can name it without unsealing.
+        view["host"] = credentials.get("host") or urlparse(credentials.get("url", "")).hostname or ""
+    elif row["provider"] == "google_session":
+        view["writes"] = bool(credentials.get("writes"))
+        view["pending_writes"] = len(credentials.get("pending") or {})
     view["calendar_id"] = calendar_id
+    view["calendars"] = calendars or []
     view["status"] = sync_status(row)
     view["conflicts"] = conflicts
     return view
@@ -233,6 +246,8 @@ def account_view(row: Any, calendar_id: str | None = None, conflicts: int = 0) -
 def sync_status(row: Any) -> str:
     if row["id"] in SYNCING:
         return "syncing"
+    if row["status"] == "reauth_required":
+        return "reauth_required"
     if row["sync_error"]:
         return "error"
     return "ok" if row["last_sync_at"] else "never"
@@ -289,7 +304,7 @@ class CalendarStore:
 
     async def calendars(self) -> list[dict[str, Any]]:
         rows = await self.db.fetchall(
-            "SELECT c.*, a.id AS a_id, a.last_sync_at, a.sync_error, a.next_sync_at, a.failures,"
+            "SELECT c.*, a.id AS a_id, a.last_sync_at, a.sync_error, a.next_sync_at, a.failures, a.status AS a_status,"
             " (SELECT count(*) FROM calendar_events e WHERE e.calendar_id = c.id AND e.conflict != '') AS conflicts"
             " FROM calendars c LEFT JOIN calendar_accounts a ON a.id = c.account_id ORDER BY c.position, c.created_at"
         )
@@ -301,7 +316,7 @@ class CalendarStore:
         if row["account_id"]:
             sync = {
                 "last_sync_at": row["last_sync_at"], "error": row["sync_error"] or None,
-                "status": sync_status({"id": row["a_id"], "sync_error": row["sync_error"], "last_sync_at": row["last_sync_at"]}),
+                "status": sync_status({"id": row["a_id"], "sync_error": row["sync_error"], "last_sync_at": row["last_sync_at"], "status": row["a_status"]}),
                 "conflicts": row["conflicts"], "next_sync_at": row["next_sync_at"], "failures": row["failures"],
             }
         return {
@@ -346,7 +361,7 @@ class CalendarStore:
         reminders = json.dumps(reminders_of(body["default_reminders"])) if body.get("default_reminders") is not None else row["default_reminders"]
         async with self.db.transaction() as conn:
             await conn.execute("UPDATE calendars SET name=?,color=?,visible=?,position=?,default_reminders=? WHERE id=?", (name, color, visible, position, reminders, calendar_id))
-            if row["account_id"] and name != row["name"]:
+            if row["account_id"] and name != row["name"] and row["kind"] != "google_session":
                 # The connections sheet lists accounts by name; one name for both keeps them recognisable.
                 await conn.execute("UPDATE calendar_accounts SET name=? WHERE id=?", (name, row["account_id"]))
         return await self.calendar(calendar_id)
@@ -1363,11 +1378,18 @@ class CalendarStore:
     # -- accounts ------------------------------------------------------------------------------
 
     async def accounts(self) -> list[dict[str, Any]]:
+        # One row per account: a signed-in Google account owns several calendars, and joining them
+        # listed the account once for each.
         rows = await self.db.fetchall(
-            "SELECT a.*, c.id AS calendar_id, (SELECT count(*) FROM calendar_events e WHERE e.account_id=a.id AND e.conflict!='') AS conflicts"
-            " FROM calendar_accounts a LEFT JOIN calendars c ON c.account_id=a.id ORDER BY a.created_at"
+            "SELECT a.*, (SELECT count(*) FROM calendar_events e WHERE e.account_id=a.id AND e.conflict!='') AS conflicts"
+            " FROM calendar_accounts a ORDER BY a.created_at"
         )
-        return [account_view(row, row["calendar_id"], row["conflicts"]) for row in rows]
+        owned: dict[str, list[dict[str, Any]]] = {}
+        for row in await self.db.fetchall("SELECT * FROM calendars WHERE account_id IS NOT NULL ORDER BY position, created_at"):
+            owned.setdefault(row["account_id"], []).append({
+                "id": row["id"], "name": row["name"], "color": row["color"], "remote_calendar_id": row["remote_calendar_id"], "writable": bool(row["writable"]),
+            })
+        return [account_view(row, (owned.get(row["id"]) or [{}])[0].get("id"), row["conflicts"], owned.get(row["id"], [])) for row in rows]
 
     async def account(self, account_id: str) -> Any:
         return await self.db.fetchone("SELECT * FROM calendar_accounts WHERE id = ?", (account_id,))
@@ -1393,6 +1415,45 @@ class CalendarStore:
         if not address.startswith("https://") or len(address) > 2000:
             raise ValueError("a calendar subscription needs an https:// (or webcal://) address")
         return await self._add_account("ics", name, {"url": address}, "primary", color)
+
+    async def subscribe_sealed(self, name: str, sealed_url: str, host: str, color: str = "") -> dict[str, Any]:
+        """A subscription whose address is a secret, stored sealed (the caller seals it) with its host."""
+        return await self._add_account("ics", name, {"sealed_url": sealed_url, "host": host}, "primary", color)
+
+    async def add_session_account(self, name: str, credentials: dict[str, Any]) -> str:
+        """A signed-in Google account with no calendars yet; :meth:`keep_session_calendars` adds them."""
+        account_id = uuid.uuid4().hex
+        await self.db.execute(
+            "INSERT INTO calendar_accounts(id,provider,name,credentials_json,remote_calendar_id,created_at) VALUES(?,?,?,?,?,?)",
+            (account_id, "google_session", _name(name, "calendar name"), json.dumps(credentials), "primary", now()),
+        )
+        announce(self.db, {"change": "account"})
+        return account_id
+
+    async def keep_session_calendars(self, account_id: str, chosen: list[dict[str, Any]]) -> None:
+        """Make the account's calendars exactly ``chosen`` (each with its remote id, name, colour and
+        whether it is writable). A calendar dropped goes with its events, overrides first."""
+        stamp = now()
+        wanted = {item["remote_calendar_id"] for item in chosen}
+        async with self.db.transaction() as conn:
+            cursor = await conn.execute("SELECT id, remote_calendar_id FROM calendars WHERE account_id=?", (account_id,))
+            for row in await cursor.fetchall():
+                if row["remote_calendar_id"] not in wanted:
+                    await conn.execute("DELETE FROM calendar_events WHERE calendar_id=? AND series_id IS NOT NULL", (row["id"],))
+                    await conn.execute("DELETE FROM calendar_events WHERE calendar_id=?", (row["id"],))
+                    await conn.execute("DELETE FROM calendars WHERE id=?", (row["id"],))
+            for item in chosen:
+                cursor = await conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM calendars")
+                position = (await cursor.fetchone())[0]
+                await conn.execute(
+                    "INSERT INTO calendars(id,name,color,kind,account_id,remote_calendar_id,visible,writable,position,default_reminders,created_at)"
+                    " VALUES(?,?,?,'google_session',?,?,1,?,?,'[]',?) ON CONFLICT(account_id, remote_calendar_id) DO UPDATE SET writable=excluded.writable",
+                    (uuid.uuid4().hex, _name(item["name"], "calendar name"), _color_or(item.get("color"), PROVIDER_COLORS["google"]),
+                     account_id, item["remote_calendar_id"], int(bool(item["writable"])), position, stamp),
+                )
+            if chosen:
+                await conn.execute("UPDATE calendar_accounts SET remote_calendar_id=?, next_sync_at=NULL WHERE id=?", (chosen[0]["remote_calendar_id"], account_id))
+        announce(self.db, {"change": "calendars"})
 
     async def _add_account(self, provider: str, name: str, credentials: dict[str, str], remote_calendar_id: str, color: str) -> dict[str, Any]:
         title = _name(name, "calendar name")

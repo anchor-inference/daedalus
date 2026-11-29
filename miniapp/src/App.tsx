@@ -5,7 +5,7 @@ import { api, SessionList, telegram, TerminalList } from "./api";
 import { ConfirmHost, ToastHost, toast as showToast } from "./ui/dialogs";
 import { SessionPicker } from "./sessionpicker";
 import type { OnboardingState } from "./screens/AddModel";
-import { ORCHESTRATION, ORCHESTRATION_LIST, PROJECTS_PAGE, type Route, back, migrateLegacyLocation, navigate, newAgentPath, parse, pathFor, projectHome, projectPagePath, projectSessionPath, recallScroll, rememberScroll, sessionPath, useRoute } from "./router";
+import { ATLAS, ORCHESTRATION, ORCHESTRATION_LIST, PROJECTS_PAGE, atlasPath, type Route, back, migrateLegacyLocation, navigate, newAgentPath, parse, pathFor, projectHome, projectPagePath, projectSessionPath, recallScroll, rememberScroll, sessionPath, useRoute } from "./router";
 import { Counts, ICONS, PaletteItem, besideSession, chatStatus, go, goKey, screenTitle, useMedia, useShortcuts } from "./shell";
 import { Palette } from "./palette";
 import { AppDrawer } from "./drawer";
@@ -38,7 +38,7 @@ import { UpdateHost } from "./updatedialog";
 import { listenForOpen, syncPush } from "./push";
 import { focusView, phoneTab } from "./project/focus";
 import { MainEntry } from "./main/MainEntry";
-import { Mode, modeHome, modeOf, rememberMode, storedMode } from "./mode";
+import { Mode, isModeProject, isModeSession, modeHome, modeOf, rememberMode, storedMode } from "./mode";
 import { applyAppearance } from "./appearance";
 import { OrchestrationList, OrchestrationSidebar, useOrchestrationWaiting } from "./orchestration";
 import { useNav } from "./usenav";
@@ -46,6 +46,7 @@ import { currentId } from "./navconfig";
 import { SessionScreen, chunk, chunkVerdict, mayReload, retried, whenIdle } from "./chunks";
 import { useDeskBridge } from "./quick/deskbridge";
 import { usePendingSchedules } from "./schedulecard";
+import { QuickCaptureHost, openQuickCapture } from "./atlas/QuickCaptureModal";
 
 /** A chunk that would not load: the build moved under an open page, or its download dropped. */
 function isChunkError(message: string): boolean {
@@ -81,6 +82,9 @@ const ProjectTabs = lazy(retried(() => import("./project/phone"), (m) => ({ defa
 const MainScreen = chunk(retried(() => import("./main/MainScreen"), (m) => ({ default: m.MainScreen })));
 const OnboardingScreen = lazy(retried(() => import("./screens/AddModel"), (m) => ({ default: m.OnboardingScreen })));
 const SharedDialog = lazy(retried(() => import("./screens/Shared"), (m) => ({ default: m.SharedDialog })));
+// Atlas mode's column and centre: one chunk for the frame, each destination a chunk of its own inside.
+const AtlasSidebar = lazy(retried(() => import("./atlas/AtlasShell"), (m) => ({ default: m.AtlasSidebar })));
+const AtlasScreen = lazy(retried(() => import("./atlas/AtlasShell"), (m) => ({ default: m.AtlasScreen })));
 const SharedCanvas = lazy(retried(() => import("./canvas/SharedCanvas"), (m) => ({ default: m.SharedCanvas })));
 
 /** A shared dialog lives at /app/c/<slug>. It is a page of its own, not a screen of the signed-in shell. */
@@ -288,10 +292,10 @@ export function App() {
       }).catch(() => { /* Stay on the mode home when the project cannot be verified. */ });
   }, [projects.data, wide, showToast]);
   // The project lens of Agents mode offers the projects that mode lists: none with an orchestrator.
-  const agentProjects = projectList.filter((p) => !p.settings.orchestrator?.enabled && p.system !== "dispatcher" && !p.settings.archived);
+  const agentProjects = projectList.filter((p) => !p.settings.orchestrator?.enabled && !isModeProject(p) && !p.settings.archived);
   // Archived projects of either mode are kept out of every list and offered only under the
   // switcher's fold, which is where they are restored from.
-  const archivedProjects = projectList.filter((p) => p.settings.archived && p.system !== "dispatcher");
+  const archivedProjects = projectList.filter((p) => p.settings.archived && !isModeProject(p));
   // A project removed elsewhere must not leave the shell filtering by something that is gone.
   // So must one that went over to orchestration mode: the Agents list would be empty through its lens.
   useEffect(() => {
@@ -473,7 +477,8 @@ export function App() {
   // Orchestration's list is the mode's top on a phone, as the start screen is Agents'; on a desktop the
   // main chat is, with the list in the column beside it.
   // A page's slug is its address, not a detail under a list: it is a top-level destination.
-  const inDetail = !!route.session || (!!route.detail && !orchestrationList && route.screen !== "page" && route.screen !== "companion") || !!focusProject || (mainChat && !wide);
+  // Atlas's destinations are its top level; a page, a drop or a kind under one is the detail.
+  const inDetail = !!route.session || (!!route.detail && !orchestrationList && route.screen !== "page" && route.screen !== "companion" && route.screen !== "atlas") || (route.screen === "atlas" && !!route.inner) || !!focusProject || (mainChat && !wide);
   useEffect(() => {
     const tg = telegram();
     if (!tg?.initData || !tg.BackButton) return;
@@ -555,13 +560,19 @@ export function App() {
       { id: "new-chat", group: "actions", label: t("ph.newchat"), icon: "compose", right: KEYS.newChat, run: () => navigate(pathFor("agents")) },
       { id: "new-agent", group: "actions", label: t("shell.search.newagent"), icon: "plus", run: () => navigate(newAgentPath(project)) },
       { id: "mode", group: "actions", label: t(mode === "agents" ? "mode.to.orchestration" : "mode.to.agents"), icon: mode === "agents" ? "compass" : "bots", run: () => navigate(modeHome(mode === "agents" ? "orchestration" : "agents", wide)) },
+      // What the reader's present state calls for comes before the standing entries: the idle list shows
+      // only its first few actions, and lifting a lens that is on was pushed off its end by newer ones.
+      ...(project ? [{ id: "show-all-projects", group: "actions" as const, label: t("shell.search.showall"), hint: agentProjects.find((p) => p.id === project)?.name, icon: "grid" as const, run: clearProject }] : []),
+      ...(mode !== "atlas" ? [{ id: "mode-atlas", group: "actions" as const, label: t("mode.to.atlas"), icon: "atlas" as const, run: () => navigate(ATLAS) }] : []),
+      { id: "atlas-capture", group: "actions", label: t("atlas.capture.open"), icon: "download", right: t("atlas.capture.keys"), run: () => openQuickCapture() },
+      // Atlas's destinations are places like the screens, offered from any mode.
+      ...(["drop", "wiki", "kinds", "graph", "chat", "sources", "lint"] as const).map((v): PaletteItem => ({ id: `atlas-${v}`, group: "go", label: t("atlas.palette.go", { place: t(`atlas.view.${v}`) }), icon: "atlas", run: () => navigate(atlasPath(v)) })),
       { id: "main", group: "go", label: t("main.title"), icon: "compass", run: () => navigate(ORCHESTRATION) },
       { id: "new-project", group: "actions", label: t(mode === "orchestration" ? "np.orch.title" : "np.title"), icon: "plus", run: () => openNewProject() },
       { id: "import-session", group: "actions", label: t("imp.palette"), hint: t("imp.entry.hint"), icon: "download", run: () => openImport() },
       { id: "projects", group: "go", label: t("shell.projects"), hint: agentProjects.find((p) => p.id === project)?.name ?? t("shell.projects.all"), icon: "folder", run: () => { if (wide) navigate(PROJECTS_PAGE); else { navigate(pathFor("agents")); setSwitching(true); } } },
       // "Work in {name}" read like opening the project, and quietly narrowed the column instead; the
       // items now say what they do, and the one that lifts a lens is offered while one is on.
-      ...(project ? [{ id: "show-all-projects", group: "actions" as const, label: t("shell.search.showall"), hint: agentProjects.find((p) => p.id === project)?.name, icon: "grid" as const, run: clearProject }] : []),
       ...agentProjects.map((p): PaletteItem => ({ id: `p-${p.id}`, group: "actions", label: t("projects.lens", { name: p.name }), hint: projectPath(p), icon: "folder", run: () => { pickProject(p.id); navigate(pathFor("agents")); } })),
       ...projectsOpen.map((p): PaletteItem => ({ id: `open-${p.id}`, group: "projects", label: t("focus.palette", { name: p.name }), icon: "conductor", run: () => navigate(projectHome(p.id)) })),
       ...projectsOpen.map((p): PaletteItem => ({ id: `team-${p.id}`, group: "projects", label: t("shell.search.team", { name: p.name }), icon: "bots", run: () => navigate(projectPagePath(p.id, "team")) })),
@@ -573,7 +584,7 @@ export function App() {
       ...terminalItems,
       // An orchestrated session opens inside its project, not in the Agents list.
       // The leaders first: a helper is found by its name but is not one of the chats to come back to.
-      ...[...sessions.filter((s) => !s.metadata?.subagent_of), ...sessions.filter((s) => s.metadata?.subagent_of)].filter((s) => !s.metadata?.dispatcher).map((s): PaletteItem => {
+      ...[...sessions.filter((s) => !s.metadata?.subagent_of), ...sessions.filter((s) => s.metadata?.subagent_of)].filter((s) => !isModeSession(s)).map((s): PaletteItem => {
         const orchestrated = orchestratedIds.has(s.project_id);
         const run = () => (orchestrated ? navigate(orchestratedSessionPath(s.id, s.project_id)) : open(s.id));
         return { id: `s-${s.id}`, group: "chats", label: s.title, hint: orchestrated ? `${s.project} · ${s.model ?? ""}` : s.project, icon: orchestrated ? "conductor" : "bots", ...chatStatus(s), run, beside: () => besideSession(s.id, run) };
@@ -675,6 +686,7 @@ export function App() {
         {route.screen === "settings" && <SettingsScreen toast={showToast} section={route.detail} onClose={closeSettings} />}
         {mainChat && <MainScreen toast={showToast} />}
         {orchestrationList && !listInColumn && <OrchestrationList onProjects={() => setSwitching(true)} />}
+        {route.screen === "atlas" && <AtlasScreen route={route} toast={showToast} />}
         {focusProject !== null &&
           (!route.project ? (
             <div className="empty"><b>{t("team.noproject")}</b></div>
@@ -733,6 +745,11 @@ export function App() {
         </ErrorBoundary>
       )}
       {!focusProject && mode === "orchestration" && <OrchestrationSidebar onMain={mainChat} />}
+      {!focusProject && mode === "atlas" && (
+        <Suspense fallback={<nav className="sidebar atlas-sidebar" />}>
+          <AtlasSidebar view={route.screen === "atlas" ? route.detail : null} />
+        </Suspense>
+      )}
       {!focusProject && mode === "agents" && (
         <Sidebar
           session={sessionId}
@@ -764,6 +781,7 @@ export function App() {
           lens on some other project is lifted so the new folder is not hidden behind it. */}
       <NewProjectHost mode={mode === "orchestration" ? "orchestration" : "agents"} toast={showToast} onCreated={(created) => { rememberFolder(created.id, true); if (project && project !== created.id) clearProject(); }} />
       <ImportHost />
+      <QuickCaptureHost toast={showToast} />
       {projectBar?.bar && focusProject && (
         <ErrorBoundary key={`tabs-${focusProject}`}>
           <Suspense fallback={<nav className="project-tabs" aria-hidden />}>

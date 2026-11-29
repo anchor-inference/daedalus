@@ -1,6 +1,7 @@
-// The two modes of the app: Agents, the chats and projects the operator works in directly, and
-// Orchestration, the main orchestrator and the projects that have an orchestrator of their own. The
-// operator asked for them apart: nothing of one is drawn in the other's lists, and the sidebar's mode
+// The modes of the app: Agents, the chats and projects the operator works in directly;
+// Orchestration, the main orchestrator and the projects that have an orchestrator of their own; and
+// Atlas, the operator's personal wiki and its graph, which shares nothing with the other two but the
+// frame. The operator asked for them apart: nothing of one is drawn in the other's lists, and the sidebar's mode
 // menu (the switch in the phone's drawer) is the only place where one mode speaks of the other — as a
 // count of what waits there.
 //
@@ -8,9 +9,12 @@
 // lands are answered by tests without a browser.
 
 import type { MainView, ProjectFolder, ProjectRef, SessionSummary } from "./api";
-import { ORCHESTRATION, ORCHESTRATION_LIST, projectHome, projectSessionPath, type Route } from "./router";
+import { ATLAS, ORCHESTRATION, ORCHESTRATION_LIST, projectHome, projectSessionPath, type Route } from "./router";
 
-export type Mode = "agents" | "orchestration";
+export type Mode = "agents" | "orchestration" | "atlas";
+
+/** The modes in the order the mode menu lists them. */
+export const MODES: Mode[] = ["agents", "orchestration", "atlas"];
 
 const KEY = "daedalus.mode";
 
@@ -19,13 +23,15 @@ const KEY = "daedalus.mode";
 export function modeOf(route: Pick<Route, "screen">): Mode | null {
   if (route.screen === "orchestration") return "orchestration";
   if (route.screen === "agents") return "agents";
+  if (route.screen === "atlas") return "atlas";
   return null;
 }
 
 /** The mode this device was last in: a phone and a desktop each keep their own. */
 export function storedMode(): Mode {
   try {
-    return localStorage.getItem(KEY) === "orchestration" ? "orchestration" : "agents";
+    const kept = localStorage.getItem(KEY);
+    return kept === "orchestration" || kept === "atlas" ? kept : "agents";
   } catch {
     return "agents";
   }
@@ -44,6 +50,7 @@ export function rememberMode(mode: Mode): void {
  *  column, so there it is the list — Main first, then the projects — and the main chat is one tap in. */
 export function modeHome(mode: Mode, wide = true): string {
   if (mode === "agents") return "/app/agents";
+  if (mode === "atlas") return ATLAS;
   return wide ? ORCHESTRATION : ORCHESTRATION_LIST;
 }
 
@@ -58,6 +65,17 @@ export function isMainProject(project: { system?: string } | undefined | null): 
   return project?.system === "dispatcher";
 }
 
+/** A system project that belongs to a mode of its own (the main orchestrator's, the Archivist's of Atlas),
+ *  never to the Agents list. */
+export function isModeProject(project: { system?: string } | undefined | null): boolean {
+  return project?.system === "dispatcher" || project?.system === "atlas";
+}
+
+/** A session that lives in a mode of its own: the main orchestrator's chat, the Archivist's. */
+export function isModeSession(session: { metadata?: Record<string, unknown> | null }): boolean {
+  return !!(session.metadata?.dispatcher || session.metadata?.atlas);
+}
+
 /**
  * The listing as Agents mode shows it: without the orchestrated projects, anything working in them
  * (the orchestrator, the staff, a chat opened there before), and without the main orchestrator's chats.
@@ -65,11 +83,11 @@ export function isMainProject(project: { system?: string } | undefined | null): 
  */
 export function agentsListing<T extends { sessions: SessionSummary[]; projects: ProjectFolder[] }>(listing: T): T {
   // An archived project leaves the list with everything in it; restoring it brings them back.
-  const away = new Set(listing.projects.filter((p) => orchestrated(p) || isMainProject(p) || p.settings?.archived).map((p) => p.id));
-  if (away.size === 0 && !listing.sessions.some((s) => s.metadata?.dispatcher)) return listing;
+  const away = new Set(listing.projects.filter((p) => orchestrated(p) || isModeProject(p) || p.settings?.archived).map((p) => p.id));
+  if (away.size === 0 && !listing.sessions.some(isModeSession)) return listing;
   return {
     ...listing,
-    sessions: listing.sessions.filter((s) => !away.has(s.project_id) && !s.metadata?.dispatcher),
+    sessions: listing.sessions.filter((s) => !away.has(s.project_id) && !isModeSession(s)),
     projects: listing.projects.filter((p) => !away.has(p.id)),
   };
 }

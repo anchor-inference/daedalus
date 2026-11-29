@@ -33,6 +33,7 @@ from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from api_stub import (  # noqa: E402
+    ATLAS,
     ATTACHED_PRESENTATION,
     CALENDAR,
     DEFAULT_APP,
@@ -689,6 +690,10 @@ SETTINGS = {
     # The rescue left to the host as well, which names the model on another route it would ask.
     "translation": {"operator_language": "ru", "agent_language": "en", "preset": "", "effort": "", "fallback_preset": "", "blocking_timeout_seconds": 30, "timeout_seconds": 120,
                     "suggested": "deepseek-flash", "fallback_suggested": "gpt-5.6-luna"},
+    # Settings → Atlas: the host's defaults, with the compiling model chosen and the pass moved to four.
+    "atlas": {"enabled": True, "concurrent_drops": 2, "compile_preset": "deepseek-flash", "compile_effort": "", "vision_preset": "", "vision_effort": "",
+              "max_file_mb": 25, "max_drop_mb": 100, "max_pdf_pages": 300, "max_page_mb": 5, "picture_edge": 2048, "clarify_below": 0.8,
+              "nightly": True, "nightly_hour": 4, "stale_days": 180, "serendipity_count": 2},
     # Settings → Models: nothing known about any model's health yet, so no mark (check_model_health.py draws them).
     "model_health": {},
     # Settings → Navigation: the layout the app ships with.
@@ -1208,6 +1213,19 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         PROPOSALS.empty = bool(getattr(stub, "proposals_empty", False) or getattr(stub, "inbox_empty", False))
         if fulfil_shared(route):
             return None
+    # Atlas answers its writes by what was sent (a drop, a patch, an undo), so they go to its stub
+    # before the catch-all below that answers every other write with a bare "ok".
+    if rel.startswith("/api/atlas/") and fulfil_shared(route):
+        return None
+    if rel.startswith("/api/sessions/") and rel.split("/")[3] in ATLAS.chat_messages:
+        # The Archivist's session: an ordinary chat whose messages the Atlas stub keeps and answers.
+        sid = rel.split("/")[3]
+        tail = "/".join(rel.split("/")[4:])
+        if tail == "" and request.method == "GET":
+            return respond(route, detail(S6) | {"id": sid, "title": "Архивариус", "messages": ATLAS.chat_messages[sid], "subagents": [], "services": [], "metadata": {"atlas": True}})
+        if tail == "messages" and request.method == "POST":
+            posted = json.loads(request.post_data or "{}")
+            return respond(route, ATLAS.chat_post(sid, str(posted.get("text", ""))))
     if request.method != "GET":
         return respond(route, {"ok": True})
     if rel == "/api/events" and getattr(stub, "events", ""):
@@ -2605,6 +2623,28 @@ def run_harnesses() -> int:
     return UNHANDLED.report()
 
 
+def run_atlas() -> int:
+    """The Atlas mode's places for ATLAS.md, on a desktop and the stream on a phone (``ONLY=atlas``)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROMIUM)
+        desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
+        page = desk.new_page()
+        page.route("**/api/**", stub)
+        for name, route, wait in (("atlas-stream", "atlas", ".atlas-drop"), ("atlas-wiki", "atlas/wiki/tokyo-trip-2027", ".atlas-article"),
+                                  ("atlas-graph", "atlas/graph", ".atlas-graph-canvas canvas"), ("atlas-archivist", "atlas/chat", ".atlas-chat-main"),
+                                  ("atlas-hygiene", "atlas/lint", ".atlas-lint-card"), ("atlas-sources", "atlas/sources", ".atlas-src-card")):
+            shot(page, name, route, wait=wait, settle=1200)
+        desk.close()
+        phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
+        page = phone.new_page()
+        page.route("**/api/**", stub)
+        shot(page, "phone-atlas-stream", "atlas", wait=".atlas-drop", settle=900)
+        phone.close()
+        browser.close()
+    return UNHANDLED.report()
+
+
 def run_accounts() -> int:
     """Settings → Models → Providers → Subscription accounts, on a desktop and on a phone (``ONLY=accounts``)."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -3389,4 +3429,4 @@ if __name__ == "__main__":
     # Before anything is driven: is the address the built app, or whatever else holds the port?
     expect_app(BASE)
     only = os.environ.get("ONLY")
-    sys.exit(run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())
+    sys.exit(run_atlas() if only == "atlas" else run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())

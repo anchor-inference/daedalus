@@ -37,14 +37,14 @@ function screenAccess(deps) {
   }
 }
 
-function fileName(now) {
+function fileName(now, prefix = 'appshot') {
   const pad = (n) => String(n).padStart(2, '0');
-  return `appshot-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
+  return `${prefix}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
 }
 
-function picture(image, now) {
+function picture(image, now, prefix = 'appshot') {
   const size = image.getSize();
-  return { ok: true, name: fileName(now), type: 'image/png', bytes: new Uint8Array(image.toPNG()), width: size.width, height: size.height };
+  return { ok: true, name: fileName(now, prefix), type: 'image/png', bytes: new Uint8Array(image.toPNG()), width: size.width, height: size.height };
 }
 
 function refused(error, detail) {
@@ -202,7 +202,39 @@ async function captureRegion(deps, choose) {
   return picture(shot.image.crop(rect), deps.now ? deps.now() : new Date());
 }
 
+// The largest picture taken off the clipboard: the host refuses a file past 50 MB, and a window that
+// encoded one only to be told so would have kept the operator waiting for nothing.
+const CLIPBOARD_PICTURE_LIMIT = 50 * 1024 * 1024;
+
+// readClipboard is what Quick Drop's "clipboard" button attaches: the text on the clipboard and, when
+// there is one, the picture, each as the page can send it. It is read here, in the main process,
+// rather than by the page: a page asking `navigator.clipboard.read()` needs a permission prompt that
+// a frameless launcher window cannot show, and some desktops answer it with nothing. `deps.clipboard`
+// is Electron's module, passed in like the others so that this is tested without a display.
+//
+// A copied web image or table cell carries both a picture and text; both are handed over and the
+// page keeps each where it belongs, the picture as an attachment and the text in the field.
+function readClipboard(deps) {
+  const clipboard = deps.clipboard;
+  let text = '';
+  let image = null;
+  try {
+    text = String(clipboard.readText() || '');
+    const found = clipboard.readImage();
+    image = found && !found.isEmpty() ? found : null;
+  } catch (err) {
+    return refused('failed', String((err && err.message) || err));
+  }
+  if (!text.trim() && !image) return refused('empty');
+  if (!image) return { ok: true, text, picture: null };
+  const shot = picture(image, deps.now ? deps.now() : new Date(), 'clipboard');
+  // The text still goes: a picture too large to send is said so beside it, not instead of it.
+  return { ok: true, text, picture: shot.bytes.length > CLIPBOARD_PICTURE_LIMIT ? refused('large') : shot };
+}
+
 module.exports = {
+  readClipboard,
+  CLIPBOARD_PICTURE_LIMIT,
   pickScreenSource,
   nativeSize,
   screenAccess,

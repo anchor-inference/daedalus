@@ -98,9 +98,15 @@ def validate(raw: Any, roles: list[dict[str, Any]], place: str) -> dict[str, Any
             name = pick.get("preset")
             if not isinstance(name, str) or name not in presets:
                 raise PolicyError(f"{where}.preset", "not a preset this role can use")
+            accounts = _strings(pick.get("accounts") or [], f"{where}.accounts", {str(a.get("id")) for a in presets[name].get("accounts") or []})
+            if role.get("chooser") == "agent" and len(accounts) > 1:
+                # The agent names a model and an effort, never an account: a helper runs on the first account
+                # listed, so a list of several would promise a choice nobody makes. Links saved with several
+                # before this was refused keep running, on their first (``share_turns.agent_pick``).
+                raise PolicyError(f"{where}.accounts", "one account at most: helpers run on the account chosen for their model, or on the usual order when none is")
             allowed.append({
                 "preset": name,
-                "accounts": _strings(pick.get("accounts") or [], f"{where}.accounts", {str(a.get("id")) for a in presets[name].get("accounts") or []}),
+                "accounts": accounts,
                 "efforts": _strings(pick.get("efforts") or [], f"{where}.efforts", {str(e) for e in presets[name].get("efforts") or []}),
             })
         checked_roles[role_id] = {"preset": preset, "effort": effort, "account": account, "allowed": allowed}
