@@ -113,13 +113,14 @@ def trace_view(drop: Mapping[str, Any]) -> list[dict[str, Any]]:
         shown, tool, text = STEP_VIEW.get(step, (step, "", step))
         if step == "extracting" and isinstance(entry.get("reading"), Mapping) and entry["reading"].get("form") == "link":
             tool = "WebClip"
-        if step in ("failed", "kept") and entry.get("error"):
+        if step == "failed" and entry.get("error"):
             text = str(entry["error"])
         if step == "compiling" and isinstance(entry.get("candidates"), list):
             text = f"Found {len(entry['candidates'])} related pages; writing"
         last = index == len(entries) - 1
         status = "failed" if step == "failed" else "running" if last and running else "done"
-        out.append({"step": shown, "tool": tool, "status": status, "text": text, "slug": entry.get("slug"),
+        # A kept step names its page too, but its line is the app's own sentence, not the page's title.
+        out.append({"step": shown, "tool": tool, "status": status, "text": text, "slug": entry.get("slug") if step != "kept" else None,
                     "at": entry.get("at"), "ms": entry.get("ms")})
     return out
 

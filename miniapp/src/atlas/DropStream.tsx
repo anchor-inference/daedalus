@@ -293,6 +293,13 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
         </div>
       )}
       {drop.nodes.length > 0 && <div className="atlas-made-list">{drop.nodes.map((n) => <NodeLink key={n.slug} node={n} />)}</div>}
+      {drop.unread && (
+        <div className="atlas-unread" role="status" data-unread={drop.unread.reason}>
+          <Icon name="alert" size={16} />
+          <span className="atlas-unread-text">{byId("atlas.unread", drop.unread.reason, t("atlas.unread.other"))}</span>
+          {!local && <Button size="sm" icon="reload" disabled={busy} onClick={() => void act("read-again", t("atlas.unread.queued"))} data-action="drop-read-again">{t("atlas.unread.again")}</Button>}
+        </div>
+      )}
       {drop.status === "needs_clarification" && drop.clarification && <Clarify drop={drop} onDrop={replace} toast={toast} />}
       {drop.status === "failed" && (
         <div className="atlas-failed" role="alert">

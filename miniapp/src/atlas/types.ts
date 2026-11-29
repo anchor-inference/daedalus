@@ -116,7 +116,12 @@ export type Drop = {
   updated_at: string;
   raws: RawItem[];
   nodes: DropNode[];
+  /** Why the drop was kept as a page without being read; null once it is read. */
+  unread?: Unread | null;
 };
+
+/** The reason a drop was kept unread (one of the host's reason words), the reader's own message and the page. */
+export type Unread = { reason: string; detail: string; slug?: string | null; drop?: string };
 
 export type NodeDetail = { node: AtlasNode; backlinks: Edge[]; outgoing: Edge[]; neighbours: NodeLite[]; raws: RawItem[]; cluster: Cluster | null };
 

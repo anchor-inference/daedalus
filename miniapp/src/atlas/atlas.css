@@ -93,6 +93,10 @@
 .atlas-failed .ic { color: var(--state-failed); }
 .atlas-failed-text { flex: 1; min-width: 12ch; overflow-wrap: anywhere; }
 .atlas-drop-foot { display: flex; justify-content: flex-end; }
+/* A drop kept without being read, and a page that is unread or archived: a note, not an alarm. */
+.atlas-unread { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--state-waiting) 10%, var(--card)); color: var(--fg); font-size: var(--fs-13); }
+.atlas-unread .ic { color: var(--state-waiting); }
+.atlas-unread-text { flex: 1; min-width: 12ch; overflow-wrap: anywhere; }
 
 /* Raw items */
 .atlas-raws { display: flex; flex-direction: column; gap: var(--space-2); }

@@ -18,9 +18,9 @@ import { go, PageHeader, useMedia } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton, Segmented, Select, confirmDialog } from "../ui/primitives";
-import { clusterColour, foldTitle, LINKS_KEY, nodeKey, nodesKey, resolveWikilinks, revisionsKey, STATUS_KEY, useAtlasStatus, useLinks } from "./api";
+import { byId, clusterColour, foldTitle, LINKS_KEY, nodeKey, nodesKey, resolveWikilinks, revisionsKey, STATUS_KEY, useAtlasStatus, useLinks } from "./api";
 import { RawList } from "./raws";
-import { KINDS, type AtlasNode, type Cluster, type Edge, type Kind, type NodeDetail, type NodeLite, type NodePreview, type NodeRow, type Page, type Revision, type Sensitivity, type VaultFile } from "./types";
+import { KINDS, type AtlasNode, type Cluster, type Edge, type Kind, type NodeDetail, type NodeLite, type NodePreview, type NodeRow, type Page, type Revision, type Sensitivity, type Unread, type VaultFile } from "./types";
 
 const FILES = ["index.md", "log.md", "schema.md"] as const;
 
@@ -356,6 +356,26 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
       toast(errorText(e));
     }
   };
+  const unread = node.frontmatter?.unread as Unread | undefined;
+  const archived = !!node.frontmatter?.archived;
+  const readAgain = async () => {
+    if (!unread?.drop) return;
+    try {
+      await api.post(`/api/atlas/drops/${encodeURIComponent(unread.drop)}/read-again`, {});
+      toast(t("atlas.unread.queued"));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
+  const restore = async () => {
+    try {
+      await api.post(`${nodeKey(slug)}/restore`, {});
+      changed();
+      toast(t("atlas.page.restored"));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
   const side = (
     <aside className="atlas-side" aria-label={t("atlas.page.side")}>
       <section className="atlas-side-sec">
@@ -381,6 +401,20 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
           {cluster && <span className="atlas-cluster-chip"><span className="atlas-swatch" style={{ background: clusterColour(cluster) }} aria-hidden />{cluster.name}</span>}
           {node.sensitivity !== "normal" && <span className={`atlas-sens sens-${node.sensitivity}`}><Icon name={node.sensitivity === "sensitive" ? "lock" : "eyeoff"} size={12} />{t(`atlas.sens.${node.sensitivity}`)}</span>}
         </div>
+        {unread && (
+          <div className="atlas-unread" role="status" data-unread={unread.reason}>
+            <Icon name="alert" size={16} />
+            <span className="atlas-unread-text">{byId("atlas.unread", unread.reason, t("atlas.unread.other"))}</span>
+            {unread.drop && <Button size="sm" icon="reload" onClick={() => void readAgain()} data-action="page-read-again">{t("atlas.unread.again")}</Button>}
+          </div>
+        )}
+        {archived && (
+          <div className="atlas-unread" role="status" data-archived>
+            <Icon name="archive" size={16} />
+            <span className="atlas-unread-text">{t("atlas.page.archived")}</span>
+            <Button size="sm" icon="undo" onClick={() => void restore()} data-action="page-restore">{t("atlas.page.restore")}</Button>
+          </div>
+        )}
         {editing ? (
           <input className="field atlas-title-field" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} aria-label={t("atlas.page.title")} />
         ) : <h1 className="atlas-article-title">{node.title}</h1>}
