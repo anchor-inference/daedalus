@@ -595,7 +595,7 @@ function DefaultsCard({ s, save, onPatchPreset }: { s: Settings; save: (patch: P
         <div className="set-row" data-setting="model.preset">
           <span className="set-row-title">{t("models.defaults.model")}</span>
           {presets.length ? (
-            <Select id="default-model" className="set-value" label={t("models.defaults.model")} value={s.model.preset} onChange={(preset) => void save({ model: { preset } as Settings["model"] })} options={options.some((o) => o.id === s.model.preset) ? options : [{ id: s.model.preset, label: s.model.preset }, ...options]} />
+            <Select id="default-model" className="set-value model-pick" label={t("models.defaults.model")} value={s.model.preset} onChange={(preset) => void save({ model: { preset } as Settings["model"] })} options={options.some((o) => o.id === s.model.preset) ? options : [{ id: s.model.preset, label: s.model.preset }, ...options]} />
           ) : (
             <span className="sub">{t("settings.models.empty")}</span>
           )}
@@ -615,7 +615,7 @@ function DefaultsCard({ s, save, onPatchPreset }: { s: Settings; save: (patch: P
         )}
         <div className="set-row">
           <span className="set-row-title">{t("models.defaults.compaction")}</span>
-          <Select id="default-compaction" className="set-value" label={t("models.defaults.compaction")} value={s.compaction?.preset ?? ""} onChange={(preset) => void save({ compaction: { ...s.compaction, preset } })} options={[{ id: "", label: t("settings.compaction.model.own") }, ...options]} />
+          <Select id="default-compaction" className="set-value model-pick" label={t("models.defaults.compaction")} value={s.compaction?.preset ?? ""} onChange={(preset) => void save({ compaction: { ...s.compaction, preset } })} options={[{ id: "", label: t("settings.compaction.model.own") }, ...options]} />
         </div>
       </div>
     </>

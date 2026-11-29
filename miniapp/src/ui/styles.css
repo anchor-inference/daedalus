@@ -15,6 +15,7 @@
 @import "./parts/board.css";
 @import "./parts/memory.css";
 @import "./parts/pages.css";
+@import "./parts/setrows.css";
 @import "./parts/pagecards.css";
 @import "./parts/usage.css";
 @import "./parts/health.css";

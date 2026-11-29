@@ -14,6 +14,9 @@ import { invalidate } from "../store";
 import { taskEffortLabel } from "../taskeffort";
 import { STATUS_KEY } from "./api";
 import type { AtlasModel, CompileView, DropSpend } from "./types";
+// The panel is drawn in Settings → Atlas too, a screen that never loads the mode's shell: without
+// its sheet there the rows ran into one line of purple links.
+import "./atlas.css";
 
 /** Money to the cent, and below a cent to a hundredth of one: a drop costs a tenth of a cent on a cheap
  *  model, and "< $0.01" for every drop would hide the difference between one model and the next. */

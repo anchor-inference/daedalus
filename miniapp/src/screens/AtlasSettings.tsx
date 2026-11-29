@@ -86,7 +86,7 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         <NumRow id="atlas-auto" setting="atlas.auto_usd_per_mtok" title={t("settings.atlas.auto")} desc={t("settings.atlas.auto.sub")} unit={t("settings.atlas.perMtok")}
           value={atlas.auto_usd_per_mtok ?? 2} min={0} max={100} step={0.1} onSave={(auto_usd_per_mtok) => put({ auto_usd_per_mtok })} />
       </SetGroup>
-      <SetGroup title={t("settings.atlas.group.questions")} note={t("settings.atlas.group.questions.note")}>
+      <SetGroup title={t("settings.atlas.group.questions")} help={t("settings.atlas.group.questions.note")}>
         <NumRow id="atlas-questions" setting="atlas.questions_open" title={t("settings.atlas.questions")} desc={t("settings.atlas.questions.sub")}
           value={atlas.questions_open ?? 5} min={0} max={100} step={1} onSave={(questions_open) => put({ questions_open })} />
         <NumRow id="atlas-question-every" setting="atlas.question_every" title={t("settings.atlas.questionEvery")} desc={t("settings.atlas.questionEvery.sub")}
