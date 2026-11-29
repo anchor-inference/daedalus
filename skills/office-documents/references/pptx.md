@@ -28,4 +28,5 @@ deck.save("out/deck.pptx")
 
 Check: `python3 work/office_check.py pptx out/deck.pptx` (word counts, shapes off the slide, empty
 placeholders that show "Click to add text"), then `python3 work/render_pages.py out/deck.pptx` and
-look at every slide — text running out of its box is visible only on the picture.
+look at every slide yourself (`ImageView` on each picture, or `DocView` with `mode='native'` on the
+deck converted to PDF) — text running out of its box is visible only on the picture.

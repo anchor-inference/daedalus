@@ -25,6 +25,6 @@ charts.save(fig, "out/revenue.png")             # then doc.figure("out/revenue.p
 - Bars start at zero; a line may not, but then say so in the text.
 - One chart = one message; more than five series or a pie with more than six slices does not read.
 - The data comes from the same `data.py` the tables and the workbook read, never retyped.
-- Look at the PNG with `ImageView` ("are all labels legible, Cyrillic rendered, nothing clipped?")
+- Look at the PNG yourself with `ImageView` ("are all labels legible, Cyrillic rendered, nothing clipped?")
   before it goes into the document.
 - When the assignment wants the charts in Excel, see `xlsx.md` (native charts).

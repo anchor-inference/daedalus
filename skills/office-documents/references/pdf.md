@@ -40,11 +40,14 @@ SimpleDocTemplate("out/report.pdf", pagesize=A4, leftMargin=3 * cm, rightMargin=
 
 ## Reading one
 
-- Text: `pdftotext -layout file.pdf -` (keeps columns and table rows on their lines; `-f 3 -l 5` for
-  pages 3-5). Without poppler: `pypdf.PdfReader(path).pages[i].extract_text()`. Both take under a
-  second for a hundred pages. Do not install `pymupdf` for this: its current release pulls in ~200 MB.
-- A page with almost no text is a scan: render it (`render_pages.py file.pdf --pages 8-11 --dpi 150`)
-  and transcribe one page per `ImageView` call; check totals and sums you transcribe against each other.
+- Text: `DocView file.pdf pages='3-5'` (pdftotext's layout text by pages, and it names the pages that
+  have no text layer). In a script: `pdftotext -layout file.pdf -` (`-f 3 -l 5` for pages 3-5), or
+  `pypdf.PdfReader(path).pages[i].extract_text()` without poppler. Both take under a second for a
+  hundred pages. Do not install `pymupdf` for this: its current release pulls in ~200 MB.
+- A page with almost no text is a scan: `DocView file.pdf pages='8-11' mode='native'` shows you each
+  page as its own picture (a few pages a call; ask for the next range after). Transcribe from what you
+  see and check totals and sums you transcribe against each other. Long statements: ask for the pages
+  you need, never the whole file.
 - Page count and size: `office_check.py pdf file.pdf` (also lists the fonts and whether they are embedded).
 
 ## Changing one (pypdf)

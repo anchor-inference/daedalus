@@ -77,6 +77,10 @@ def environment_facts() -> str:
         parts.append(f"Python libraries {', '.join(libraries) or 'none of the document ones'}")
     gone = ", ".join(missing + absent)
     hint = " (pdftotext reads a text PDF in a second)" if "pdftotext" in have else ""
+    if "pdftoppm" in have:
+        # The pages of a PDF, its scans above all, can be looked at by the model itself; without this an
+        # agent rendered pages to files and asked a helper to describe them.
+        hint += "; DocView reads a PDF by pages and shows a page to you as a picture, ImageView shows you any rendered page or image"
     return (
         f"- Installed for your commands: {'; '.join(parts)}." + (f" Not installed: {gone}." if gone else "")
         + f" Use what is here before installing anything{hint}, and install only what is missing"

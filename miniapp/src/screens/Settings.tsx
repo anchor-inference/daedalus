@@ -831,6 +831,17 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
                 </WithEffort>
               </Row>
               <NumRow id="vision-output" title={t("settings.vision.output")} desc={t("settings.vision.output.sub")} setting="vision.max_output_tokens" value={s.vision.max_output_tokens} min={100} step={100} onSave={(v) => save({ vision: { ...s.vision, max_output_tokens: v } })} />
+              {/* Beside the vision model because it decides whether that model is asked at all: shown, a
+                  picture goes to the session's own model and the vision model only describes on request. */}
+              <Row title={t("settings.vision.imageView")} desc={t("settings.vision.imageView.sub")} data-setting="vision.image_view">
+                <Segmented
+                  label={t("settings.vision.imageView")}
+                  value={s.vision.image_view ?? "native"}
+                  onChange={(image_view) => save({ vision: { ...s.vision, image_view: image_view as "native" | "describe" } })}
+                  options={(["native", "describe"] as const).map((id) => ({ id, label: t(`settings.vision.imageView.${id}`) }))}
+                />
+              </Row>
+              <NumRow id="vision-keep" title={t("settings.vision.keep")} desc={t("settings.vision.keep.sub")} setting="vision.keep_images" value={s.vision.keep_images ?? 4} min={1} max={16} step={1} onSave={(v) => save({ vision: { ...s.vision, keep_images: v } })} />
             </SetGroup>
             {/* The same setting as under Approvals, here too: the operator came to the models looking
                 for which model reviews a push, and it was only on a page about permissions. */}

@@ -192,6 +192,10 @@ def runtime_constants(config: RuntimeConfig, *, context_window: int, max_output_
         tool_result_stale_trim_batch_chars=stale_trim_batch_chars(config, context_window),
         tool_result_stale_trim_min_share=config.tools.results.trim_min_share,
         **truncation_hints(output_cap),
+        # The pictures tools hand the model (ImageView, a document's pages, the computer's screenshots)
+        # leave the request by the core's retention policy, oldest first and in batches, which keeps the
+        # cached prefix still between batches; the operator sets how many stay.
+        tool_result_image_keep=config.vision.keep_images,
     )
 
 

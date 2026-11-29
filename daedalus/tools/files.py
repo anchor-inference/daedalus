@@ -152,7 +152,7 @@ async def folder_rules(context: ToolContext, services: Any, target: Path, *, fol
     description=(
         "Read a text file. Returns numbered lines. Use offset (1-based line) and limit to page "
         "through large files. Relative paths resolve against the session workspace. Not for PDF or Office "
-        "files: convert them with Exec (pdftotext, soffice) first."
+        "files: DocView reads a PDF; convert an Office file to PDF with Exec (soffice) first."
     ),
 )
 async def read_file(
@@ -191,6 +191,10 @@ async def read_file(
     if await fs.is_dir(target):
         entries = await fs.listdir(target)
         return ok(context, f"{target} is a directory with {len(entries)} entries:\n" + "\n".join(entries[:500]))
+    if (named := _document_refusal(target)) is not None:
+        # By the name, before any byte is decoded: a PDF written without compressed streams is plain
+        # ASCII and read as text, its page operators handed to the model as if they were the words.
+        return error(context, named)
     budget = output_limit(context)
     start = max(offset, 1) - 1
     rules = await folder_rules(context, services, target)
@@ -250,13 +254,32 @@ def _is_skill_file(services: Any, target: Path) -> bool:
         return False
 
 
+_PICTURES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_OFFICE = frozenset({".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf"})
+
+
+def _document_refusal(target: Path) -> str | None:
+    """What reads a PDF, an Office file or a picture instead of Read, or ``None`` for any other file."""
+    suffix = target.suffix.lower()
+    if suffix == ".pdf":
+        return (f"{target} is a PDF: read it with DocView, which gives its text by pages (pages='1-5') and shows a "
+                "page to you as a picture (mode='native'), a scan above all")
+    if suffix in _PICTURES:
+        return f"{target} is a picture: look at it with ImageView, which shows it to you"
+    if suffix in _OFFICE:
+        return (f"{target} is an Office file: convert it with Exec `soffice --headless --convert-to pdf --outdir <dir> {target}` "
+                "and read the PDF with DocView, or read it in Python with python-docx, openpyxl or python-pptx")
+    return None
+
+
 def _binary_refusal(target: Path, size: int) -> str:
     # The document formats are named with the command that reads each: told only "binary", an agent
     # given a PDF went looking for a library to install when a converter was already there.
     return (
-        f"{target} is binary ({size} bytes) and would be unreadable as text. A PDF: Exec `pdftotext -layout <file> -`; "
-        "a .docx, .xlsx or .pptx: python-docx, openpyxl or python-pptx, or `soffice --headless --convert-to txt`; an image: "
-        "ImageView; anything else: Exec with file/xxd/strings. The environment line of your instructions says which of these are installed."
+        f"{target} is binary ({size} bytes) and would be unreadable as text. A PDF: DocView, which reads it by pages "
+        "as text and shows a page as a picture; a .docx, .xlsx or .pptx: python-docx, openpyxl or python-pptx, or "
+        "`soffice --headless --convert-to pdf` and then DocView; an image: ImageView; anything else: Exec with "
+        "file/xxd/strings. The environment line of your instructions says which of these are installed."
     )
 
 

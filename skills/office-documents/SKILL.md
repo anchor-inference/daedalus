@@ -71,11 +71,14 @@ Run every one that applies; each exits 0 when clean and 1 with `PROBLEM:` lines.
 - `python3 work/office_check.py pdf out/report.pdf` — pages, size, fonts embedded, text present.
 - **Look at the pages.** `render_pages.py` writes `page-NN.png` (110 dpi) and `sheet-N.png`. Use the
   sheets only for layout — blank or half-empty pages, a table or figure pushed away from its text,
-  a page count against the limit. To check what a page says, read the page map or `pdftotext`; to
-  check how it looks, give `ImageView` ONE page with a concrete question ("is the table's header
-  repeated and are its borders complete?", "is the chart's text legible and Cyrillic?"). A vision
-  model asked to read a strip of thumbnails has invented a title page's text. Look at least at the
-  title page, the contents, one page of each kind (text, table, figure, formula) and the last page.
+  a page count against the limit. To check what a page says, read the page map or `DocView` on the
+  PDF (its text layer, by pages); to check how it looks, look at the page YOURSELF: `ImageView` on one
+  `page-NN.png` (it shows you the picture), or `DocView out/report.pdf pages='5-7' mode='native'` (one
+  picture a page, a few pages a call). Ask yourself concrete questions ("is the table's header repeated
+  and are its borders complete?", "is the chart's text legible and Cyrillic?"). Never look at a strip
+  of thumbnails, and do not hand the look to a helper or to `ImageView mode='describe'` when you can see:
+  a describing model given a strip invented a title page's text. Look at least at the title page, the
+  contents, one page of each kind (text, table, figure, formula) and the last page.
 - Against the assignment: every required section, table and figure present; the page limit kept with
   a margin; every source cited and every citation in the list (the builder warns); the operator's
   name, group and supervisor only where the operator gave them — never guessed.

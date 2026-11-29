@@ -120,7 +120,7 @@ GOES: dict[str, str] = {
 
 STAYS: frozenset[str] = frozenset({
     # The session's folder and shell, and the public web.
-    "Read", "Write", "AppendFile", "FinalizeFile", "Edit", "Find", "Search", "Exec", "ImageView", "AttachMedia", "WebFetch", "WebSearch",
+    "Read", "Write", "AppendFile", "FinalizeFile", "Edit", "Find", "Search", "Exec", "ImageView", "DocView", "AttachMedia", "WebFetch", "WebSearch",
     "JobKill", "JobList", "JobOutput", "JobWait", "TerminalRead", "Verify", "Widget",
     # Its own transcript, board, notes, loop, services and questions.
     "HistorySearch", "HistoryExpand", "BoardAdd", "BoardGet", "BoardList", "BoardUpdate",

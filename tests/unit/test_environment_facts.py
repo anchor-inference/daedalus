@@ -24,6 +24,13 @@ def test_the_line_names_what_is_installed_and_what_is_not(monkeypatch: pytest.Mo
     assert "pdftotext reads a text PDF" in line
 
 
+def test_with_poppler_the_line_says_pages_can_be_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    present = {"pdftotext", "pdftoppm", "python3"}
+    monkeypatch.setattr(facts.shutil, "which", lambda name, path=None: f"/bin/{name}" if name in present else None)
+    monkeypatch.setattr(facts, "_libraries", lambda python: [])
+    line = facts.environment_facts()
+    assert "DocView reads a PDF by pages and shows a page to you as a picture" in line and "ImageView shows you" in line
+
 def test_it_is_probed_once_so_the_prompt_stays_the_same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[str | None] = []
     monkeypatch.setattr(facts.shutil, "which", lambda name, path=None: "/bin/python3" if name == "python3" else None)
