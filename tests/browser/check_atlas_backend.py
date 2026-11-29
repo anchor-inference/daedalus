@@ -144,7 +144,7 @@ class Host:
                                                                       "limit_source": "scripted provider contract"}})},
             presets={"fake": ModelPresetConfig(provider="fake", model="fake-model", images=True, context_window=32000, max_output_tokens=2048)},
             model=ModelConfig(preset="fake"),
-            atlas=AtlasConfig(enabled=self.enabled, compile_preset="fake", vision_preset="fake"),
+            atlas=AtlasConfig(enabled=self.enabled, compile_preset="fake", vision_preset="fake", **offline.OFFLINE_ATLAS),
         )
         config.save(settings.config_path)
 
@@ -161,6 +161,8 @@ class Host:
 
         registry.OpenAICompatibleProvider = scripted  # type: ignore[assignment,misc]
         app = Application(settings)
+        # This check serves no web page of its own: a lookup is answered here, never by the network.
+        offline.keep_home(app, httpx.MockTransport(lambda request: httpx.Response(404, text="no web in this check")))
         try:
             await app.start()
             assert app.manager is not None
