@@ -13,3 +13,12 @@ less
 procps
 bubblewrap
 opus-tools
+libreoffice-writer-nogui
+libreoffice-calc-nogui
+libreoffice-impress-nogui
+poppler-utils
+fonts-liberation
+fonts-dejavu-core
+fonts-crosextra-carlito
+fonts-crosextra-caladea
+file
