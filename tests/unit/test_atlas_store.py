@@ -818,6 +818,35 @@ async def test_undoing_a_merge_brings_the_merged_page_back(db: Database, setting
         await store.merge_nodes(target["slug"], target["slug"], "self")
 
 
+async def test_undoing_a_merge_puts_back_its_edges_reminders_and_rewritten_links(db: Database, settings: Settings) -> None:
+    store = AtlasStore(db, settings.atlas_dir)
+    target = await store.create_node(title="Токио", body_md="столица Японии")
+    source = await store.create_node(title="Поездка в Токио весной", body_md="билеты на апрель")
+    other = await store.create_node(title="Сборы", body_md="список")
+    citing = await store.create_node(title="План года", body_md=f"Главное: [[{source['slug']}]] и [[{target['slug']}]].")
+    edited = await store.create_node(title="Дневник", body_md=f"Вспомнил про [[{source['slug']}]].")
+    await store.link_nodes(source["slug"], other["slug"], "mentions", "что взять в поездку")
+    await store.link_nodes(target["slug"], other["slug"], "mentions", "что взять")
+    await store.link_nodes(source["slug"], target["slug"], "part_of", "поездка в этот город")
+    reminder = await store.create_reminder(node_slug=source["slug"], trigger_kind="date", trigger_value="2027-04-02")
+    await store.merge_nodes(source["slug"], target["slug"], "одна поездка")
+    diary = await store.get_node(edited["slug"])
+    assert diary is not None and target["slug"] in diary["body_md"]
+    await store.patch_node(edited["slug"], body_md=diary["body_md"] + "\nДописано после слияния.", reason="hand edit")
+
+    await store.undo_node(target["slug"])
+    edges = {(e["from_slug"], e["to_slug"], e["relation"]) for e in await db.fetchall("SELECT from_slug, to_slug, relation FROM atlas_edges")}
+    assert edges == {(source["slug"], other["slug"], "mentions"), (target["slug"], other["slug"], "mentions"),
+                     (source["slug"], target["slug"], "part_of")}
+    assert (await store.list_reminders(node_slug=source["slug"]))[0]["id"] == reminder["id"]
+    plan = await store.get_node(citing["slug"])
+    assert plan is not None and f"[[{source['slug']}]]" in plan["body_md"] and f"[[{target['slug']}]]" in plan["body_md"]
+    # A page edited after the merge keeps the edit: its link still reaches the merged text, and the
+    # operator's words are not taken back by an undo of something else.
+    diary = await store.get_node(edited["slug"])
+    assert diary is not None and "Дописано после слияния" in diary["body_md"]
+
+
 async def test_huge_bodies_are_refused_and_long_pages_keep_no_quadratic_diff(db: Database, settings: Settings) -> None:
     from daedalus.stores import atlas as atlas_module
 

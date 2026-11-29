@@ -123,6 +123,16 @@ Three backticks open a code card as an answer draws one, coloured and copyable. 
 </tr>
 </table>
 
+## Atlas, a wiki that keeps itself
+
+Drop a thought, a link, a screenshot, a PDF, a voice note or a whole Telegram chat into Atlas, the
+app's third mode, and a model files it: pages written or extended, linked with a sentence saying why,
+a question in the drop's card when it is not sure, a date offered to the calendar. The pages are
+Markdown files you open in Obsidian; a graph shows how they connect, a nightly pass finds duplicates,
+orphans, contradictions and stale pages, and the Archivist — an agent with the wiki's tools and no
+shell — answers questions about it and does the filing you ask for. Telegram is read through your own
+account and can never write. Sensitive pages never leave the mode. See [ATLAS.md](ATLAS.md).
+
 ## More pictures
 
 <table>

@@ -34,8 +34,7 @@ from daedalus.atlas.extract import ExtractionError, form_of
 from daedalus.atlas.ingest import ProposalInvalid, apply_proposal, find_candidates, validate_for_tools
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
 from daedalus.security.untrusted import fenced
-from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError
-from daedalus.stores.calendar import CalendarStore
+from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError, AtlasNotFound
 from daedalus.tools import _guarded, search_hint
 from daedalus.tools._common import error, ok, services_for
 from daedalus.tools.atlas_telegram import ATLAS_TELEGRAM_TOOLS
@@ -74,6 +73,20 @@ def service_of(manager: Any) -> Any:
 
 def _service(context: ToolContext) -> Any:
     return service_of(_manager(context))
+
+
+def _unsure(context: ToolContext, service: Any, confidence: float, operator_confirmed: bool) -> ToolResult | None:
+    """The "ask rather than guess" rule, kept where the wiki is written and not only in the prompt: a
+    write the Archivist is less sure of than ``[atlas] clarify_below`` (0.80) is refused until the operator
+    has said yes, the same bar the drop pipeline holds its own proposals to."""
+    try:
+        bar = float(service.config.clarify_below)
+    except Exception:  # noqa: BLE001 — a service without a readable config keeps the documented bar
+        bar = 0.80
+    if operator_confirmed or confidence >= bar:
+        return None
+    return error(context, f"not written: you are {confidence:.2f} sure, under the {bar:.2f} this wiki asks at. Ask the operator "
+                          "(AskUser) what you are unsure of, then call again with their answer and operator_confirmed=true.")
 
 
 def _untrusted(body: str, origin: str, source: str) -> str:
@@ -315,14 +328,16 @@ async def _write(context: ToolContext, service: Any, proposal: dict[str, Any], *
     description=(
         "Create a page: title, kind (thought, image, link, file, concept, decision, quote, event, person, project), body "
         "(Markdown with [[slug]] links), a one-sentence summary, aliases, sensitivity (normal, private, sensitive) and the "
-        "raw_refs it came from. Search first; patch an existing page instead of making a second one."
+        "raw_refs it came from. Search first; patch an existing page instead of making a second one. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def wiki_create(context: ToolContext, title: str, kind: str, body: str, summary: str, aliases: list[str] | None = None,
-                      sensitivity: str = "normal", raw_refs: list[str] | None = None) -> ToolResult:
+async def wiki_create(context: ToolContext, title: str, kind: str, body: str, summary: str, confidence: float, aliases: list[str] | None = None,
+                      sensitivity: str = "normal", raw_refs: list[str] | None = None, operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    if (unsure := _unsure(context, service, confidence, operator_confirmed)) is not None:
+        return unsure
     if sensitivity not in VALID_SENSITIVITIES:
         return error(context, f"sensitivity is one of {', '.join(VALID_SENSITIVITIES)}, not {sensitivity!r}")
     proposal = {"summary": summary, "sensitivity": sensitivity, "confidence": 1.0,
@@ -342,14 +357,16 @@ async def wiki_create(context: ToolContext, title: str, kind: str, body: str, su
     description=(
         "Add to a page without rewriting it: patch is Markdown appended at the end, or at the end of the section whose heading "
         "is section. reason says why the page changes and raw_ref where the new fact came from (a raw_id; empty only when the "
-        "operator said it here). summary replaces the summary; sensitivity can only be raised. Every change is a revision."
+        "operator said it here). summary replaces the summary; sensitivity can only be raised. Every change is a revision. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def wiki_patch(context: ToolContext, slug: str, patch: str, reason: str, raw_ref: str = "", section: str = "",
-                     summary: str = "", sensitivity: str = "") -> ToolResult:
+async def wiki_patch(context: ToolContext, slug: str, patch: str, reason: str, confidence: float, raw_ref: str = "", section: str = "",
+                     summary: str = "", sensitivity: str = "", operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    if (unsure := _unsure(context, service, confidence, operator_confirmed)) is not None:
+        return unsure
     if not reason.strip():
         return error(context, "say why the page changes: reason is what the page's history shows next to this change")
     if sensitivity and sensitivity not in VALID_SENSITIVITIES:
@@ -404,13 +421,16 @@ async def _patch_section(service: Any, slug: str, section: str, patch: str, reas
     name="WikiMerge",
     description=(
         "Merge a duplicate into the page it repeats: source_slug's aliases, [[links]], sources and edges move to target_slug and "
-        "the source goes. reason says why they are the same thing. The merge can be undone from the page's history."
+        "the source goes. reason says why they are the same thing. The merge can be undone from the page's history. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def wiki_merge(context: ToolContext, source_slug: str, target_slug: str, reason: str) -> ToolResult:
+async def wiki_merge(context: ToolContext, source_slug: str, target_slug: str, reason: str, confidence: float,
+                     operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    if (unsure := _unsure(context, service, confidence, operator_confirmed)) is not None:
+        return unsure
     if not reason.strip():
         return error(context, "say why the two pages are the same thing; the history shows it beside the merge")
     try:
@@ -537,28 +557,16 @@ async def wiki_lint(context: ToolContext, checks: list[str] | None = None) -> To
 async def bridge_calendar(context: ToolContext, title: str, start_at: str, note_slug: str, end_at: str = "", all_day: bool = False,
                           reminders: list[int] | None = None) -> ToolResult:
     service = _service(context)
-    manager = _manager(context)
-    if service is None or manager is None:
+    if service is None:
         return error(context, UNAVAILABLE)
-    node = await service.read_page(note_slug, include_sensitive=True)
-    if node is None:
-        return error(context, f"no page {note_slug!r}; the event links back to a page, so name one that exists")
-    store = CalendarStore(manager.db)
-    # The calendar's own tool's path, so the event is written, versioned and queued for sync like one the
-    # operator made; the page is named in the description because the calendar's links point at events,
-    # tasks, files and web addresses, not at wiki pages.
-    body: dict[str, Any] = {"title": title, "start_at": start_at, "end_at": end_at or start_at, "all_day": all_day,
-                            "timezone": (await store.settings())["timezone"],
-                            "description": f"From the Atlas page [[{node['slug']}]] {node['title']}."}
-    if reminders is not None:
-        body["reminders"] = reminders
     try:
-        event = await store.create(body, f"agent:{context.session_id}")
-        reminder = await service.store.create_reminder(node_slug=node["slug"], trigger_kind="date", trigger_value=start_at,
-                                                       calendar_event_id=str(event["event_id"]))
+        event, reminder = await service.book_date(note_slug, title=title, start_at=start_at, end_at=end_at, all_day=all_day,
+                                                  reminders=reminders, actor=f"agent:{context.session_id}")
+    except AtlasNotFound as exc:
+        return error(context, str(exc))
     except (ValueError, AtlasError) as exc:
         return _refused(context, exc)
-    return ok(context, f"event {event['event_id']} {title!r} on {start_at}, linked to [[{node['slug']}]] (reminder {reminder['id']})",
+    return ok(context, f"event {event['event_id']} {title!r} on {start_at}, linked to [[{reminder['node_slug']}]] (reminder {reminder['id']})",
               event_id=event["event_id"], reminder_id=reminder["id"])
 
 
@@ -624,13 +632,12 @@ async def bridge_delegate(context: ToolContext, action: str, title: str, brief: 
         return error(context, (f"no project {project_id!r}; " if project_id else "name the project (project_id): ") + "the projects are:\n" + listing)
     text = handover_text(brief, pages)
     if action == "task":
-        # The board's hook is its read-only service; the writer it belongs to is the one the app's own
-        # routes add an operator's task with, so a task handed over from Atlas is the operator's on that board.
-        board = getattr(manager, "service_hooks", {}).get("board")
-        owner = getattr(board, "__self__", None)
-        if owner is None or not hasattr(owner, "add"):
+        # The board's own writer, the one the app's routes add an operator's task with, so a task handed
+        # over from Atlas is the operator's on that board.
+        add = (getattr(manager, "service_hooks", None) or {}).get("board.add")
+        if add is None:
             return error(context, "the board is not running on this installation")
-        task = await owner.add(title=title.strip() or brief.strip()[:60], notes=text, project_id=project.id, operator=True)
+        task = await add(title=title.strip() or brief.strip()[:60], notes=text, project_id=project.id, operator=True)
         return ok(context, f"task {task['id']} on the board of {project.name}, with {len(pages)} page(s)", task_id=task["id"])
     state = await manager.create_session(title.strip() or brief.strip()[:40],
                                          metadata={"brief": brief.strip(), "telegram_detached": True, "atlas_handed_by": context.session_id},

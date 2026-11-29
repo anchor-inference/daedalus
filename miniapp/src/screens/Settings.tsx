@@ -36,7 +36,7 @@ import { MemorySettings } from "./MemorySettings";
 import { AtlasSettings } from "./AtlasSettings";
 import { HostMemoryRow } from "./HostMemory";
 import { modeHome, storedMode } from "../mode";
-import { useQuery } from "../store";
+import { prime, useQuery } from "../store";
 import { Capabilities, componentsNeedAttention } from "../capabilities";
 import { NotificationSettings } from "./NotificationSettings";
 import { ActionRules, DEFAULT_RULES } from "../actionrules";
@@ -623,7 +623,11 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
       // An answer without its list of problems still ends in a sentence the operator can read; indexing
       // the missing list put "Cannot read properties of undefined (reading '0')" in a toast.
       if (!validation.valid) throw new Error(validation.problems?.[0]?.message || t("settings.validation.invalid"));
-      take(await api.put<Settings>("/api/settings", { ...patch, base_revision: s.revision }));
+      const saved = await api.put<Settings>("/api/settings", { ...patch, base_revision: s.revision });
+      take(saved);
+      // Other screens read the settings through the shared cache (the mode menu hides Atlas when it is
+      // switched off); without this they kept the old answer until it went stale a minute later.
+      prime("/api/settings", saved);
     } catch (e) {
       toast((e as Error).message);
     }

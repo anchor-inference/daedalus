@@ -145,11 +145,32 @@ def clarification_view(drop: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _small_text(path: Path, limit: int = 4096) -> str:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(limit).decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
 async def drop_view(service: AtlasService, drop: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(drop)
     out["trace"] = trace_view(drop)
     out["clarification"] = clarification_view(drop)
-    out["raws"] = [raw_view(r) for r in await service.drop_raws(drop, include_sensitive=True)]
+    # A typed note and a dropped link are kept as raw items (``note.txt``, ``link.url``) so the pipeline
+    # reads every drop the same way, but they are the operator's words, not files: the card showed a
+    # "note.txt, 53 B" tile and no text at all. They come back as the drop's words instead.
+    words = str(drop.get("author_input") or "")
+    raws = []
+    for raw in await service.drop_raws(drop, include_sensitive=True):
+        if (raw.ocr_json or {}).get("form") == "text" or raw.mime == "text/uri-list":
+            if not words:
+                # A link's own file is its address; its extracted text is the copy of the page it points at.
+                words = _small_text(service.vault_dir / raw.path) if raw.mime == "text/uri-list" else raw.extracted_text
+            continue
+        raws.append(raw_view(raw))
+    out["author_input"] = words
+    out["raws"] = raws
     entries = list(drop.get("created_nodes") or [])
     slugs = [e.removeprefix("patched:") for e in entries]
     found = await service.store.node_lites(slugs, include_sensitive=True)

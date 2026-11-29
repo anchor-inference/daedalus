@@ -909,6 +909,9 @@ class SettingsBody(BaseModel):
     """The language every answer is written in; ``auto`` answers in the operator's own."""
     translation: dict[str, Any] | None = None
     """The operator's language, the translator's model and the language a session's agent works in by default."""
+    atlas: dict[str, Any] | None = None
+    """The personal wiki's mode: on or off, its models, its limits and the nightly pass. Without this field
+    Settings → Atlas sent its changes into a body that dropped them, and nothing it showed was ever saved."""
 
 
 class SettingsValidationBody(BaseModel):

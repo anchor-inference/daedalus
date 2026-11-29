@@ -6688,6 +6688,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "turn.note.heartbeat": { en: "Heartbeat", ru: "Пульс" },
   "turn.note.context": { en: "Turn context", ru: "Контекст хода" },
   "turn.note.other": { en: "From {origin}", ru: "От {origin}" },
+  "turn.note.atlas": { en: "Handed over by the Archivist", ru: "Передано Архивариусом" },
   "turn.origin.inbound": { en: "via {source}", ru: "через {source}" },
   "turn.origin.page": { en: "from the page {slug}", ru: "со страницы {slug}" },
   "turn.note.page": { en: "From the page {slug}", ru: "Со страницы {slug}" },

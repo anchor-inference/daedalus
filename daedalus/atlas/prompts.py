@@ -86,16 +86,14 @@ async def turn_state(service: Any) -> str:
 
     Read at the start of every turn, so an edit of the schema in Obsidian reaches the very next answer."""
     store = service.store
-    db = store.db
-    nodes = await db.fetchone("SELECT COUNT(*) AS n FROM atlas_nodes WHERE deleted_at IS NULL")
-    edges = await db.fetchone("SELECT COUNT(*) AS n FROM atlas_edges")
-    waiting = await db.fetchone("SELECT COUNT(*) AS n FROM atlas_drops WHERE status = 'needs_clarification'")
-    queued = await db.fetchone("SELECT COUNT(*) AS n FROM atlas_drops WHERE status IN ('queued', 'processing')")
-    issues = await db.fetchone("SELECT COUNT(*) AS n FROM atlas_lint_issues WHERE status = 'open'")
+    counts = await store.counts(include_sensitive=True)
+    drops = await store.drop_counts()
+    issues = sum((await store.open_lint_counts()).values())
+    queued = drops.get("queued", 0) + drops.get("processing", 0)
     schema = await asyncio.to_thread(read_schema, service.vault_dir)
     lines = [
-        f"Atlas now: {nodes['n'] if nodes else 0} page(s), {edges['n'] if edges else 0} link(s), {queued['n'] if queued else 0} drop(s) "
-        f"being filed, {waiting['n'] if waiting else 0} waiting for the operator, {issues['n'] if issues else 0} open hygiene finding(s).",
+        f"Atlas now: {counts['nodes']} page(s), {counts['edges']} link(s), {queued} drop(s) "
+        f"being filed, {drops.get('needs_clarification', 0)} waiting for the operator, {issues} open hygiene finding(s).",
     ]
     lines.append("The operator's schema.md:\n" + (schema.strip() or "(empty)"))
     return "\n".join(lines)

@@ -87,7 +87,8 @@ class AtlasModel(ScriptedProvider):
             self.compiling.set()
             while not self.hold.is_set():
                 await asyncio.sleep(0.05)
-            found = MARK.findall(text)
+            # The drop's own marker: the candidate pages listed after the drop carry theirs too.
+            found = MARK.findall(text.split("<drop>", 1)[-1].split("</drop>", 1)[0])
             mark = found[-1] if found else "MARK-unnamed"
             words = "Квитанция из кофейни на Мясницкой" if "квитанция" in text.lower() or "receipt" in text.lower() else "Заметка о личной вики"
             answer = {"summary": f"{words} {mark}", "sensitivity": "normal", "confidence": 0.95, "patch": [], "edges": [], "dates": [], "conflicts": [],

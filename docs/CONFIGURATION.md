@@ -177,7 +177,35 @@ auto_apply = ["navigation", "answer_language", "compaction"]
                              # action_rules, self_change, ops, webhooks, the sandbox and the browser's network wall are
                              # never the agent's to change (daedalus/host/agent_settings.py)
 proposal_hours = 24          # a change nobody answered expires and the agent is told
+
+[atlas]                      # the personal wiki (docs/ATLAS.md); Settings -> Atlas edits it
+enabled = true               # off: every /api/atlas route answers 404, no Atlas tool is offered and the
+                             # mode leaves the menu at once; the vault and its rows stay. A host that
+                             # started with it off starts the mode at its next start
+compile_preset = ""          # the model that files a drop; empty = the cheap helper preset. With no
+                             # model at all a drop is kept as one page and waits for your yes
+compile_effort = ""
+vision_preset = ""           # reads a dropped picture; empty = the one [vision] names
+vision_effort = ""
+concurrent_drops = 2         # drops compiled at once (1-8); a Telegram import of thousands queues behind it
+max_file_mb = 25             # the largest file a drop takes
+max_drop_mb = 100            # all the files of one drop together
+max_pdf_pages = 300          # pages of a PDF whose text is read; the file is kept whole
+max_page_mb = 5              # the largest web page a dropped link is copied from
+picture_edge = 2048          # a picture is scaled to this long side before a model reads it
+clarify_below = 0.8          # a drop, or an Archivist write, less sure than this waits for your answer
+nightly = true               # the nightly hygiene: duplicates, orphans, conflicts, stale pages, clusters
+nightly_hour = 3             # local hour it starts
+stale_days = 180             # untouched this long while a live page links to it = stale
+serendipity_count = 2        # forgotten pages brought back each night; 0 = none
 ```
+
+Atlas keeps its vault in `atlas/` on the state volume and needs nothing in `.env`, except to read your
+Telegram account: `DAEDALUS_TG_API_ID` and `DAEDALUS_TG_API_HASH` (also read as `TELEGRAM_API_ID` and
+`TELEGRAM_API_HASH`) are the `api_id` and `api_hash` of your own account from my.telegram.org. They can
+be typed into Sources → Telegram instead, where they are stored encrypted with the session. The session
+is sealed with a key Atlas makes in the secrets directory (`atlas-fernet.key`); losing that key means
+signing in to Telegram again, nothing else.
 
 A refused call comes back to the agent as an error. `refused by policy` is final; `needs the operator's approval`
 carries a key you grant once with `/allow <key>` in chat or the *Allow once* button in the app.

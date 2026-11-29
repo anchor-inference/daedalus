@@ -453,7 +453,7 @@ export type SystemNote = {
   /** Who wrote it: the loop, a schedule, a reminder, the core, or a source named by its prefix. A
    *  subagent's message to its leader is `subagent` (the origin is then the helper's name), the host's
    *  note about idle helpers is `subagents`, and the task a helper was handed is `task`. */
-  kind: "loop" | "schedule" | "reminder" | "intent" | "core" | "heartbeat" | "context" | "events" | "page" | "subagent" | "subagents" | "task" | "answers" | "other";
+  kind: "loop" | "schedule" | "reminder" | "intent" | "core" | "heartbeat" | "context" | "events" | "page" | "subagent" | "subagents" | "task" | "answers" | "atlas" | "other";
   origin: string;
   /** For a loop wake-up: the run number and the cadence, read off the host's own header line. */
   iteration?: number;
@@ -504,7 +504,8 @@ export function systemNote(m: Pick<MessageView, "role" | "text" | "origin" | "in
   if (origin === "side_questions") return { kind: "answers", origin, body: text };
   // The leader's task, or a later message from it: the host's framing line goes, the words stay.
   if (origin.startsWith("subagent-task:")) return { kind: "task", origin: origin.slice(14), body: text.replace(TASK_HEAD_RE, "").trim() };
-  const kind = origin === "schedule" || origin === "reminder" || origin === "intent" || origin === "core" || origin === "heartbeat" || origin === "events" ? origin : "other";
+  // The Archivist's hand-over (BridgeDelegate) starts an agent with this origin; it read "From atlas".
+  const kind = origin === "schedule" || origin === "reminder" || origin === "intent" || origin === "core" || origin === "heartbeat" || origin === "events" || origin === "atlas" ? origin : "other";
   return { kind, origin, body: text };
 }
 

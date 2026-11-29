@@ -23,9 +23,10 @@ import re
 import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
@@ -34,6 +35,7 @@ from daedalus.atlas.embeddings import refresh_page, refresh_stale
 from daedalus.atlas.ingest import AtlasIngest, DropRefused, Source, find_candidates
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
+from daedalus.stores.calendar import CalendarStore
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -304,7 +306,14 @@ class AtlasService:
         if drop["status"] != "needs_clarification":
             raise AtlasConflict(f"drop {drop_id} is {drop['status']}, not waiting for an answer")
         answered = {"option": option or None, "text": note, "at": datetime.now(UTC).isoformat(timespec="milliseconds")}
-        task = asyncio.create_task(self.ingest.answer(drop_id, answer), name=f"atlas-answer-{drop_id}")
+        async def answer_and_book() -> None:
+            settled = await self.ingest.answer(drop_id, answer)
+            # "Add to calendar" is a promise of an event, not of a reminder row: the pipeline writes the
+            # date's reminder, and here each reminder of the pages the drop made becomes the event.
+            if option == "calendar" and settled.get("status") == "done":
+                await self.book_drop_dates(settled)
+
+        task = asyncio.create_task(answer_and_book(), name=f"atlas-answer-{drop_id}")
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         # The answer is applied in the background (a recompile is a model call); the caller sees the drop
@@ -312,6 +321,52 @@ class AtlasService:
         await asyncio.sleep(0)
         current = await self.store.get_drop(drop_id) or drop
         return {**current, "answered": answered}
+
+    async def book_date(self, slug: str, *, start_at: str, title: str = "", end_at: str = "", all_day: bool = False,
+                        reminders: list[int] | None = None, actor: str = "operator", reminder_id: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        """A date of a page put into the operator's calendar, through the calendar's own store so the event
+        is versioned and synced like one made by hand; returns ``(event, reminder)``.
+
+        The event's description links back to the page as an ordinary Markdown link to the app's address,
+        because the calendar's own links name events, tasks, files and web addresses but not wiki pages,
+        and the Calendar screen draws a description as Markdown, so the link is followed from there. The slug
+        is percent-encoded: the Markdown reader ends an address at its first letter outside ASCII, and a
+        Russian slug's link opened the wiki's front page."""
+        node = await self.read_page(slug, include_sensitive=True)
+        if node is None:
+            raise AtlasNotFound(f"no page {slug!r}; the event links back to a page, so name one that exists")
+        store = CalendarStore(self.store.db)
+        body: dict[str, Any] = {"title": title or node["title"], "start_at": start_at, "end_at": end_at or start_at, "all_day": all_day,
+                                "timezone": (await store.settings())["timezone"],
+                                "description": f"From the Atlas page [{node['title']}](/app/atlas/wiki/{quote(node['slug'])})."}
+        if all_day and len(start_at) == 10:
+            # A bare date (what a drop's date is) has no offset, and the calendar refuses a start without
+            # one: an all-day event is named by its dates, the end being the day after the last.
+            last = date.fromisoformat((end_at or start_at)[:10])
+            body |= {"start_date": start_at, "end_date": (last + timedelta(days=1)).isoformat() if not end_at or end_at[:10] == start_at else end_at[:10]}
+        if reminders is not None:
+            body["reminders"] = reminders
+        event = await store.create(body, actor)
+        if reminder_id is None:
+            reminder = await self.store.create_reminder(node_slug=node["slug"], trigger_kind="date", trigger_value=start_at,
+                                                        calendar_event_id=str(event["event_id"]))
+        else:
+            reminder = await self.store.attach_reminder_event(reminder_id, str(event["event_id"]))
+        return event, reminder
+
+    async def book_drop_dates(self, drop: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Every date reminder of the pages a drop made that has no event yet, booked as an all-day event."""
+        booked = []
+        for ref in drop.get("created_nodes") or []:
+            slug = str(ref).removeprefix("patched:")
+            for reminder in await self.store.list_reminders(node_slug=slug):
+                if reminder["trigger_kind"] != "date" or reminder["calendar_event_id"]:
+                    continue
+                day = reminder["trigger_value"]
+                all_day = len(day) == 10
+                event, _ = await self.book_date(slug, start_at=day, all_day=all_day, actor="atlas", reminder_id=reminder["id"])
+                booked.append(event)
+        return booked
 
     async def retry_drop(self, drop_id: str) -> dict[str, Any]:
         """Queue a failed drop again. 409 unless it failed."""
@@ -600,9 +655,19 @@ class AtlasService:
 
 
 def atlas_service(app: Application) -> AtlasService | None:
-    """The application's Atlas service, or None when the mode is off or did not start."""
+    """The application's Atlas service, or None when the mode is off or did not start.
+
+    "Off" is read from the live settings, not only at start: switching the mode off in Settings left
+    every route answering and every tool reading the wiki until the next restart. A service stays built
+    while it is off (its queue finishes what was already dropped), so switching it on again is at once."""
     found = app.extensions.get(HOOK)
-    return found if isinstance(found, AtlasService) else None
+    if not isinstance(found, AtlasService):
+        return None
+    try:
+        enabled = found.config.enabled
+    except Exception:  # noqa: BLE001 — a config that cannot be read leaves the mode as it started
+        enabled = True
+    return found if enabled else None
 
 
 def build_service(app: Application) -> AtlasService:

@@ -2623,6 +2623,28 @@ def run_harnesses() -> int:
     return UNHANDLED.report()
 
 
+def run_atlas() -> int:
+    """The Atlas mode's places for ATLAS.md, on a desktop and the stream on a phone (``ONLY=atlas``)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROMIUM)
+        desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
+        page = desk.new_page()
+        page.route("**/api/**", stub)
+        for name, route, wait in (("atlas-stream", "atlas", ".atlas-drop"), ("atlas-wiki", "atlas/wiki/tokyo-trip-2027", ".atlas-article"),
+                                  ("atlas-graph", "atlas/graph", ".atlas-graph-canvas canvas"), ("atlas-archivist", "atlas/chat", ".atlas-chat-main"),
+                                  ("atlas-hygiene", "atlas/lint", ".atlas-lint-card"), ("atlas-sources", "atlas/sources", ".atlas-src-card")):
+            shot(page, name, route, wait=wait, settle=1200)
+        desk.close()
+        phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
+        page = phone.new_page()
+        page.route("**/api/**", stub)
+        shot(page, "phone-atlas-stream", "atlas", wait=".atlas-drop", settle=900)
+        phone.close()
+        browser.close()
+    return UNHANDLED.report()
+
+
 def run_accounts() -> int:
     """Settings → Models → Providers → Subscription accounts, on a desktop and on a phone (``ONLY=accounts``)."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -3407,4 +3429,4 @@ if __name__ == "__main__":
     # Before anything is driven: is the address the built app, or whatever else holds the port?
     expect_app(BASE)
     only = os.environ.get("ONLY")
-    sys.exit(run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())
+    sys.exit(run_atlas() if only == "atlas" else run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())

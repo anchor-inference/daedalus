@@ -179,11 +179,18 @@ def normalised(text: str) -> str:
     return " ".join(text.casefold().replace("ё", "е").split())
 
 
-def _search_terms(text: str, limit: int = 16) -> list[str]:
+_ADDRESS = re.compile(r"<?https?://\S+", re.IGNORECASE)
+
+
+def _search_terms(text: str, limit: int = 32) -> list[str]:
     """The text's informative words as FTS prefixes, the endings of long words cut so an inflected
-    Russian name ("Петрова", "Петрову") still finds the page titled "Петров"."""
+    Russian name ("Петрова", "Петрову") still finds the page titled "Петров".
+
+    Web addresses are left out and the first 32 words are taken, not 16: a dropped link's copy starts
+    with its address and the site's title, and those used up the words before the article's own, so a
+    link about a page the wiki has found no candidate and made a near-duplicate."""
     seen: dict[str, None] = {}
-    for word in _WORD.findall(normalised(text)):
+    for word in _WORD.findall(normalised(_ADDRESS.sub(" ", text))):
         if len(word) < 3 or word in _STOP or word.isdigit():
             continue
         stem = word[: max(4, len(word) - 2)] if len(word) > 5 else word

@@ -288,7 +288,7 @@
       "section": "text", "anchor": "appearance.scale", "config": null,
       "title": { "en": "Size step", "ru": "Ступень размера" },
       "about": { "en": "How large the whole interface is drawn, in four steps.", "ru": "Насколько крупно рисуется весь интерфейс, в четыре ступени." },
-      "synonyms": ["size", "scale", "zoom", "interface size", "bigger", "smaller", "размер", "масштаб", "крупнее", "мельче", "размер интерфейса"]
+      "synonyms": ["size", "scale", "zoom", "interface size", "font size", "bigger", "smaller", "размер", "масштаб", "крупнее", "мельче", "размер интерфейса", "размер шрифта"]
     },
     {
       "section": "text", "anchor": "appearance.prose", "config": null,
