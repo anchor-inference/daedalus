@@ -92,6 +92,18 @@ async def _finish(importer: TelegramImporter, job_id: str, timeout: float = 120)
     raise AssertionError("the import never stopped")
 
 
+async def _drops(importer: TelegramImporter, ingest: Ingest, job_id: str, count: int, timeout: float = 60) -> None:
+    """Wait until the engine has ``count`` drops. These waits were open-ended loops: an import that stopped
+    early (failed, paused) left the test polling for ever, and a run of these tests once sat for hours with
+    no output. Now it fails, saying what the job had become."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while len(ingest.drops) < count:
+        if importer.running_job_id() != job_id or asyncio.get_running_loop().time() > deadline:
+            job = await importer.get(job_id)
+            raise AssertionError(f"the import stopped at {len(ingest.drops)} drops: {job['status']} {job.get('error')!r}")
+        await asyncio.sleep(0.005)
+
+
 def _expected(client: FakeTelegramClient, include_media: bool = True) -> tuple[int, int]:
     """Logical drops and albums an import of Saved Messages should produce, worked out from the fake's own data:
     a group makes a drop when something of it is worth keeping (text, a forward, a file, a note about a file)."""
@@ -188,8 +200,7 @@ async def test_a_shutdown_mid_import_is_resumed_at_start_up_without_a_gap_or_a_r
     ingest = Ingest(delay=0.002)
     importer, client, ingest, _, _, store = _world(db, settings, client, ingest=ingest)
     job_id = (await importer.start(include_media=False))["id"]
-    while len(ingest.drops) < 100:
-        await asyncio.sleep(0.005)
+    await _drops(importer, ingest, job_id, 100)
     await importer.close()
     stored = await store.get_import_job(job_id)
     assert stored is not None and stored["status"] == "running" and stored["last_message_id"] > 0
@@ -284,8 +295,7 @@ async def test_cancel_stops_for_good_and_controls_answer_finished_jobs(db: Datab
     client.chats[ME_ID] = client.chats[ME_ID][:300]
     importer, client, ingest, _, _, _ = _world(db, settings, client, ingest=Ingest(delay=0.002))
     job = await importer.start(include_media=False)
-    while len(ingest.drops) < 20:
-        await asyncio.sleep(0.005)
+    await _drops(importer, ingest, job["id"], 20)
     cancelled = await importer.cancel(job["id"])
     assert cancelled["status"] == "cancelled"
     for control in (importer.pause, importer.resume, importer.cancel):
