@@ -2247,8 +2247,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     @api.post("/api/conversation-search/model")
     async def search_download(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         service = await conversation_search()
-        service.downloads.start(SEARCH_MODEL.id)
-        return await service.status()
+        return await service.download()
 
     @api.post("/api/conversation-search/model/cancel")
     async def search_cancel(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

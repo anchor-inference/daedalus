@@ -247,7 +247,9 @@ async def test_backfill_limits_pause_busy_and_resume(db, tmp_path, monkeypatch):
     assert dict(await db.fetchone('SELECT * FROM search_pending')) != pending
 
 
-async def test_on_by_default_the_model_is_fetched_once_then_retried_after_a_pause(db, tmp_path, monkeypatch):
+async def test_on_by_default_the_model_is_never_fetched_unasked_and_is_retried_once_asked_for(db, tmp_path, monkeypatch):
+    """A fresh installation fetched the encoder, some hundred megabytes, the first time the index had work,
+    with nothing on the screen asking. It waits for the operator's button now, as the speech models do."""
     from daedalus.search import service as module
 
     service = ConversationSearch(db, tmp_path)
@@ -255,15 +257,23 @@ async def test_on_by_default_the_model_is_fetched_once_then_retried_after_a_paus
     assert service.settings['mode'] == 'local' and service.reason() == 'no_model'
     started = []
     monkeypatch.setattr(service.downloads, 'start', lambda model_id: started.append(model_id))
+    monkeypatch.setattr(module, 'runtime_installed', lambda: True)
     assert await service.step() == 0
-    assert await service.step() == 0
+    assert started == []
+    status = await service.status()
+    assert status['source'] == 'github.com' and status['size_bytes'] > 50_000_000 and not status['consented']
+    await service.download()
     assert started == [MODEL.id]
+    # Asked for once, a failed download is tried again by the index after a pause, and the word survives a restart.
     monkeypatch.setattr(module, 'DOWNLOAD_RETRY_SECONDS', 0)
     await service.step()
     assert started == [MODEL.id, MODEL.id]
+    again = ConversationSearch(db, tmp_path)
+    await again.load()
+    assert again.settings['consented'] is True
     await service.configure('off', False)
     await service.step()
-    assert len(started) == 2
+    assert len(started) == 2 and service.settings['consented'] is True
 
 
 async def test_the_backfill_thread_runs_at_the_lowest_priority(db, tmp_path):
@@ -545,6 +555,6 @@ async def test_the_model_change_empties_the_old_vectors_and_queues_every_message
         assert await db.kv_get('search_space') is None
         service = ConversationSearch(db, settings.state_dir)
         await service.load()
-        assert service.settings == {'mode': 'local', 'paused': False}
+        assert service.settings == {'mode': 'local', 'paused': False, 'consented': False}
     finally:
         await db.close()
