@@ -1478,6 +1478,11 @@ def _qr_svg(seed: int) -> str:
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size + 4} {size + 4}"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">{"".join(cells)}</g></svg>'
 
 
+def range_messages(since: date, today: date) -> int:
+    """What the stub's Saved Messages hold from ``since`` to ``today`` inclusive: two messages a day."""
+    return max(0, (today - since).days + 1) * 2
+
+
 class TelegramStub:
     """The Telegram routes (``/api/atlas/telegram/*``) over a scripted account: the code is 12345, the
     cloud password is ``hunter2`` (two-step verification is on), a QR is "scanned" three seconds after
@@ -1493,6 +1498,10 @@ class TelegramStub:
         self.login: dict = self._login("idle")
         self.qr_started: datetime | None = None
         self.policy = {"allowlist": ["-1001000000001"], "denylist": []}
+        self.today: date | None = None
+        """The day the page counts "three days back" from. The page counts in the browser's own calendar and this
+        stub ran on UTC's: past midnight in a zone east of UTC the two days differ and the count was 4, not 6. A
+        check sets it from the browser; left None it is this machine's local day."""
         self.jobs: list[dict] = []
         self.configured = True
         for i, (chat, title, kind, days, count) in enumerate([("saved", "Saved Messages", "tg_saved", 9, 1870), ("-1001000000001", "Karpathy notes (unofficial)", "tg_chat", 21, 312)]):
@@ -1637,7 +1646,7 @@ class TelegramStub:
             since = one.get("since_date") or ""
             n = 4200
             if since:
-                n = max(0, (datetime.now(UTC).date() - date.fromisoformat(since)).days + 1) * 2
+                n = range_messages(date.fromisoformat(since), self.today or date.today())
             return _ok({"messages": n, "known": True, "since_date": since or None, "compiler": ATLAS_MODEL, "usd": round(0.0011 * n, 4), "tokens": 3660 * n,
                         "measured": True, "usd_per_drop": 0.0011, "minutes": n // 6, "confirm": 0.0011 * n > 0.5, "threshold_usd": 0.5})
         if route == "import" and method == "POST":

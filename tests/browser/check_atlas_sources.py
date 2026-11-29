@@ -5,13 +5,17 @@ other sources as cards with a way to the calendar's own connections."""
 from __future__ import annotations
 
 import os
+from datetime import date, datetime, timedelta
 
 from api_stub import ATLAS, DEFAULT_APP, expect_app
+from atlas_stub import range_messages
 from playwright.sync_api import sync_playwright
 from screenshots import UNHANDLED, stub
 
 BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
+TODAY = "(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })()"
+"""The browser's own today, as the import form's quick choices count it."""
 
 
 def main() -> int:
@@ -19,8 +23,17 @@ def main() -> int:
     tg = ATLAS.telegram
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROMIUM, headless=True, args=["--no-sandbox"])
-        context = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
+        # ``TZ_UI`` puts the browser in another zone than this machine (``Pacific/Kiritimati`` is UTC+14, a day
+        # apart from UTC most of the day) and ``CLOCK_UI`` starts its clock at another moment, so the range's count
+        # is proven not to depend on today's date or on where the check runs.
+        zone = os.environ.get("TZ_UI") or None
+        context = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark", timezone_id=zone)
+        if os.environ.get("CLOCK_UI"):
+            context.clock.install(time=datetime.fromisoformat(os.environ["CLOCK_UI"]))
         page = context.new_page()
+        if os.environ.get("CLOCK_UI"):
+            # Time flows from the moment it was set to, so the import's polling and its flood countdown still run.
+            page.clock.resume()
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas/sources/telegram?token=t&lang=ru")
         page.wait_for_selector(".atlas-tg-signin[data-step='choose']")
@@ -73,8 +86,15 @@ def main() -> int:
         assert "DeepSeek V4 Flash" in page.locator(".atlas-compile [data-link='compile-model']").first.inner_text()
         # The line follows the Since field: three days back is the messages of those days, said with the range in
         # words, never the whole chat (an import of three days once announced "12 of ~4657").
+        # The stub counts from the day the browser calls today, as the host counts from the date the page sends:
+        # counted on this machine's UTC day it said 4, not 6, past local midnight east of UTC.
+        tg.today = date.fromisoformat(page.evaluate(TODAY))
         page.locator(".atlas-tg-quick [data-since='3d']").click()
-        page.wait_for_function("() => (document.querySelector('.atlas-tg-estimate')?.textContent || '').includes(' 6 ')", timeout=10000)
+        since = page.locator("input[type='date']").first.input_value()
+        assert since == (tg.today - timedelta(days=2)).isoformat(), (since, tg.today)
+        wanted = range_messages(date.fromisoformat(since), tg.today)
+        assert wanted == 6, wanted
+        page.wait_for_function(f"() => (document.querySelector('.atlas-tg-estimate')?.textContent || '').includes(' {wanted} ')", timeout=10000)
         line = estimate.inner_text()
         assert "4200" not in line.replace(" ", "").replace("\u00a0", "") and ("по сегодня" in line or "to today" in line), line
         assert page.locator("input[type='date']").first.input_value(), "the quick choice fills the date field"
@@ -82,6 +102,11 @@ def main() -> int:
         page.wait_for_function("() => (document.querySelector('.atlas-tg-estimate')?.textContent || '').replace(/\\s/g, '').includes('4200')", timeout=10000)
         # Earlier imports say the dates they covered.
         assert any(ch.isdigit() for ch in page.locator(".atlas-tg-past-m").first.inner_text().split("·")[-2]), page.locator(".atlas-tg-past-m").first.inner_text()
+        if os.environ.get("CLOCK_UI"):
+            # The running import's flood countdown is timed by the stub on this machine's real clock, which a moved
+            # browser clock cannot share: with ``CLOCK_UI`` the check covers the form, whose dates are the browser's.
+            print("check_atlas_sources (form at a moved clock): ok")
+            return 0
         page.locator("[data-action='tg-import']").click()
         dialog = page.locator(".confirm .dialog")
         dialog.wait_for()
