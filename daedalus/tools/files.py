@@ -148,7 +148,8 @@ async def folder_rules(context: ToolContext, services: Any, target: Path, *, fol
     name="Read",
     description=(
         "Read a text file. Returns numbered lines. Use offset (1-based line) and limit to page "
-        "through large files. Relative paths resolve against the session workspace."
+        "through large files. Relative paths resolve against the session workspace. Not for PDF or Office "
+        "files: convert them with Exec (pdftotext, soffice) first."
     ),
 )
 async def read_file(
@@ -247,9 +248,12 @@ def _is_skill_file(services: Any, target: Path) -> bool:
 
 
 def _binary_refusal(target: Path, size: int) -> str:
+    # The document formats are named with the command that reads each: told only "binary", an agent
+    # given a PDF went looking for a library to install when a converter was already there.
     return (
-        f"{target} is binary ({size} bytes) and would be unreadable as text. "
-        "Use ImageView if it is an image, or Exec with file/xxd/strings to look at it."
+        f"{target} is binary ({size} bytes) and would be unreadable as text. A PDF: Exec `pdftotext -layout <file> -`; "
+        "a .docx, .xlsx or .pptx: python-docx, openpyxl or python-pptx, or `soffice --headless --convert-to txt`; an image: "
+        "ImageView; anything else: Exec with file/xxd/strings. The environment line of your instructions says which of these are installed."
     )
 
 

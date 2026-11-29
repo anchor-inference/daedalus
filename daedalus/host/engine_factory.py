@@ -21,6 +21,7 @@ from protocore.runtime.tool_permission import (
 from daedalus.atlas import prompts as atlas_prompts
 from daedalus.config import RuntimeConfig, core_compaction_trigger
 from daedalus.host import prompts
+from daedalus.host.environment_facts import environment_facts
 from daedalus.host.hooks import DaedalusHookManager
 from daedalus.providers.openai_compat import OpenAICompatibleProvider
 from daedalus.stores.blobs import FileBlobStore
@@ -213,6 +214,7 @@ def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path,
             selfdev_mode=deps.selfdev_mode,
             in_project=in_project,
             gpu=chromium_gpu(),
+            installed=environment_facts(),
         ),
     )
 
