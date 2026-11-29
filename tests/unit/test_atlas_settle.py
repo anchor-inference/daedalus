@@ -93,7 +93,9 @@ async def test_settle_merges_only_when_sure_marks_the_rest_and_journals_it(store
     for slug in plan["shots"]:
         node = await store.get_node(slug, include_sensitive=True)
         assert node is not None and node["frontmatter"]["settled"] is False
-        assert node["frontmatter"]["doubt"]["same_as"] == [s for s in plan["shots"] if s != slug], "in doubt they are marked, not merged"
+        others = {s for s in plan["shots"] if s != slug}
+        linked = {e["to_slug"] if e["from_slug"] == slug else e["from_slug"] for e in [*await store.edges_touching(slug, include_sensitive=True)][0] + (await store.edges_touching(slug, include_sensitive=True))[1] if e["relation"] == "probably_same"}
+        assert linked == others, "in doubt they are linked as probably the same, not merged"
     assert None not in [await store.get_node(s, include_sensitive=True) for s in plan["look_alike"]]
     assert await journal(store) == entries
     second = Judge(plan["person"], plan["shots"])

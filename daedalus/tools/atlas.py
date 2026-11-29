@@ -33,9 +33,10 @@ from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
 from daedalus.atlas.extract import ExtractionError, form_of
 from daedalus.atlas.ingest import ProposalInvalid, apply_proposal, find_candidates, validate_for_tools
-from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
+from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
+from daedalus.atlas.model import LEVELS, ROLES, NodeFilter, SplitPart
 from daedalus.security.untrusted import fenced
-from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError, AtlasNotFound
+from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError, AtlasNotFound, VocabularyRefused
 from daedalus.tools import _guarded, search_hint
 from daedalus.tools._common import error, ok, services_for
 from daedalus.tools.atlas_telegram import ATLAS_TELEGRAM_TOOLS
@@ -245,27 +246,148 @@ async def web_clip(context: ToolContext, url: str, extract_code: bool = True) ->
 # -- the wiki -------------------------------------------------------------------------------------
 
 
+def _filter(service: Any, *, kinds: list[str] | None = None, role: str | None = None, period_from: str = "", period_to: str = "",
+            person: str = "", episode: str = "", import_job: str = "", settled: bool | None = None, parent: str = "",
+            archived: bool = False) -> NodeFilter:
+    """The assistant's filter: it is the operator's own, in the mode, so it reads sensitive pages too."""
+    if role is not None and role not in ROLES:
+        raise AtlasError(f"role is one of {', '.join(r or 'none' for r in ROLES)}, not {role!r}")
+    return NodeFilter(kinds=kinds or None, role=role, parent=parent or None, settled=settled, archived=archived,
+                      period_from=period_from or None, period_to=period_to or None, person=person or None,
+                      episode=episode or None, import_job=import_job or None, include_sensitive=True)
+
+
+def _when(node: dict[str, Any]) -> str:
+    start, end = (node.get("occurred_from") or "")[:10], (node.get("occurred_to") or "")[:10]
+    return "" if not start else f" · {start}" if start == end or not end else f" · {start}…{end}"
+
+
 @search_hint("search wiki find page note knowledge поиск по вики найти страницу заметку знания атлас")
 @tool(
     name="WikiSearch",
     description=(
-        "Search the wiki by words, aliases and meaning; best first. kinds narrows to page kinds, cluster to one community id. "
-        "Search before you create: a page that exists is patched, not made twice."
+        "Search the wiki by words, aliases and meaning; best first. Filters narrow it in the same search: kinds; role "
+        "(episode, profile, overview, filing; '' for ordinary pages); period_from/period_to (YYYY-MM-DD, pages whose sources "
+        "happened in that window); person (a person page's slug: pages linked to them and episodes with them); episode (pages "
+        "drawn from that episode's material); import_job; settled (false = filed in doubt). Search before you create."
     ),
 )
 async def wiki_search(context: ToolContext, query: str, kinds: list[str] | None = None, cluster: str | None = None,
-                      include_sensitive: bool = True, limit: int = 12) -> ToolResult:
+                      role: str | None = None, period_from: str = "", period_to: str = "", person: str = "", episode: str = "",
+                      import_job: str = "", settled: bool | None = None, limit: int = 12) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
-    unknown = [k for k in kinds or () if k not in VALID_KINDS]
-    if unknown:
-        return error(context, f"unknown kind {unknown[0]!r}; kinds are {', '.join(VALID_KINDS)}")
-    found = await search(service, query, include_sensitive=bool(include_sensitive), kinds=kinds or None, cluster=cluster or None,
-                         limit=max(1, min(int(limit), 50)))
+    try:
+        f = _filter(service, kinds=kinds, role=role, period_from=period_from, period_to=period_to, person=person, episode=episode,
+                    import_job=import_job, settled=settled)
+    except AtlasError as exc:
+        return _refused(context, exc)
+    if cluster:
+        found = await search(service, query, include_sensitive=True, kinds=kinds or None, cluster=cluster, limit=max(1, min(int(limit), 50)))
+    else:
+        found = await service.search(query, include_sensitive=True, limit=max(1, min(int(limit), 50)), f=f)
     if not found:
         return ok(context, f"no page matches {query!r}", count=0)
-    return ok(context, f"{len(found)} page(s):\n" + "\n".join(_line(node) for node in found), count=len(found))
+    return ok(context, f"{len(found)} page(s):\n" + "\n".join(_line(node) + _when(node) for node in found), count=len(found))
+
+
+WIKI_LIST_BY = ("period", "import", "person", "kind", "role", "recent", "unsettled", "children")
+
+
+@search_hint("list pages by period import person kind newest recent unsettled children список страниц за период по человеку новые")
+@tool(
+    name="WikiList",
+    description=(
+        "List pages without a query, newest change first. by: period (period_from/period_to), import (value = import job id), "
+        "person (value = person slug), kind (value), role (value), recent, unsettled (filed in doubt), children (value = parent "
+        "slug). Pass the returned cursor to continue."
+    ),
+)
+async def wiki_list(context: ToolContext, by: str, value: str = "", period_from: str = "", period_to: str = "", limit: int = 20,
+                    cursor: str = "") -> ToolResult:
+    service = _service(context)
+    if service is None:
+        return error(context, UNAVAILABLE)
+    if by not in WIKI_LIST_BY:
+        return error(context, f"by is one of {', '.join(WIKI_LIST_BY)}, not {by!r}")
+    if by in ("import", "person", "kind", "role", "children") and not value and by != "role":
+        return error(context, f"by={by} needs a value")
+    try:
+        f = _filter(service, kinds=[value] if by == "kind" else None, role=value if by == "role" else None,
+                    period_from=period_from if by == "period" else "", period_to=period_to if by == "period" else "",
+                    person=value if by == "person" else "", import_job=value if by == "import" else "",
+                    settled=False if by == "unsettled" else None, parent=value if by == "children" else "")
+    except AtlasError as exc:
+        return _refused(context, exc)
+    page = await service.store.list_nodes_filtered(f, limit=max(1, min(int(limit), 100)), cursor=cursor or None)
+    if not page["items"]:
+        return ok(context, "no page", count=0)
+    more = f"\nmore: cursor={page['next']}" if page["next"] else ""
+    return ok(context, "\n".join(_line(n) + _when(n) for n in page["items"]) + more, count=len(page["items"]), cursor=page["next"])
+
+
+@search_hint("timeline chronicle when what happened week month episode хроника когда что было неделя месяц эпизод")
+@tool(
+    name="Timeline",
+    description=(
+        "What happened in a window: the episodes overlapping period_from..period_to (YYYY-MM-DD), each with its level, period, "
+        "summary and how many raw items it seals; level narrows to day, week, month, quarter or arc; person to episodes with "
+        "that person. WikiRead on an episode gives its exact quotes. Use it for 'when' and 'what did I …' questions."
+    ),
+)
+async def timeline(context: ToolContext, period_from: str, period_to: str, level: str = "", person: str = "") -> ToolResult:
+    service = _service(context)
+    if service is None:
+        return error(context, UNAVAILABLE)
+    if level and level not in LEVELS:
+        return error(context, f"level is one of {', '.join(LEVELS)}, not {level!r}")
+    found = await service.store.episodes(period_from=period_from, period_to=period_to, level=level or None, person=person or None,
+                                         include_sensitive=True)
+    if not found:
+        return ok(context, f"no episode between {period_from} and {period_to}", count=0)
+    lines = [f"- [[{e['slug']}]] {e['title']} ({e['level']}, {(e['period_from'] or '')[:10]}…{(e['period_to'] or '')[:10]}, "
+             f"{e['raw_count']} items){' — ' + e['summary'] if e['summary'] else ''}" for e in found]
+    return ok(context, "\n".join(lines), count=len(found))
+
+
+RESHAPE_OPS = ("rename", "move", "set_kind", "split", "archive", "restore")
+
+
+@search_hint("rename move under parent reshape split archive restore relabel kind переименовать переместить разделить архивировать вид")
+@tool(
+    name="WikiReshape",
+    description=(
+        "Change a page's shape, never its words: rename (title; the old one stays an alias), move (parent slug, empty takes "
+        "it out), set_kind (any lowercase English word; a new word joins the vocabulary), split (parts: [{title, kind, "
+        "summary, sections: [heading…]}] cut out under it), archive (with reason), restore. reason says why; confidence "
+        "as for writes (under 0.8 ask first). expected_version guards against a page changed since you read it."
+    ),
+)
+async def wiki_reshape(context: ToolContext, op: str, slug: str, reason: str, confidence: float, title: str = "", parent: str = "",
+                       kind: str = "", parts: list[dict[str, Any]] | None = None, expected_version: int | None = None,
+                       operator_confirmed: bool = False) -> ToolResult:
+    service = _service(context)
+    if service is None:
+        return error(context, UNAVAILABLE)
+    if op not in RESHAPE_OPS:
+        return error(context, f"op is one of {', '.join(RESHAPE_OPS)}, not {op!r}")
+    if (unsure := _unsure(context, service, float(confidence), operator_confirmed)) is not None:
+        return unsure
+    if not (reason or "").strip():
+        return error(context, WHY_REQUIRED)
+    try:
+        if op == "split":
+            cut = [SplitPart(title=str(p.get("title") or ""), kind=str(p.get("kind") or ""), body_md=str(p.get("body_md") or ""),
+                             summary=str(p.get("summary") or ""), sections=[str(h) for h in p.get("sections") or []]) for p in parts or []]
+            made = await service.store.split_node(slug, cut, actor="agent", reason=reason)
+            return ok(context, f"split [[{slug}]] into " + ", ".join(f"[[{p['slug']}]]" for p in made), slug=slug,
+                      created=[p["slug"] for p in made])
+        node = await service.store.reshape_node(slug, op, actor="agent", reason=reason, expected_version=expected_version,
+                                                title=title or None, parent=parent or None, kind=kind or None)
+    except AtlasError as exc:
+        return _refused(context, exc)
+    return ok(context, f"{op} [[{node['slug']}]] {node['title']} (version {node['version']})", slug=node["slug"], version=node["version"])
 
 
 @search_hint("read page open note backlinks sources прочитать страницу открыть заметку обратные ссылки источники")
@@ -288,7 +410,17 @@ async def wiki_read(context: ToolContext, slug: str, include_backlinks: bool = T
         body = body[:READ_BODY_CHARS] + f"\n… cut at {READ_BODY_CHARS} characters"
     head = (f"# {node['title']}\nslug: {node['slug']} · kind: {node['kind']} · sensitivity: {node['sensitivity']} · version: {node['version']}"
             f" · confidence: {node['confidence']:.2f}\naliases: {', '.join(node['aliases']) or '-'}\nsummary: {node['summary'] or '-'}")
+    shape = [f"role: {node['role']}" if node["role"] else "", f"parent: [[{node['parent_slug']}]]" if node["parent_slug"] else "",
+             "filed in doubt" if not node["settled"] else "", f"archived: {node['archive_reason'] or node['archived_at']}" if node["archived_at"] else "",
+             f"happened: {_when(node).lstrip(' ·')}" if node["occurred_from"] else ""]
+    if any(shape):
+        head += "\n" + " · ".join(x for x in shape if x)
     parts = [head, _wiki(body, f"page {node['slug']}")]
+    if node["role"] == "episode":
+        sealed = await service.store.episode_items(node["slug"], include_sensitive=True)
+        quotes = "\n".join(f"- {(i['occurred_at'] or '')[:10]} raw {i['raw_id']}: " + (f"«{i['quote']}»" if i["quote"] else f"({i['name']})")
+                           for i in sealed)
+        parts.append("sealed:\n" + _untrusted(quotes or "- none", f"the items of {node['slug']}", "the operator's material this episode seals"))
     if include_backlinks:
         around = await service.neighbourhood(slug, include_sensitive=True, depth=1)
         titles = {n["slug"]: n["title"] for n in around.get("nodes", [])}
@@ -327,7 +459,8 @@ async def _write(context: ToolContext, service: Any, proposal: dict[str, Any], *
 @tool(
     name="WikiCreate",
     description=(
-        "Create a page: title, kind (thought, image, link, file, concept, decision, quote, event, person, project), body "
+        "Create a page: title, kind (one lowercase English word: thought, image, link, file, concept, decision, quote, event, "
+        "person, project, or a new one when none fits), body "
         "(Markdown with [[slug]] links), a one-sentence summary, aliases, sensitivity (normal, private, sensitive) and the "
         "raw_refs it came from. Search first; patch an existing page instead of making a second one. confidence: how sure you are this is the right change (0 to 1); under 0.8 the write is refused until you have asked the operator and pass operator_confirmed=true."
     ),
@@ -341,6 +474,12 @@ async def wiki_create(context: ToolContext, title: str, kind: str, body: str, su
         return unsure
     if sensitivity not in VALID_SENSITIVITIES:
         return error(context, f"sensitivity is one of {', '.join(VALID_SENSITIVITIES)}, not {sensitivity!r}")
+    # The pipeline files a word it cannot take as a thought rather than lose a drop; the agent is told instead,
+    # with the nearest words, so it can choose one.
+    try:
+        kind = await service.store.normalise_word("kind", kind, actor="agent")
+    except VocabularyRefused as exc:
+        return _refused(context, exc)
     proposal = {"summary": summary, "sensitivity": sensitivity, "confidence": 1.0,
                 "create": [{"ref": "new1", "title": title, "kind": kind, "body_md": body, "summary": summary, "aliases": aliases or [],
                             "sensitivity": sensitivity}]}
@@ -471,8 +610,10 @@ async def graph_link(context: ToolContext, from_slug: str, to_slug: str, relatio
         return unsure
     if not (why or "").strip():
         return error(context, WHY_REQUIRED)
-    if relation not in VALID_RELATIONS:
-        return error(context, f"relation is one of {', '.join(VALID_RELATIONS)}, not {relation!r}")
+    try:
+        relation = await service.store.normalise_word("relation", relation, actor="agent")
+    except VocabularyRefused as exc:
+        return _refused(context, exc)
     if from_slug == to_slug:
         return error(context, "a page is not linked to itself")
     for slug in (from_slug, to_slug):
@@ -713,8 +854,8 @@ async def suggest_next(context: ToolContext, actions: list[dict[str, Any]]) -> T
     return ok(context, f"{len(offered)} button(s) under your answer: " + "; ".join(f"{a['kind']}: {a['title']}" for a in offered), count=len(offered))
 
 
-ATLAS_TOOLS = [raw_store, media_analyze, web_clip, wiki_search, wiki_read, wiki_create, wiki_patch, wiki_merge, graph_link,
-               graph_neighbors, graph_communities, wiki_lint, bridge_calendar, bridge_delegate, suggest_next]
+ATLAS_TOOLS = [raw_store, media_analyze, web_clip, wiki_search, wiki_list, timeline, wiki_read, wiki_create, wiki_patch, wiki_reshape,
+               wiki_merge, graph_link, graph_neighbors, graph_communities, wiki_lint, bridge_calendar, bridge_delegate, suggest_next]
 """The Archivist's own tools; registered only in its registry, never handed to any other session."""
 
 
@@ -748,10 +889,15 @@ async def atlas_ask(context: ToolContext, query: str = "", slug: str = "", limit
     found = await search(service, query, include_sensitive=False, limit=max(1, min(int(limit), 12)))
     if not found:
         return ok(context, f"the wiki has no page about {query!r}", count=0)
-    lines = "\n".join(_line(node) for node in found)
+    lines = "\n".join(_line(node) + _when(node) for node in found)
     top = found[0]
     head = f"# {top['title']}\n{top['summary']}\n\n{top['body_md'][:ASK_BODY_CHARS // 2]}"
-    return ok(context, _wiki(f"{lines}\n\nThe best match:\n{head}", "a wiki search"), count=len(found))
+    # Dates the found pages name, so "when is …" is answered from the same read; the shield is the store's.
+    today = datetime.now(UTC).date().isoformat()
+    dated = [d for d in await service.store.dates_between(today, f"{int(today[:4]) + 1}{today[4:]}", include_sensitive=False)
+             if d["node_slug"] in {n["slug"] for n in found}][:12]
+    dates = ("\n\nDates:\n" + "\n".join(f"- {d['on']}{' (every year)' if d['yearly'] else ''} [[{d['node_slug']}]] {d['what']}" for d in dated)) if dated else ""
+    return ok(context, _wiki(f"{lines}\n\nThe best match:\n{head}{dates}", "a wiki search"), count=len(found))
 
 
 TOOLS = [atlas_ask]

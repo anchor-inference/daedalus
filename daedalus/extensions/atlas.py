@@ -52,6 +52,7 @@ from daedalus.atlas.ingest import (
 )
 from daedalus.atlas.life import Life
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
+from daedalus.atlas.model import NodeFilter
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
 
@@ -432,15 +433,9 @@ class AtlasService:
 
     async def unsettled_pages(self, *, limit: int = 500) -> list[str]:
         """The pages filed in doubt (``settled: false``), oldest change first."""
-        rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
-        found = []
-        for row in reversed(rows):
-            node = await self.store.get_node(row["slug"], include_sensitive=True)
-            if node is not None and node["frontmatter"].get("settled") is False:
-                found.append(row["slug"])
-                if len(found) >= limit:
-                    break
-        return found
+        rows = await self.store.db.fetchall(
+            "SELECT slug FROM atlas_nodes WHERE settled = 0 AND deleted_at IS NULL AND archived_at IS NULL ORDER BY updated_at ASC LIMIT ?", (limit,))
+        return [str(r["slug"]) for r in rows]
 
     async def import_pages(self, job: str) -> list[str]:
         """The pages one import made."""
@@ -763,9 +758,10 @@ class AtlasService:
     # -- the wiki ---------------------------------------------------------------------------------
 
     async def search(self, query: str, *, include_sensitive: bool, kinds: Sequence[str] | None = None,
-                     cluster_id: str | None = None, limit: int = 12) -> list[dict[str, Any]]:
+                     cluster_id: str | None = None, limit: int = 12, f: NodeFilter | None = None) -> list[dict[str, Any]]:
         """Ranked pages for a query: the store's hybrid search (words, aliases and, when the encoder is
-        idle, meaning). Each result is a node dict plus ``score`` (higher is better)."""
+        idle, meaning). Each result is a node dict plus ``score`` (higher is better). With ``f`` its fields
+        are the filter, the shield among them."""
         vector = None
         embedder = self.ingest.embedder
         if embedder is not None and query.strip():
@@ -774,7 +770,7 @@ class AtlasService:
                 vector = found[0] if found else None
         model = getattr(embedder, "model_id", None) if vector is not None else None
         return await self.store.search_hybrid(query, query_vector=vector, model=model, kinds=kinds, cluster_id=cluster_id,
-                                              include_sensitive=include_sensitive, limit=limit)
+                                              include_sensitive=include_sensitive, limit=limit, f=f)
 
     async def read_page(self, slug: str, *, include_sensitive: bool) -> dict[str, Any] | None:
         """One live page, or None (absent, deleted, or sensitive outside the mode)."""
@@ -948,7 +944,9 @@ class AtlasService:
         elif action == "confirm":
             await stamp(primary, verified=_now()[:10])
         elif action == "archive":
-            await stamp(primary, archived=True)
+            archived = await self.store.archive_node(primary, reason=why.strip() or f"{issue['kind']}: {issue['payload'].get('reason') or 'archived from hygiene'}",
+                                                     actor="operator")
+            changed.append({"slug": primary, "action": "updated", "version": archived["version"]})
         elif action != "dismiss":
             raise AtlasError(f"unknown decision {action!r}")
         closing = "dismissed" if action == "dismiss" else status
@@ -963,14 +961,7 @@ class AtlasService:
 
     async def restore_page(self, slug: str) -> dict[str, Any]:
         """Take an archived page out of the archive (an ordinary revision, so Undo archives it again)."""
-        node = await self.store.get_node(slug, include_sensitive=True)
-        if node is None:
-            raise AtlasNotFound(f"Atlas node not found: {slug}")
-        if not node["frontmatter"].get("archived"):
-            raise AtlasConflict(f"{slug} is not archived")
-        frontmatter = {k: v for k, v in node["frontmatter"].items() if k != "archived"}
-        return await self.store.patch_node(slug, frontmatter=frontmatter, reason="restored from the archive", actor="operator",
-                                           expected_version=node["version"])
+        return await self.store.restore_node(slug, actor="operator")
 
     async def serendipity(self, *, include_sensitive: bool, count: int = 2) -> list[dict[str, Any]]:
         """Forgotten pages worth seeing again, each with why."""
