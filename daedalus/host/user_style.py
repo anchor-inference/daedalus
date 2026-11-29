@@ -129,6 +129,8 @@ async def pending(db: Any, through_seq: int, redact: Any = None) -> tuple[list[s
         "SELECT t.seq, t.message, s.metadata FROM transcript t JOIN sessions s ON s.id = t.session_id "
         "WHERE t.seq > max(?, (SELECT coalesce(max(seq), 0) FROM transcript) - ?) AND json_extract(t.message, '$.role') = 'user' "
         "AND json_extract(t.message, '$.metadata.\"daedalus.origin\"') = 'operator' "
+        # A live link's visitor writes as the operator does, origin and all; their words are not the operator's style.
+        "AND json_extract(t.message, '$.metadata.\"daedalus.visitor\"') IS NULL "
         "ORDER BY t.seq DESC LIMIT ?",
         (through_seq, SCAN_ROWS, SCAN_LIMIT),
     )

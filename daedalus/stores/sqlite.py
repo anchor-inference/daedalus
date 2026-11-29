@@ -408,7 +408,9 @@ class SqliteSessionStore(ISessionStore):
         match = fts_query(query)
         if not match:
             return []
-        where = " AND t.session_id = ?" if session_id is not None else ""
+        # Across chats a live link's visitor's words are left out: they were written into one conversation,
+        # and another chat's search (the operator's agent elsewhere) is not where a stranger's words belong.
+        where = " AND t.session_id = ?" if session_id is not None else " AND json_extract(t.message, '$.metadata.\"daedalus.visitor\"') IS NULL"
         params: list[Any] = [match] + ([session_id] if session_id is not None else []) + [limit]
         rows = await self._db.fetchall(
             "SELECT t.seq, t.session_id, t.message, s.title FROM transcript_fts f"

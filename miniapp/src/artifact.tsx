@@ -19,6 +19,7 @@ import { Chevron } from "./ui/components";
 import { Row, Sheet } from "./ui/primitives";
 import type { MenuItem } from "./ui/dialogs";
 import { useReveal } from "./reveal";
+import { inShare } from "./visit";
 import { SENT_VISIBLE, sumLines, type ChangedFile, type LineChange, type SentFile } from "./turnfiles";
 
 /** The line icon for a file, by what the viewer would make of it. */
@@ -113,7 +114,28 @@ export function ArtifactCard({ item, src, downloadUrl, onOpen }: ArtifactCardPro
  */
 export function KeptFiles({ text, onOpen }: { text: string | null | undefined; onOpen: (src: PreviewSource) => void }) {
   const ids = handleIds(text);
-  const { data } = useQuery<{ files: KeptFile[] }>(filesKey(ids), { staleMs: 60000 });
+  // A live link's page does not ask what the handles are: the list names no conversation and the door
+  // refuses it. The visitor is shown a plain tile per handle instead of nothing.
+  const shared = inShare();
+  const { data } = useQuery<{ files: KeptFile[] }>(shared ? null : filesKey(ids), { staleMs: 60000 });
+  if (shared) {
+    if (!ids.length) return null;
+    return (
+      <div className="artifacts kept-files" aria-label={t("files.kept")}>
+        {ids.map((id) => (
+          <div key={id} className="artifact kept-tile" data-kept={id}>
+            <span className="artifact-main">
+              <span className="artifact-glyph" aria-hidden><Icon name="file" size={18} /></span>
+              <span className="artifact-text">
+                <span className="artifact-name truncate">{`att:${id}`}</span>
+                <span className="artifact-meta truncate">{t("files.kept.visitor")}</span>
+              </span>
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
   const files = data?.files ?? [];
   if (!files.length) return null;
   return (

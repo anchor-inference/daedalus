@@ -62,6 +62,10 @@ class Learning:
             failures: list[dict[str, str]] = []
             names: dict[str, str] = {}
             for m in history:
+                if m.role is MessageRole.user and not ask and m.metadata.get("daedalus.visitor"):
+                    # A live link's visitor's words are not kept in the installation's record of what was asked.
+                    ask = "(a live link's visitor)"
+                    continue
                 if m.role is MessageRole.user and not ask and m.metadata.get("daedalus.origin") not in (None, "core"):
                     ask = without_turn_context("".join(b.text for b in m.content_blocks if isinstance(b, TextBlock))).strip()
                 for b in m.content_blocks:

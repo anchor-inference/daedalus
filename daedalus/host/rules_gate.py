@@ -268,6 +268,10 @@ class RulesGate:
     async def _ask_model(self, prompt: str, preset: str, timeout: float, *, effort: str = "") -> tuple[str, str]:
         """One request to the review's preset, else a middle one of the table, thinking as ``effort`` says."""
         config = self.manager.config
+        link_service = getattr(self.manager, "link_service", None)
+        if link_service is not None and (held := await link_service("service")) is not None:
+            # A visitor's turn of a live link: the review and the check run on the link's service model.
+            preset, effort = held["preset"], held["effort"]
         if preset not in config.presets:
             preset = config.middle_preset() or ""
         provider, model = self.manager.providers.rungs_for(config, preset or None)[0]

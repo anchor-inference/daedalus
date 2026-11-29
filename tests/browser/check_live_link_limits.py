@@ -168,7 +168,10 @@ def expected_create(words: dict[str, str]) -> dict:
     roles["subagents"]["allowed"] = [{"preset": "claude-sonnet-5", "accounts": ["acc-100"], "efforts": []}, {"preset": "claude-opus-5", "accounts": ["acc-team"], "efforts": []},
                                      {"preset": "gpt-6-codex", "accounts": [], "efforts": ["high"]}]
     roles["quick"]["allowed"] = [{"preset": "gem-3-flash", "accounts": [], "efforts": []}]
-    return {"expires_hours": 24, "label": "Анна — меню", "password": PASSWORD, "policy": {"roles": roles, "budget_usd": 5, "budget_weekly_pct": 3, "terminals": "none"}}
+    # The new policy fields, written every time: no commands for the agent (chosen below; a container
+    # session starts at all) and unpriced models refused under the money limit (the default of a new link).
+    return {"expires_hours": 24, "label": "Анна — меню", "password": PASSWORD,
+            "policy": {"roles": roles, "budget_usd": 5, "budget_weekly_pct": 3, "terminals": "none", "shell": "none", "allow_unpriced": False}}
 
 
 def operator(browser, lang: str, width: int, height: int, scheme: str, problems: list[str], full: bool) -> None:  # type: ignore[no-untyped-def]
@@ -231,8 +234,20 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
         problems.append("the role nobody chooses in offers a set")
     window.locator("#live-limit-usd").fill("5")
     window.locator("#live-limit-pct").fill("3")
+    # Beside each limit, whether it can count the chosen models: every metered model here has a price, and
+    # the subscription's share is read from its windows.
+    expect(window.locator("[data-limit='usd'] [data-measure='all']")).to_have_count(1)
+    expect(window.locator("[data-limit='pct'] [data-measure='readings']")).to_have_count(1)
+    if window.locator("[data-allow-unpriced]").count():
+        problems.append("the unpriced box is offered with no unpriced model chosen")
     window.locator("[data-terminals='none'] input").evaluate("el => el.scrollIntoView({block: 'center'})")
     window.locator("[data-terminals='none'] input").check()
+    # A container session's agent keeps its commands unless the operator takes them away, and nothing warns.
+    expect(window.locator("[data-shell='all'] input")).to_be_checked()
+    if window.locator("[data-shell-host]").count():
+        problems.append("a container session's window warns that commands run on the operator's computer")
+    window.locator("[data-shell='none'] input").evaluate("el => el.scrollIntoView({block: 'center'})")
+    window.locator("[data-shell='none'] input").check()
     summary = window.locator("[data-live-summary]").inner_text()
     if not summary.strip():
         problems.append("the summary strip is empty")
@@ -282,6 +297,55 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
     page.locator(".live-win-body, .live-sheet .sheet-body").evaluate_all("els => els.forEach(e => { e.scrollTop = 0; })")
     shot(page, f"window-edit-{width}-{scheme}-{lang}")
     shot(page, f"window-edit-limits-{width}-{scheme}-{lang}", at="limits")
+    context.close()
+
+
+def host_session(browser, lang: str, width: int, height: int, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """A conversation in a host folder: the window says in plain words that the agent's commands run on the
+    operator's computer, starts with them off, offers no "only in the container", and a model with no price
+    in the chosen set is named beside the money limit with the box that lets it run."""
+    words = WORDS[lang]
+    api_stub.LIVE = api_stub.LiveLinks()
+    api_stub.LIVE.place = "host"
+    context = browser.new_context(viewport={"width": width, "height": height})
+    page = context.new_page()
+    page.route("**/api/**", stub)
+    page.goto(f"{BASE}/agents/{SESSION}?token=t&scheme=dark&lang={lang}")
+    page.wait_for_selector(".composer", timeout=15000)
+    open_window(page, words)
+    window = page.locator("[data-live-window]")
+    expect(window.locator("[data-shell-host]")).to_be_visible()
+    expect(window.locator("[data-shell='none'] input")).to_be_checked()
+    if window.locator("[data-shell='container']").count():
+        problems.append("a host session is offered commands only in a container")
+    main = window.locator(".live-role[data-role='main']")
+    press(main.get_by_role("radio", name=words["set"]))
+    press(main.locator(".live-allowed-prov[data-prov='yandex']"))
+    press(main.locator(".live-allowed-row[data-preset='ya-gpt-6-pro'] .live-allowed-main input"))
+    window.locator("#live-limit-usd").fill("2")
+    measure = window.locator("[data-limit='usd'] [data-measure='unpriced']")
+    expect(measure).to_contain_text("yandex/yandexgpt-6-pro")
+    allow = window.locator("[data-allow-unpriced] input")
+    expect(allow).not_to_be_checked()
+    page.locator("[data-live-window] [data-section='shell']").evaluate("el => el.scrollIntoView({block: 'start'})")
+    shot(page, f"gaps-window-shell-host-{width}-dark-{lang}")
+    page.locator("[data-live-window] [data-section='limits']").evaluate("el => el.scrollIntoView({block: 'start'})")
+    shot(page, f"gaps-window-limits-unpriced-{width}-dark-{lang}")
+    page.locator("[data-live-window] .live-role[data-role='translation']").evaluate("el => el.scrollIntoView({block: 'start'})")
+    shot(page, f"gaps-window-service-roles-{width}-dark-{lang}")
+    allow.check()
+    window.locator(".live-save").click()
+    deadline = time.monotonic() + 5
+    while not api_stub.LIVE.writes and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    body = api_stub.LIVE.writes[0][2] if api_stub.LIVE.writes else {}
+    policy = body.get("policy") or {}
+    if (policy.get("shell"), policy.get("allow_unpriced"), policy.get("budget_usd")) != ("none", True, 2):
+        problems.append(f"the host session's POST does not carry no commands and unpriced allowed: {json.dumps(policy, ensure_ascii=False)[:400]}")
+    for role in ("translation", "service"):
+        kept = (policy.get("roles") or {}).get(role)
+        if not kept or kept.get("allowed"):
+            problems.append(f"the {role} role is not written locked to its value: {kept}")
     context.close()
 
 
@@ -346,6 +410,8 @@ def run() -> int:
         operator(browser, "ru", 1366, 768, "dark", problems, full=True)
         operator(browser, "ru", 390, 844, "dark", problems, full=True)
         operator(browser, "ru", 1920, 1080, "light", problems, full=True)
+        host_session(browser, "ru", 1920, 1080, problems)
+        host_session(browser, "ru", 390, 844, problems)
         visitor(browser, "ru", 1920, 1080, problems)
         visitor(browser, "ru", 390, 844, problems)
         browser.close()

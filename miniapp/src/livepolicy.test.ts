@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { setLang } from "./i18n";
-import { amount, billingsInUse, buildPolicy, fieldSection, formOf, freshForm, generatePassword, lockAll, revalue, summarize, toggleAllowed, toggleIn, withOwn, type LiveOptions, type RolePreset } from "./livepolicy";
+import { amount, billingsInUse, buildPolicy, fieldSection, formOf, freshForm, generatePassword, lockAll, measurable, revalue, summarize, toggleAllowed, toggleIn, withOwn, type LiveOptions, type RolePreset } from "./livepolicy";
 import { allowedEfforts, roleLocked, type VisitLimits } from "./visit";
 
 const preset = (id: string, provider: string, billing: "subscription" | "metered", efforts: string[] = [], accounts: string[] = []): RolePreset => ({
@@ -26,8 +26,29 @@ describe("a live link's policy", () => {
         vision: { preset: "flash", effort: "", account: "", allowed: [] },
         title: { preset: "sonnet", effort: "", account: "", allowed: [] },
       },
-      budget_usd: null, budget_weekly_pct: null, terminals: "none",
+      budget_usd: null, budget_weekly_pct: null, terminals: "none", shell: "all", allow_unpriced: false,
     });
+  });
+
+  it("starts a host session's link with no commands for the agent, and a container's with them", () => {
+    const host: LiveOptions = { ...OPTIONS, place: "host", terminals: ["all", "none"], shell: ["all", "none"] };
+    expect(buildPolicy(freshForm(host), host).shell).toBe("none");
+    const container: LiveOptions = { ...OPTIONS, shell: ["all", "container", "none"] };
+    expect(buildPolicy(freshForm(container), container).shell).toBe("all");
+    // A link saved before these fields existed reads back as it meant then: every command, unpriced allowed.
+    const old = formOf({ roles: {}, terminals: "none" }, host);
+    expect([old.shell, old.allowUnpriced]).toEqual(["all", true]);
+    expect(fieldSection("policy.shell")).toBe("terminals");
+  });
+
+  it("says beside each limit whether the chosen models can be counted", () => {
+    const priced = (id: string, measured: RolePreset["measured"], billing: "subscription" | "metered") => ({ ...preset(id, id, billing), measured });
+    const presets = [priced("plan", "estimate", "subscription"), priced("paid", "price", "metered"), priced("free-ish", "unpriced", "metered")];
+    const options: LiveOptions = { ...OPTIONS, roles: [{ id: "main", label: "Conversation", pickable: true, chooser: "visitor", current: { preset: "paid", effort: "", account: "" }, presets }] };
+    const form = freshForm(options);
+    expect(measurable(form, options)).toEqual({ usd: "all", pct: "none", unpriced: [] });
+    form.roles.main = { ...form.roles.main, mode: "set", allowed: [{ preset: "plan", accounts: [], efforts: [] }, { preset: "free-ish", accounts: [], efforts: [] }] };
+    expect(measurable(form, options)).toEqual({ usd: "unpriced", pct: "estimate", unpriced: ["free-ish"] });
   });
 
   it("carries a set only for a role the visitor can pick, and only while the set is chosen", () => {

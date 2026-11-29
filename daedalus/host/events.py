@@ -1494,6 +1494,45 @@ def _frame(event: str, data: Mapping[str, Any], *, event_id: int | None = None) 
     return f"{head}event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
 
 
+VISITOR_TYPES: frozenset[str] = frozenset({
+    "run.started", "run.finished",
+    "session.status", "session.unread_result", "session.controlling", "session.created", "session.bypass",
+    "session.deleted", "session.jobs", "session.changes",
+    "ask.pending", "ask.answered", "ask.routed", "ask.batch", "ask.updated", "ask.side",
+    "permission.pending", "permission.resolved",
+    "terminal.created", "terminal.exited", "terminal.title", "terminal.cwd", "terminal.command", "terminal.bell",
+    "terminal.notify", "terminal.progress",
+    "browser.opened", "browser.needs_you", "browser.returned", "browser.closed", "browser.control",
+    "browser.activity", "browser.workflow", "browser.user",
+    "notes.changed", "canvas.changed",
+})
+"""What a live link's visitor's stream may carry, already narrowed to the link's session: the conversation's
+own run, questions, approvals, terminals, agent's browser, notes and canvases. Everything else goes, whatever
+session it names: the operator's notifications (they quote other chats and the operator's own business),
+devices and remote terminals, staff, tasks, dispatches and projects (a project's work beyond the chat), the
+CLI harnesses, schedules, watches and webhooks (their payloads are the operator's), pages, calendar, imports,
+the wiki and agent-to-agent messages. A type added tomorrow is not on this list, so it is not sent until
+somebody decides it may be."""
+
+
+def visitor_keeps(terminals: str) -> Callable[["AppEvent"], bool]:
+    """Whether an event of the link's session reaches its visitor, under the link's ``terminals`` setting.
+
+    ``none`` takes every terminal event away (their titles, commands and working folders name what runs in
+    the terminals the link hides). A project's notes and canvases are the project's, not the chat's."""
+
+    def keep(event: "AppEvent") -> bool:
+        if event.type not in VISITOR_TYPES:
+            return False
+        if terminals == "none" and event.type.startswith("terminal."):
+            return False
+        if event.type in ("notes.changed", "canvas.changed") and event.payload.get("scope") != "chat":
+            return False
+        return True
+
+    return keep
+
+
 def streamed_types() -> tuple[str, ...]:
     """What ``/api/events`` sends when the client names no types."""
     return tuple(name for name, spec in REGISTRY.items() if spec.stream)
@@ -1510,13 +1549,15 @@ async def event_stream(
     on_open: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
     keepalive: float = KEEPALIVE_SECONDS,
+    keep: Callable[[AppEvent], bool] | None = None,
 ) -> AsyncIterator[str]:
     """The text of ``/api/events``: ``hello``, then the events, with a comment line as keepalive.
 
     With no cursor the stream is live from the head. With one it replays what matches past it and
     goes live without a seam. A cursor older than retention, ahead of the head, or further behind
     than ``bus.replay_max`` gets one ``resync`` frame and continues live from the head; the client
-    re-reads its lists. A type whose spec says ``stream=False`` is never sent, whatever was asked.
+    re-reads its lists. A type whose spec says ``stream=False`` is never sent, whatever was asked, nor an
+    event ``keep`` turns down (what a live link's visitor may not see: :func:`visitor_keeps`).
 
     It lives here and not beside the route so a test can drive it with a fake ``is_disconnected``:
     a test client never disconnects a stream it holds open.
@@ -1560,7 +1601,7 @@ async def event_stream(
                 yield _frame("resync", {"reason": "expired", "head": bus.head})
                 continue
             spec = REGISTRY.get(event.type)
-            if spec is None or not spec.stream:
+            if spec is None or not spec.stream or (keep is not None and not keep(event)):
                 continue
             yield _frame(event.type, event.wire(), event_id=event.seq or None)
             if await is_disconnected():
@@ -1586,6 +1627,8 @@ __all__ = [
     "EventSpec",
     "Subscription",
     "UnknownEventType",
+    "VISITOR_TYPES",
     "event_stream",
     "streamed_types",
+    "visitor_keeps",
 ]

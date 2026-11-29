@@ -234,6 +234,30 @@ def _shape(path: Path) -> dict[str, object]:
         connection.close()
 
 
+async def test_a_live_link_s_wrong_passwords_are_counted_on_its_row_from_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tries = _step("_share_unlock_tries")
+    assert tries > _step("_share_limits") and tries > SERVICE_OWNER
+    path = tmp_path / "tries.sqlite"
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "MIGRATIONS", MIGRATIONS[:tries])
+        db = Database(path, local_env="container")
+        await db.open()
+        try:
+            await db.execute("PRAGMA foreign_keys = OFF")
+            await db.execute("INSERT INTO session_shares(id, session_id, token, created_at, policy) VALUES ('shr_1', 's1', 'tok', 't', '{\"budget_usd\": 5}')")
+        finally:
+            await db.close()
+    for _ in range(2):  # the second start finds the columns there and adds nothing
+        db = Database(path, local_env="container")
+        await db.open()
+        try:
+            row = await db.fetchone("SELECT policy, unlock_failures, unlock_wait_until FROM session_shares WHERE id = 'shr_1'")
+            assert tuple(row) == ('{"budget_usd": 5}', 0, None)
+            assert [r[0] for r in await db.fetchall("PRAGMA integrity_check")] == ["ok"]
+        finally:
+            await db.close()
+
+
 async def test_a_browser_may_belong_to_a_service_and_every_browser_row_survives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert SERVICE_OWNER > ATLAS
     path = tmp_path / "browsers.sqlite"

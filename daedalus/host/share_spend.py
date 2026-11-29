@@ -14,9 +14,10 @@ of the window between which the account did any work: the growth between them di
 that went through the account in that interval, all sessions together. A call is charged its tokens at
 that price. It is wrong where:
 
-- readings are taken only while something polls the key proxy (the Usage screen, the sampler); with no
-  two readings in the retained week no price is known and the call is charged nothing, so the weekly
-  limit does not hold until readings exist (logged on every such call);
+- readings are taken while something polls the key proxy (the Usage screen, the sampler) and at the start
+  and end of every visitor's turn of a link with a weekly limit (at most once a minute); with no two
+  readings in the retained week no price is known and the call is charged at the declared, deliberately
+  dear :data:`FALLBACK_POINTS_PER_TOKEN`;
 - the provider weighs tokens unequally (output against input, cached reads, a dearer model on the same
   plan): a token is a token here, so a visitor on output-heavy work is undercharged against a cache-heavy
   neighbour and the other way round;
@@ -47,6 +48,13 @@ STOPPED = {
 """What the visitor reads when their turn is stopped, by the limit that stopped it."""
 
 WEEK_SECONDS = 7 * 24 * 3600
+FALLBACK_POINTS_PER_TOKEN = 1 / 400_000
+"""Weekly points a token costs when no readings price it: one point per 400 000 tokens (input, cache reads
+and output alike, as everything here counts them). Measured on this installation's own week of readings, a
+point of Claude's weekly window bought 12–14 million such tokens on average and 1.6–2.1 million in the
+median interval between two readings; the dearest tenth of the intervals was 360–520 thousand (OpenCode's
+200 thousand). So the rate overcharges nearly every turn several times over, which is the side a limit the
+operator set has to err on: a visitor stopped early can be given more, one let past cannot be undone."""
 SAMPLES_LOOKED_AT = 50
 
 
@@ -71,6 +79,27 @@ def _parse(value: Any) -> datetime | None:
     return found if found.tzinfo is not None else found.replace(tzinfo=UTC)
 
 
+def _seconds(row: Any) -> int:
+    """A window's length: the one the key proxy gave, else what its name says, else unknown (0)."""
+    if row["window_seconds"]:
+        return int(row["window_seconds"])
+    name = str(row["window_name"]).lower()
+    return WEEK_SECONDS if "week" in name or name == "7d" else 0
+
+
+def weekly_window(rows: Any) -> str | None:
+    """The name of the account's weekly window among its readings, None when it reports none.
+
+    Not simply the longest: Claude's windows come with no length and are named ``weekly``, and the longest
+    was taken from whichever row came first (a model's own five-hour window); Codex and OpenCode report a
+    monthly window too, and a month's percentage counted as the week's undercharged a visitor fourfold."""
+    named = {str(r["window_name"]): _seconds(r) for r in rows}
+    weekly = [name for name, seconds in named.items() if seconds == WEEK_SECONDS]
+    if weekly:
+        return sorted(weekly, key=lambda name: ("week" not in name.lower(), name))[0]
+    return None
+
+
 async def weekly_price(db: Database, config: Any, upstream: str, account: str | None) -> float | None:
     """Window points per token on this account lately, or None when no two readings say.
 
@@ -82,8 +111,10 @@ async def weekly_price(db: Database, config: Any, upstream: str, account: str | 
         " ORDER BY sampled_at DESC LIMIT ?", (name, SAMPLES_LOOKED_AT * 4))
     if not rows:
         return None
-    longest = max(rows, key=lambda r: int(r["window_seconds"] or (WEEK_SECONDS if r["window_name"] == "7d" else 0)))
-    samples = [r for r in rows if r["window_name"] == longest["window_name"]][:SAMPLES_LOOKED_AT]
+    weekly = weekly_window(rows)
+    if weekly is None:
+        return None
+    samples = [r for r in rows if r["window_name"] == weekly][:SAMPLES_LOOKED_AT]
     providers = [pid for pid, conf in config.providers.items() if keyproxy_upstream(conf.base_url) == upstream]
     if not providers:
         return None
@@ -113,10 +144,12 @@ async def charge(db: Database, config: Any, share_id: str, record: UsageRecord) 
         price = await weekly_price(db, config, upstream, record.account) if upstream else None
         tokens = int(record.normalized.get("input_tokens", 0)) + int(record.normalized.get("output_tokens", 0))
         if price is None:
-            logger.warning("live link %s: no weekly readings for %s yet, so a call of %d tokens is not counted against its weekly limit",
-                           share_id, quota_account(upstream, record.account), tokens)
-        else:
-            pct = tokens * price
+            # No two readings to price it from: counted at the declared rate rather than at nothing, which is
+            # what this did before, and a weekly limit then did not hold at all.
+            price = FALLBACK_POINTS_PER_TOKEN
+            logger.info("live link %s: no weekly readings for %s, so a call of %d tokens is counted at the declared rate",
+                        share_id, quota_account(upstream, record.account), tokens)
+        pct = tokens * price
     elif record.cost_usd is not None:
         usd = float(record.cost_usd)
     if usd or pct:
@@ -155,6 +188,38 @@ async def exhausted(app: Application, share_id: str) -> str | None:
     return None
 
 
+UNPRICED = ("This link has a spending limit, and the model {model} has no known price, so what it spends could not be "
+            "counted; the call was refused. The person who shared it can allow unpriced models or choose another one.")
+
+
+def unpriced(endpoint: Any, model: str) -> bool:
+    """Whether a call to ``model`` here costs money nobody can count: per token, with no price known.
+
+    Free, local and plan models cost the link nothing a dollar limit counts, so they are not this; nor is
+    OpenRouter, which reports each call's cost itself."""
+    if endpoint.kind in ("llamacpp", "openrouter") or endpoint.plan_for(model) or model.endswith((":free", "-free")):
+        return False
+    price = endpoint.pricing_for(model)
+    return price is None or price.input is None or price.output is None
+
+
+async def unpriced_refused(app: Any, share_id: str, endpoint: Any, model: str) -> str | None:
+    """The visitor-readable refusal of an unpriced call under a link with a money limit, None to let it go.
+
+    Refused rather than counted at an invented price: a guess low enough not to block a cheap model lets a
+    dear one past the limit, and one high enough to hold for a dear one stops a cheap one at its first call.
+    The operator can tick ``allow_unpriced``; a link saved before the field existed keeps what it meant then
+    (unpriced calls run and count nothing), since that is what its holder was given."""
+    db = app.db if hasattr(app, "db") else app
+    found = await spent_of(db, share_id)
+    if found is None:
+        return None
+    policy = found[0]
+    if policy.get("budget_usd") is None or policy.get("allow_unpriced", True) is not False:
+        return None
+    return UNPRICED.format(model=model) if unpriced(endpoint, model) else None
+
+
 class LinkUsageSink(UsageSink):
     """The usage sink, also counting a visitor's turn's calls against its link.
 
@@ -168,7 +233,10 @@ class LinkUsageSink(UsageSink):
 
     async def record(self, record: UsageRecord) -> None:
         await self.inner.record(record)
-        share = self.manager.link_of(record.session_id) if record.session_id else ""
+        # Not only the calls that name a session running a visitor's turn: the action review, a page read and
+        # the translation of the visitor's message before their turn name none, and went uncounted.
+        found = getattr(self.manager, "link_for_call", None)
+        share = found(record.session_id) if found is not None else (self.manager.link_of(record.session_id) if record.session_id else "")
         if not share:
             return
         try:
@@ -177,4 +245,4 @@ class LinkUsageSink(UsageSink):
             logger.warning("could not count a call against live link %s", share, exc_info=True)
 
 
-__all__ = ["STOPPED", "LinkUsageSink", "billing_of", "charge", "exhausted", "quota_account", "spent_of", "weekly_price"]
+__all__ = ["FALLBACK_POINTS_PER_TOKEN", "STOPPED", "UNPRICED", "LinkUsageSink", "billing_of", "charge", "exhausted", "quota_account", "spent_of", "unpriced", "weekly_window", "unpriced_refused", "weekly_price"]

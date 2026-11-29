@@ -140,6 +140,14 @@
 .live-bar > span.near { background: var(--warn); }
 .live-bar > span.full { background: var(--bad); }
 .live-term { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 4px; background: var(--card); }
+/* Whether a limit can count the chosen models: said beside the limit, before the link exists. */
+.live-measure { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-12); line-height: 1.45; }
+.live-measure .ic { flex: none; margin-top: 2px; color: var(--ok); }
+.live-measure.unpriced .ic, .live-measure.estimate .ic { color: var(--warn); }
+.live-unpriced { display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-13); cursor: pointer; }
+.live-unpriced input { margin-top: 3px; }
+.live-unpriced > span { display: flex; flex-direction: column; gap: 2px; }
+.live-shell-host { margin-bottom: 10px; font-weight: 500; }
 
 .live-withheld { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; margin: 0; padding: 0; list-style: none; }
 .live-withheld li { display: flex; align-items: flex-start; gap: 10px; padding: 6px 4px; font-size: var(--fs-13); }

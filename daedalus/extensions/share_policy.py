@@ -3,8 +3,11 @@
 The policy is JSON kept on the link's row. ``roles`` maps a model role (``daedalus.host.share_roles``) to
 the value a visitor's turn uses and the picks the visitor may switch to; a role left out is the session's
 own, free as it always was. ``budget_usd`` and ``budget_weekly_pct`` bound what the visitor's turns may
-spend, and ``terminals`` says which of the session's terminals the link shows. ``{}`` is a link with no
-limits, which is what every link made before the policy existed carries.
+spend, ``terminals`` says which of the session's terminals the link shows, ``shell`` whether the agent may
+run commands at all (on a session in a host folder those run on the operator's computer), and
+``allow_unpriced`` whether a model with no known price may run under a money limit. ``{}`` is a link with
+no limits, which is what every link made before the policy existed carries; a missing ``shell`` is every
+command and a missing ``allow_unpriced`` lets unpriced models run, which is what those links meant.
 
 Everything here is pure: the stored text in, a checked dict out. A policy is checked once, when the
 operator writes it, against the roles and presets the session has then; what is read back later is
@@ -56,7 +59,7 @@ def validate(raw: Any, roles: list[dict[str, Any]], place: str) -> dict[str, Any
         return {}
     if not isinstance(raw, dict):
         raise PolicyError("policy", "an object")
-    extra = set(raw) - {"roles", "budget_usd", "budget_weekly_pct", "terminals"}
+    extra = set(raw) - {"roles", "budget_usd", "budget_weekly_pct", "terminals", "shell", "allow_unpriced"}
     if extra:
         raise PolicyError(f"policy.{sorted(extra)[0]}", "not a setting of a link")
     kept: dict[str, Any] = {}
@@ -123,6 +126,18 @@ def validate(raw: Any, roles: list[dict[str, Any]], place: str) -> dict[str, Any
         raise PolicyError("policy.terminals", f"one of {', '.join(terminal_choices(place))} for a session on the {place}")
     if terminals != "all":
         kept["terminals"] = terminals
+    shell = raw.get("shell", "all")
+    if shell not in terminal_choices(place):
+        raise PolicyError("policy.shell", f"one of {', '.join(terminal_choices(place))} for a session on the {place}")
+    if shell != "all":
+        kept["shell"] = shell
+    unpriced = raw.get("allow_unpriced")
+    if unpriced is not None and not isinstance(unpriced, bool):
+        raise PolicyError("policy.allow_unpriced", "true or false")
+    if unpriced is not None:
+        # Kept as sent, false included: a link without the field is one made before it existed, and keeps
+        # what it meant then (unpriced models run uncounted), so false has to be written to mean refuse.
+        kept["allow_unpriced"] = unpriced
     return kept
 
 
@@ -141,7 +156,7 @@ def parse(stored: str | None) -> dict[str, Any]:
     except ValueError:
         found = None
     if not isinstance(found, dict):
-        return {"terminals": "none", "budget_usd": 0.0, "budget_weekly_pct": 0.0, "roles": {}, "broken": True}
+        return {"terminals": "none", "shell": "none", "budget_usd": 0.0, "budget_weekly_pct": 0.0, "allow_unpriced": False, "roles": {}, "broken": True}
     return found
 
 
@@ -199,6 +214,7 @@ def limits(policy: dict[str, Any], spent_usd: float, spent_weekly_pct: float) ->
             "weekly_pct": {"limit": pct, "spent": round(float(spent_weekly_pct or 0), 6)} if pct is not None else None,
         },
         "terminals": terminals(policy),
+        "shell": policy.get("shell", "all") if policy.get("shell", "all") in TERMINALS else "none",
     }
 
 

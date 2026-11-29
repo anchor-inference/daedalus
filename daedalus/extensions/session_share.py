@@ -149,12 +149,22 @@ def reach(base: str) -> str:
     return "outside" if parsed.is_global else "network"
 
 
+
+def _when(value: Any) -> datetime | None:
+    """A stored ISO moment, None when there is none or it does not read."""
+    if not value:
+        return None
+    try:
+        found = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return found if found.tzinfo is not None else found.replace(tzinfo=UTC)
+
 class SessionShares:
     def __init__(self, app: Application) -> None:
         self.app = app
         self._cuts: dict[str, set[asyncio.Event]] = {}
         self._touched: dict[tuple[str, str], float] = {}
-        self._attempts: dict[str, tuple[int, float]] = {}
         self._unlocking: dict[str, asyncio.Lock] = {}
 
     # -- the links ---------------------------------------------------------------------------
@@ -222,7 +232,7 @@ class SessionShares:
             assignments = ", ".join(f"{name} = ?" for name in changes)
             await self.app.db.execute(f"UPDATE session_shares SET {assignments} WHERE id = ?", (*changes.values(), share_id))  # noqa: S608 — names from this function
             if "password_hash" in changes:
-                self._attempts.pop(share_id, None)
+                await self._forget_tries(share_id)
             if set(changes) - {"label"}:
                 self.cut(share_id)
         listed = await self.for_session(session_id)
@@ -293,21 +303,28 @@ class SessionShares:
         must not cost the host a hundred hashes either."""
         lock = self._unlocking.setdefault(share_id, asyncio.Lock())
         async with lock:
-            failures, until = self._attempts.get(share_id, (0, 0.0))
-            now = time.monotonic()
-            if until > now:
-                return "slow", until - now
+            # Kept on the link's row, not in memory: a restart used to hand a guesser five free tries again.
+            tries = await self.app.db.fetchone("SELECT unlock_failures, unlock_wait_until FROM session_shares WHERE id = ?", (share_id,))
+            failures = int(tries["unlock_failures"] or 0) if tries is not None else 0
+            until = _when(tries["unlock_wait_until"]) if tries is not None else None
+            now = datetime.now(UTC)
+            if until is not None and until > now:
+                return "slow", (until - now).total_seconds()
             row = await self.by_id(share_id)
             stored = str((row or {}).get("password_hash") or "")
             # Bounded before it is hashed: scrypt reads the whole of whatever it is given.
             ok = bool(stored) and len(password) <= PASSWORD_MAX and await asyncio.to_thread(check_password, stored, password)
             if ok:
-                self._attempts.pop(share_id, None)
+                await self._forget_tries(share_id)
                 return "ok", 0.0
             failures += 1
             wait = 0.0 if failures < FREE_TRIES else min(DELAY_MAX, 2.0 ** (failures - FREE_TRIES + 1))
-            self._attempts[share_id] = (failures, now + wait)
+            await self.app.db.execute("UPDATE session_shares SET unlock_failures = ?, unlock_wait_until = ? WHERE id = ?",
+                                      (failures, (now + timedelta(seconds=wait)).isoformat() if wait else None, share_id))
             return "wrong", wait
+
+    async def _forget_tries(self, share_id: str) -> None:
+        await self.app.db.execute("UPDATE session_shares SET unlock_failures = 0, unlock_wait_until = NULL WHERE id = ?", (share_id,))
 
     async def touch(self, share_id: str, visitor: str, name: str) -> None:
         """Record that a visitor used the link; at most every :data:`TOUCH_SECONDS` per visitor."""

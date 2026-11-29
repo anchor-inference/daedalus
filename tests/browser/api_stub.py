@@ -1989,7 +1989,11 @@ LIVE_ROLES: list[tuple[str, str, bool, str, tuple[str, str, str], list[str]]] = 
     ("subagents", "Subagents", False, "agent", ("claude-sonnet-5", "medium", "acc-100"), ["claude-sonnet-5", "claude-opus-5", "gpt-6-codex", "or-deepseek-v4"]),
     ("quick", "Quick agent", False, "agent", ("claude-haiku-5", "", "acc-100"), ["claude-haiku-5", "gem-3-flash"]),
     ("vision", "Picture reading", False, "none", ("gem-3-flash", "", ""), []),
+    ("translation", "Translation", False, "none", ("gem-3-flash-lite", "", ""), []),
+    ("service", "Service models", False, "none", ("ds-v4-flash", "", ""), []),
 ]
+LIVE_UNPRICED = {"yandex", "lmstudio"}
+"""Providers whose presets the host knows no price for (``measured: unpriced``): the window says so beside the money limit."""
 LIVE_WITHHELD: list[tuple[str, str, str]] = [
     ("selfdev", "Self-development", "Changing Daedalus's own code reaches beyond this chat."),
     ("chats", "Other conversations", "Reading or writing the owner's other chats."),
@@ -2009,7 +2013,8 @@ LIVE_WITHHELD: list[tuple[str, str, str]] = [
 def live_presets() -> list[dict]:
     """Every preset of :data:`LIVE_PROVIDERS` in the shape ``share_roles.describe`` gives one."""
     return [{"id": pid, "label": label, "provider": provider, "provider_name": name, "model": label.split("/", 1)[-1],
-             "billing": billing, "efforts": efforts, "accounts": [{"id": aid, "name": an} for aid, an in accounts]}
+             "billing": billing, "measured": "readings" if billing == "subscription" else "unpriced" if provider in LIVE_UNPRICED else "price",
+             "efforts": efforts, "accounts": [{"id": aid, "name": an} for aid, an in accounts]}
             for provider, name, billing, accounts, presets in LIVE_PROVIDERS for pid, label, efforts in presets]
 
 
@@ -2021,7 +2026,7 @@ def live_options(place: str = "container") -> dict:
               "presets": presets}
              for rid, label, pickable, chooser, (preset, effort, account), listed in LIVE_ROLES]
     terminals = ["all", "container", "none"] if place == "container" else ["all", "none"]
-    return {"roles": roles, "place": place, "terminals": terminals, "withheld": [{"id": wid, "label": label, "why": why} for wid, label, why in LIVE_WITHHELD]}
+    return {"roles": roles, "place": place, "terminals": terminals, "shell": terminals, "withheld": [{"id": wid, "label": label, "why": why} for wid, label, why in LIVE_WITHHELD]}
 
 
 class LiveLinks:
@@ -2058,6 +2063,10 @@ class LiveLinks:
                 return f"policy.{name}", "A limit is a positive number."
         if policy.get("terminals", "all") not in ("all", "container", "none"):
             return "policy.terminals", "Not one of all, container, none."
+        if policy.get("shell", "all") not in (["all", "container", "none"] if self.place == "container" else ["all", "none"]):
+            return "policy.shell", "Not one this session's place offers."
+        if "allow_unpriced" in policy and not isinstance(policy["allow_unpriced"], bool):
+            return "policy.allow_unpriced", "True or false."
         return None
 
     def answer(self, method: str, sid: str, link_id: str, body: object) -> tuple[int, str, str]:

@@ -459,10 +459,25 @@ money, or how much of a subscription's weekly window, the visitor's turns may sp
 shows the conversation's terminals, only those in its container, or none. A change to any of them takes
 effect at once.
 
+The roles include translation and one row of service models (the action review, the checks and reading of
+web pages, compaction and the chat's title): in a visitor's turn those run on the link's choice too, and
+every call made because of the visitor, the translation of their message before their turn starts and the
+title of their first message included, is counted against the link. A money limit refuses a model with no
+known price unless the link allows unpriced models (it could not be counted); the weekly share is priced
+from the subscription's readings, which the host takes at the start and end of a visitor's turn when the
+link has a weekly limit, and from a deliberately generous token rate when no reading can be had. The window
+says beside each limit which of these applies to the models chosen. The agent's own commands (the shell,
+jobs, services, checks) are a setting of their own: on a conversation that runs on your computer a new link
+starts with them off, and the window says why. The visitor reaches the conversation's own notes, never its
+project's, and the visitor's words are kept out of your writing-style profile, the run records and the
+search of other chats.
+
 For the API: `GET /api/sessions/{id}/live-shares/options` lists the roles, the place the session runs in
 and the terminal settings that mean something there; `POST …/live-shares` takes `{expires_hours, label,
 password, policy}` and `PATCH …/live-shares/{share_id}` `{label, password, clear_password, policy,
-expires_hours}`. A refused policy answers 400 naming the field. Behind a password a visitor's requests
+expires_hours}`; besides `roles`, `budget_usd`, `budget_weekly_pct` and `terminals` the policy takes
+`shell` (`all`, `container`, `none`) and `allow_unpriced` (a link without them keeps every command and lets
+unpriced models run, as links did before). A refused policy answers 400 naming the field. Behind a password a visitor's requests
 answer `401 {"code": "locked"}` until `POST /v/<token>/api/share/unlock {"password"}` (403 `wrong`, 429
 `slow` with `retry_after`); a pick outside the limits answers 403 `not_allowed`, and a spent budget 402
 `budget` on whatever would start a turn.

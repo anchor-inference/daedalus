@@ -101,7 +101,7 @@ async def conversation_lines(manager: Any, session_id: str, *, tail: int = TAIL_
     masked the way the logs mask it — a helper's request goes to a model like any other.
 
     A guest is named as one, and so is the answer: a judge reading ``Operator: ship it`` decides on the
-    authority of someone who never said it."""
+    authority of someone who never said it. A live link's visitor is named as one for the same reason."""
     messages = await manager.sessions.list_transcript(session_id, limit=tail * 3)
     redact = manager.redactor.redact
     strangers = guest_runs(messages)
@@ -122,6 +122,11 @@ async def conversation_lines(manager: Any, session_id: str, *, tail: int = TAIL_
             if is_guest(origin):
                 said = str((message.metadata.get(METADATA_KEY) or {}).get("said") or text)
                 lines.append(f"Guest: {redact(said[:OPERATOR_CHARS])}")
+                continue
+            if message.metadata.get("daedalus.visitor"):
+                # A live link's visitor sends as the operator does; named as the operator, their words would be
+                # guessed on as the operator's and judged with the operator's authority.
+                lines.append(f"Visitor (holds a live link; not the operator): {redact(text[:OPERATOR_CHARS])}")
                 continue
             who = "Autopilot" if origin == AUTOPILOT_ORIGIN else "Operator"
             lines.append(f"{who}: {redact(text[:OPERATOR_CHARS])}")

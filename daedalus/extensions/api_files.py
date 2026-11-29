@@ -7,6 +7,7 @@ one of them. What models may use is scoped (``daedalus.stores.files``); the oper
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
     from daedalus.app import Application
 
 IDS_MAX = 100
+_BARE = re.compile(r"^[0-9a-f]{12}$")
+"""A kept file's id: twelve hex characters, so it is safe inside a LIKE pattern."""
 INLINE = ("image/", "text/", "application/pdf", "application/json", "audio/", "video/")
 """What a browser may show in place; everything else is a download."""
 
@@ -62,6 +65,18 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         inline = stored.mime.startswith(INLINE)
         disposition = f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(stored.name)}"
         return FileResponse(source, media_type=stored.mime, headers={**artifact_headers(stored.mime), "Content-Disposition": disposition, "Access-Control-Allow-Origin": "https://web.telegram.org"})
+
+    @api.get("/api/sessions/{session_id}/kept/{file_id}/download")
+    async def session_kept_download(session_id: str, file_id: str, path: str = "", _: dict[str, Any] = Depends(auth)) -> FileResponse:
+        """A kept file through the conversation that names it: what a live link's visitor opens, since a
+        handle's own route names no session and so is not the link's to open. A file the conversation's
+        transcript never names is answered as missing, whoever asks."""
+        if not _BARE.match(file_id):
+            raise HTTPException(404, "no such file")
+        named = await app.db.fetchone("SELECT 1 FROM transcript WHERE session_id = ? AND message LIKE ? LIMIT 1", (session_id, f"%att:{file_id}%"))
+        if named is None:
+            raise HTTPException(404, "no such file in this conversation")
+        return await file_download(file_id, path)
 
     @api.get("/api/projects/{project_id}/files")
     async def project_files(project_id: str, limit: int = Query(50, ge=1, le=200), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

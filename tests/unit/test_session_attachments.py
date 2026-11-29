@@ -78,7 +78,8 @@ async def test_the_list_holds_what_both_sides_attached_and_where_each_is_served(
     urls = [a["url"] for a in body["attachments"]]
     assert urls == [
         f"/api/sessions/{sid}/attachments/download?path=shot%20%281%29.png",
-        "/api/files/0123456789ab/download?path=notes.md",
+        # A kept file through the conversation that names it, which a live link's visitor can open too.
+        f"/api/sessions/{sid}/kept/0123456789ab/download?path=notes.md",
         f"/api/sessions/{sid}/sent/call-a/download?path=report.csv",
         f"/api/sessions/{sid}/media/{media['id']}/download?path={media['items'][0]['id']}/Quarterly%20report.pdf",
     ]
