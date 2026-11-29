@@ -19,16 +19,16 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 1366, "height": 768}, color_scheme="light")
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/kinds?token=t&lang=en")
+        page.goto(f"{BASE}/atlas/memory/kinds?token=t&lang=en")
         page.wait_for_selector(".atlas-kind-card")
         assert page.locator(".atlas-kind-card").count() == 10
         assert page.locator(".atlas-kind-card[data-kind='person'] .atlas-kind-n").inner_text() == "30"
         page.locator(".atlas-kind-card[data-kind='image']").click()
         page.wait_for_selector(".atlas-items.layout-grid .atlas-tile")
         page.wait_for_function("() => [...document.querySelectorAll('.atlas-tile img')].filter(i => i.complete && i.naturalWidth > 0).length >= 6")
-        page.goto(f"{BASE}/atlas/kinds/person?token=t&lang=en")
+        page.goto(f"{BASE}/atlas/memory/kinds/person?token=t&lang=en")
         page.wait_for_selector(".atlas-items.layout-cards .atlas-card")
-        page.goto(f"{BASE}/atlas/kinds/file?token=t&lang=en")
+        page.goto(f"{BASE}/atlas/memory/kinds/file?token=t&lang=en")
         page.wait_for_selector(".atlas-items.layout-rows .atlas-row")
         assert page.locator(".atlas-row:not(:has(.atlas-sens-mark))").count() > 0, "the unfiltered list shows no ordinary page"
         choose_option(page, page.locator(".atlas-filters .dropdown-btn").nth(1), "sensitive")

@@ -437,7 +437,7 @@ def part_drops(page: Page, host: Host) -> None:
 
 def part_files(page: Page, host: Host) -> None:
     """A picture and a PDF in one drop, then a link: each read by what it is and ending on its page."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Чек и договор MARK-files", [
         {"name": "чек.png", "mimeType": "image/png", "buffer": png(640, 400, (200, 60, 60))},
@@ -459,7 +459,7 @@ def part_files(page: Page, host: Host) -> None:
 def part_kept(page: Page, host: Host) -> None:
     """A voice note with nothing set up to hear it: kept as a page with its reason, played, downloaded, read
     again; the export downloads as a ZIP."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     page.locator(".atlas-composer input[type=file]").set_input_files([{"name": "voice-e2e.wav", "mimeType": "audio/wav", "buffer": wav(1.0)}])
     page.locator("[data-action='drop-send']").click()
@@ -495,7 +495,7 @@ def part_kept(page: Page, host: Host) -> None:
 def part_clarify(page: Page, host: Host) -> None:
     """An unsure drop is filed with its doubt and asks nothing; a drop with a future date is filed at once and
     asks only whether the date goes to the calendar, which it then does."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Созвон с Kenji про проект MARK-unsure")
     card = settled_card(page, "MARK-unsure", "done")
@@ -523,7 +523,7 @@ def part_clarify(page: Page, host: Host) -> None:
     view = page.locator(".cal-view-desc").first
     expect(view).to_contain_text("MARK-date", timeout=20000)
     shot(page, "calendar-event")
-    view.locator("a[href*='/app/atlas/wiki/']").click()
+    view.locator("a[href*='/app/atlas/memory/pages/']").click()
     try:
         page.wait_for_selector(".atlas-article", timeout=15000)
     except Exception:
@@ -535,7 +535,7 @@ def part_clarify(page: Page, host: Host) -> None:
 def part_twice(page: Page, host: Host) -> None:
     """The same bytes dropped twice make one raw item and no second page."""
     picture = png(300, 200, (20, 120, 200))
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     before = ok(host.api.get("/api/atlas/nodes"))["total"]
     send_drop(page, "Синяя картинка MARK-twice", [{"name": "blue.png", "mimeType": "image/png", "buffer": picture}])
@@ -604,18 +604,21 @@ def part_archivist(page: Page, host: Host) -> None:
         {"tool": "SuggestNext", "args": {"actions": [{"kind": "calendar", "title": "Созвон с Kenji", "date": "2027-02-03", "page": "архив-переписки-с-kenji"}]}},
         {"text": "Готово: завёл страницу [[Архив переписки с Kenji]] и связал её с [[" + target["slug"] + "]]."},
     ]
-    open_app(page, host, "/atlas/chat")
-    field = page.locator(".atlas-chat .composer .composer-field")
+    open_app(page, host, "/atlas")
+    field = page.locator(".atlas-today .composer .composer-field")
     field.wait_for()
     field.fill("Заведи страницу для переписки с Kenji")
     field.press("Enter")
-    main = page.locator(".atlas-chat-main")
+    main = page.locator(".atlas-today-talk")
     expect(main).to_contain_text("Готово: завёл страницу", timeout=40000)
     folded = main.get_by_text(re.compile(r"\d+ (шаг|шага|шагов|step|steps)")).first
     if folded.count():
         folded.click()
+    # Each step is said in words, and the tool behind it is not named.
+    for said in (word("Searched memory", "Искал в памяти"), word("Made a page", "Завёл страницу"), word("Linked pages", "Связал страницы")):
+        expect(main).to_contain_text(said)
     for name in ("WikiSearch", "WikiCreate", "GraphLink"):
-        expect(main).to_contain_text(name)
+        expect(main).not_to_contain_text(name)
     # The button under the answer is the one the Archivist offered, with its date, and pressing it books the event.
     offered = page.locator("[data-action='suggest-calendar']")
     expect(offered).to_contain_text("2027", timeout=20000)
@@ -643,18 +646,18 @@ def part_archivist(page: Page, host: Host) -> None:
     leaked = [r for r in page.locator(".palette-row").all_inner_texts() if r.split("\n", 1)[0].strip() == title]
     assert not leaked, f"the palette offers the Archivist's conversation: {leaked}"
     page.keyboard.press("Escape")
-    open_app(page, host, "/atlas/chat")
-    expect(page.locator(".atlas-chat-main")).to_contain_text("Готово: завёл страницу", timeout=20000)
-    main = page.locator(".atlas-chat-main")
+    open_app(page, host, "/atlas")
+    expect(page.locator(".atlas-today-talk")).to_contain_text("Готово: завёл страницу", timeout=20000)
+    main = page.locator(".atlas-today-talk")
     made = page_by_title(host, "Архив переписки с Kenji")
     assert any(target["slug"] in (e.get("to"), e.get("to_slug")) for e in ok(host.api.get(f"/api/atlas/nodes/{made['slug']}"))["outgoing"]), "GraphLink drew no edge"
     shot(page, "archivist")
-    main.locator("a[href*='/app/atlas/wiki/']", has_text="Архив переписки с Kenji").first.click()
+    main.locator("a[href*='/app/atlas/memory/pages/']", has_text="Архив переписки с Kenji").first.click()
     page.wait_for_selector(".atlas-article")
     expect(page.locator(".atlas-article")).to_contain_text("Что обсуждали с Kenji")
-    open_app(page, host, "/atlas/chat")
+    open_app(page, host, "/atlas")
     page.locator("[data-action='chat-new']").first.click()
-    page.wait_for_selector(".atlas-chat-empty [data-example]")
+    page.wait_for_selector(".atlas-hero [data-starter]")
 
 
 def tool_results(request: Any) -> str:
@@ -664,7 +667,7 @@ def tool_results(request: Any) -> str:
 
 def part_hygiene(page: Page, host: Host) -> None:
     """A duplicate merged from the hygiene screen, the wiki following, and the merge undone with its links."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Поездка в Токио весной вместе с Kenji MARK-dupa")
     settled_card(page, "MARK-dupa")
@@ -751,7 +754,7 @@ def part_hygiene(page: Page, host: Host) -> None:
 
 def part_sensitive(page: Page, host: Host) -> None:
     """A sensitive page: in the mode it is there; outside the mode nothing names it."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Скан паспорта, серия 4510 номер 778899 MARK-secret")
     card = settled_card(page, "MARK-secret")
@@ -784,11 +787,11 @@ def part_sensitive(page: Page, host: Host) -> None:
         {"tool": "BridgeDelegate", "args": {"action": "agent", "title": "Продлить паспорт", "brief": "Узнай сроки", "context_slugs": [slug]}},
         {"text": "Не могу передать эту страницу."},
     ]
-    open_app(page, host, "/atlas/chat")
-    field = page.locator(".atlas-chat .composer .composer-field")
+    open_app(page, host, "/atlas")
+    field = page.locator(".atlas-today .composer .composer-field")
     field.fill("Передай агенту продление паспорта")
     field.press("Enter")
-    expect(page.locator(".atlas-chat-main")).to_contain_text("Не могу передать", timeout=40000)
+    expect(page.locator(".atlas-today-talk")).to_contain_text("Не могу передать", timeout=40000)
     handed = tool_results(host.model.seen[-1])
     assert "sensitive" in handed and slug in handed, handed[-1500:]
     for session in ok(host.api.get("/api/sessions"))["items" if "items" in host.api.get("/api/sessions").json() else "sessions"]:
@@ -913,7 +916,7 @@ def part_telegram(page: Page, host: Host) -> None:
     assert doubted >= 10, f"the scripted compiler doubted every message, yet only {doubted} of 30 pages are marked unsettled"
     failed = [d for d in drops if d["status"] == "failed"]
     print(f"    telegram: {len(drops)} drops, {len(failed)} failed: {sorted({d['error'][:80] for d in failed})[:4]}")
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-drop")
     expect(page.locator(".atlas-drop").first).to_be_visible()
 
@@ -975,7 +978,7 @@ def atlas_settings(host: Host, **change: Any) -> dict[str, Any]:
 def part_spend(page: Page, host: Host) -> None:
     """The model and the spend the page shows are the ones the host recorded; the daily cap pauses compiling
     and "continue" resumes it."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Сколько стоит этот дроп MARK-spend")
     card = settled_card(page, "MARK-spend")
@@ -1005,7 +1008,7 @@ def part_spend(page: Page, host: Host) -> None:
 def part_mode_settings(page: Page, host: Host) -> None:
     """The mode's own Settings entry, last in its column, opens its settings inside the mode; a change sticks
     and is the same row the general Settings shows."""
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.locator(".atlas-sidebar [data-nav='atlas-settings']").click()
     page.wait_for_selector(".atlas-settings [data-setting='atlas.usd_per_day'] input", timeout=15000)
     assert page.locator(".atlas-sidebar").count() == 1
@@ -1103,16 +1106,16 @@ def part_phone(page: Page, host: Host) -> None:
     """The main path at a phone's width: a drop to its page, the wiki, the graph, the Archivist, nothing wider than the screen."""
     phone = page.context.browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
     small = phone.new_page()
-    open_app(small, host, "/atlas")
+    open_app(small, host, "/atlas/sources/incoming")
     small.wait_for_selector(".atlas-composer-field")
     send_drop(small, "С телефона: купить батарейки MARK-phone")
     card = settled_card(small, "MARK-phone")
     shot(small, "phone-drop")
     card.locator(".atlas-made").first.click()
     small.wait_for_selector(".atlas-article")
-    for path in ("/atlas", "/atlas/wiki", "/atlas/graph", "/atlas/chat", "/atlas/lint", "/atlas/sources"):
+    for path in ("/atlas", "/atlas/wiki", "/atlas/graph", "/atlas/people", "/atlas/timeline", "/atlas/lint", "/atlas/sources"):
         open_app(small, host, path)
-        small.wait_for_selector(".atlas-page, .atlas-graph, .atlas-chat, .atlas-lint, .atlas-sources, main", timeout=15000)
+        small.wait_for_selector(".atlas-page, .atlas-graph, .atlas-today, .atlas-journal, .atlas-sources, main", timeout=15000)
         small.wait_for_timeout(400)
         width = small.evaluate("Math.max(document.documentElement.scrollWidth, document.querySelector('.main')?.scrollWidth ?? 0)")
         assert width <= 390, f"{path} is {width}px wide on a 390px phone"
@@ -1160,7 +1163,7 @@ def part_started_off(page: Page, host: Host) -> None:
     page.locator("nav.sidebar .sidebar-head .sb-mode").click()
     expect(page.locator(".menu [role=menuitem], .menu-sheet [role=menuitem]")).to_have_count(3)
     page.keyboard.press("Escape")
-    open_app(page, host, "/atlas")
+    open_app(page, host, "/atlas/sources/incoming")
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Записано после включения режима MARK-switched")
     settled_card(page, "MARK-switched")

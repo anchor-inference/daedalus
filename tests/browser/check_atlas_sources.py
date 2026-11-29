@@ -22,7 +22,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/sources?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/telegram?token=t&lang=ru")
         page.wait_for_selector(".atlas-tg-signin[data-step='choose']")
         # By phone: a number that is not one, a wrong code, then the cloud password (wrong, then right).
         page.locator(".atlas-tg-signin [role='radio']").nth(1).click()
@@ -95,7 +95,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/sources?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/telegram?token=t&lang=ru")
         page.wait_for_selector(".atlas-tg-account")
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
         for selector in (".atlas-src-card", ".atlas-tg-chatlist"):

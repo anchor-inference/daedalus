@@ -83,8 +83,8 @@ export function resolveWikilinks(body: string, index: LinkIndex): string {
   return parts.map((part, i) => (i % 2 ? part : part.replace(WIKILINK, (_, target: string, _heading: string | undefined, label: string | undefined) => {
     const found = index.get(foldTitle(target));
     const shown = (label ?? target).trim().replace(/[[\]]/g, "");
-    if (found) return `[${shown}](/app/atlas/wiki/${encodeURIComponent(found.slug)})`;
-    return `[${shown}](/app/atlas/wiki?create=${encodeURIComponent(target.trim())})`;
+    if (found) return `[${shown}](/app/atlas/memory/pages/${encodeURIComponent(found.slug)})`;
+    return `[${shown}](/app/atlas/memory/pages?create=${encodeURIComponent(target.trim())})`;
   }))).join("");
 }
 

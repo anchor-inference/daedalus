@@ -23,7 +23,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
         page.wait_for_selector(".atlas-drop")
         # Thirty drops in the first page, windowed: a screenful of cards is in the page, the rest are spacers.
         drawn = page.locator(".atlas-drop").count()
@@ -61,18 +61,18 @@ def main() -> int:
         page.wait_for_function(f"() => document.querySelector(\".atlas-drop[data-drop='{failed['id']}']\")?.dataset.status !== 'failed'")
         # A deep link to a drop opens the stream with that drop in view and marked.
         older = sorted(ATLAS.drops.values(), key=lambda d: d["created_at"])[12]
-        page.goto(f"{BASE}/atlas/drop/{older['id']}?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/incoming/{older['id']}?token=t&lang=ru")
         page.wait_for_selector(f".atlas-drop.focused[data-drop='{older['id']}']")
         assert page.locator(".atlas-drop.focused").evaluate("e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }")
         # Older drops come in pages.
-        page.goto(f"{BASE}/atlas?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
         page.wait_for_selector(".atlas-drop")
         before = page.locator(".atlas-drop").count()
         page.locator(".atlas-more button").click()
         page.wait_for_function(f"() => document.querySelectorAll('.atlas-drop').length > {before}")
         # A filled stream on a wide screen: the composer heads a column, the drops under a label and by day,
         # and beside them what the mode knows.
-        page.goto(f"{BASE}/atlas?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
         page.wait_for_selector(".atlas-drop")
         assert page.locator(".atlas-stream-label").count() == 1 and page.locator(".atlas-day").count() >= 1, (page.locator(".atlas-stream-label").count(), page.locator(".atlas-day").count())
         side = page.locator(".atlas-drops-side")
@@ -92,7 +92,7 @@ def main() -> int:
         # An empty vault: a first screen, not a box stuck to the top of a blank page.
         ATLAS.empty = True
         try:
-            page.goto(f"{BASE}/atlas?token=t&lang=ru")
+            page.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
             hero = page.locator(".atlas-hero")
             hero.wait_for()
             assert hero.locator(".atlas-hero-title").inner_text().strip(), "the first screen says what this place is"
@@ -113,13 +113,13 @@ def main() -> int:
             phone = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
             small = phone.new_page()
             small.route("**/api/**", stub)
-            small.goto(f"{BASE}/atlas?token=t&lang=ru")
+            small.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
             small.locator(".atlas-hero").wait_for()
             field = small.locator(".atlas-hero .atlas-composer").bounding_box()
             assert field and field["y"] + field["height"] > 844 - 160, f"on a phone the composer belongs at the bottom: {field}"
             assert small.evaluate("document.documentElement.scrollWidth") <= 390
             ATLAS.empty = False
-            small.goto(f"{BASE}/atlas?token=t&lang=ru")
+            small.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
             small.wait_for_selector(".atlas-drop")
             dock = small.locator(".atlas-composer-dock .atlas-composer")
             dock.wait_for()

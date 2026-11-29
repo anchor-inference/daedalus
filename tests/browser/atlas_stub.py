@@ -664,6 +664,8 @@ class AtlasStub:
                     node["title"] = before.split("-", 1)[1]
                     changed.append({"slug": node["slug"], "before": before, "title": node["title"], "version": node["version"]})
             return _ok({"changed": changed})
+        if head == "nodes" and len(parts) == 2 and method == "GET" and parts[1] in self.episode_pages:
+            return _ok(self.episode_pages[parts[1]])
         if head == "nodes":
             return self._nodes(method, parts[1:], q, one, body)
         if head == "search" and method == "GET":
@@ -780,10 +782,12 @@ class AtlasStub:
                         "period_to": (start + timedelta(days=29)).date().isoformat(), "summary": summary, "raw_count": sum(w["raw_count"] for w in weeks),
                         "parent_slug": None, "children": [w["slug"] for w in weeks], "people": [{"slug": p["slug"], "title": p["title"]} for p in people[:3]]})
             out.extend(weeks)
-        for e in out:
-            self.nodes.setdefault(e["slug"], {**next(iter(self.nodes.values())), "id": _hex(e["slug"]), "slug": e["slug"], "title": e["title"], "kind": "event", "summary": e["summary"],
-                                              "body_md": f"## {e['title']}\n\n{e['summary']}.\n\n> Марина: смету пришлю к пятнице, плитка 30×60 серая\n\n> Алекс: в Сибуе обязательно Afuri",
-                                              "aliases": [], "deleted_at": None, "sensitivity": "normal"})
+        # Each episode is a page of role ``episode`` on the host; read by its slug here, kept out of the wiki's
+        # listings so the vault's counts stay what the other checks count.
+        first = next(iter(self.nodes.values()))
+        self.episode_pages = {e["slug"]: {**first, "id": _hex(e["slug"]), "slug": e["slug"], "title": e["title"], "kind": "event", "summary": e["summary"], "role": "episode",
+                                          "body_md": f"## {e['title']}\n\n{e['summary']}.\n\n> Марина: смету пришлю к пятнице, плитка 30×60 серая\n\n> Алекс: в Сибуе обязательно Afuri",
+                                          "aliases": [], "deleted_at": None, "sensitivity": "normal"} for e in out}
         self._sealed = out
         return out
 

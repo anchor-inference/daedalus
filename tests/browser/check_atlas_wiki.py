@@ -21,7 +21,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 1600, "height": 960}, color_scheme="dark")
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/wiki/llm-wiki-pattern?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/pages/llm-wiki-pattern?token=t&lang=ru")
         page.wait_for_selector(".atlas-article[data-slug='llm-wiki-pattern']")
         # The tree holds the whole wiki, windowed: its groups count every page, the page draws a screenful.
         assert sum(int(x) for x in page.locator(".atlas-tree-head .num").all_inner_texts()) == 300, "the tree holds the whole wiki"
@@ -37,7 +37,7 @@ def main() -> int:
         page.locator(".atlas-tree-tools .segmented button").nth(1).click()
         page.wait_for_selector(".atlas-tree-group[data-group='thought']")
         # A wikilink previews on hover and goes to its page on a click.
-        link = page.locator(".atlas-md a[href='/app/atlas/wiki/graphify']").first
+        link = page.locator(".atlas-md a[href='/app/atlas/memory/pages/graphify']").first
         link.focus()
         page.wait_for_selector(".atlas-preview")
         page.locator(".atlas-tree-filter").focus()
@@ -80,19 +80,19 @@ def main() -> int:
         page.wait_for_selector(".atlas-file-page[data-file='log.md']")
         assert page.locator("[data-action='schema-edit']").count() == 0
         # A link to a page that does not exist offers to make it.
-        page.goto(f"{BASE}/atlas/wiki?create=%D0%9D%D0%BE%D0%B2%D0%B0%D1%8F&token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/pages?create=%D0%9D%D0%BE%D0%B2%D0%B0%D1%8F&token=t&lang=ru")
         page.locator("[data-action='page-create']").click()
         page.wait_for_selector(".atlas-article[data-slug^='new-']")
         # Deleted after a question.
         page.locator(".atlas-delete").click()
         page.locator(".dialog .btn.danger, [role=alertdialog] .btn.danger").first.click()
-        page.wait_for_function("() => location.pathname === '/app/atlas/wiki' && !location.search.includes('create')")
+        page.wait_for_function("() => location.pathname === '/app/atlas/memory/pages' && !location.search.includes('create')")
         context.close()
 
         phone = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/wiki?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/pages?token=t&lang=ru")
         page.wait_for_selector(".atlas-tree-row[data-slug]")
         assert page.locator(".atlas-article").count() == 0
         # A long tree is windowed on a phone too: the page is found by the filter, as a reader would.
@@ -102,12 +102,12 @@ def main() -> int:
         assert page.locator(".atlas-tree").count() == 0, "on a phone the page is a detail of the tree"
         assert page.evaluate("document.querySelector('.main').scrollWidth") <= 390
         # On touch a wikilink's first tap opens its preview and the second follows it.
-        link = page.locator(".atlas-md a[href^='/app/atlas/wiki/']").first
+        link = page.locator(".atlas-md a[href^='/app/atlas/memory/pages/']").first
         if link.count():
             target = link.get_attribute("href")
             link.tap()
             page.wait_for_selector(".atlas-preview")
-            assert page.url.split("?")[0].endswith("/atlas/wiki/tokyo-trip-2027")
+            assert page.url.split("?")[0].endswith("/atlas/memory/pages/tokyo-trip-2027")
             link.tap()
             page.wait_for_function(f"() => location.pathname === '{target}'")
             page.go_back()

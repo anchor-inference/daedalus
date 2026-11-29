@@ -2631,15 +2631,17 @@ def run_atlas() -> int:
         desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
         page = desk.new_page()
         page.route("**/api/**", stub)
-        for name, route, wait in (("atlas-stream", "atlas", ".atlas-drop"), ("atlas-wiki", "atlas/wiki/tokyo-trip-2027", ".atlas-article"),
-                                  ("atlas-graph", "atlas/graph", ".atlas-graph-canvas canvas"), ("atlas-archivist", "atlas/chat", ".atlas-chat-main"),
-                                  ("atlas-hygiene", "atlas/lint", ".atlas-lint-card"), ("atlas-sources", "atlas/sources", ".atlas-src-card")):
+        for name, route, wait in (("atlas-today", "atlas", ".atlas-today-day"), ("atlas-stream", "atlas/sources/incoming", ".atlas-drop"),
+                                  ("atlas-wiki", "atlas/memory/pages/tokyo-trip-2027", ".atlas-article"), ("atlas-graph", "atlas/memory/graph", ".atlas-graph-canvas canvas"),
+                                  ("atlas-journal", "atlas/memory/journal", ".atlas-run"), ("atlas-people", "atlas/people", ".atlas-person-pane"),
+                                  ("atlas-timeline", "atlas/timeline", ".atlas-episode"), ("atlas-sources", "atlas/sources/telegram", ".atlas-src-card")):
             shot(page, name, route, wait=wait, settle=1200)
         desk.close()
         phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
         page.route("**/api/**", stub)
-        shot(page, "phone-atlas-stream", "atlas", wait=".atlas-drop", settle=900)
+        shot(page, "phone-atlas-today", "atlas", wait=".atlas-daycard", settle=900)
+        shot(page, "phone-atlas-stream", "atlas/sources/incoming", wait=".atlas-drop", settle=900)
         phone.close()
         browser.close()
     return UNHANDLED.report()

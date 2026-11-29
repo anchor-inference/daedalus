@@ -25,12 +25,12 @@ describe("wikilinks", () => {
   });
   it("become app links with their label, and a missing page offers to be created", () => {
     const out = resolveWikilinks("Был с [[Алекс|Алексом]] в [[Токио]], см. [[Нет такой]].", index);
-    expect(out).toContain("[Алексом](/app/atlas/wiki/alex-k)");
-    expect(out).toContain("[Токио](/app/atlas/wiki/tokyo-trip-2027)");
-    expect(out).toContain(`[Нет такой](/app/atlas/wiki?create=${encodeURIComponent("Нет такой")})`);
+    expect(out).toContain("[Алексом](/app/atlas/memory/pages/alex-k)");
+    expect(out).toContain("[Токио](/app/atlas/memory/pages/tokyo-trip-2027)");
+    expect(out).toContain(`[Нет такой](/app/atlas/memory/pages?create=${encodeURIComponent("Нет такой")})`);
   });
   it("leave code alone, as the host's parser does", () => {
-    expect(resolveWikilinks("`[[Алекс]]` и [[Алекс]]", index)).toBe("`[[Алекс]]` и [Алекс](/app/atlas/wiki/alex-k)");
+    expect(resolveWikilinks("`[[Алекс]]` и [[Алекс]]", index)).toBe("`[[Алекс]]` и [Алекс](/app/atlas/memory/pages/alex-k)");
   });
   it("are listed once per page they reach", () => {
     expect(linkedSlugs("[[Алекс]] [[alex-k]] [[Токио]] [[Нет]]", index)).toEqual(["alex-k", "tokyo-trip-2027"]);

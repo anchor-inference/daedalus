@@ -36,7 +36,7 @@ def main() -> int:
         page = context.new_page()
         page.route("**/api/**", stub)
         page.add_init_script(WATCH_LONG_TASKS)
-        page.goto(f"{BASE}/atlas/graph?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/graph?token=t&lang=ru")
         page.wait_for_selector(".atlas-graph-canvas canvas[data-nodes='300']")
         # Responsive while the layout settles: a click on a control answers within a frame or two.
         page.wait_for_timeout(300)
@@ -107,7 +107,7 @@ def main() -> int:
         page.keyboard.press("Enter")
         page.wait_for_selector("[data-inspect='node']")
         # The deep link opens a neighbourhood.
-        page.goto(f"{BASE}/atlas/graph?focus=tokyo-trip-2027&token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/graph?focus=tokyo-trip-2027&token=t&lang=ru")
         page.wait_for_selector(".atlas-graph-focus")
         page.wait_for_selector("[data-inspect='node'][data-slug='tokyo-trip-2027']")
         assert int(page.locator(".atlas-graph-canvas canvas").get_attribute("data-nodes")) < 300
@@ -117,7 +117,7 @@ def main() -> int:
         page = context.new_page()
         page.route("**/api/**", stub)
         page.add_init_script(WATCH_LONG_TASKS)
-        page.goto(f"{BASE}/atlas/graph?big=1&token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/graph?big=1&token=t&lang=ru")
         page.wait_for_selector(".atlas-graph-canvas canvas[data-nodes='3000']", timeout=60000)
         page.locator("[data-action='graph-filters']").click()
         page.wait_for_selector(".atlas-graph-filters", timeout=2000)
@@ -133,7 +133,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/graph?focus=graphify&token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/graph?focus=graphify&token=t&lang=ru")
         page.wait_for_selector(".atlas-graph-canvas canvas")
         page.wait_for_selector(".atlas-graph-sheet [data-inspect='node']")
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
