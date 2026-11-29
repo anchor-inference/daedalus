@@ -8850,6 +8850,7 @@ Object.assign(DICT, {
   "atlas.dry.create": { en: "New page: {title}", ru: "Новая страница: {title}" },
   "atlas.dry.patch": { en: "Added to: {title}", ru: "Дополнить: {title}" },
   "atlas.dry.episodeOnly": { en: "{n} message stays only in the day's episode|{n} messages stay only in the day's episode", ru: "{n} сообщение останется только в эпизоде дня|{n} сообщения останутся только в эпизоде дня|{n} сообщений останутся только в эпизоде дня" },
+  "atlas.dry.free": { en: "No paid call was made for this try.", ru: "Платного вызова для пробы не было." },
   "atlas.dry.spend": { en: "{model} · {usd} for this try", ru: "{model} · {usd} за эту пробу" },
   "atlas.view.today": { en: "Today", ru: "Сегодня" },
   "atlas.view.memory": { en: "Memory", ru: "Память" },

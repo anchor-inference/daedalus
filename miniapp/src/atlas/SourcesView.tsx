@@ -370,7 +370,13 @@ function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) 
       {result && (
         <div className="atlas-dry-result" data-day={result.day}>
           <div className="atlas-src-sub">{t("atlas.dry.summary", { day: result.day, n: result.messages.length })}</div>
-          {result.episode && <p className="atlas-dry-episode"><b>{result.episode.title}</b> · {result.episode.summary_md}</p>}
+          {result.episode && (
+            <div className="atlas-dry-episode">
+              <b>{result.episode.title}</b>
+              <p>{result.episode.summary_md}</p>
+              {result.episode.quotes.map((q, i) => <blockquote key={i} className="atlas-quote">{q.quote}</blockquote>)}
+            </div>
+          )}
           <ul className="atlas-did">
             {result.pages.map((page, i) => (
               <li key={i} className="atlas-did-row" data-action-kind={page.action}>
@@ -379,7 +385,19 @@ function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) 
               </li>
             ))}
           </ul>
+          <details className="atlas-dry-messages">
+            <summary>{plural("atlas.dry.messages", result.messages.length)}</summary>
+            <ul className="atlas-did">
+              {result.messages.map((m) => (
+                <li key={m.ref} className="atlas-did-row" data-ref={m.ref}>
+                  <span className="atlas-did-t">{m.text}</span>
+                  <span className="atlas-did-when num">{m.at.slice(11, 16)}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
           {result.episode_only.length > 0 && <p className="atlas-day-quiet">{plural("atlas.dry.episodeOnly", result.episode_only.length)}</p>}
+          {!result.spend && <p className="atlas-day-quiet">{t("atlas.dry.free")}</p>}
           {result.spend && <p className="atlas-day-quiet num">{t("atlas.dry.spend", { model: result.spend.model, usd: result.spend.cost_usd !== null ? money(result.spend.cost_usd) : "—" })}</p>}
         </div>
       )}

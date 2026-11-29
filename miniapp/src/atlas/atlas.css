@@ -717,6 +717,8 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-dry { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); padding: var(--space-3); border: 1px dashed var(--line-strong); border-radius: var(--radius-md); min-width: 0; }
 .atlas-dry-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .atlas-dry-result { display: flex; flex-direction: column; gap: var(--space-2); }
-.atlas-dry-episode { margin: 0; color: var(--fg); font-size: var(--fs-14); line-height: 1.45; overflow-wrap: anywhere; }
+.atlas-dry-episode { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; color: var(--fg); font-size: var(--fs-14); line-height: 1.45; overflow-wrap: anywhere; }
+.atlas-dry-episode p { margin: 0; color: var(--fg-2); }
+.atlas-dry-messages summary { cursor: pointer; color: var(--fg-2); font-size: var(--fs-13); min-height: var(--row-h-dense); display: flex; align-items: center; }
 .atlas-starter { text-decoration: none; }
 .atlas-relations { display: flex; flex-wrap: wrap; gap: var(--space-1); }
