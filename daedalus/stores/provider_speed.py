@@ -15,6 +15,25 @@ from typing import Any
 
 from daedalus.stores.database import Database
 
+RATE_SQL = (
+    "CASE WHEN output_tokens_per_second IS NULL THEN NULL"
+    " WHEN json_valid(raw) AND json_extract(raw, '$.finish_reason') IS NOT NULL THEN output_tokens_per_second"
+    " WHEN duration_ms > first_token_ms"
+    " THEN min(output_tokens_per_second, round(output_tokens * 1000.0 / (duration_ms - first_token_ms), 2))"
+    " END"
+)
+"""A row's output rate as every reader takes it, the rows written before the rate was fixed brought into line.
+
+The rate was once taken over the stretch between the first and the last token the stream showed, and a
+stream that holds a tool's arguments back until they are whole shows its last token long before it ends:
+one cut Write read 90,083 tokens a second, and some four thousand rows on the operator's installation
+are faster than their own call's clock allows. Since the fix the rate is taken to the end of the stream,
+and every streamed call records why it stopped (``raw.finish_reason``), so a row without that reason is
+one of the old ones. Its rate becomes the output over the call less its wait for the first token, the
+span the new rate is taken over, when that is lower: the old figure can only have been too fast, and the
+whole span can only be too long. Read here rather than rewritten in the table, so no migration touches a
+hundred thousand rows for a figure that is shown, not kept."""
+
 MAX_WINDOW_HOURS = 24 * 90
 """The longest window asked about: past it the usage table may be pruned, and a summary over a
 season says nothing about the provider as it is now."""
@@ -70,7 +89,7 @@ async def provider_speed(db: Database, *, hours: int, provider_id: str | None = 
             clauses.append(f"{column} = ?")
             params.append(value)
     rows = await db.fetchall(
-        "SELECT provider_id, model, at, first_byte_ms, first_token_ms, output_tokens_per_second FROM usage_events"
+        f"SELECT provider_id, model, at, first_byte_ms, first_token_ms, {RATE_SQL} AS output_tokens_per_second FROM usage_events"
         f" WHERE {' AND '.join(clauses)}",  # noqa: S608 — fixed clauses, values bound
         tuple(params),
     )
@@ -147,7 +166,7 @@ async def run_speeds(db: Database, session_id: str, run_ids: Iterable[str]) -> d
         batch = wanted[start:start + RUN_BATCH]
         marks = ",".join("?" * len(batch))
         rows = await db.fetchall(
-            "SELECT run_id, model, output_tokens, output_tokens_per_second"
+            f"SELECT run_id, model, output_tokens, {RATE_SQL} AS output_tokens_per_second"
             f" FROM usage_events WHERE run_id IN ({marks}) AND +session_id = ? AND purpose = 'stream'"  # noqa: S608 — placeholders only
             " AND output_tokens_per_second IS NOT NULL",
             (*batch, session_id),
@@ -162,4 +181,4 @@ async def run_speeds(db: Database, session_id: str, run_ids: Iterable[str]) -> d
     return out
 
 
-__all__ = ["MAX_WINDOW_HOURS", "MIN_TURN_TOKENS", "ModelSpeed", "percentile", "provider_speed", "run_speeds", "turn_speed"]
+__all__ = ["MAX_WINDOW_HOURS", "MIN_TURN_TOKENS", "RATE_SQL", "ModelSpeed", "percentile", "provider_speed", "run_speeds", "turn_speed"]
