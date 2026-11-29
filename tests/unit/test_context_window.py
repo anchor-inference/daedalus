@@ -298,6 +298,13 @@ class _Endpoint:
     def __init__(self, base_url: str, kind: str = "openai_compat") -> None:
         self.base_url, self.kind, self.api_key = base_url, kind, ""
 
+    # Settings names the model each background role resolves to, priced by the endpoint.
+    def plan_for(self, model: str) -> bool:
+        return False
+
+    def pricing_for(self, model: str) -> None:
+        return None
+
 
 class _Adapter:
     def __init__(self, endpoint: _Endpoint) -> None:
