@@ -42,7 +42,10 @@ def message_texts(prompt: str) -> dict[str, str]:
 class ScriptedAsk:
     """``await ask(messages)`` → the answer text. ``fail_on`` names purposes whose next call raises."""
 
-    def __init__(self, db: Any = None, *, people: tuple[str, ...] = ("Макс Петров",), forge_first_quote: bool = True, book: bool = True) -> None:
+    def __init__(self, db: Any = None, *, people: tuple[str, ...] = ("Макс Петров",), forge_first_quote: bool = True, book: bool = True,
+                 wish: str = "") -> None:
+        self.wish = wish
+        """A standing wish the batch answer reports for the message that holds it."""
         self.db = db
         self.book = book
         """False when the caller books the call itself (a provider stand-in whose caller notes the usage)."""
@@ -117,6 +120,9 @@ class ScriptedAsk:
             answer["create"] = creates
         if patches:
             answer["patch"] = patches
+        if self.wish and any(self.wish in text for text in texts.values()):
+            answer["wishes"] = [{"page": "", "what": self.wish, "contact_every": 7}]
+            answer["threads"] = [{"page": creates[0]["ref"] if creates else "", "what": "договориться о плитке", "open": True}]
         return answer
 
     def episode(self, material: dict[str, Any]) -> dict[str, Any]:

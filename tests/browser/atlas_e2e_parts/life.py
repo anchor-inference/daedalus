@@ -30,6 +30,8 @@ from protocore.contracts.types import Message, MessageRole, StopReason, TextBloc
 from tests.support.atlas_life_fake import ScriptedAsk  # noqa: E402
 
 DAYS = [date(2026, 10, 6), date(2026, 10, 8), date(2026, 10, 13), date(2026, 10, 15), date(2026, 10, 20), date(2026, 10, 22)]
+LIFE_PURPOSES = ("atlas.life.episode", "atlas.life.rollup", "atlas.life.settle", "atlas.life.map", "atlas.life.profile", "atlas.life.vocab")
+"""The background calls this part answers; any other goes to the run's provider as it is."""
 COST = (2000 * 0.1 + 500 * 0.1) / 1_000_000
 """What the run's fake endpoint charges a call: its table's $0.10 per million each way."""
 
@@ -66,8 +68,9 @@ class Wrapped:
         texts = [{"role": m.role.value if hasattr(m.role, "value") else str(m.role),
                   "content": "".join(b.text for b in m.content_blocks if isinstance(b, TextBlock))} for m in request.messages]
         system = texts[0]["content"] if texts else ""
-        mine = purpose.startswith("atlas.life") or (purpose == "atlas.compile" and system.startswith("You keep the operator's personal wiki and its chronicle"))
-        if not mine:
+        mine = purpose in LIFE_PURPOSES or (purpose == "atlas.compile" and system.startswith("You keep the operator's personal wiki and its chronicle"))
+        if not mine or purpose in self.model.answers:
+            # Another part's scripted answers (the brief's, the suggestions') stay theirs.
             return await self.original(request)
         reply = await self.fake(texts)
         db = self.model.db
@@ -233,8 +236,8 @@ def main() -> int:
 
     from playwright.sync_api import sync_playwright
 
-    from tests.browser import check_atlas_e2e as e2e
     from tests.browser import offline
+    from tests.browser.atlas_e2e_parts import base as e2e
     from tests.support import fake_telegram
 
     offline.refuse_the_network()
