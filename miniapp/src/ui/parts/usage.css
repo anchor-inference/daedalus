@@ -88,6 +88,7 @@
 .usage-row .what .l2 { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--fg-3); font-size: var(--fs-12); }
 .usage-row .cost { text-align: right; font-variant-numeric: tabular-nums; font-size: var(--fs-13); }
 .usage-row .cost .ms { color: var(--fg-3); font-size: var(--fs-12); }
+.usage-row .cost .ms.call-cut { color: var(--warn); }
 .usage-raw { margin: 0; padding: 10px 16px; background: var(--inset); border-top: 1px solid var(--line); font-family: var(--mono); font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
 
 .usage-empty { padding-top: 12vh; }
