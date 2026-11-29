@@ -32,6 +32,13 @@ type Recent = {
   output_tokens_per_second?: number | null;
   raw: Record<string, unknown>;
 };
+const STOP_REASONS = ["stop", "tool_calls", "length", "content_filter"] as const;
+
+/** A call's stop reason in words, "" for a call recorded before the host kept it or one it has no words for. */
+function stopLabel(reason: unknown): string {
+  return typeof reason === "string" && (STOP_REASONS as readonly string[]).includes(reason) ? t(`usage.call.stop.${reason}`) : "";
+}
+
 /** One provider and model's speed over the window, as `GET /api/usage/speed` gives it. */
 export type ModelSpeed = { provider_id: string; model: string; calls: number; rated: number; first_token_p50_ms: number | null; first_token_p90_ms: number | null; first_byte_p50_ms: number | null; tokens_per_second_p50: number | null; last_at: string };
 type SpeedData = { hours: number; models: ModelSpeed[] };
@@ -444,6 +451,8 @@ export function UsageScreen({ onOpen }: { onOpen?: (id: string) => void }) {
                       {/* The call's own speed beside its length, for the call that felt slow. */}
                       {typeof r.first_token_ms === "number" && <><br /><span className="ms" data-call-ttft>{t("usage.call.ttft", { t: fmtMs(r.first_token_ms) })}</span></>}
                       {typeof r.output_tokens_per_second === "number" && <><br /><span className="ms" data-call-tps>{t("usage.call.tps", { n: fmtRate(r.output_tokens_per_second) })}</span></>}
+                      {/* Why the call stopped: a call cut at the output limit is the one whose answer is not whole. */}
+                      {stopLabel(r.raw?.finish_reason) && <><br /><span className={`ms${r.raw?.finish_reason === "length" ? " call-cut" : ""}`} data-call-stop={String(r.raw?.finish_reason)}>{stopLabel(r.raw?.finish_reason)}</span></>}
                     </div>
                   </div>
                   {open === i && <pre className="usage-raw">{JSON.stringify(r.raw, null, 2)}</pre>}

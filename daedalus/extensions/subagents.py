@@ -45,7 +45,7 @@ BUDGET_POLL_SECONDS = 30.0
 The supervisor itself rereads the day's spend once a minute, so a shorter wait would find nothing new."""
 PROGRESS_TEXT_CHARS = 1500
 PROGRESS_FILES = 8
-WRITING_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
+WRITING_TOOLS = frozenset({"Write", "AppendFile", "Edit", "MultiEdit"})
 
 CAP_KINDS = frozenset({"spending_cap", "run_cap", "run_tokens", "run_minutes", "session_cap", "provider_cap", "total_cap"})
 """The error kinds a host cap ends a run with: the work did not fail, a limit stopped it."""

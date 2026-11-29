@@ -56,6 +56,19 @@ speech = [
     "onnxruntime>=1.20",  # General tensor API for the local text embedding model.
     "tokenizers>=0.21",
 ]
+# The office-documents skill builds Word, Excel, PowerPoint and PDF files and draws the charts that go
+# into them. No module under daedalus/ imports any of it, but an agent asked for a report or a
+# coursework without these spends its turn installing them, and inside the container's read-only root
+# it often cannot. The runtime image carries the extra (about 90 MB with lxml, matplotlib and their
+# wheels); pypdfium2 renders a PDF's pages to pictures where poppler's pdftoppm is not installed.
+office = [
+    "python-docx>=1.1",
+    "openpyxl>=3.1",
+    "python-pptx>=1.0",  # brings XlsxWriter, which it embeds chart data with
+    "matplotlib>=3.9",
+    "reportlab>=4.2",
+    "pypdfium2>=4.30",
+]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",

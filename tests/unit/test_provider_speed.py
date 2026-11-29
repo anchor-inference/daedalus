@@ -88,6 +88,28 @@ async def test_a_reply_of_only_tool_calls_is_timed_from_its_first_call_chunk() -
     assert record.output_tokens_per_second is not None and record.output_tokens_per_second <= 30 / 0.4
 
 
+async def test_a_call_cut_in_a_silent_stretch_is_rated_over_the_whole_generation_and_says_why_it_stopped() -> None:
+    """The shape of a Write cut by the cap while the API held its body back: the path arrives at once, then
+    only keepalives until the cap ends the stream. Rated over the visible tokens alone it read as a model
+    hundreds of times faster than it is."""
+    def piece(arguments: str, *, first: bool = False) -> str:
+        call = {"index": 0, "function": {"arguments": arguments}}
+        if first:
+            call.update(id="call_1", function={"name": "Write", "arguments": arguments})
+        return _frame(_chunk({"tool_calls": [call]}))
+
+    provider, sink = _provider([_streamed([
+        (0.05, piece('{"path": "build.py"', first=True)), (0.02, piece(', ')),
+        (0.4, ": keepalive\n\n"), (0.4, ": keepalive\n\n"),
+        (0, _frame(_chunk({}, finish="length")) + _usage(400)),
+    ])])
+    await _drain(provider)
+    [record] = sink.records
+    # 400 tokens over the 0.8 s the stream ran after its first token: about 500 a second, not 400 / 0.02.
+    assert record.output_tokens_per_second is not None and record.output_tokens_per_second < 600
+    assert record.raw["finish_reason"] == "length"
+
+
 async def test_reasoning_never_streamed_is_left_out_of_the_rate_and_a_short_reply_has_none() -> None:
     hidden, sink = _provider([_streamed([
         (0, _frame(_chunk({"content": "a"}))), (0.5, _frame(_chunk({"content": "b"}))),

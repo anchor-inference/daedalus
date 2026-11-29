@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import json
 import logging
 import re
 import shlex
@@ -11,6 +12,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from protocore.contracts.tool_roles import ToolArgumentSlot, ToolRole, ToolRoleMap
 from protocore.contracts.tools import ToolContext
 from protocore.contracts.types import ToolResult
 from protocore.tools.decorator import tool
@@ -24,6 +26,7 @@ from daedalus.stores.control import ControlConflict, ControlDenied
 from daedalus.tools import search_hint
 from daedalus.tools._common import (
     FRAME_CHARS,
+    call_id,
     clip,
     error,
     ok,
@@ -148,7 +151,8 @@ async def folder_rules(context: ToolContext, services: Any, target: Path, *, fol
     name="Read",
     description=(
         "Read a text file. Returns numbered lines. Use offset (1-based line) and limit to page "
-        "through large files. Relative paths resolve against the session workspace."
+        "through large files. Relative paths resolve against the session workspace. Not for PDF or Office "
+        "files: DocView reads a PDF; convert an Office file to PDF with Exec (soffice) first."
     ),
 )
 async def read_file(
@@ -187,6 +191,10 @@ async def read_file(
     if await fs.is_dir(target):
         entries = await fs.listdir(target)
         return ok(context, f"{target} is a directory with {len(entries)} entries:\n" + "\n".join(entries[:500]))
+    if (named := _document_refusal(target)) is not None:
+        # By the name, before any byte is decoded: a PDF written without compressed streams is plain
+        # ASCII and read as text, its page operators handed to the model as if they were the words.
+        return error(context, named)
     budget = output_limit(context)
     start = max(offset, 1) - 1
     rules = await folder_rules(context, services, target)
@@ -246,10 +254,32 @@ def _is_skill_file(services: Any, target: Path) -> bool:
         return False
 
 
+_PICTURES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_OFFICE = frozenset({".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf"})
+
+
+def _document_refusal(target: Path) -> str | None:
+    """What reads a PDF, an Office file or a picture instead of Read, or ``None`` for any other file."""
+    suffix = target.suffix.lower()
+    if suffix == ".pdf":
+        return (f"{target} is a PDF: read it with DocView, which gives its text by pages (pages='1-5') and shows a "
+                "page to you as a picture (mode='native'), a scan above all")
+    if suffix in _PICTURES:
+        return f"{target} is a picture: look at it with ImageView, which shows it to you"
+    if suffix in _OFFICE:
+        return (f"{target} is an Office file: convert it with Exec `soffice --headless --convert-to pdf --outdir <dir> {target}` "
+                "and read the PDF with DocView, or read it in Python with python-docx, openpyxl or python-pptx")
+    return None
+
+
 def _binary_refusal(target: Path, size: int) -> str:
+    # The document formats are named with the command that reads each: told only "binary", an agent
+    # given a PDF went looking for a library to install when a converter was already there.
     return (
-        f"{target} is binary ({size} bytes) and would be unreadable as text. "
-        "Use ImageView if it is an image, DocView if it is a PDF, or Exec with file/xxd/strings to look at it."
+        f"{target} is binary ({size} bytes) and would be unreadable as text. A PDF: DocView, which reads it by pages "
+        "as text and shows a page as a picture; a .docx, .xlsx or .pptx: python-docx, openpyxl or python-pptx, or "
+        "`soffice --headless --convert-to pdf` and then DocView; an image: ImageView; anything else: Exec with "
+        "file/xxd/strings. The environment line of your instructions says which of these are installed."
     )
 
 
@@ -259,10 +289,16 @@ def _binary_refusal(target: Path, size: int) -> str:
 )
 @tool(
     name="Write",
-    description="Create or overwrite a text file with the given content. Parent directories are created.",
+    description=(
+        "Create or overwrite a text file with the given content. Parent directories are created. One reply has an "
+        "output cap, and a call cut by it saves only what was written so far: write a file larger than about 20 KB "
+        "in parts — Write the first part, AppendFile each next one, then FinalizeFile."
+    ),
 )
 async def write_file(context: ToolContext, path: str, content: str) -> ToolResult:
     services = services_for(context)
+    if call_id(context).startswith(SALVAGE_CALL_PREFIX):
+        return await _save_cut_write(context, services, path, content)
     target, refusal = _resolve_path(context, services, path, "written")
     if refusal is not None:
         return refusal
@@ -567,6 +603,145 @@ async def search_files(
     return ok(context, rules + clip("\n".join(rel), services.max_tool_output_chars), count=len(rel))
 
 
-TOOLS = [read_file, write_file, edit_file, find_files, search_files]
+SALVAGE_CALL_PREFIX = "toolu-longfile-salvage-"
+"""How the core names the write it makes of a call the reply cap cut: the part of ``content`` that arrived,
+written to the same path. Only the id says it is that write and not one the model asked for."""
 
-__all__ = ["TOOLS"]
+PART_CHARS = 20_000
+"""The part size the hints ask for: well under any cap a writing model is given, small enough that a part
+cut anyway costs little, and large enough that a long file is a handful of calls."""
+
+
+def _output_cap(context: ToolContext, services: Any) -> int:
+    manager = services.extra.get("manager")
+    live_state = getattr(manager, "live_state", None)
+    state = live_state(context.session_id) if live_state is not None and context.session_id else None
+    return int(getattr(state, "output_cap", 0) or 0)
+
+
+async def _save_cut_write(context: ToolContext, services: Any, path: str, content: str) -> ToolResult:
+    """Save the part of a cut Write that arrived, and tell the model exactly what landed and how to go on.
+
+    Before, a Write the reply cap cut was thrown away whole and the model was told to "continue from where
+    it stopped" with nothing on disk to continue from: in one session four minutes of a build script were
+    lost and written again as five files. The partial body goes to the path now, and the result names its
+    size, its last line and the call that continues it, so the next call appends instead of starting over.
+    No syntax check: a file cut in the middle fails one, and that failure would read as a mistake to fix.
+    """
+    target, refusal = _resolve_path(context, services, path, "written")
+    if refusal is not None:
+        return refusal
+    assert target is not None
+    try:
+        await services.fs.write_text(target, content)
+    except (OSError, ControlConflict, ControlDenied) as exc:
+        return error(context, f"your Write to {target} was cut off by the output limit, and saving the part that arrived failed: {exc}. Write it again in parts of at most {PART_CHARS} characters.")
+    size = len(content.encode("utf-8"))
+    lines = len(split_lines(content))
+    tail = split_lines(content)[-1] if content else ""
+    cap = _output_cap(context, services)
+    limit = f"the output limit of {cap} tokens per reply" if cap else "the output limit of one reply"
+    return ok(
+        context,
+        f"CUT OFF: your Write to {target} ran into {limit}, so it is INCOMPLETE. The part that arrived is saved: "
+        f"{size} bytes, {lines} lines, ending with:\n{tail[-200:]!r}\n"
+        f"Do not Write this file again. Continue with AppendFile(path={str(target)!r}, content=<the rest, starting exactly "
+        f"after that text>), in parts of at most {PART_CHARS} characters, and call FinalizeFile once it is complete.",
+        path=str(target), cut_off=True, bytes_saved=size, lines_saved=lines,
+    )
+
+
+@search_hint(
+    "append add to end continue file next part chunk large file write in parts "
+    "дописать допиши добавить в конец продолжить файл следующая часть большой файл по частям"
+)
+@tool(
+    name="AppendFile",
+    description=(
+        "Append text to the end of a file, exactly as given (no newline is added). Writes a large file in parts: "
+        "Write the first part, AppendFile each next one, then FinalizeFile. Creates the file when it does not exist."
+    ),
+)
+async def append_file(context: ToolContext, path: str, content: str) -> ToolResult:
+    """The result is JSON on purpose: the core's large-file driver reads ``bytes_appended``, ``bytes_total``
+    and ``line_count_total`` out of it to tell a file still growing from one the model stopped writing."""
+    services = services_for(context)
+    cut = call_id(context).startswith(SALVAGE_CALL_PREFIX)
+    target, refusal = _resolve_path(context, services, path, "written")
+    if refusal is not None:
+        return refusal
+    assert target is not None
+    fs = services.fs
+    target = await _as_spelled(fs, target)
+    try:
+        before = await fs.read_text(target) if await fs.is_file(target) else ""
+    except (OSError, ValueError) as exc:
+        return error(context, f"could not read {target} to append to it: {exc}")
+    whole = before + content
+    try:
+        await fs.write_text(target, whole)
+    except (OSError, ControlConflict, ControlDenied) as exc:
+        return error(context, f"could not write {target}: {exc}")
+    appended = len(content.encode("utf-8"))
+    total = len(whole.encode("utf-8"))
+    lines = len(split_lines(whole))
+    if cut:
+        cap = _output_cap(context, services)
+        limit = f"the output limit of {cap} tokens per reply" if cap else "the output limit of one reply"
+        next_step = (
+            f"CUT OFF: this AppendFile ran into {limit}; the part that arrived is appended. The file now ends with "
+            f"{split_lines(whole)[-1][-200:]!r}. Continue with AppendFile, starting exactly after that text, in parts of "
+            f"at most {PART_CHARS} characters."
+        )
+    else:
+        next_step = "AppendFile the next part, or FinalizeFile when the file is complete."
+    payload = {"path": str(target), "bytes_appended": appended, "bytes_total": total, "line_count_total": lines, "next_step": next_step}
+    return ok(context, json.dumps(payload, ensure_ascii=False), path=str(target), cut_off=cut)
+
+
+@search_hint(
+    "finalize finish seal close file written in parts check complete "
+    "завершить заверши закрыть файл записанный по частям проверить"
+)
+@tool(
+    name="FinalizeFile",
+    description="Finish a file written in parts with Write and AppendFile: reports its size and checks its syntax.",
+)
+async def finalize_file(context: ToolContext, path: str) -> ToolResult:
+    """The seal of the parts protocol. The checks that a whole Write runs at once wait for this call, since a
+    file between parts is expected to be broken."""
+    services = services_for(context)
+    target, refusal = _resolve_path(context, services, path, "read")
+    if refusal is not None:
+        return refusal
+    assert target is not None
+    fs = services.fs
+    target = await _as_spelled(fs, target)
+    if not await fs.is_file(target):
+        return error(context, f"no such file: {target}; Write its first part before FinalizeFile")
+    try:
+        text = await fs.read_text(target)
+    except (OSError, ValueError) as exc:
+        return error(context, f"could not read {target}: {exc}")
+    size = len(text.encode("utf-8"))
+    return ok(context, f"finalized {target}: {size} bytes, {len(split_lines(text))} lines" + await diagnostics(services, target) + await board_note(context, services, target), path=str(target))
+
+
+FILE_TOOL_ROLES = ToolRoleMap.declare(
+    {
+        "Write": (ToolRole.writes_path,),
+        "AppendFile": (ToolRole.appends_path,),
+        "FinalizeFile": (ToolRole.finalizes_path,),
+    },
+    argument_aliases={ToolArgumentSlot.path: ("path",), ToolArgumentSlot.content: ("content",)},
+)
+"""What the file tools do, as the core asks it. Without a map the core's large-file handling had no tool to
+watch: it logged that convergence was on and wired to nothing, a Write the reply cap cut was dropped instead
+of saved, and the hint after it described a protocol whose tools did not exist. Only the three writers are
+declared; the roles for reading, shell and fetching switch on core behaviour the host does not want (the
+container is the boundary, and the host shows nested rules itself)."""
+
+
+TOOLS = [read_file, write_file, append_file, finalize_file, edit_file, find_files, search_files]
+
+__all__ = ["FILE_TOOL_ROLES", "TOOLS"]

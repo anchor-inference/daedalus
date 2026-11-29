@@ -83,7 +83,7 @@ async def image_view(
             return error(context, str(exc))
     note = ""
     if wanted == "native":
-        sees, why = session_sees(manager, context.session_id)
+        sees, why = await session_sees(manager, context.session_id)
         if sees:
             return await asyncio.to_thread(shown, context, data, mime, str(target), region)
         note = f"[described by the vision model instead of shown: {why}]\n"
@@ -109,18 +109,24 @@ def _default_mode(manager: Any) -> str:
     return str(getattr(vision, "image_view", "native") or "native")
 
 
-def session_sees(manager: Any, session_id: str | None) -> tuple[bool, str]:
+async def session_sees(manager: Any, session_id: str | None) -> tuple[bool, str]:
     """Whether the model running this session takes pictures, and why not when it does not.
 
-    Read off the run's first rung, as the computer tools read it: that is the model the next request
-    goes to. A session this process does not hold (a call from outside any run) is not guessed at."""
+    Every agent is a session of its own — a subagent, a quick agent, a side question, a staff member —
+    and each run records its own first rung when its engine is built, so the answer is that session's
+    model, not its leader's. A session this process holds no run for (a call made after a restart and
+    before its run was rebuilt, a call from outside any run) is answered from the model the session
+    would run on now, the way the vision fallback reads it; it used to be answered "no running model"
+    and every such picture was described instead of shown."""
     state = manager.live_state(session_id) if manager is not None and session_id and hasattr(manager, "live_state") else None
     sight = getattr(state, "computer_sight", None) if state is not None else None
-    if not sight:
-        return False, "this session has no running model to show it to"
-    if not sight[1]:
-        return False, f"the session's model {sight[0]} is not marked as taking images"
-    return True, ""
+    if sight:
+        return (True, "") if sight[1] else (False, f"the session's model {sight[0]} is not marked as taking images")
+    resolve = getattr(manager, "session_vision", None)
+    if resolve is None or not session_id:
+        return False, "this session has no model to show it to"
+    route, why, _setting = await resolve(session_id)
+    return (True, "") if route is not None else (False, why)
 
 
 def shown(context: ToolContext, data: bytes, mime: str, path: str, region: list[int] | None) -> ToolResult:

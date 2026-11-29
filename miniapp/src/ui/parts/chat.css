@@ -139,6 +139,7 @@
    pill: the tone sets the ink and a wash of it, like every other state in the app. */
 .thinking-head.awaiting .worked { color:var(--fg); }
 .awaiting-badge { flex:none; padding:0 6px; border-radius:var(--radius-xs); border:0; background:color-mix(in srgb, currentColor 12%, transparent); color:var(--warn); font-size:var(--fs-12); font-weight:500; line-height:20px; white-space:nowrap; }
+.thinking-head .act-cut { flex:none; color:var(--warn); font-size:var(--fs-12); font-weight:500; white-space:nowrap; }
 .chev.down { transform:rotate(90deg); }
 .thinking-head .steps { color:inherit; font-size:inherit; font-variant-numeric:tabular-nums; }
 .thinking-head:hover { color:var(--fg); }
@@ -171,6 +172,8 @@
 .act .verb { white-space:nowrap; }
 .act .act-end { grid-column:4; display:inline-flex; align-items:center; gap:8px; margin-left:auto; flex:none; color:var(--fg-3); font-size:var(--fs-12); }
 .act .failed { color:var(--bad); font-size:var(--fs-12); font-weight:500; }
+.act .act-cut { color:var(--warn); font-size:var(--fs-12); font-weight:500; }
+.act[data-cut] .verb { color:var(--warn); }
 .act .dur { font-size:var(--fs-12); font-variant-numeric:tabular-nums; }
 .act .receipt-link { background:none; border:0; padding:0; color:var(--accent); font:inherit; font-size:var(--fs-12); cursor:pointer; }
 .act .receipt-link:hover { text-decoration:underline; }

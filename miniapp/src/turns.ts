@@ -91,7 +91,7 @@ export function activitySummary(turn: Turn, live: boolean, now: number): Activit
   let phase: ActivityPhase = "waiting_provider";
   if (running) {
     if (running.name === "Read" || running.name === "ImageView" || running.name.startsWith("Web")) phase = "reading";
-    else if (["Write", "Edit", "MultiEdit", "SendFile", "AttachMedia"].includes(running.name)) phase = "editing";
+    else if (["Write", "AppendFile", "FinalizeFile", "Edit", "MultiEdit", "SendFile", "AttachMedia"].includes(running.name)) phase = "editing";
     else if (running.name === "Verify" || running.name === "Exec") phase = "testing";
     else if (running.name === "AskUser") phase = "waiting_user";
     else phase = "preparing_call";

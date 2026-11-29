@@ -243,7 +243,7 @@ PROVIDER_OUTAGE_KINDS = frozenset({"llm_provider_error", "llm_timeout", "llm_str
 BUDGET_WAY_OUT = "the daily cap reopens at 00:00 UTC, or sooner if the operator raises it in Settings → Budget"
 """What lifts the daily cap, in the words every refusal and notice uses. They used to point at a
 ``/budget reset`` that no front has ever had, so the operator was sent to look for a command."""
-RECOVERY_REASONS = frozenset({"transient_llm_error_retry", "model_fallback_triggered", "soft_stop_notified", "llm_context_window_exceeded", "context_window_recovered", "reasoning_length_cut_retry", "continue_prompt_injected", "max_output_token_recovery"})
+RECOVERY_REASONS = frozenset({"transient_llm_error_retry", "model_fallback_triggered", "soft_stop_notified", "llm_context_window_exceeded", "context_window_recovered", "reasoning_length_cut_retry", "continue_prompt_injected", "max_output_token_recovery", "tool_call_truncation_recovery"})
 """The state changes worth a log line: each is a round the run had to recover from, and the log is where the reason survives."""
 MODEL_METADATA_KEY = "daedalus.model"
 
@@ -578,6 +578,9 @@ class SessionState:
     """``provider:model`` the session is set to answer with: the first rung of the chain this run was built on.
     A live override (a preset chosen for the session, the companion pointing at its own) is part of it —
     what the operator chose is never a fallback, however far it is from the global default."""
+    output_cap: int = 0
+    """The reply cap (``max_tokens``) this run's model was built with, 0 before a run was built: the file tools
+    name it when a write runs into it, so the model learns the size of a part and not only that it was too big."""
     computer_sight: tuple[str, bool] | None = None
     """The model this run was built on and whether it takes images: what decides whether the computer
     tools are offered and how their screenshots are sized and their points read. ``None`` until a run
@@ -5596,6 +5599,7 @@ class SessionManager:
         # so it is read once here, from the same rungs the chain is built on, and not re-derived later
         # from a configuration the operator may have changed while the run was going.
         state.configured_model = self._rung_label(rungs[0][0], rungs[0][1])
+        state.output_cap = int(preset.max_output_tokens)
         # Read before the tool policy below, which offers the computer tools only to a model that sees.
         accepts = getattr(rungs[0][0], "accepts_images", None) if rungs else None
         state.computer_sight = (rungs[0][1], bool(accepts(rungs[0][1]))) if rungs and accepts is not None else None

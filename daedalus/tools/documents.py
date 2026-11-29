@@ -128,7 +128,7 @@ async def doc_view(context: ToolContext, path: str, pages: str = "", mode: str =
         read = await asyncio.to_thread(extract, local, numbers, count)
     except DocumentError as exc:
         return error(context, f"{target}: {exc}")
-    sees, why = session_sees(manager, context.session_id)
+    sees, why = await session_sees(manager, context.session_id)
     if wanted == "native":
         shown = numbers
     elif wanted == "auto":

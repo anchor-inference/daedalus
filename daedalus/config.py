@@ -23,7 +23,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import tomli_w
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from daedalus.model_capabilities import known_image_input
@@ -566,6 +566,33 @@ class ModelConfig(BaseModel):
     at a picture made by the session's model is worth more than an error the operator must chase."""
 
 
+CLAUDE_MODEL_RE = re.compile(r"^(?:anthropic/)?claude-(?:opus|sonnet|haiku|fable|mythos)-\d+(?:-\d+)?(?:-\d{8})?$")
+"""An Anthropic model id as Anthropic spells it. A gateway's own variant (``claude-opus-5-5-medium``) is another
+backend with limits of its own and does not match."""
+
+CLAUDE_OUTPUT_LIMITS = (("claude-haiku-4-5", 64_000), ("claude-", 128_000))
+"""The most one reply may be, as Anthropic documents it per family; the first prefix that matches wins."""
+
+STREAMING_OUTPUT_DEFAULT = 64_000
+"""What a preset of a model with a documented limit asks for: streamed calls have no timeout to stay under,
+and a cap below what a file takes cuts the call that writes it. The documented maximum is not asked for by
+default, since thinking spends the same budget and a runaway reply bills to the cap."""
+
+OLD_OUTPUT_DEFAULT = 32_000
+"""What every preset got before the defaults followed the model; the one number the migration rewrites."""
+
+
+def default_output_tokens(model: str) -> int | None:
+    """The reply cap a preset of ``model`` gets when none was set, or ``None`` when the host does not know the
+    model's limit. Only limits the provider documents are used; for any other model the generic default stays,
+    which is the provider's to refuse or lower, and is never a guess at a maximum."""
+    if not CLAUDE_MODEL_RE.match(model):
+        return None
+    bare = model.removeprefix("anthropic/")
+    limit = next(limit for prefix, limit in CLAUDE_OUTPUT_LIMITS if bare.startswith(prefix))
+    return min(STREAMING_OUTPUT_DEFAULT, limit)
+
+
 class ModelPresetConfig(BaseModel):
     """A named model: a client (provider endpoint), a model id and everything about how it is run.
 
@@ -594,8 +621,9 @@ class ModelPresetConfig(BaseModel):
     the window when it learns better: ``provider`` (the endpoint's own model listing), ``catalog``
     (models.dev), ``table`` (the bundled table of model families), ``error`` (the limit a refusal
     stated) and ``default`` (nothing known yet; the number is the starting guess)."""
-    max_output_tokens: int = Field(default=32_000, ge=1_024, le=1_000_000)
-    """Cap on one reply (``max_tokens``); thinking tokens count against it."""
+    max_output_tokens: int = Field(default=OLD_OUTPUT_DEFAULT, ge=1_024, le=1_000_000)
+    """Cap on one reply (``max_tokens``); thinking tokens count against it. Unset, it follows the model
+    (:func:`default_output_tokens`)."""
     on_demand_tool_groups: bool | None = None
     """Whether the tool groups set to load on demand are held back for runs on this model. ``False`` gives
     every such group its tools up front ("when it fits"), except where a session chose on demand for a
@@ -618,6 +646,12 @@ class ModelPresetConfig(BaseModel):
         if self.label:
             return self.label
         return f"{self.provider}/{self.model}" if self.provider else preset_id
+
+    @model_validator(mode="after")
+    def _output_for_the_model(self) -> ModelPresetConfig:
+        if "max_output_tokens" not in self.model_fields_set and (known := default_output_tokens(self.model)) is not None:
+            self.max_output_tokens = known
+        return self
 
 
 class ProviderConfig(BaseModel):
@@ -3094,7 +3128,7 @@ def _seed_presets(raw: dict[str, Any]) -> bool:
     return True
 
 
-SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "antigravity-subscription")
+SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "antigravity-subscription", "output-cap-by-model")
 """Every seed a config can have had applied, in the order they were introduced. The seeds that follow
 the setup wizard's environment (``voice-cloud``, ``local-model:<id>``) are not listed: a new file
 should get them, because the wizard's answers are about this installation."""
@@ -3614,9 +3648,31 @@ def _drop_session_modes(raw: dict[str, Any]) -> bool:
     return changed
 
 
+def _seed_output_caps(raw: dict[str, Any]) -> bool:
+    """Give each preset still at the old flat default the reply cap its model is documented for.
+
+    Every preset used to get 32,000 whatever the model, and a model that takes 128,000 was cut at the
+    32,000th token in the middle of a file. Only a preset at exactly the old default is touched: any other
+    number is one the operator chose. Once, recorded in ``seeded``.
+    """
+    seeded = raw.setdefault("seeded", [])
+    if not isinstance(seeded, list):
+        seeded = raw["seeded"] = []
+    if "output-cap-by-model" in seeded:
+        return False
+    seeded.append("output-cap-by-model")
+    for preset in (raw.get("presets") or {}).values():
+        if not isinstance(preset, dict) or int(preset.get("max_output_tokens") or OLD_OUTPUT_DEFAULT) != OLD_OUTPUT_DEFAULT:
+            continue
+        if (known := default_output_tokens(str(preset.get("model") or ""))) is not None:
+            preset["max_output_tokens"] = known
+    return True
+
+
 def _migrate(raw: dict[str, Any]) -> bool:
     """Rewrite config shapes older versions wrote; returns True when something changed."""
     changed = _seed_presets(raw)
+    changed = _seed_output_caps(raw) or changed
     changed = _migrate_compaction_ratio(raw) or changed
     changed = _migrate_inbox_retention(raw) or changed
     changed = _migrate_keyproxy_base(raw) or changed

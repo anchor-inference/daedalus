@@ -378,3 +378,14 @@ async def test_openrouter_and_plain_servers_get_the_carrier_turn_as_it_is(sessio
     body = await _image_body(session)
     carrier = _carrier(body["messages"])
     assert body["messages"][body["messages"].index(carrier) - 1]["role"] == "tool", "right after the batch of results"
+
+
+async def test_read_sends_a_pdf_to_doc_view_and_a_picture_to_image_view(session: Any) -> None:
+    from daedalus.tools.files import read_file
+
+    pdf = await read_file().invoke(_ctx(), {"path": "guide.pdf"})
+    assert pdf.is_error and "read it with DocView" in pdf.content, "an ASCII PDF is not read as text"
+    picture = await read_file().invoke(_ctx(), {"path": "shot.png"})
+    assert picture.is_error and "ImageView" in picture.content
+    office = await read_file().invoke(_ctx(), {"path": "notes.docx"})
+    assert office.is_error and "soffice --headless --convert-to pdf" in office.content and "DocView" in office.content

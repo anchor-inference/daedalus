@@ -2926,6 +2926,8 @@ function WorkBlock({ disclosure, items, live, elapsed, imported, current, waitin
     wasLive.current = live;
   }, [live]);
   const steps = stepCount(items);
+  // A write the output limit cut is said on the folded line: inside the steps it was a retry nobody saw.
+  const cut = items.some((item) => item.kind === "tool" && cutOff(item));
   // The orchestrator's line names what it did in the project's words; a chat's says how long and how
   // many steps, and what kinds of step they were is the list it opens into.
   const families = open || !orchestrator ? "" : stepLine(items);
@@ -2949,6 +2951,7 @@ function WorkBlock({ disclosure, items, live, elapsed, imported, current, waitin
         {elapsed !== null && steps > 0 && <span className="steps">{plural("session.steps", steps)}</span>}
         {families && <span className="families truncate" title={families}>· {families}</span>}
         {holds && <span className="awaiting-badge" data-awaiting>{t("session.awaiting")}</span>}
+        {cut && <span className="act-cut" data-cut>{t("tool.cut")}</span>}
         <Chevron open={open} />
       </button>
       {open && (
@@ -3448,6 +3451,11 @@ function SummaryBlock({ message }: { message: MessageView }) {
   );
 }
 
+/** Whether a writer's result says the reply cap cut the call and only the part that arrived was saved. */
+function cutOff(item: ToolItem): boolean {
+  return !item.error && typeof item.result === "string" && /^CUT OFF:|"next_step": "CUT OFF:/.test(item.result);
+}
+
 /** The verb of a step, in the reader's language: "Ran command", "Выполнил команду". */
 function verb(name: string, running: boolean): string {
   return t(`tool.${name}.${running ? "on" : "off"}`);
@@ -3465,7 +3473,12 @@ function describe(item: ToolItem, workspace?: string): { verb: string; family: s
     case "Read":
       return { verb: verb("Read", r), family: "Read", detail: base(str("path")), icon: "file" };
     case "Write":
-      return { verb: verb("Write", r), family: "Write", detail: base(str("path")), icon: "pen" };
+    case "AppendFile":
+      // A write the reply cap cut is saved in part by the host, whose result opens with CUT OFF; the step
+      // says so, or the turn read as a file written whole followed by an unexplained second write.
+      return { verb: cutOff(item) ? t("tool.cut") : verb(item.name, r), family: "Write", detail: base(str("path")), icon: "pen" };
+    case "FinalizeFile":
+      return { verb: verb("FinalizeFile", r), family: "Write", detail: base(str("path")), icon: "pen" };
     case "Edit":
       return { verb: verb("Edit", r), family: "Edit", detail: base(str("path")), icon: "pen" };
     case "Find":
@@ -3696,6 +3709,7 @@ function ToolGroup({ family, group }: { family: string; group: ToolItem[] }) {
         <Icon name={d.icon} />
         <span className="verb">{groupVerb(d.family, running, group.length, family)}</span>
         <LineFigures lines={lines} />
+        {group.some(cutOff) && <span className="act-cut" data-cut>{t("tool.cut")}</span>}
         <span className="act-end"><Chevron open={open} /></span>
       </div>
       {open && group.map((g) => <ToolRow key={g.id} item={g} nested />)}
@@ -3758,10 +3772,10 @@ function ThoughtBlock({ text }: { text: string }) {
 }
 
 /** The steps whose arguments carry the text they wrote, so their lines can be counted. */
-const WRITERS_COUNTED = ["Write", "Edit", "MultiEdit"];
+const WRITERS_COUNTED = ["Write", "AppendFile", "Edit", "MultiEdit"];
 
 /** The tools whose detail is a file the panel can open. */
-const FILE_TOOLS = ["Read", "Write", "Edit", "ImageView", "DocView", "SendFile"];
+const FILE_TOOLS = ["Read", "Write", "AppendFile", "FinalizeFile", "Edit", "ImageView", "DocView", "SendFile"];
 
 /** The steps that name one subagent, and so offer to open it beside the leader. */
 const SUBAGENT_STEPS = ["SubAgent", "SubAgentSend"];
@@ -3924,7 +3938,7 @@ function ToolRow({ item, nested }: { item: ToolItem; nested?: boolean }) {
   };
   return (
     <div className={`act-wrap ${nested ? "nested" : ""}`}>
-      <div className={`act ${step ? "step" : ""} ${item.error ? "error" : ""} ${item.running ? "running" : ""}`} onClick={() => setOpen((o) => !o)} role="button" aria-expanded={expanded} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((o) => !o); } }}>
+      <div className={`act ${step ? "step" : ""} ${item.error ? "error" : ""} ${item.running ? "running" : ""}`} data-cut={cutOff(item) || undefined} onClick={() => setOpen((o) => !o)} role="button" aria-expanded={expanded} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((o) => !o); } }}>
         <Icon name={d.icon} size={16} />
         <span className="verb">{d.verb}</span>
         {d.detail && (path ? (

@@ -9,6 +9,14 @@
 # because a Telegram voice note is Ogg Opus and a model reads samples: opusdec is one and a quarter
 # megabytes and decodes exactly that. ffmpeg would decode everything else too and is deliberately not
 # here — it drags four hundred and fifty megabytes of video codecs in behind it, to convert a voice clip.
+# The `office` extra and LibreOffice do ride in it, although together they are about half a gigabyte
+# (LibreOffice's writer, calc and impress without a GUI: 457 MB measured on a bare ubuntu:24.04, less
+# here where Python and the fonts are already in): a report, a coursework, a spreadsheet with
+# formulas or a deck is an everyday request, and without LibreOffice the agent can build the file
+# but neither turn it into a PDF, nor recompute its formulas, nor render its pages to look at them
+# before handing it over. poppler-utils (pdftotext, pdftoppm) adds 29 MB; the Liberation fonts are
+# Times New Roman and Arial by metrics with Cyrillic, Carlito and Caladea the same for Calibri and
+# Cambria, so a document set in those fonts breaks its pages where Word breaks them.
 #
 # Two targets come out of it: `runtime` (the default, and what `:latest` is) and `browser`, which
 # adds Playwright, the headless Chromium shell the browser skills drive, and the full Chromium the
@@ -60,7 +68,7 @@ COPY pyproject.toml uv.lock ./
 # and runs no uv at all; a checkout that later declares different dependencies no longer matches it, and
 # the supervisor syncs before it starts the bot.
 RUN uv venv /srv/venv \
-    && uv export --frozen --extra speech --no-emit-project --no-emit-package protocore --format requirements-txt -o /build/requirements.txt \
+    && uv export --frozen --extra speech --extra office --no-emit-project --no-emit-package protocore --format requirements-txt -o /build/requirements.txt \
     && uv export --frozen --extra browser --no-emit-project --no-emit-package protocore --format requirements-txt -o /build/requirements-browser.txt \
     && uv pip install --python /srv/venv/bin/python --no-cache --requirements /build/requirements.txt \
     && python3 -c "import hashlib, pathlib; d = hashlib.sha256(); [d.update(pathlib.Path(n).read_bytes()) for n in ('uv.lock', 'pyproject.toml')]; pathlib.Path('/srv/venv/.daedalus-dependencies').write_text(d.hexdigest())"
@@ -214,7 +222,7 @@ COPY deploy/guestd /opt/guestd/guestd
 
 WORKDIR /srv/daedalus
 # The virtualenv lives outside the mounted checkout so host and container never share one.
-ENV DAEDALUS_VENV_EXTRAS=speech
+ENV DAEDALUS_VENV_EXTRAS=speech,office
 ENV DAEDALUS_BOT_REPO=/srv/daedalus \
     DAEDALUS_CORE_REPO=/srv/protocore-exp \
     DAEDALUS_STATE=/srv/state \
@@ -264,7 +272,7 @@ ARG GOOGLE_CHROME=0
 ARG BROWSER_GPU=0
 ARG TARGETARCH
 
-ENV DAEDALUS_VENV_EXTRAS=speech,browser
+ENV DAEDALUS_VENV_EXTRAS=speech,office,browser
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 COPY --from=venv /build/requirements-browser.txt /tmp/requirements-browser.txt
 COPY deploy/apt-packages-browser.txt /tmp/apt-packages-browser.txt
