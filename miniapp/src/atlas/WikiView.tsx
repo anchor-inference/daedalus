@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { MarkdownView } from "../calendar/BlockView";
 import { WindowedRows } from "../virtual";
-import { relTime, fullTime, absDate } from "../format";
+import { relTime, relTimeLong, fullTime, absDate } from "../format";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { atlasPath, navigate } from "../router";
@@ -58,8 +58,10 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
     <div className="atlas-tree" aria-label={t("atlas.wiki.tree")}>
       <div className="atlas-tree-tools">
         <input className="field atlas-tree-filter" type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("atlas.wiki.filter")} aria-label={t("atlas.wiki.filter")} />
-        <Segmented value={by} onChange={setBy} label={t("atlas.wiki.group")} options={[{ id: "cluster", label: t("atlas.wiki.byCluster") }, { id: "kind", label: t("atlas.wiki.byKind") }]} />
-        <Button size="sm" variant={archived ? "primary" : "quiet"} icon="archive" aria-pressed={archived} onClick={() => setArchived((a) => !a)} data-action="wiki-archived">{t("atlas.wiki.archived")}</Button>
+        <div className="atlas-tree-row">
+          <Segmented value={by} onChange={setBy} label={t("atlas.wiki.group")} options={[{ id: "cluster", label: t("atlas.wiki.byCluster") }, { id: "kind", label: t("atlas.wiki.byKind") }]} />
+          <Button size="sm" variant={archived ? "primary" : "quiet"} icon="archive" aria-pressed={archived} onClick={() => setArchived((a) => !a)} data-action="wiki-archived">{t("atlas.wiki.archived")}</Button>
+        </div>
       </div>
       {cluster && (
         <a className="atlas-tree-lens" href={atlasPath("pages")} onClick={(e) => go(e, atlasPath("pages"))}>
@@ -233,7 +235,7 @@ function Fields({ node, clusters, onPatch }: { node: AtlasNode; clusters: Cluste
         <Select value={node.cluster_id ?? "none"} label={t("atlas.field.cluster")} onChange={(id) => void onPatch({ cluster_id: id === "none" ? null : id })}
           options={[{ id: "none", label: t("atlas.wiki.noCluster") }, ...clusters.map((c) => ({ id: c.id, label: c.name }))]} />
       </dd></div>
-      <div className="atlas-field"><dt>{t("atlas.field.sensitivity")}</dt><dd>
+      <div className="atlas-field wide"><dt>{t("atlas.field.sensitivity")}</dt><dd>
         <Select value={node.sensitivity} label={t("atlas.field.sensitivity")} onChange={(sensitivity) => void onPatch({ sensitivity })} options={SENSITIVITIES.map((s) => ({ id: s, label: t(`atlas.sens.${s}`) }))} />
       </dd></div>
       <div className="atlas-field wide"><dt>{t("atlas.field.aliases")}</dt><dd>
@@ -242,7 +244,7 @@ function Fields({ node, clusters, onPatch }: { node: AtlasNode; clusters: Cluste
       <div className="atlas-field"><dt>{t("atlas.field.confidence")}</dt><dd className="num">{Math.round(node.confidence * 100)}%</dd></div>
       <div className="atlas-field"><dt>{t("atlas.field.version")}</dt><dd className="num">v{node.version}</dd></div>
       <div className="atlas-field"><dt>{t("atlas.field.created")}</dt><dd title={fullTime(node.created_at)}>{absDate(node.created_at)}</dd></div>
-      <div className="atlas-field"><dt>{t("atlas.field.updated")}</dt><dd title={fullTime(node.updated_at)}>{relTime(node.updated_at)}</dd></div>
+      <div className="atlas-field"><dt>{t("atlas.field.updated")}</dt><dd title={fullTime(node.updated_at)}>{relTimeLong(node.updated_at)}</dd></div>
     </dl>
   );
 }
@@ -309,7 +311,7 @@ function History({ slug, onUndo }: { slug: string; onUndo: (revision: Revision) 
 
 function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (text: string) => void }) {
   const { index: links } = useLinks();
-  const { data, error, loading, refresh } = useQuery<NodeDetail>(nodeKey(slug), { staleMs: 3000 });
+  const { data, error, errorStatus, loading, refresh } = useQuery<NodeDetail>(nodeKey(slug), { staleMs: 3000 });
   const { data: status } = useAtlasStatus();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ title: "", body: "" });
@@ -338,7 +340,10 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
       setBusy(false);
     }
   };
-  if (error && !data) return <EmptyState icon="alert" tone="bad" title={t("atlas.page.missing")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />;
+  // Absent is said in words with the address it was looked for at; the host's "Atlas node not found: <slug>"
+  // stood there in English. Any other failure is not "no such page": it says so, with the reason and a retry.
+  if (error && !data && errorStatus === 404) return <EmptyState icon="search" title={t("atlas.page.missing")} body={t("atlas.page.missingBody", { slug })} />;
+  if (error && !data) return <EmptyState icon="alert" tone="bad" title={t("atlas.page.failed")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />;
   if (loading || !data) return <RowSkeleton rows={8} lead="none" />;
   const node = data.node;
   const cluster = data.cluster;
@@ -456,7 +461,7 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
           <input className="field atlas-title-field" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} aria-label={t("atlas.page.title")} />
         ) : <h1 className="atlas-article-title">{node.title}</h1>}
         <div className="atlas-article-meta">
-          <span>{t("atlas.page.updated", { when: relTime(node.updated_at) })}</span><span className="num">v{node.version}</span>
+          <span>{t("atlas.page.updated", { when: relTimeLong(node.updated_at) })}</span><span className="num">v{node.version}</span>
           <span>{plural("atlas.page.sourcesN", data.raws.length)}</span><span className="mono truncate">wiki/{node.slug}.md</span>
         </div>
         <div className="atlas-article-acts">
@@ -501,7 +506,7 @@ function FileView({ name, toast }: { name: string; toast: (text: string) => void
     <article className="atlas-article atlas-file-page" data-file={name}>
       <div className="atlas-article-over"><span className="atlas-kind-chip">{t(data.editable ? "atlas.file.yours" : "atlas.file.archivist")}</span></div>
       <h1 className="atlas-article-title mono">{name}</h1>
-      <div className="atlas-article-meta"><span>{t("atlas.page.updated", { when: relTime(data.updated_at) })}</span>{data.truncated && <span>{t("atlas.file.truncated")}</span>}</div>
+      <div className="atlas-article-meta"><span>{t("atlas.page.updated", { when: relTimeLong(data.updated_at) })}</span>{data.truncated && <span>{t("atlas.file.truncated")}</span>}</div>
       {data.editable && <div className="atlas-article-acts">
         {draft === null ? <Button size="sm" icon="pen" onClick={() => setDraft(data.body)} data-action="schema-edit">{t("common.edit")}</Button>
           : <><Button size="sm" variant="primary" icon="check" onClick={() => void save()} data-action="schema-save">{t("common.save")}</Button><Button size="sm" onClick={() => setDraft(null)}>{t("common.cancel")}</Button></>}
@@ -557,20 +562,19 @@ function VaultActions({ toast }: { toast: (text: string) => void }) {
       toast(errorText(e));
     }
   };
+  // The page cannot open a folder of the host's: a browser has no way to, and the host's reveal is confined
+  // to a chat's or a project's folders. So the action says what it does, copying the path, where it once
+  // said "Vault folder" and left the operator pressing it for a window that never opened.
   const copy = async () => {
     if (!data) return;
-    const desk = (window as unknown as { daedalus?: { openPath?: (p: string) => void } }).daedalus;
-    if (desk?.openPath) desk.openPath(data.path);
-    else {
-      await navigator.clipboard?.writeText(data.path).catch(() => undefined);
-      toast(t("atlas.vault.where", { path: data.path }));
-    }
+    const copied = await navigator.clipboard?.writeText(data.path).then(() => true, () => false);
+    toast(t(copied ? "atlas.vault.copied" : "atlas.vault.where", { path: data.path }));
   };
   // A phone's bar has room for the page's name or for words on the buttons, not both: there they are icons.
   const phone = useMedia("(max-width: 1023px)");
   return (
     <div className="atlas-vault">
-      {phone ? <IconButton icon="folder" label={t("atlas.vault.open")} onClick={() => void copy()} /> : <Button size="sm" icon="folder" onClick={() => void copy()} title={data?.path}>{t("atlas.vault.open")}</Button>}
+      {phone ? <IconButton icon="copy" label={t("atlas.vault.copy")} onClick={() => void copy()} /> : <Button size="sm" icon="copy" onClick={() => void copy()} title={data?.path} data-action="vault-copy">{t("atlas.vault.copy")}</Button>}
       {phone ? <IconButton icon="download" label={t("atlas.vault.export")} onClick={() => void exportZip(false)} /> : <Button size="sm" icon="download" onClick={() => void exportZip(false)} data-action="vault-export">{t("atlas.vault.export")}</Button>}
       <IconButton icon="lock" label={t("atlas.vault.exportAll")} onClick={() => void exportZip(true)} />
     </div>
@@ -619,7 +623,9 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
             {create ? <CreateView title={create} toast={toast} /> : file ? <FileView name={file} toast={toast} /> : slug ? <PageView slug={slug} wide={roomy} toast={toast} /> : null}
           </div>
         )}
-        {wide && !showPage && <div className="atlas-wiki-main"><EmptyState icon="book" title={t("atlas.wiki.pick")} body={t("atlas.wiki.pickBody")} /></div>}
+        {/* With no page named, a desktop reads the vault's own index rather than a pane asking to pick one: the
+            empty pane beside the tree was most of the window, and the screen looked as if nothing had loaded. */}
+        {wide && !showPage && <div className="atlas-wiki-main"><FileView name="index.md" toast={toast} /></div>}
       </div>
       </div>
     </>

@@ -273,8 +273,48 @@ def _quiet_hours(host: Host, browser: Browser, bot: Bot, device: Device) -> None
             expect(page.locator(".inbox-row", has_text="MARK-nudge-quiet").first).to_be_visible(timeout=20000)
         finally:
             context.close()
+        # The quiet hours end: the brief they held goes out then, once, instead of being lost for the day.
+        _notifications(host, {"quiet_hours": "", "matrix": matrix})
+
+        async def owed(app: Any) -> Any:
+            return await app.extensions["atlas_assistant"].deliver_owed_brief(datetime.now(UTC))
+
+        host.call(owed)
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not bot.sent:
+            time.sleep(0.3)
+        texts = [text for text, _ in bot.sent]
+        assert len(texts) == 1 and "MARK-nudge-secret" not in texts[0], f"the brief held over quiet hours: {texts}"
+        assert device.sent == [], "the brief's push is off; nothing else went to the device"
     finally:
         _notifications(host, {"quiet_hours": "", "matrix": matrix})
+
+
+def _weekly(host: Host, browser: Browser, word: Any, bot: Bot, device: Device) -> None:
+    """The weekly review, counted by the host, drawn on Today in the real app, and kept in the app."""
+    bot.sent.clear()
+    device.sent.clear()
+
+    async def review(app: Any) -> Any:
+        from types import SimpleNamespace
+
+        assistant = app.extensions["atlas_assistant"]
+        return await assistant.weekly_review(SimpleNamespace(run_id="", wake="weekly", now=datetime.now(UTC), budget=None, service=None))
+
+    assert host.call(review).status == "done"
+    served = ok(host.api.get("/api/atlas/today"))["review"]
+    assert served and served["added"]["pages"] > 0, served
+    context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
+    page = context.new_page()
+    try:
+        open_app(page, host, "/atlas")
+        part = page.locator("[data-part='review']").first
+        expect(part).to_be_visible(timeout=20000)
+        expect(part).to_contain_text(word("The week", "Неделя"))
+        expect(part.locator("[data-section='added']")).to_contain_text(str(served["added"]["pages"]))
+    finally:
+        context.close()
+    assert bot.sent == [] and device.sent == [], f"the weekly review left the app: {bot.sent[:1]} {device.sent[:1]}"
 
 
 def _matrix(app: Any) -> Any:
@@ -336,6 +376,7 @@ def run(host: Host, browser: Browser, word: Any) -> None:
         _dates(host, browser, word, bot, device)
         _telegram_brief(host, bot, device)
         _quiet_hours(host, browser, bot, device)
+        _weekly(host, browser, word, bot, device)
         _remind(host, bot)
     finally:
         host.model.answers.pop("atlas.compile", None)

@@ -152,7 +152,9 @@ async def dated(store: AtlasStore, title: str, on: str, **kw: Any) -> str:
 
 
 async def test_never_about_this_mutes_the_page_and_a_rescan_does_not_bring_it_back(store: AtlasStore) -> None:
-    now = datetime.now(UTC)
+    # Noon, so "the day before" stays the day before: run after 23:00 UTC, now + 1 day + 1 hour was the date's own
+    # day and the day-before nudge never came.
+    now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     slug = await dated(store, "Просмотр квартиры", (now + timedelta(days=2)).date().isoformat())
     book, shown = NudgeBook(store.db), Shown()
     await scan(book, now, shown)

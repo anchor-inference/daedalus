@@ -27,7 +27,7 @@ from daedalus.extensions import api_atlas, api_atlas_life
 from daedalus.extensions.atlas import AtlasService
 from daedalus.stores.atlas import AtlasStore
 from daedalus.stores.database import Database
-from tests.support.atlas_life_fake import FORGED, ScriptedAsk
+from tests.support.atlas_life_fake import FORGED, ScriptedAsk, message_texts
 
 DAYS = [date(2026, 10, 6), date(2026, 10, 8), date(2026, 10, 13), date(2026, 10, 15), date(2026, 10, 20), date(2026, 10, 22)]
 
@@ -363,3 +363,102 @@ async def test_an_imported_remind_me_files_no_reminder(store: AtlasStore, db: Da
     past = Proposal(summary="", sensitivity="normal", confidence=0.9, reminders=[{"what": "позвонить", "at": "2024-01-05T10:00", "page": ""}])
     await note_marks(store, past, {}, source="drop:y", today=date(2026, 11, 29), remind=True)
     assert not await store.db.fetchall("SELECT 1 FROM atlas_nudges"), "a moment gone is not filed"
+
+
+class MixedDay(ScriptedAsk):
+    """A day of three messages: a public repository, a passport number, and a private worry that only the episode
+    tells. ``marks`` is the answer's ``item_sensitivity``; the day itself is called sensitive, as a real model did."""
+
+    def __init__(self, db: Database, marks: dict[str, str] | None) -> None:
+        super().__init__(db, forge_first_quote=False)
+        self.marks = marks
+
+    def batch(self, prompt: str) -> dict[str, Any]:
+        texts = message_texts(prompt)
+        refs = {next(ref for ref, text in texts.items() if word in text): word for word in ("nanoGPT", "паспорт", "волнуюсь")}
+        by = {word: ref for ref, word in refs.items()}
+        answer: dict[str, Any] = {
+            "episode": {"title": "День", "summary_md": "Три заметки.", "quotes": [{"item": ref, "quote": texts[ref][:20]} for ref in texts]},
+            "summary": "день", "sensitivity": "sensitive", "confidence": 0.95,
+            "create": [{"ref": "repo", "items": [by["nanoGPT"]], "title": "nanoGPT", "kind": "project", "body_md": "Репозиторий."},
+                       {"ref": "doc", "items": [by["паспорт"]], "title": "Паспорт", "kind": "document", "body_md": "Номер записан."}],
+            "episode_only": [by["волнуюсь"]],
+        }
+        if self.marks is not None:
+            answer["item_sensitivity"] = {by[word]: level for word, level in self.marks.items()}
+        return answer
+
+
+async def _file_mixed_day(store: AtlasStore, db: Database, marks: dict[str, str] | None) -> dict[str, dict[str, Any]]:
+    service = build(store, MixedDay(db, marks))
+    when = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
+    await imported(service, store, [(when, "https://github.com/karpathy/nanoGPT"), (when + timedelta(hours=1), "паспорт 4510 123456 выдан 2015"),
+                                    (when + timedelta(hours=2), "волнуюсь за маму, анализы в среду")])
+    await service.start()
+    try:
+        await asyncio.wait_for(service.drain(), 30)
+    finally:
+        await service.stop()
+    rows = await store.db.fetchall("SELECT title, role, sensitivity FROM atlas_nodes WHERE deleted_at IS NULL")
+    return {("episode" if r["role"] == "episode" else r["title"]): dict(r) for r in rows}
+
+
+async def test_a_page_of_a_mixed_day_is_as_sensitive_as_its_own_messages_not_the_whole_day(store: AtlasStore, db: Database) -> None:
+    pages = await _file_mixed_day(store, db, {"паспорт": "sensitive", "волнуюсь": "private"})
+    assert pages["nanoGPT"]["sensitivity"] == "normal", "a page about a public repository stays ordinary on a day that holds a passport"
+    assert pages["Паспорт"]["sensitivity"] == "sensitive"
+    assert pages["episode"]["sensitivity"] == "sensitive", "the episode retells every message, the passport too"
+    outside = {n["title"] for n in await store.list_nodes(limit=50)}
+    assert "nanoGPT" in outside and "Паспорт" not in outside and not any(t.startswith("День") for t in outside)
+    hits = await store.search_any(["паспорт", "4510"], limit=20)
+    assert not hits, "nothing of the passport reaches a reader outside the mode"
+
+
+async def test_a_sensitive_message_only_the_episode_tells_makes_the_episode_sensitive(store: AtlasStore, db: Database) -> None:
+    # Before, the episode took its level from the pages alone: a message no page cites was sealed into an
+    # ordinary episode with its words quoted.
+    pages = await _file_mixed_day(store, db, {"волнуюсь": "sensitive"})
+    assert pages["episode"]["sensitivity"] == "sensitive"
+    assert pages["nanoGPT"]["sensitivity"] == "normal" and pages["Паспорт"]["sensitivity"] == "normal", "the model's own word per message is kept"
+
+
+async def test_a_model_that_marks_no_message_spreads_the_days_level_as_before(store: AtlasStore, db: Database) -> None:
+    pages = await _file_mixed_day(store, db, None)
+    assert {p["sensitivity"] for p in pages.values()} == {"sensitive"}, "in doubt, more sensitive"
+
+
+def test_item_levels_read_an_unknown_word_as_the_strictest() -> None:
+    parsed = parse_batch({"sensitivity": "private", "item_sensitivity": {"m1": "secret", "m9": "normal"}, "episode_only": ["m1", "m2"]},
+                         [], ["m1", "m2"])
+    assert parsed.levels == {"m1": "sensitive", "m2": "normal"} and parsed.level() == "sensitive"
+
+
+async def test_a_message_someone_else_wrote_is_found_by_its_author_not_by_the_name_in_its_text(store: AtlasStore, db: Database) -> None:
+    """Raw items did not record who wrote them, so the person filter and People could only find Masha where her
+    name was written. The import now records the author's key; the page made for her binds it, and a message of
+    hers that never names her is hers on the timeline and in People."""
+    from daedalus.atlas.model import NodeFilter
+
+    ask = ScriptedAsk(db, people=("Маша Иванова",), forge_first_quote=False)
+    service = build(store, ask)
+    job = await store.create_import_job(session_id=None, source_kind="tg_chat", chat_id="900", chat_title="Маша", status="done")
+    masha = {"name": "Маша Иванова", "keys": [["telegram", "user_id", "4242"]]}
+    first, later = datetime(2026, 10, 6, 9, 0, tzinfo=UTC), datetime(2026, 10, 9, 9, 0, tzinfo=UTC)
+    await service.submit_telegram("Маша Иванова: завтра везу документы", [], "tg", "tg:900:1", first, job["id"], author=masha)
+    await service.submit_telegram("Купи хлеб по дороге", [], "tg", "tg:900:2", later, job["id"], author=masha)
+    await service.submit_telegram("Купи хлеб и молоко, это я себе", [], "tg", "tg:900:3", later + timedelta(hours=1), job["id"])
+    await service.start()
+    try:
+        await asyncio.wait_for(service.drain(), 30)
+    finally:
+        await service.stop()
+    page = await store.db.fetchone("SELECT slug FROM atlas_nodes WHERE title = 'Маша Иванова'")
+    assert page is not None
+    assert await store.keys_of(page["slug"]) == [{"provider": "telegram", "namespace": "user_id", "ext_id": "4242"}]
+    raw = await store.db.fetchone("SELECT ocr_json FROM atlas_raw_items WHERE source_ref = 'tg:900:2'")
+    assert json.loads(raw["ocr_json"])["author"]["keys"] == [["telegram", "user_id", "4242"]], "a reading of the message keeps who wrote it"
+    found = await store.list_nodes_filtered(NodeFilter(role="episode", person=page["slug"], include_sensitive=True), limit=20)
+    days = sorted(str(n["occurred_from"])[:10] for n in found["items"])
+    assert days == ["2026-10-06", "2026-10-09"], "the day she only asked for bread is hers too"
+    person = next(p for p in await store.people(include_sensitive=True) if p["slug"] == page["slug"])
+    assert str(person["last_seen_at"]).startswith("2026-10-09"), "her last message is when she was last seen"

@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from daedalus.atlas.model import JobResult, RunContext
+from daedalus.atlas.words import say
 
 SEEN_KEY = "atlas.life.map_seen"
 """The newest revision time the maps were written from."""
@@ -125,7 +126,7 @@ async def refresh(ctx: RunContext) -> JobResult:
     pages = await store.db.fetchone("SELECT count(*) n FROM atlas_nodes WHERE role = '' AND deleted_at IS NULL")
     missing = int(have["n"] if have is not None else 0) < 2 and int(pages["n"] if pages is not None else 0) > 0
     if changed < CHANGED_PAGES and not missing:
-        return JobResult(status="idle", summary=f"{changed} pages changed since the maps were written")
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"))
     written = []
     for role, title, build in (("overview", OVERVIEW_TITLE, _overview), ("filing", FILING_TITLE, _filing)):
         slug, did = await _write(store, role, title, await build(store), ctx.run_id)
@@ -134,9 +135,9 @@ async def refresh(ctx: RunContext) -> JobResult:
     if last:
         await store.kv_set(SEEN_KEY, str(last))
     if not written:
-        return JobResult(status="idle", summary="the maps already say this")
-    return JobResult(status="done", summary=f"{changed} pages changed; maps rewritten",
-                     journal=[{"actor": "agent", "action": "map", "summary": "rewrote the overview and the filing page", "slugs": written, "undo": {}}])
+        return JobResult(status="idle", summary=say(ctx.lang, "run.idle"))
+    return JobResult(status="done", summary=say(ctx.lang, "maps.done", n=changed),
+                     journal=[{"actor": "agent", "action": "map", "summary": say(ctx.lang, "journal.map"), "slugs": written, "undo": {}}])
 
 
 __all__ = ["CHANGED_PAGES", "END", "START", "refresh", "spliced"]

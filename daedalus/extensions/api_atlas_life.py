@@ -18,6 +18,7 @@ from daedalus.atlas.budget import life_spend
 from daedalus.atlas.ingest import CompilerUnavailable
 from daedalus.atlas.life import MANUAL_WAKES
 from daedalus.atlas.settle import UndoRefused
+from daedalus.extensions.api_atlas import refusal, refused
 from daedalus.extensions.atlas import AtlasService, atlas_service, journal_row
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound
 
@@ -83,11 +84,11 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         except UndoRefused as exc:
             return JSONResponse({"detail": str(exc), "later": exc.later}, status_code=409)
         except AtlasNotFound as exc:
-            raise HTTPException(404, str(exc)) from None
+            raise refused(exc) from None
         except AtlasConflict as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise refused(exc) from None
         except AtlasError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise refused(exc) from None
         return {"entry": entry_view(done["entry"]), "reverted": done["reverted"]}
 
     @api.get("/api/atlas/runs")
@@ -108,7 +109,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         try:
             return {"run_id": await service().life.run_now(body.wake)}
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise refusal(409, "atlas.busy", str(exc)) from None
 
     @api.get("/api/atlas/import/{job}/days")
     async def atlas_import_days(job: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -122,11 +123,11 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         try:
             return await service().dry_run_day(job, body.day)
         except AtlasNotFound as exc:
-            raise HTTPException(404, str(exc)) from None
+            raise refused(exc) from None
         except AtlasConflict as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise refused(exc) from None
         except AtlasError as exc:
-            raise HTTPException(400, str(exc)) from None
+            raise refused(exc) from None
         except CompilerUnavailable as exc:
             raise HTTPException(503, str(exc)) from None
 

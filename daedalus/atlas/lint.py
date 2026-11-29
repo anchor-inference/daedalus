@@ -336,6 +336,7 @@ async def nightly(
     serendipity_count: int = 2,
     embedder: Embedder | None = None,
     now: datetime | None = None,
+    lang: str = "",
 ) -> dict[str, Any]:
     """The nightly hygiene: vectors brought up to date, the four checks, the clusters recomputed, and the
     forgotten pages picked; announces ``atlas.lint.ready`` and returns its payload with the rest.
@@ -355,7 +356,7 @@ async def nightly(
         logger.warning("atlas nightly: lint failed", exc_info=True)
         summary["errors"].append(f"lint: {exc}")
     try:
-        clusters = await recompute_communities(store)
+        clusters = await recompute_communities(store, lang=lang)
         summary["clusters"], summary["bridges"] = len(clusters["clusters"]), len(clusters["bridges"])
     except Exception as exc:  # noqa: BLE001
         logger.warning("atlas nightly: clusters not recomputed", exc_info=True)

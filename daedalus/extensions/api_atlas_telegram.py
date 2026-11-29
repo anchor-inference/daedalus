@@ -66,9 +66,9 @@ def telegram_services(app: Application) -> AtlasTelegram:
     fallback = queued_drop_submit(store)
 
     async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
-                     forward: dict[str, Any] | None = None) -> str:
+                     forward: dict[str, Any] | None = None, author: dict[str, Any] | None = None) -> str:
         engine = getattr(app, "atlas_submit", None) or fallback
-        return str(await engine(text, files, source_kind, source_ref, when, job, forward=forward))
+        return str(await engine(text, files, source_kind, source_ref, when, job, forward=forward, author=author))
 
     async def session_id() -> str | None:
         row = await account.session_row()

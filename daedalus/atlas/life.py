@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 from daedalus.atlas import spend
 from daedalus.atlas.budget import Budget
 from daedalus.atlas.model import JobResult, RunContext, Wake
+from daedalus.atlas.words import say
 
 if TYPE_CHECKING:
     from daedalus.config import AtlasConfig
@@ -273,23 +274,26 @@ class Life:
 
     async def _run_one(self, job: Job, wake: Wake, run_id: str, now: datetime) -> JobResult:
         self.current = {"wake": wake.name, "job": job.name, "run_id": run_id}
-        ctx = RunContext(run_id=run_id, wake=wake.name, now=now, budget=self.budget, service=self.service)
+        speaks = getattr(self.service, "language", None)
+        ctx = RunContext(run_id=run_id, wake=wake.name, now=now, budget=self.budget, service=self.service,
+                         lang=str(speaks() if callable(speaks) else "") or "")
         calls: list[dict[str, Any]] = []
         try:
             if job.needs_model and self.budget.model() is None:
                 # With no model that may be used without the operator, the life does only its code work.
-                result = JobResult(status="idle", summary="no model is chosen for background work", journal=[])
+                result = JobResult(status="idle", summary=say(ctx.lang, "run.no_model"), journal=[])
             else:
                 with spend.metered() as calls:
                     result = await job.run(ctx)
             await self._clear_backoff(job.name)
         except asyncio.CancelledError:
-            await asyncio.shield(self.store.run_finish(run_id, JobResult(status="failed", summary="stopped", journal=[]), usage_of(calls)))
+            await asyncio.shield(self.store.run_finish(run_id, JobResult(status="failed", summary=say(ctx.lang, "run.stopped"), journal=[]), usage_of(calls)))
             raise
-        except Exception as exc:  # noqa: BLE001 — one job failing backs off alone; the wake's other jobs still run
+        except Exception:  # noqa: BLE001 — one job failing backs off alone; the wake's other jobs still run
             logger.warning("atlas life job %s failed", job.name, exc_info=True)
             await self._back_off(job.name)
-            result = JobResult(status="failed", summary=f"{type(exc).__name__}: {exc}"[:500], journal=[])
+            # What went wrong is in the log; the journal tells the operator only that it did not finish.
+            result = JobResult(status="failed", summary=say(ctx.lang, "run.failed"), journal=[])
         finally:
             self.current = None
         for entry in result.journal or []:

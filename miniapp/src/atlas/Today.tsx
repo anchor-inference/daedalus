@@ -22,7 +22,7 @@ import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
 import { invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
 import { PreviewCard, usePreview } from "./WikiView";
-import type { AssistantView, Brief, BriefItem, JournalEntry, Nudge, NudgeResult, Today } from "./types";
+import type { AssistantView, Brief, BriefItem, JournalEntry, Nudge, NudgeResult, Today, WeekReview } from "./types";
 
 export const CHAT_KEY = "/api/atlas/chat";
 export const TODAY_KEY = "/api/atlas/today";
@@ -134,12 +134,16 @@ function itemLine(item: BriefItem): string {
 }
 
 /** The night's work as counts: "filed 12 pages, linked 3". */
-function overnight(counts: Record<string, number>): string {
+function didWhat(counts: Record<string, number>): string {
   // The journal's actions the screen has words for; the rest (a later job's) are counted together, never shown by key.
   const known = Object.entries(counts).filter(([action, n]) => n > 0 && DICT[`atlas.did.${action}`]);
   const rest = Object.entries(counts).filter(([action, n]) => n > 0 && !DICT[`atlas.did.${action}`]).reduce((sum, [, n]) => sum + n, 0);
-  const parts = [...known.map(([action, n]) => plural(`atlas.did.${action}`, n)), ...(rest ? [plural("atlas.did.other", rest)] : [])];
-  return parts.length ? t("atlas.brief.overnight", { what: parts.join(", ") }) : "";
+  return [...known.map(([action, n]) => plural(`atlas.did.${action}`, n)), ...(rest ? [plural("atlas.did.other", rest)] : [])].join(", ");
+}
+
+function overnight(counts: Record<string, number>): string {
+  const what = didWhat(counts);
+  return what ? t("atlas.brief.overnight", { what }) : "";
 }
 
 function BriefList({ brief }: { brief: Brief | null }) {
@@ -157,6 +161,35 @@ function BriefList({ brief }: { brief: Brief | null }) {
           </li>
         );
       })}
+    </ul>
+  );
+}
+
+/** The week: what it added, what the background work settled, the threads left open, whom it was about. */
+function ReviewList({ review }: { review: WeekReview }) {
+  const added = [
+    review.added.pages ? plural("atlas.review.pages", review.added.pages) : "",
+    review.added.episodes ? plural("atlas.review.episodes", review.added.episodes) : "",
+  ].filter(Boolean).join(", ");
+  const from = review.added.drops ? ` ${plural("atlas.review.drops", review.added.drops)}` : "";
+  const settled = didWhat(review.settled);
+  const people = review.people.map((p) => p.title).join(", ");
+  const link = (slug: string, title: string) => {
+    const href = atlasPath("pages", slug);
+    return <a className="atlas-brief-page" href={href} onClick={(e) => go(e, href)}>{title}</a>;
+  };
+  return (
+    <ul className="atlas-brief">
+      {added && <li className="atlas-brief-item" data-section="added"><Icon name="plus" size={16} /><span className="atlas-brief-t">{added + from}</span></li>}
+      {review.pages.slice(0, 3).map((p) => (
+        <li key={p.slug} className="atlas-brief-item" data-section="page"><Icon name="note" size={16} /><span className="atlas-brief-t">{link(p.slug, p.title)}</span></li>
+      ))}
+      {settled && <li className="atlas-brief-item" data-section="settled"><Icon name="check" size={16} /><span className="atlas-brief-t">{t("atlas.review.settled", { what: settled })}</span></li>}
+      {review.threads.map((th) => (
+        <li key={th.slug} className="atlas-brief-item" data-section="thread"><Icon name="flag" size={16} />
+          <span className="atlas-brief-t">{t("atlas.brief.thread", { what: th.what || th.title })}</span>{th.what && link(th.slug, th.title)}</li>
+      ))}
+      {people && <li className="atlas-brief-item" data-section="people"><Icon name="user" size={16} /><span className="atlas-brief-t">{t("atlas.review.people", { names: people })}</span></li>}
     </ul>
   );
 }
@@ -181,7 +214,7 @@ function NudgeCard({ nudge, sessionId, toast }: { nudge: Nudge; sessionId: strin
     <article className="atlas-nudge" data-nudge={nudge.id} data-kind={nudge.kind}>
       <div className="atlas-nudge-head">
         <Icon name={nudge.kind === "date" ? "calendar" : nudge.kind === "person" ? "user" : nudge.kind === "contradiction" ? "alert" : nudge.kind === "synthesis" ? "shapes" : "flag"} size={16} />
-        <span className="atlas-nudge-kind">{t(`atlas.nudge.kind.${nudge.kind}`)}</span>
+        <span className="atlas-nudge-kind">{t(`atlas.nudge.kind.${nudge.kind}`)}{nudge.kind === "synthesis" && (nudge.count ?? 0) > 1 ? ` · ${plural("atlas.nudge.count", nudge.count ?? 0)}` : ""}</span>
       </div>
       <h3 className="atlas-nudge-title">{nudge.title}</h3>
       {nudge.body && <p className="atlas-nudge-body">{nudge.body}</p>}
@@ -231,7 +264,8 @@ function StateBlock({ today, view }: { today: Today; view: AssistantView | undef
   return (
     <dl className="atlas-state">
       <div><dt>{t("atlas.state.answers")}</dt><dd><ModelChip view={view} /></dd></div>
-      <div><dt>{t("atlas.state.compile")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.compile_today), cap: usd(s.spend.caps.compile) })}</dd></div>
+      {/* The compiling cap of 0 is "no limit" (the life's 0 is "nothing at all"): it read "$0.01 of $0". */}
+      <div><dt>{t("atlas.state.compile")}</dt><dd className="num">{s.spend.caps.compile > 0 ? t("atlas.state.of", { spent: usd(s.spend.compile_today), cap: usd(s.spend.caps.compile) }) : t("atlas.state.noCap", { spent: usd(s.spend.compile_today) })}</dd></div>
       <div><dt>{t("atlas.state.life")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.life_24h), cap: usd(s.spend.caps.life) })}</dd></div>
       {s.next_run_at && <div><dt>{t("atlas.state.next")}</dt><dd className="num">{relTime(s.next_run_at)}</dd></div>}
     </dl>
@@ -297,6 +331,12 @@ function DayParts({ today, view, sessionId, toast }: { today: Today; view: Assis
         <BriefList brief={today.brief} />
         {today.brief?.offer_telegram && <TelegramOffer brief={today.brief} />}
       </section>
+      {today.review && (
+        <section className="atlas-day-sec" data-part="review">
+          <h2 className="atlas-day-h">{t("atlas.day.review")}</h2>
+          <ReviewList review={today.review} />
+        </section>
+      )}
       {today.nudges.length > 0 && (
         <section className="atlas-day-sec" data-part="nudges">
           <h2 className="atlas-day-h">{t("atlas.day.nudges")}</h2>
@@ -321,9 +361,10 @@ function DayParts({ today, view, sessionId, toast }: { today: Today; view: Assis
 function DayCard({ today, view, sessionId, toast }: { today: Today; view: AssistantView | undefined; sessionId: string; toast: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const chips = dayChips(today);
-  const headline = today.brief?.headline || (chips.length ? "" : t("atlas.brief.quiet"));
   // One line in the flow above the conversation, the list starting under it; opened, the day pushes the list down.
-  const line = [headline, ...chips].filter(Boolean).join(" · ");
+  // The chips, in the reader's language, when there are any; the brief's own headline only when there are not:
+  // both at once said the dates twice ("dates: 2 · 2 dates").
+  const line = chips.length ? chips.join(" · ") : today.brief?.headline || t("atlas.brief.quiet");
   return (
     <div className={`atlas-daycard ${open ? "open" : ""}`} data-part="daycard">
       <button type="button" className="atlas-daycard-head" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-action="day-toggle">
@@ -338,7 +379,8 @@ function DayCard({ today, view, sessionId, toast }: { today: Today; view: Assist
 
 export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (text: string) => void }) {
   const { data: view, error, refresh } = useQuery<AssistantView>(CHAT_KEY, { staleMs: 30000 });
-  const today = useQuery<Today>(TODAY_KEY, { staleMs: 15000, pollMs: 60000 }).data;
+  const dayQuery = useQuery<Today>(TODAY_KEY, { staleMs: 15000, pollMs: 60000 });
+  const today = dayQuery.data;
   const status = useAtlasStatus().data;
   const [opening, setOpening] = useState<string | null>(null);
   const { index } = useLinks();
@@ -402,10 +444,14 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
     return <>{header}<div className="screen page-list"><div className="atlas-side-note" role="alert">{t("atlas.chat.error")} <Button size="sm" onClick={() => void refresh()}>{t("common.retry")}</Button></div></div></>;
   }
   const showDay = !first && !!today;
+  // A day that could not be read says so where it would stand: it once just vanished, the column and the
+  // phone's card gone with nothing to tell a failure from a quiet day.
+  const dayFailed = !first && !today && !!dayQuery.error;
+  const dayNote = dayFailed ? <p className="atlas-side-note atlas-day-failed" role="alert">{t("atlas.day.failed")}</p> : undefined;
   return (
     <>
       {header}
-      <div className={`screen page-full atlas-today ${showDay && wide ? "with-day" : ""}`} data-atlas-view="today" data-first={first ? "" : undefined}>
+      <div className={`screen page-full atlas-today ${(showDay || dayFailed) && wide ? "with-day" : ""}`} data-atlas-view="today" data-first={first ? "" : undefined}>
         <div className="atlas-today-talk" onMouseOver={over} onMouseLeave={out} onFocus={keys.onFocus} onBlur={keys.onBlur} onPointerDown={keys.onPointerDown} onClick={(e) => {
           const link = (e.target as Element).closest?.("a[href^='/app/atlas/']") as HTMLAnchorElement | null;
           if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -418,7 +464,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("today"))} toast={toast} embedded headless
-                banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : undefined}
+                banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
                 flow={<Offers sessionId={sessionId} toast={toast} />} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
@@ -426,6 +472,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
           {at && <PreviewCard at={at} />}
         </div>
         {showDay && wide && <aside className="atlas-today-day" aria-label={t("atlas.day.title")}><DayParts today={today!} view={view} sessionId={sessionId} toast={toast} /></aside>}
+        {dayFailed && wide && <aside className="atlas-today-day" aria-label={t("atlas.day.title")}>{dayNote}</aside>}
       </div>
     </>
   );

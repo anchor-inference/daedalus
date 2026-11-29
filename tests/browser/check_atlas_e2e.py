@@ -90,7 +90,9 @@ def packages() -> list[ModuleType]:
     return [importlib.import_module(f"{atlas_e2e_parts.__name__}.{name}") for name in ordered]
 
 
-def main() -> int:
+def main(then: Callable[[Host, Any], None] | None = None) -> int:
+    """The whole run; ``then`` is handed the first host and the browser after every package has run, for a
+    tool that wants the screens over what the host really made (``atlas_shots.py``) without the restart."""
     offline.refuse_the_network()
     clip = ThreadingHTTPServer(("127.0.0.1", free_port()), Clip)
     threading.Thread(target=clip.serve_forever, daemon=True).start()
@@ -125,6 +127,12 @@ def main() -> int:
                 started = time.monotonic()
                 module.run(host, browser, word)
                 print(f"  {name}: ok ({time.monotonic() - started:.1f} s)")
+            if then is not None:
+                then(host, browser)
+                context.close()
+                browser.close()
+                clip.shutdown()
+                return 0
             restart = not ONLY or "restart" in ONLY
             if restart:
                 if ONLY and "telegram" not in ONLY:

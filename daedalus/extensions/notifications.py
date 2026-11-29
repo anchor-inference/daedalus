@@ -609,6 +609,15 @@ class NotificationService:
         await self._announce(view, merged=merged, toast=decision.toast, push=pushed, desktop=decision.desktop, telegram=telegram, more=decision.more)
         return view
 
+    async def tell_telegram(self, title: str, body: str) -> str:
+        """Send one message to the operator's Telegram chat, written as a notification is, for a producer whose
+        own setting chose Telegram for words that must not go to the other channels (the brief's text goes to
+        Telegram, while its push only says the brief is ready). The producer keeps its own rules (quiet hours);
+        the outcome is returned as the router's would be."""
+        view = cast("NotificationView", {"title": title, "body": body, "actions": [], "session_id": None, "request_ref": None, "id": 0,
+                                         "category": "system", "resolved": None})
+        return await self._send_telegram("general", view)
+
     async def _send_telegram(self, route: str, view: NotificationView) -> str:
         front = self._front()
         if front is None:

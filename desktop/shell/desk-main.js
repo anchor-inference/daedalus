@@ -176,11 +176,13 @@ module.exports = function startDesk({ app, dir, getMain, showMain, getStrings, g
     }
     quickMode = desk.quickMode(extra && extra.mode);
     place(window);
+    // The mode is told before the window is shown, so the page has drawn the right box by its first frame:
+    // told after, that frame was the box the window was hidden with, Quick Chat flashing before Quick Drop.
+    window.webContents.send('quick:shown', { ...extra, mode: quickMode });
     // A Mac does not hand the keyboard to a window of a program that is not the active one.
     if (process.platform === 'darwin') app.focus({ steal: true });
     window.show();
     window.focus();
-    window.webContents.send('quick:shown', { ...extra, mode: quickMode });
   }
 
   // A shortcut pressed over its own open window closes it; pressed over the other mode's, it turns

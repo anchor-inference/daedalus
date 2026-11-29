@@ -228,7 +228,7 @@ export type PageRef = { slug: string; title: string; sensitivity?: Sensitivity; 
 export type NudgeAction = { type: "open" | "ask" | "collect" | string; link?: string; page?: PageRef; pages?: PageRef[]; title?: string;
   calendar?: { title: string; date: string; page: string } };
 export type Nudge = { id: string; kind: string; subject_key: string; title: string; body: string; pages: PageRef[];
-  action: NudgeAction; score: number; status: string; due_at: string; created_at: string; sensitive?: boolean };
+  action: NudgeAction; score: number; status: string; due_at: string; created_at: string; sensitive?: boolean; count?: number };
 /** One line of the brief, by its section: a date, a calendar or planner event, a reminder, an open thread, the night's counts. */
 export type BriefItem = { section: "date" | "event" | "reminder" | "thread" | "overnight" | string; on?: string; at?: string; what?: string; title?: string;
   text?: string; since?: string; yearly?: boolean; source?: string; page?: PageRef | null; counts?: Record<string, number> };
@@ -236,8 +236,18 @@ export type Brief = { date: string; items: BriefItem[]; text_md: string; prepare
   offer_telegram?: boolean };
 export type JournalEntry = { id: string; run_id?: string | null; at: string; actor?: string; action: string; summary: string; slugs?: string[];
   undone_at?: string | null; can_undo?: boolean };
+/** The week on Today, counted by the host (no model call); it lives inside the mode, so it may name any page. */
+export type WeekReview = {
+  from: string; to: string; at: string;
+  added: { pages: number; episodes: number; drops: number };
+  settled: Record<string, number>;
+  pages: { slug: string; title: string }[];
+  threads: { slug: string; title: string; what: string }[];
+  people: { slug: string; title: string; n: number }[];
+};
 export type Today = {
   brief: Brief | null;
+  review?: WeekReview | null;
   nudges: Nudge[];
   did: { run_id: string | null; at: string | null; summary: string; entries: JournalEntry[] } | null;
   state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; caps: { compile: number; life: number } }; next_run_at: string | null };

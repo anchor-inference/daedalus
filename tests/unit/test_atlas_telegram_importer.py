@@ -18,6 +18,18 @@ from daedalus.stores.database import Database
 from tests.support.fake_telegram import CHANNEL_ID, ME_ID, PERSON_ID, FakeMessage, FakeTelegramClient, File, Media
 
 
+@pytest.fixture(autouse=True)
+def fresh_pace() -> Any:
+    """The account's flood wait is one object for the whole process, as it is for the host's one account. A test
+    here that meets a flood wait held it for the tests after it, and the lookups of the next module's tests then
+    filed a forwarded post "from its own words" without reading it, failing only when this module ran first."""
+    from daedalus.atlas.enrich import TELEGRAM_PACE
+
+    before = TELEGRAM_PACE.until
+    yield
+    TELEGRAM_PACE.until = before
+
+
 class Ingest:
     """The fake ingest engine: records every drop, can be slow, and checks it is never called twice at once."""
 
@@ -28,7 +40,7 @@ class Ingest:
         self.most_in_flight = 0
         self.after: dict[int, Any] = {}
 
-    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "", forward: Any = None) -> str:
+    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "", forward: Any = None, author: Any = None) -> str:
         self.in_flight += 1
         self.most_in_flight = max(self.most_in_flight, self.in_flight)
         try:
@@ -312,3 +324,19 @@ def test_a_self_destructing_media_message_is_never_downloadable() -> None:
     message = FakeMessage(ME_ID, 1, datetime.now(UTC), media=Media(ttl_seconds=5), photo=object(), file=File(10, "image/jpeg"))
     plain = _plain(message)
     assert plain.media is not None and plain.media.self_destructing and not plain.media.downloadable
+
+
+def test_the_author_of_a_message_is_its_forwards_origin_or_someone_elses_sender_never_the_operator() -> None:
+    from daedalus.atlas.telegram_client import TgMessage
+    from daedalus.atlas.telegram_importer import author_of
+
+    def message(**fields: Any) -> TgMessage:
+        base: dict[str, Any] = {"id": 1, "chat_id": "900", "date": datetime(2026, 10, 6, tzinfo=UTC), "text": "т", "sender_id": "4242",
+                                "sender_name": "Маша", "outgoing": False, "grouped_id": None, "reply_to_id": None, "forwarded_from": "",
+                                "service": "", "media": None}
+        return TgMessage(**(base | fields))
+
+    assert author_of(message()) == {"name": "Маша", "keys": [["telegram", "user_id", "4242"]]}
+    assert author_of(message(outgoing=True)) is None, "the operator's own message names no author"
+    assert author_of(message(outgoing=True, forwarded_from="Пётр", forward_user="Petr_K")) == {"name": "Пётр", "keys": [["telegram", "username", "petr_k"]]}
+    assert author_of(message(forwarded_from="Канал")) is None, "a forward from a channel or a hidden sender has no person to bind"

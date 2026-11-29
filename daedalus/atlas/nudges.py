@@ -46,6 +46,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from daedalus.atlas.model import JobResult, Nudge, RunContext
+from daedalus.atlas.words import say
 from daedalus.host.notify_routing import in_quiet_hours
 from daedalus.host.notify_text import render
 from daedalus.stores import recurrence
@@ -262,7 +263,9 @@ def nudge_dict(nudge: Nudge) -> dict[str, Any]:
     """The route shape of a nudge; ``sensitive`` tells the screen not to repeat its title outside the mode."""
     return {"id": nudge.id, "kind": nudge.kind, "subject_key": nudge.subject_key, "title": nudge.title, "body": nudge.body,
             "pages": nudge.pages, "action": nudge.action, "score": round(nudge.score, 3), "status": nudge.status,
-            "due_at": nudge.due_at, "created_at": nudge.created_at, "sensitive": not all(ordinary(p) for p in nudge.pages)}
+            "due_at": nudge.due_at, "created_at": nudge.created_at, "sensitive": not all(ordinary(p) for p in nudge.pages),
+            # How many pages it is about, for the app to word: the title used to end in a bare "(3)".
+            "count": len(nudge.pages)}
 
 
 def ordinary(page: Mapping[str, Any] | None) -> bool:
@@ -705,5 +708,5 @@ async def scan_nudges(ctx: RunContext, *, book: NudgeBook, settings: Callable[[]
                             policy=Policy(per_day=int(found.get("per_day", 3)), repeat_days=int(found.get("repeat_days", 30))),
                             lang=str(found.get("lang") or ""), deliver=deliver, run_id=ctx.run_id)
     if not any(tally.values()):
-        return JobResult("idle")
-    return JobResult("done", ", ".join(f"{name} {count}" for name, count in tally.items() if count))
+        return JobResult("idle", say(ctx.lang, "run.idle"))
+    return JobResult("done", say(ctx.lang, "nudges.done", shown=tally.get("shown", 0), queued=tally.get("queued", 0)))

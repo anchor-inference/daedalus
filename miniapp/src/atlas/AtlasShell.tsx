@@ -41,8 +41,11 @@ function countOf(view: AtlasView, status: AtlasStatus | undefined): { n: number;
 }
 
 /** The assistant's state in one line at the foot of the list: idle, filing N, or stopped. */
-export function assistantLine(status: AtlasStatus | undefined): { tone: "idle" | "running" | "failed"; text: string } {
+export function assistantLine(status: AtlasStatus | undefined, unreachable = false): { tone: "idle" | "running" | "failed"; text: string } {
   const a = status?.archivist;
+  // A status that could not be read is said as such: "connecting…" stood there for good when the host
+  // answered with an error, a wait that would never end.
+  if (!a && unreachable) return { tone: "failed", text: t("atlas.assistant.unreachable") };
   if (!a) return { tone: "idle", text: t("atlas.assistant.unknown") };
   if (a.state === "error") return { tone: "failed", text: a.detail || t("atlas.assistant.error") };
   if (a.compiling > 0) return { tone: "running", text: plural("atlas.assistant.compiling", a.compiling) };
@@ -51,7 +54,7 @@ export function assistantLine(status: AtlasStatus | undefined): { tone: "idle" |
 
 function AtlasRows({ view }: { view: AtlasView }) {
   const { data: status, error } = useAtlasStatus();
-  const line = assistantLine(status);
+  const line = assistantLine(status, !!error);
   return (
     <div className="sb-list atlas-list">
       <div className="sb-pinned-nav atlas-nav" role="group" aria-label={t("atlas.places")}>
@@ -72,7 +75,6 @@ function AtlasRows({ view }: { view: AtlasView }) {
           <kbd className="sb-nav-kbd">{QUICK_KEY}</kbd>
         </button>
       </div>
-      {error && !status && <div className="atlas-side-note" role="alert">{t("atlas.status.error")}</div>}
       {status && status.clusters.length > 0 && <>
         <div className="sb-sec"><span>{t("atlas.clusters")}</span><span className="num atlas-sec-n">{status.counts.clusters}</span></div>
         {status.clusters.map((c) => {

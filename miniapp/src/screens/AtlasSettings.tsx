@@ -34,6 +34,8 @@ const DEFAULTS: AtlasSection = {
   chat_preset: "", read_chats: false, brief: true, brief_time: "08:30", review_day: "sun", review_time: "18:00", nudges_per_day: 3,
   brief_telegram: false, brief_push: false, life: true, life_usd_per_day: 0.25,
   enrich: true, enrich_public_channels: true, enrich_search_drops: true, enrich_search_imports: false,
+  enrich_fetches_per_drop: 4, enrich_fetches_per_import: 300, enrich_kb_per_drop: 600, enrich_seconds_per_drop: 30,
+  enrich_channel_posts: 5, enrich_channel_hours: 24,
 };
 
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`).map((id) => ({ id, label: id }));
@@ -165,6 +167,18 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         <Row title={t("settings.atlas.enrichSearchImports")} desc={t("settings.atlas.enrichSearchImports.sub")} data-setting="atlas.enrich_search_imports">
           <Switch checked={!!atlas.enrich_search_imports} label={t("settings.atlas.enrichSearchImports")} onChange={(enrich_search_imports) => put({ enrich_search_imports })} />
         </Row>
+        <NumRow id="atlas-enrich-drop" setting="atlas.enrich_fetches_per_drop" title={t("settings.atlas.enrichPerDrop")} desc={t("settings.atlas.enrichPerDrop.sub")}
+          value={atlas.enrich_fetches_per_drop ?? 4} min={0} max={20} step={1} onSave={(enrich_fetches_per_drop) => put({ enrich_fetches_per_drop })} />
+        <NumRow id="atlas-enrich-import" setting="atlas.enrich_fetches_per_import" title={t("settings.atlas.enrichPerImport")} desc={t("settings.atlas.enrichPerImport.sub")}
+          value={atlas.enrich_fetches_per_import ?? 300} min={0} max={100000} step={10} onSave={(enrich_fetches_per_import) => put({ enrich_fetches_per_import })} />
+        <NumRow id="atlas-enrich-kb" setting="atlas.enrich_kb_per_drop" title={t("settings.atlas.enrichKb")} desc={t("settings.atlas.enrichKb.sub")} unit={t("settings.unit.kb")}
+          value={atlas.enrich_kb_per_drop ?? 600} min={16} max={20000} step={16} onSave={(enrich_kb_per_drop) => put({ enrich_kb_per_drop })} />
+        <NumRow id="atlas-enrich-seconds" setting="atlas.enrich_seconds_per_drop" title={t("settings.atlas.enrichSeconds")} desc={t("settings.atlas.enrichSeconds.sub")} unit={t("settings.unit.seconds")}
+          value={atlas.enrich_seconds_per_drop ?? 30} min={5} max={300} step={5} onSave={(enrich_seconds_per_drop) => put({ enrich_seconds_per_drop })} />
+        <NumRow id="atlas-enrich-posts" setting="atlas.enrich_channel_posts" title={t("settings.atlas.enrichPosts")} desc={t("settings.atlas.enrichPosts.sub")}
+          value={atlas.enrich_channel_posts ?? 5} min={0} max={20} step={1} onSave={(enrich_channel_posts) => put({ enrich_channel_posts })} />
+        <NumRow id="atlas-enrich-hours" setting="atlas.enrich_channel_hours" title={t("settings.atlas.enrichHours")} desc={t("settings.atlas.enrichHours.sub")} unit={t("settings.unit.hours")}
+          value={atlas.enrich_channel_hours ?? 24} min={1} max={720} step={1} onSave={(enrich_channel_hours) => put({ enrich_channel_hours })} />
       </SetGroup>
       <SetGroup title={t("settings.atlas.group.nudges")} help={t("settings.atlas.group.nudges.help")} data-setting="atlas.nudges">
         <NumRow id="atlas-nudges" setting="atlas.nudges_per_day" title={t("settings.atlas.nudges")} desc={t("settings.atlas.nudges.sub")}

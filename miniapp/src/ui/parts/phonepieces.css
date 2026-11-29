@@ -78,15 +78,6 @@
   .ph-strip { flex: none; display: flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: 32px; padding: 6px var(--gutter); font-size: var(--fs-13); font-weight: 500; background: var(--surface-2); color: var(--fg-2); }
   .ph-strip.bad { background: color-mix(in srgb, var(--bad) 12%, var(--bg)); color: var(--bad); }
   .ph-strip.warn { background: color-mix(in srgb, var(--warn) 12%, var(--bg)); color: var(--warn); }
-  .ph-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); color: var(--fg); font-size: var(--fs-14); line-height: 1.4; }
-  .ph-note > .ic { flex: none; margin-top: 1px; }
-  .ph-note.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); } .ph-note.warn > .ic { color: var(--warn); }
-  .ph-note.bad { background: color-mix(in srgb, var(--bad) 12%, transparent); } .ph-note.bad > .ic { color: var(--bad); }
-  .ph-note.info { background: color-mix(in srgb, var(--info) 12%, transparent); } .ph-note.info > .ic { color: var(--info); }
-  .ph-note-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .ph-note-m { margin-top: 2px; font-size: var(--fs-13); color: var(--fg-2); }
-  .ph-note-act { margin-top: var(--space-2); display: flex; gap: var(--space-2); flex-wrap: wrap; }
-  .ph-note-act .ph-btn { background: color-mix(in srgb, var(--fg) 10%, transparent); }
   .ph-note-act .btn { min-height: var(--row-h-touch); }
   /* A group's label over a list: words in the design's grey, not tracked capitals. */
   .ph-gl { padding: var(--space-5) calc(var(--gutter) + 4px) var(--space-2); font-size: var(--fs-13); font-weight: 500; color: var(--fg-3); }
@@ -159,3 +150,15 @@
   /* orchestration: one card and one sheet for what waits, the list of projects */
   .ph-btn.grow, .needs-card .btn.grow { flex: 1; min-width: 0; }
 }
+
+/* The note the Banner primitive draws, at every width: kept inside the phone block above it was left unstyled
+   on a desktop, its icon on a line of its own over the words. */
+.ph-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); color: var(--fg); font-size: var(--fs-14); line-height: 1.4; }
+.ph-note > .ic { flex: none; margin-top: 1px; }
+.ph-note.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); } .ph-note.warn > .ic { color: var(--warn); }
+.ph-note.bad { background: color-mix(in srgb, var(--bad) 12%, transparent); } .ph-note.bad > .ic { color: var(--bad); }
+.ph-note.info { background: color-mix(in srgb, var(--info) 12%, transparent); } .ph-note.info > .ic { color: var(--info); }
+.ph-note-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ph-note-m { margin-top: 2px; font-size: var(--fs-13); color: var(--fg-2); }
+.ph-note-act { margin-top: var(--space-2); display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.ph-note-act .ph-btn { background: color-mix(in srgb, var(--fg) 10%, transparent); }

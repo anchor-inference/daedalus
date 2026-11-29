@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from daedalus.atlas import brief as atlas_brief
 from daedalus.atlas.nudges import Policy, nudge_dict
+from daedalus.extensions.api_atlas import refusal
 from daedalus.extensions.atlas import atlas_service
 from daedalus.extensions.atlas_assistant import Assistant, assistant_of
 
@@ -78,9 +79,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         try:
             return await running().act(nudge_id, body.choice)
         except LookupError:
-            raise HTTPException(404, "no such suggestion") from None
+            raise refusal(404, "atlas.not_found", "no such suggestion") from None
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise refusal(409, "atlas.conflict", str(exc)) from None
 
     @api.get("/api/atlas/nudges/mutes")
     async def atlas_nudge_mutes(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

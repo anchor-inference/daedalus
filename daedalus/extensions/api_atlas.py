@@ -67,14 +67,18 @@ STEP_VIEW = {
 terms (``extracting``, ``compiling``); the page draws a tool chip and a sentence per step."""
 
 
-def _refused(exc: Exception) -> HTTPException:
-    if isinstance(exc, AtlasNotFound):
-        return HTTPException(404, str(exc))
-    if isinstance(exc, AtlasConflict):
-        return HTTPException(409, str(exc))
+def refusal(status: int, code: str, reason: str) -> HTTPException:
+    """An Atlas route's refusal: a stable ``code`` the app words in the operator's language, and the host's own
+    ``reason`` for a log or a developer. The reason was what the page showed — "Atlas node not found: <slug>"."""
+    return HTTPException(status, {"code": code, "reason": reason})
+
+
+def refused(exc: Exception) -> HTTPException:
     if isinstance(exc, DropRefused):
-        return HTTPException(413, str(exc))
-    return HTTPException(400, str(exc))
+        return refusal(413, "atlas.too_large", str(exc))
+    if isinstance(exc, AtlasError):
+        return refusal(exc.status, exc.code, str(exc))
+    return refusal(400, "atlas.refused", str(exc))
 
 
 @contextlib.contextmanager
@@ -83,7 +87,7 @@ def _answering() -> Iterator[None]:
     try:
         yield
     except (AtlasError, MarkdownError) as exc:
-        raise _refused(exc) from None
+        raise refused(exc) from None
 
 
 def node_row(node: Mapping[str, Any]) -> dict[str, Any]:
@@ -347,7 +351,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     def service() -> AtlasService:
         found = atlas_service(app)
         if found is None:
-            raise HTTPException(404, "The Atlas mode is switched off")
+            raise refusal(404, "atlas.off", "The Atlas mode is switched off")
         return found
 
     # -- status
@@ -481,7 +485,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         s = service()
         drop = await s.get_drop(drop_id)
         if drop is None:
-            raise HTTPException(404, "Drop not found")
+            raise refusal(404, "atlas.not_found", "Drop not found")
         return await drop_view(s, drop)
 
     @api.post("/api/atlas/drops/{drop_id}/clarify")
@@ -622,7 +626,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         with _answering():
             node = await s.read_page(slug, include_sensitive=True)
         if node is None:
-            raise HTTPException(404, f"Atlas node not found: {slug}")
+            raise refusal(404, "atlas.not_found", f"Atlas node not found: {slug}")
         back, out = await s.store.edges_touching(slug, include_sensitive=True)
         others = [e["from_slug"] for e in back] + [e["to_slug"] for e in out]
         found = await s.store.node_lites([o for o in others if o != slug], include_sensitive=True)
@@ -641,7 +645,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         with _answering():
             node = await s.read_page(slug, include_sensitive=True)
         if node is None:
-            raise HTTPException(404, f"Atlas node not found: {slug}")
+            raise refusal(404, "atlas.not_found", f"Atlas node not found: {slug}")
         return {"slug": node["slug"], "title": node["title"], "kind": node["kind"], "summary": node["summary"],
                 "cluster_id": node["cluster_id"], "sensitivity": node["sensitivity"], "updated_at": node["updated_at"],
                 "excerpt": _excerpt(node["body_md"])}
@@ -828,7 +832,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                 raise HTTPException(400, "a neighbourhood needs a focus")
             with _answering():
                 if await s.read_page(focus, include_sensitive=True) is None:
-                    raise HTTPException(404, f"Atlas node not found: {focus}")
+                    raise refusal(404, "atlas.not_found", f"Atlas node not found: {focus}")
                 around = await s.neighbourhood(focus, include_sensitive=True, depth=depth, relations=relation or None, max_nodes=cap)
             ordered = sorted(around["nodes"], key=lambda n: n.get("distance", 0))
             only = [n["slug"] for n in ordered]
@@ -851,7 +855,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         s = service()
         edge = await s.store.get_edge(edge_id)
         if edge is None:
-            raise HTTPException(404, "no such edge")
+            raise refusal(404, "atlas.not_found", "no such edge")
         return {"deleted": await s.unlink(edge["from_slug"], edge["to_slug"], edge["relation"])}
 
     @api.post("/api/atlas/clusters/recompute", status_code=202)

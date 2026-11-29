@@ -66,10 +66,6 @@ def run(host: Any, browser: Any, word: Any) -> None:
         return json.dumps({"episode": {"title": "Сохранённые ссылки и пересылки", "summary_md": "Сохранил статью, пост из канала и номер.", "quotes": []},
                            "summary": "день", "sensitivity": "normal", "confidence": 0.9, "create": create}, ensure_ascii=False)
 
-    # The run's scripted model books each call in its host's database; a part that started a second host over the
-    # same model (the assistant's blank one) leaves it pointing at that host's database, closed by now, and every
-    # compile call here then failed with "database is not open" and the day was filed one message at a time.
-    host.model.db = host.app.db
     service = host.app.extensions["atlas"]
     fetcher = service.ingest.extractors.pages
     before_client = fetcher.client
