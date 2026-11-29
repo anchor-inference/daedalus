@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -314,7 +315,7 @@ async def test_a_browser_may_belong_to_a_service_and_every_browser_row_survives(
         await db.close()
 
 
-MEMORY = next(i for i, step in enumerate(MIGRATIONS) if isinstance(step, tuple) and "CREATE TABLE atlas_vocabulary" in step[0])
+MEMORY = _step("_atlas_memory")
 _ATLAS_REFERENCING = ("atlas_embeddings", "atlas_edges", "atlas_revisions", "atlas_lint_issues", "atlas_reminders")
 
 
@@ -470,7 +471,13 @@ async def test_a_memory_migration_that_raises_leaves_the_vault_as_it_was_and_clo
     path = tmp_path / "vault.sqlite"
     await _vault_before_memory(path, monkeypatch)
     schema = _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name")
-    broken = (MIGRATIONS[MEMORY][0] + "\nSELECT no_such_function();", True)
+    real = MIGRATIONS[MEMORY]
+
+    async def breaks_after(conn: Any) -> None:
+        await real.step(conn)  # type: ignore[union-attr]
+        await conn.execute("SELECT no_such_function()")
+
+    broken = database_module.DataMigration("SELECT 1;", breaks_after, foreign_keys_off=True)
     monkeypatch.setattr(database_module, "MIGRATIONS", [*MIGRATIONS[:MEMORY], broken])
     db = Database(path, local_env="container")
     with pytest.raises(sqlite3.OperationalError):
@@ -478,3 +485,34 @@ async def test_a_memory_migration_that_raises_leaves_the_vault_as_it_was_and_clo
     assert db._conn is None
     assert _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name") == schema
     assert _rows(path, "SELECT version FROM schema_version") == [(MEMORY,)]
+
+
+async def test_the_memory_migration_run_again_over_itself_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Other tables' migration tests lower the version of a whole database and run every later migration again;
+    this one must then neither fail nor lose a column's value (a rebuild repeated would copy from a table it
+    already rebuilt)."""
+    path = tmp_path / "vault.sqlite"
+    await _vault_before_memory(path, monkeypatch)
+    db = Database(path, local_env="container")
+    await db.open()
+    try:
+        await db.execute("UPDATE atlas_nodes SET role = 'episode', parent_slug = 'max', occurred_from = '2025-01-01' WHERE slug = 'plain'")
+        await db.execute("UPDATE schema_version SET version = ?", (MEMORY,))
+    finally:
+        await db.close()
+    before = _rows(path, "SELECT * FROM atlas_nodes ORDER BY id")
+    edges = _rows(path, "SELECT * FROM atlas_edges ORDER BY id")
+    words = _rows(path, "SELECT * FROM atlas_vocabulary ORDER BY axis, word")
+    schema = _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name")
+    again = Database(path, local_env="container")
+    await again.open()
+    try:
+        assert int((await again.fetchone("SELECT version FROM schema_version"))["version"]) == len(MIGRATIONS)
+        assert [r[0] for r in await again.fetchall("PRAGMA integrity_check")] == ["ok"]
+        assert await again.fetchall("PRAGMA foreign_key_check") == []
+    finally:
+        await again.close()
+    assert _rows(path, "SELECT * FROM atlas_nodes ORDER BY id") == before
+    assert _rows(path, "SELECT * FROM atlas_edges ORDER BY id") == edges
+    assert _rows(path, "SELECT * FROM atlas_vocabulary ORDER BY axis, word") == words
+    assert _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name") == schema

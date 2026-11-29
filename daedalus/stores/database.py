@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import suppress
@@ -108,6 +109,9 @@ class DataMigration:
 
     sql: str
     step: Callable[[aiosqlite.Connection], Awaitable[None]]
+    foreign_keys_off: bool = False
+    """Run with foreign keys off, for a step that rebuilds a table other tables reference. The pragma is a
+    no-op inside a transaction, so it is set before the migration's BEGIN and set back after it."""
 
 
 Migration = str | Callable[["Database"], "str | DataMigration"] | tuple[str, bool] | DataMigration
@@ -4542,7 +4546,7 @@ MIGRATIONS.append(DataMigration("SELECT 1;", _share_unlock_tries))
 # the host can index and filter on; the keys are taken out of the stored frontmatter so there is one
 # source. The settle pass's "probably the same" marks become edges of their own relation, since the
 # edge table can now take one, and the journal moves out of the kv table into rows.
-ATLAS_MEMORY_SQL = """
+ATLAS_NODES_REBUILD_SQL = """
 CREATE TABLE atlas_nodes_rebuilt (
     id TEXT PRIMARY KEY,
     slug TEXT NOT NULL UNIQUE,
@@ -4594,7 +4598,9 @@ CREATE INDEX atlas_nodes_by_role ON atlas_nodes(role);
 CREATE INDEX atlas_nodes_by_parent ON atlas_nodes(parent_slug);
 CREATE INDEX atlas_nodes_by_period ON atlas_nodes(occurred_from, occurred_to);
 CREATE INDEX atlas_nodes_unsettled ON atlas_nodes(settled) WHERE deleted_at IS NULL;
+"""
 
+ATLAS_EDGES_REBUILD_SQL = """
 CREATE TABLE atlas_edges_rebuilt (
     id TEXT PRIMARY KEY,
     from_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
@@ -4613,8 +4619,9 @@ ALTER TABLE atlas_edges_rebuilt RENAME TO atlas_edges;
 CREATE INDEX atlas_edges_from ON atlas_edges(from_slug);
 CREATE INDEX atlas_edges_to ON atlas_edges(to_slug);
 CREATE INDEX atlas_edges_relation ON atlas_edges(relation);
+"""
 
--- One edge per pair, written from the slug that sorts first, so a pair marked from both ends is one link.
+ATLAS_MEMORY_SQL = """-- One edge per pair, written from the slug that sorts first, so a pair marked from both ends is one link.
 INSERT OR IGNORE INTO atlas_edges(id, from_slug, to_slug, relation, why, confidence, raw_id, created_at)
 SELECT lower(hex(randomblob(16))), min(n.slug, m.value), max(n.slug, m.value), 'probably_same',
        'settle: probably the same', 0.5, NULL, n.updated_at
@@ -4625,27 +4632,26 @@ WHERE json_extract(frontmatter_json, '$.doubt.same_as') IS NOT NULL;
 UPDATE atlas_nodes SET frontmatter_json = json_remove(frontmatter_json, '$.doubt')
 WHERE json_type(frontmatter_json, '$.doubt') = 'object' AND json_extract(frontmatter_json, '$.doubt') = '{}';
 
-ALTER TABLE atlas_raw_items ADD COLUMN occurred_at TEXT;
 -- An imported message's drop carries the message's own date as the first trace entry's ``at``; a hand
 -- drop's is when it was dropped, which is also when it happened.
 UPDATE atlas_raw_items SET occurred_at = coalesce(
     (SELECT min(json_extract(d.trace_json, '$[0].at')) FROM atlas_drops d
      WHERE d.raw_id = atlas_raw_items.id
         OR EXISTS (SELECT 1 FROM json_each(d.trace_json, '$[0].files') f WHERE f.value = atlas_raw_items.id)),
-    created_at);
-CREATE INDEX atlas_raw_items_by_occurred ON atlas_raw_items(occurred_at);
+    created_at)
+WHERE occurred_at IS NULL;
+CREATE INDEX IF NOT EXISTS atlas_raw_items_by_occurred ON atlas_raw_items(occurred_at);
 
 UPDATE atlas_nodes SET
     occurred_from = (SELECT min(r.occurred_at) FROM json_each(atlas_nodes.raw_refs_json) ref
                      JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value),
     occurred_to = (SELECT max(r.occurred_at) FROM json_each(atlas_nodes.raw_refs_json) ref
-                   JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value);
+                   JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value)
+WHERE occurred_from IS NULL AND role != 'episode';
 
--- The background run that wrote a revision, so a run's whole work can be listed and undone.
-ALTER TABLE atlas_revisions ADD COLUMN run_id TEXT;
-CREATE INDEX atlas_revisions_by_run ON atlas_revisions(run_id) WHERE run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS atlas_revisions_by_run ON atlas_revisions(run_id) WHERE run_id IS NOT NULL;
 
-CREATE TABLE atlas_vocabulary (
+CREATE TABLE IF NOT EXISTS atlas_vocabulary (
     axis TEXT NOT NULL CHECK (axis IN ('kind', 'relation')),
     word TEXT NOT NULL,
     canonical TEXT,
@@ -4658,7 +4664,7 @@ CREATE TABLE atlas_vocabulary (
     created_at TEXT NOT NULL,
     PRIMARY KEY (axis, word)
 );
-INSERT INTO atlas_vocabulary(axis, word, canonical, label_ru, label_en, description, inverse, status, created_by, created_at) VALUES
+INSERT OR IGNORE INTO atlas_vocabulary(axis, word, canonical, label_ru, label_en, description, inverse, status, created_by, created_at) VALUES
     ('kind', 'thought', NULL, 'Мысль', 'Thought', 'A thought or note of the operator''s own', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
     ('kind', 'image', NULL, 'Картинка', 'Image', 'A picture, photo or screenshot', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
     ('kind', 'link', NULL, 'Ссылка', 'Link', 'A web page or article', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
@@ -4696,7 +4702,7 @@ INSERT INTO atlas_vocabulary(axis, word, canonical, label_ru, label_en, descript
 INSERT OR IGNORE INTO atlas_vocabulary(axis, word, status, created_by, created_at)
 SELECT DISTINCT 'kind', kind, 'active', 'system', '2026-11-29T00:00:00+00:00' FROM atlas_nodes;
 
-CREATE TABLE atlas_episode_items (
+CREATE TABLE IF NOT EXISTS atlas_episode_items (
     episode_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
     raw_id TEXT NOT NULL REFERENCES atlas_raw_items(id) ON DELETE CASCADE,
     level TEXT NOT NULL CHECK (level IN ('day', 'week', 'month', 'quarter', 'arc')),
@@ -4706,7 +4712,7 @@ CREATE TABLE atlas_episode_items (
     UNIQUE (raw_id, level)
 );
 
-CREATE TABLE atlas_keys (
+CREATE TABLE IF NOT EXISTS atlas_keys (
     provider TEXT NOT NULL,
     namespace TEXT NOT NULL,
     ext_id TEXT NOT NULL,
@@ -4714,9 +4720,9 @@ CREATE TABLE atlas_keys (
     created_at TEXT NOT NULL,
     PRIMARY KEY (provider, namespace, ext_id)
 );
-CREATE INDEX atlas_keys_by_node ON atlas_keys(node_slug);
+CREATE INDEX IF NOT EXISTS atlas_keys_by_node ON atlas_keys(node_slug);
 
-CREATE TABLE atlas_dates (
+CREATE TABLE IF NOT EXISTS atlas_dates (
     id TEXT PRIMARY KEY,
     node_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
     on_date TEXT NOT NULL,
@@ -4726,13 +4732,13 @@ CREATE TABLE atlas_dates (
     created_at TEXT NOT NULL,
     UNIQUE (node_slug, on_date, what)
 );
-CREATE INDEX atlas_dates_by_day ON atlas_dates(on_date);
+CREATE INDEX IF NOT EXISTS atlas_dates_by_day ON atlas_dates(on_date);
 INSERT OR IGNORE INTO atlas_dates(id, node_slug, on_date, what, raw_id, yearly, created_at)
 SELECT 'rem-' || r.id, r.node_slug, substr(r.trigger_value, 1, 10), n.title, NULL, 0, r.created_at
 FROM atlas_reminders r JOIN atlas_nodes n ON n.slug = r.node_slug
 WHERE r.trigger_kind = 'date' AND r.trigger_value GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*';
 
-CREATE TABLE atlas_runs (
+CREATE TABLE IF NOT EXISTS atlas_runs (
     id TEXT PRIMARY KEY,
     wake TEXT NOT NULL,
     job TEXT NOT NULL,
@@ -4746,10 +4752,10 @@ CREATE TABLE atlas_runs (
     summary TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX atlas_runs_by_start ON atlas_runs(started_at DESC);
-CREATE INDEX atlas_runs_by_job ON atlas_runs(job, started_at DESC);
+CREATE INDEX IF NOT EXISTS atlas_runs_by_start ON atlas_runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS atlas_runs_by_job ON atlas_runs(job, started_at DESC);
 
-CREATE TABLE atlas_journal (
+CREATE TABLE IF NOT EXISTS atlas_journal (
     id TEXT PRIMARY KEY,
     run_id TEXT REFERENCES atlas_runs(id) ON DELETE SET NULL,
     at TEXT NOT NULL,
@@ -4761,8 +4767,8 @@ CREATE TABLE atlas_journal (
     undo_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(undo_json)),
     undone_at TEXT
 );
-CREATE INDEX atlas_journal_by_at ON atlas_journal(at DESC);
-CREATE INDEX atlas_journal_by_run ON atlas_journal(run_id);
+CREATE INDEX IF NOT EXISTS atlas_journal_by_at ON atlas_journal(at DESC);
+CREATE INDEX IF NOT EXISTS atlas_journal_by_run ON atlas_journal(run_id);
 INSERT OR IGNORE INTO atlas_journal(id, run_id, at, actor, action, summary, slugs_json, revision_ids_json, undo_json, undone_at)
 SELECT coalesce(json_extract(e.value, '$.id'), lower(hex(randomblob(16)))), NULL,
        coalesce(json_extract(e.value, '$.at'), '1970-01-01T00:00:00+00:00'), 'agent',
@@ -4775,7 +4781,7 @@ FROM kv, json_each(kv.value) e
 WHERE kv.key = 'atlas.journal' AND json_valid(kv.value) AND json_type(kv.value) = 'array';
 DELETE FROM kv WHERE key = 'atlas.journal';
 
-CREATE TABLE atlas_nudges (
+CREATE TABLE IF NOT EXISTS atlas_nudges (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     subject_key TEXT NOT NULL,
@@ -4794,17 +4800,63 @@ CREATE TABLE atlas_nudges (
     delivered_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(delivered_json)),
     created_at TEXT NOT NULL
 );
-CREATE INDEX atlas_nudges_by_status ON atlas_nudges(status, due_at);
-CREATE INDEX atlas_nudges_by_subject ON atlas_nudges(subject_key);
+CREATE INDEX IF NOT EXISTS atlas_nudges_by_status ON atlas_nudges(status, due_at);
+CREATE INDEX IF NOT EXISTS atlas_nudges_by_subject ON atlas_nudges(subject_key);
 
-CREATE TABLE atlas_nudge_mutes (
+CREATE TABLE IF NOT EXISTS atlas_nudge_mutes (
     subject TEXT PRIMARY KEY,
     reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 """
 
-MIGRATIONS.append((ATLAS_MEMORY_SQL, True))
+
+def _statements(sql: str) -> list[str]:
+    """The statements of a script, each whole: a migration's step runs them one by one on its transaction,
+    since ``executescript`` would commit it first."""
+    out: list[str] = []
+    pending = ""
+    for line in sql.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            if pending.strip():
+                out.append(pending.strip())
+            pending = ""
+    if pending.strip() and not all(part.strip().startswith("--") for part in pending.strip().splitlines()):
+        raise ValueError(f"an unfinished statement in a migration: {pending[:80]!r}")
+    return out
+
+
+async def _atlas_memory(conn: aiosqlite.Connection) -> None:
+    """The wiki as a memory, in a form a second run leaves as it is: the migration tests of other tables open
+    a database at an older version and run every later migration again. So each table is rebuilt only while it
+    still has the CHECK the rebuild takes off (a rebuild run twice would copy the new columns from a table that
+    lacks them), each column is added only when it is missing, as ``_usage_speed`` does, and every table, index
+    and seeded row is made only if absent. Foreign keys are off for the step, or dropping atlas_nodes would
+    cascade-delete every edge, vector, revision and reminder that names a page."""
+    async def schema(name: str) -> str:
+        row = await (await conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (name,))).fetchone()
+        return str(row[0] or "") if row is not None else ""
+
+    async def columns(table: str) -> set[str]:
+        return {row[1] for row in await (await conn.execute(f"PRAGMA table_info({table})")).fetchall()}
+
+    if "parent_slug" not in await schema("atlas_nodes"):
+        for statement in _statements(ATLAS_NODES_REBUILD_SQL):
+            await conn.execute(statement)
+    if "CHECK (relation IN" in await schema("atlas_edges"):
+        for statement in _statements(ATLAS_EDGES_REBUILD_SQL):
+            await conn.execute(statement)
+    if "occurred_at" not in await columns("atlas_raw_items"):
+        await conn.execute("ALTER TABLE atlas_raw_items ADD COLUMN occurred_at TEXT")
+    # The background run that wrote a revision, so a run's whole work can be listed and undone.
+    if "run_id" not in await columns("atlas_revisions"):
+        await conn.execute("ALTER TABLE atlas_revisions ADD COLUMN run_id TEXT")
+    for statement in _statements(ATLAS_MEMORY_SQL):
+        await conn.execute(statement)
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _atlas_memory, foreign_keys_off=True))
 
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
@@ -4994,6 +5046,8 @@ class Database:
     async def _migrate_with_data(self, index: int, migration: DataMigration, current: int) -> None:
         version = f"INSERT INTO schema_version(version) VALUES ({index})" if current == 0 and index == 1 else f"UPDATE schema_version SET version = {index}"
         async with self._lock:
+            if migration.foreign_keys_off:
+                await self.conn.execute("PRAGMA foreign_keys=OFF")
             # executescript would commit an open transaction before running, so the transaction is
             # begun by the script itself and the step and the version follow on the same one.
             try:
@@ -5005,6 +5059,9 @@ class Database:
                 with suppress(Exception):
                     await self.conn.execute("ROLLBACK")
                 raise
+            finally:
+                if migration.foreign_keys_off:
+                    await self.conn.execute("PRAGMA foreign_keys=ON")
 
     async def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
         async with self._lock:
