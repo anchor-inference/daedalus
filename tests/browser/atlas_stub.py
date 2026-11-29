@@ -574,6 +574,8 @@ class AtlasStub:
 
     # -- the routes ------------------------------------------------------------------------------
 
+    empty = False
+
     def answer(self, method: str, path: str, query: str, body: object) -> tuple[int, str, str | bytes] | None:
         """``(status, content type, body)`` for an Atlas route, or ``None`` for one this does not own
         (the Telegram routes are another stub's)."""
@@ -588,6 +590,10 @@ class AtlasStub:
         if parts[:1] == ["telegram"]:
             return self.telegram.answer(method, parts[1:], one, body)
         head = parts[0] if parts else ""
+        # ``empty``: the stream of a first evening, with nothing dropped yet, which the drops page's first
+        # screen is checked against (check_atlas_drops sets it on the shared stub for its own part).
+        if self.empty and head == "drops" and len(parts) == 1 and method == "GET":
+            return _ok({"items": [], "next": None})
         if head == "status" and method == "GET":
             return _ok(self.status())
         if head == "drops":

@@ -70,6 +70,57 @@ def main() -> int:
         before = page.locator(".atlas-drop").count()
         page.locator(".atlas-more button").click()
         page.wait_for_function(f"() => document.querySelectorAll('.atlas-drop').length > {before}")
+        # A filled stream on a wide screen: the composer heads a column, the drops under a label and by day,
+        # and beside them what the mode knows.
+        page.goto(f"{BASE}/atlas?token=t&lang=ru")
+        page.wait_for_selector(".atlas-drop")
+        assert page.locator(".atlas-stream-label").count() == 1 and page.locator(".atlas-day").count() >= 1, (page.locator(".atlas-stream-label").count(), page.locator(".atlas-day").count())
+        side = page.locator(".atlas-drops-side")
+        side.wait_for()
+        assert side.locator("[data-count='pages'] dd").inner_text().strip().isdigit()
+        composer = page.locator(".atlas-composer").bounding_box()
+        header = page.locator(".page-header, header").first.bounding_box()
+        assert composer and header and composer["y"] - (header["y"] + header["height"]) >= 12, "the composer is stuck to the header"
+        # An empty vault: a first screen, not a box stuck to the top of a blank page.
+        ATLAS.empty = True
+        try:
+            page.goto(f"{BASE}/atlas?token=t&lang=ru")
+            hero = page.locator(".atlas-hero")
+            hero.wait_for()
+            assert hero.locator(".atlas-hero-title").inner_text().strip(), "the first screen says what this place is"
+            assert page.locator(".atlas-drop-hint").count() == 5
+            box = page.locator(".atlas-hero .atlas-composer").bounding_box()
+            area = page.locator(".main").first.bounding_box() or {"x": 0, "width": 1440}
+            assert box and abs(box["x"] + box["width"] / 2 - (area["x"] + area["width"] / 2)) < 40 and box["width"] >= 560, (box, area)
+            assert 900 * 0.2 < box["y"] < 900 * 0.7, f"the composer is not the centre of the first screen: {box}"
+            page.locator(".atlas-drop-hint[data-hint='thought']").click()
+            assert page.evaluate("document.activeElement?.classList.contains('atlas-composer-field')")
+            page.locator(".atlas-drop-hint[data-hint='link']").click()
+            assert page.locator(".atlas-composer-field").input_value() == "https://"
+            page.locator(".atlas-composer-field").fill("")
+            with page.expect_file_chooser() as chooser:
+                page.locator(".atlas-drop-hint[data-hint='picture']").click()
+            assert "image" in (chooser.value.element.get_attribute("accept") or "")
+            assert page.locator(".atlas-hero-links a").count() == 2
+            phone = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
+            small = phone.new_page()
+            small.route("**/api/**", stub)
+            small.goto(f"{BASE}/atlas?token=t&lang=ru")
+            small.locator(".atlas-hero").wait_for()
+            field = small.locator(".atlas-hero .atlas-composer").bounding_box()
+            assert field and field["y"] + field["height"] > 844 - 160, f"on a phone the composer belongs at the bottom: {field}"
+            assert small.evaluate("document.documentElement.scrollWidth") <= 390
+            ATLAS.empty = False
+            small.goto(f"{BASE}/atlas?token=t&lang=ru")
+            small.wait_for_selector(".atlas-drop")
+            dock = small.locator(".atlas-composer-dock .atlas-composer")
+            dock.wait_for()
+            spot = dock.bounding_box()
+            assert spot and spot["y"] + spot["height"] > 844 - 40, f"the phone's composer is not docked at the bottom: {spot}"
+            assert small.evaluate("document.documentElement.scrollWidth") <= 390
+            phone.close()
+        finally:
+            ATLAS.empty = False
         context.close()
         browser.close()
     print("Drops: drawn at once, compiled step by step, a question answered by a button and by words, undone, retried, deep-linked, paged")
