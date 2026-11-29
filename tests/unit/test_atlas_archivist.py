@@ -319,7 +319,7 @@ async def test_a_date_goes_into_the_calendar_with_a_way_back_to_its_page(db: Dat
     assert not made.is_error, made.content
     event = await db.fetchone("SELECT title, description FROM calendar_events WHERE id = ?", (made.metadata["event_id"],))
     # The way back is a link the Calendar screen draws: a wikilink there was plain text.
-    assert event is not None and event["title"] == "Вылет в Токио" and f"(/app/atlas/wiki/{quote(named['trip'])})" in event["description"]
+    assert event is not None and event["title"] == "Вылет в Токио" and f"(/app/atlas/memory/pages/{quote(named['trip'])})" in event["description"]
     reminders = await service.store.list_reminders(node_slug=named["trip"])
     assert reminders[0]["calendar_event_id"] == made.metadata["event_id"]
     # A bare date, as a drop names one, is an all-day event (the calendar refuses a start with no offset).

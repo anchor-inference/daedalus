@@ -408,6 +408,9 @@ def part_drops(page: Page, host: Host) -> None:
     page.wait_for_selector("nav.sidebar .sb-mode")
     page.locator("nav.sidebar .sidebar-head .sb-mode").click()
     page.locator(".menu [role=menuitem], .menu-sheet [role=menuitem]").nth(2).click()
+    # The mode opens on Today, the assistant; drops are thrown into Sources, Incoming, from the column.
+    page.wait_for_selector(".atlas-today .composer-field")
+    page.locator(".atlas-sidebar [data-nav='atlas-sources']").click()
     page.wait_for_selector(".atlas-composer-field")
     send_drop(page, "Вести личную вики в Obsidian и связывать заметки графом MARK-first")
     card = settled_card(page, "MARK-first")

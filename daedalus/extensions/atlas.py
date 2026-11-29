@@ -826,7 +826,7 @@ class AtlasService:
         store = CalendarStore(self.store.db)
         body: dict[str, Any] = {"title": title or node["title"], "start_at": start_at, "end_at": end_at or start_at, "all_day": all_day,
                                 "timezone": (await store.settings())["timezone"],
-                                "description": f"From the Atlas page [{node['title']}](/app/atlas/wiki/{quote(node['slug'])})."}
+                                "description": f"From the Atlas page [{node['title']}](/app/atlas/memory/pages/{quote(node['slug'])})."}
         if all_day and len(start_at) == 10:
             # A bare date (what a drop's date is) has no offset, and the calendar refuses a start without
             # one: an all-day event is named by its dates, the end being the day after the last.

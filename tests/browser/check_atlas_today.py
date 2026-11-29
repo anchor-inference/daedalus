@@ -89,6 +89,9 @@ def main() -> int:
         page.wait_for_url("**/atlas/memory/pages/tokyo-trip-2027**")
         context.close()
 
+        # The nudges answered above are put back, so the phone's card has its three again.
+        for nudge in ATLAS._nudges().values():
+            nudge["status"] = "shown"
         phone = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
         page.route("**/api/**", stub)

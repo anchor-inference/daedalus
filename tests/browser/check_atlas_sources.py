@@ -85,7 +85,9 @@ def main() -> int:
         page.locator("[data-action='tg-resume']").click()
         page.wait_for_selector(".atlas-tg-job[data-status='running']")
         assert page.locator(".atlas-tg-past li").count() >= 2
-        # The other sources, and the calendar's connections reached rather than redrawn.
+        # The other sources, on the Vault tab, and the calendar's connections reached rather than redrawn.
+        page.locator(".atlas-place-tabs [data-tab='vault']").click()
+        page.wait_for_selector(".atlas-src-card[data-source='vault'] .atlas-src-path")
         assert page.locator(".atlas-src-card[data-source='vault'] .atlas-src-path").inner_text().strip()
         page.locator("[data-action='reindex']").click()
         page.wait_for_timeout(200)
