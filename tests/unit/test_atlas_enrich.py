@@ -298,6 +298,8 @@ async def test_a_bare_name_is_searched_for_a_hand_drop_only_when_allowed() -> No
     assert (await on.look_up("Obsidian", imported=False))[0].status == "read"
     assert await on.look_up("Obsidian", imported=True) == []
     assert await on.look_up("купить молоко и хлеб в магазине у дома завтра утром", imported=False) == []
+    assert await on.look_up("Записано после включения режима", imported=False) == [], "a sentence is not a name"
+    assert await on.look_up("купить хлеб", imported=False) == []
     assert asked == ["Obsidian"]
 
 

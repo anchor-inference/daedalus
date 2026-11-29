@@ -337,6 +337,18 @@ class Host:
             service = app.extensions.get("atlas")
             if service is not None:
                 service.ingest.extractors.pages.client = httpx.AsyncClient(transport=HomeTransport(self.clip_port), follow_redirects=False)
+            # A service started again later (the mode switched off and on) builds a fetcher of its own; the lookups
+            # before filing then reached the real example.org from an imported message's link. Every fetcher the
+            # mode builds in this host goes home.
+            from daedalus.atlas import extract
+
+            built = extract.PublicWebFetcher.__init__
+            port = self.clip_port
+
+            def home_fetcher(fetcher: Any, **kwargs: Any) -> None:
+                built(fetcher, **{**kwargs, "client": kwargs.get("client") or httpx.AsyncClient(transport=HomeTransport(port), follow_redirects=False)})
+
+            extract.PublicWebFetcher.__init__ = home_fetcher  # type: ignore[method-assign]
             self.ready.put((f"http://127.0.0.1:{self.port}", str(app.extensions["api_token"])))
             await asyncio.to_thread(self.stop.wait)
         finally:

@@ -164,12 +164,15 @@ def trivial(words: str, *, form: str = "text", forwarded: bool = False, read: st
 
 def bare_reference(text: str) -> bool:
     """Words that only name something (a tool, a product, a person's handle), with nothing to open: the case
-    for one web search. A sentence, a link, a number or a mention is not."""
+    for one web search. Up to three words, at least one of them written as a name is (a capital letter, Latin
+    letters, a digit). A sentence, a link, a number or a mention is not: "Записано после включения режима" was
+    searched for on the web while the rule took any five words."""
     clean = (text or "").strip()
-    if not clean or "\n" in clean or len(clean) > 60 or URL.search(clean) or trivial(clean):
+    if not clean or "\n" in clean or len(clean) > 40 or URL.search(clean) or trivial(clean):
         return False
     words = clean.split()
-    return 1 <= len(words) <= 5 and not re.search(r"[.!?]\s*\S", clean) and any(ch.isalpha() for ch in clean)
+    named = any(w[:1].isupper() or re.search(r"[A-Za-z0-9]", w) for w in words)
+    return 1 <= len(words) <= 3 and named and not re.search(r"[.!?,:;]", clean) and any(ch.isalpha() for ch in clean)
 
 
 # -- what was found ------------------------------------------------------------------------------------
