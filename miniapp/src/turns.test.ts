@@ -17,6 +17,23 @@ const call = (seq: number, id: string, name = "Exec") => msg(seq, { tool_calls: 
 const result = (seq: number, id: string, content: string) => msg(seq, { role: "tool", tool_results: [{ id, content, is_error: false }] });
 
 describe("buildTurns", () => {
+  // The coursework session: the reply cap cut a Write of build.py. The core answered the cut call as
+  // interrupted and saved the part under a call of its own; the turn drew both, "Wrote file (failed)" beside
+  // "Cut off at the output limit", for one write.
+  it("draws a write the reply cap cut as one step, the saved part, not also as a failed write", () => {
+    const path = { path: "kursovaya/build.py" };
+    const turns = buildTurns([
+      { ...user(1, "write it"), run_id: "r" },
+      { ...msg(2, { tool_calls: [{ id: "toolu_cut", name: "Write", arguments: path }] }), run_id: "r" },
+      { ...msg(3, { role: "tool", tool_results: [{ id: "toolu_cut", content: "Tool execution was interrupted", is_error: true }] }), run_id: "r" },
+      { ...msg(4, { tool_calls: [{ id: "toolu-longfile-salvage-r-1", name: "Write", arguments: { ...path, content: "part" } }] }), run_id: "r" },
+      { ...result(5, "toolu-longfile-salvage-r-1", "CUT OFF: the reply ran into the output limit; saved: 4 bytes"), run_id: "r" },
+      { ...msg(6, { tool_calls: [{ id: "w2", name: "Write", arguments: { path: "other.py" } }] }), run_id: "r" },
+      { ...msg(7, { role: "tool", tool_results: [{ id: "w2", content: "permission denied", is_error: true }] }), run_id: "r" },
+    ]);
+    const tools = turns[0].activity.filter((a) => a.kind === "tool").map((a) => (a.kind === "tool" ? a.id : ""));
+    expect(tools).toEqual(["toolu-longfile-salvage-r-1", "w2"]);
+  });
   it("closes a run that produced no answer with its outcome, ahead of the host's context summary", () => {
     const outcome = { status: "failed" as const, cause: "context" as const, error_kind: "llm_context_window_exceeded", detail: "compaction exhausted retries", steps: 176 };
     const turns = buildTurns([

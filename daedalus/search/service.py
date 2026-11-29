@@ -13,10 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from daedalus.search.chats import Reach
 from daedalus.search.store import Index, Passage, pack, search
-from daedalus.speech.embedding_catalog import MODEL, EmbeddingModel, get, resolve
+from daedalus.speech.embedding_catalog import MODEL, MODEL_URL, EmbeddingModel, get, resolve
 from daedalus.speech.models import Downloads
 from daedalus.stores.database import Database
 
@@ -130,7 +131,7 @@ class ConversationSearch:
         self.error = False
         self.readers = 0
         self.task: asyncio.Task[None] | None = None
-        self.settings: dict[str, Any] = {'mode': 'local', 'paused': False}
+        self.settings: dict[str, Any] = {'mode': 'local', 'paused': False, 'consented': False}
         self.asked_for_model = 0.0
         self.background: ThreadPoolExecutor | None = None
 
@@ -155,11 +156,11 @@ class ConversationSearch:
         row = await self.db.fetchone('SELECT (SELECT count(*) FROM search_vectors) indexed_count, (SELECT count(*) FROM search_pending) pending')
         return {**self.settings, 'reason': self.reason(), 'busy': self.busy(), 'indexed': row['indexed_count'], 'pending': row['pending'],
                 'model': MODEL.id, 'label': MODEL.label, 'size_bytes': MODEL.size_bytes, 'dimension': MODEL.dimension,
-                'licence': MODEL.licence, 'installed': self.downloads.is_installed(MODEL.id),
+                'licence': MODEL.licence, 'installed': self.downloads.is_installed(MODEL.id), 'source': urlsplit(MODEL_URL).hostname or '',
                 'progress': asdict(p) if (p := self.downloads.progress().get(MODEL.id)) else None}
 
     async def configure(self, mode: str, paused: bool) -> dict[str, Any]:
-        self.settings = {'mode': mode, 'paused': paused}
+        self.settings = {**self.settings, 'mode': mode, 'paused': paused}
         self.error = False
         await self.db.kv_set('conversation_search', self.settings)
         if mode == 'off':
@@ -167,9 +168,24 @@ class ConversationSearch:
                 self.encoder = None
         return await self.status()
 
+    async def download(self) -> dict[str, Any]:
+        """The operator's word to fetch the model: start it now, and let the index fetch it again after a failure."""
+        self.settings = {**self.settings, 'consented': True}
+        await self.db.kv_set('conversation_search', self.settings)
+        self.downloads.start(MODEL.id)
+        return await self.status()
+
     def fetch_model(self) -> None:
-        """Start the model's download when the search is on and the model is missing; after a failure, only
-        once :data:`DOWNLOAD_RETRY_SECONDS` have passed. The operator's own button starts one at any time."""
+        """Start the model's download again after a failure, once :data:`DOWNLOAD_RETRY_SECONDS` have passed,
+        when the operator has asked for it. The operator's own button starts one at any time.
+
+        The index used to start the first download by itself, the first time it had something to index: a
+        fresh installation fetched some hundred megabytes from the project's release with nothing on the
+        screen asking, because the search is on by default. Speech models are fetched only once the operator
+        chose one, and this model is fetched the same way: the Settings card names it, its size and where it
+        comes from, and the download starts from its button."""
+        if not self.settings.get('consented'):
+            return
         progress = self.downloads.progress().get(MODEL.id)
         if progress is not None and progress.state in ('queued', 'downloading', 'verifying', 'unpacking'):
             return

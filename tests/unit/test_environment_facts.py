@@ -22,6 +22,8 @@ def test_the_line_names_what_is_installed_and_what_is_not(monkeypatch: pytest.Mo
     assert line.startswith("- Installed for your commands: pdftotext, soffice; Python libraries python-docx, openpyxl.")
     assert "Not installed: " in line and "pdfinfo" in line and "pymupdf" in line and "python-docx," not in line.split("Not installed")[1]
     assert "pdftotext reads a text PDF" in line
+    # The library is here: no virtual environment for it in the session folder (a 368 MB one was left once).
+    assert "do not `uv init`, `uv add` or make a virtual environment" in line
 
 
 def test_with_poppler_the_line_says_pages_can_be_shown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -30,6 +32,7 @@ def test_with_poppler_the_line_says_pages_can_be_shown(monkeypatch: pytest.Monke
     monkeypatch.setattr(facts, "_libraries", lambda python: [])
     line = facts.environment_facts()
     assert "DocView reads a PDF by pages and shows a page to you as a picture" in line and "ImageView shows you" in line
+    assert "uv init" not in line, "with no library to point at, the line does not forbid installing one"
 
 def test_it_is_probed_once_so_the_prompt_stays_the_same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[str | None] = []

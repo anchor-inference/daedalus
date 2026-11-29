@@ -61,6 +61,7 @@ function WorkspaceUsage({ workspace, defaultLimit, toast, onCleaned, onLimit }: 
 }) {
   const [cleaning, setCleaning] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [freeing, setFreeing] = useState(false);
   const limit = workspace.limit_bytes;
   return <div className="disk-workspace" data-disk-workspace={workspace.name}>
     <div className="disk-head">
@@ -80,8 +81,63 @@ function WorkspaceUsage({ workspace, defaultLimit, toast, onCleaned, onLimit }: 
       {workspace.entries.map((entry) => <EntryRow key={entry.path} entry={entry} />)}
     </div>
     <button className="btn ghost small" onClick={() => setCleaning(true)} disabled={!workspace.entries.length}>{t("disk.cleanup")}</button>
+    {cacheBytes(workspace) > 0 && <button className="btn ghost small" data-disk-caches-open onClick={() => setFreeing(true)}>{t("disk.caches.open", { size: diskBytes(cacheBytes(workspace)) })}</button>}
     {cleaning && <CleanupSheet workspace={workspace} toast={toast} onClose={() => setCleaning(false)} onCleaned={onCleaned} />}
+    {freeing && <CachesSheet workspace={workspace} toast={toast} onClose={() => setFreeing(false)} onCleaned={onCleaned} />}
   </div>;
+}
+
+function cacheBytes(workspace: WorkspaceDetail): number {
+  return (workspace.caches ?? []).reduce((sum, cache) => sum + cache.bytes, 0);
+}
+
+/** "Free N of caches": exactly the caches the host found, listed before anything goes. Never automatic; a
+ *  project's checkout asks for its folder's name, typed, since a .venv there may be the one the project runs. */
+function CachesSheet({ workspace, toast, onClose, onCleaned }: { workspace: WorkspaceDetail; toast: (text: string) => void; onClose: () => void; onCleaned: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<CleanupResult | null>(null);
+  const offline = useOffline();
+  const caches = workspace.caches ?? [];
+  const confirmed = !workspace.checkout || typed.trim() === workspace.name;
+  async function run() {
+    if (busy || offline || !confirmed) return;
+    setBusy(true);
+    try {
+      setResult(await api.post<CleanupResult>("/api/disk/caches", { workspace: workspace.name, confirm: typed.trim() }));
+      onCleaned();
+    } catch (error) { toast(errorText(error)); }
+    finally { setBusy(false); }
+  }
+  return <Sheet title={t("disk.caches.title", { label: workspace.label })} onClose={onClose} size="sm">
+    {result ? <div data-disk-result>
+      <p data-disk-freed><b>{t("disk.freed", { size: diskBytes(result.freed_bytes) })}</b></p>
+      {result.refused.length > 0 && <div className="disk-refused">
+        <div className="sub attn">{t("disk.refused.title")}</div>
+        {result.refused.map((item) => <div key={item.path} className="sub" data-disk-refused={item.path}><span className="mono">{item.path}</span> — {t(reasonKey(item.reason))}</div>)}
+      </div>}
+      <div className="sheet-foot"><button className="btn primary" onClick={onClose}>{t("common.close")}</button></div>
+    </div> : <>
+      <p className="sub">{t("disk.caches.body")}</p>
+      <div className="disk-pick">
+        {caches.map((cache) => <div key={cache.path} className="toggle-row disk-pick-row" data-disk-cache={cache.path}>
+          <span className="grow mono truncate">{cache.path}</span>
+          <span className="badge">{t(`disk.caches.kind.${cache.kind}`)}</span>
+          <span className="disk-size">{diskBytes(cache.bytes)}</span>
+        </div>)}
+      </div>
+      {workspace.checkout && <label className="field-label" data-disk-caches-confirm>
+        {t("disk.caches.checkout", { name: workspace.name })}
+        <input className="field" value={typed} disabled={busy} onChange={(event) => setTyped(event.target.value)} aria-label={t("disk.caches.checkout", { name: workspace.name })} />
+      </label>}
+      <div className="sheet-foot">
+        <button className="btn ghost" onClick={onClose} disabled={busy}>{t("common.cancel")}</button>
+        <button className="btn danger" data-disk-caches-confirm-button onClick={() => void run()} disabled={busy || offline || !confirmed}>
+          {t("disk.caches.confirm", { size: diskBytes(cacheBytes(workspace)) })}
+        </button>
+      </div>
+    </>}
+  </Sheet>;
 }
 
 /** The ways to change one workspace's limit. Every choice is saved at once: there is no form to fill in

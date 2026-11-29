@@ -16,7 +16,7 @@ import { Icon, IconName } from "../icons";
 import { AuthImg, FilePreview, PreviewSource, canPreview, downloadHref, fileGlyph, previewKind, sessionBase } from "../preview";
 import { followSession } from "../sessionstream";
 import { useEvent } from "../events";
-import { Activity, LiveStore, RunFailure, Segment, SummaryItem, SystemNote, ToolItem, Turn, activitySummary, answerTime, applyLive, buildTurns, closingText, createLiveStore, currentStep, execJob, familyCounts, isOlderPage, liveAfter, liveBase, prepend, producedFiles, reconcile, splitActivity } from "../turns";
+import { Activity, LiveStore, RunFailure, Segment, SummaryItem, SystemNote, ToolItem, Turn, activitySummary, answerTime, applyLive, buildTurns, closingText, createLiveStore, currentStep, cutOff, execJob, familyCounts, isOlderPage, liveAfter, liveBase, prepend, producedFiles, reconcile, splitActivity } from "../turns";
 import { mergeSpeeds, speedWords } from "../turnspeed";
 import { uiStep } from "../computerstep";
 import { Explorer } from "../explorerpanel";
@@ -3449,11 +3449,6 @@ function SummaryBlock({ message }: { message: MessageView }) {
       {open && <Md className="summary-body" text={message.text} />}
     </div>
   );
-}
-
-/** Whether a writer's result says the reply cap cut the call and only the part that arrived was saved. */
-function cutOff(item: ToolItem): boolean {
-  return !item.error && typeof item.result === "string" && /^CUT OFF:|"next_step": "CUT OFF:/.test(item.result);
 }
 
 /** The verb of a step, in the reader's language: "Ran command", "Выполнил команду". */

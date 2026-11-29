@@ -71,6 +71,7 @@ from daedalus.providers.wire import (
     place_carried_images,
     tools_to_wire,
 )
+from daedalus.providers.written_bodies import cut_written_bodies
 
 logger = logging.getLogger(__name__)
 
@@ -967,6 +968,7 @@ class OpenAICompatibleProvider(ILLMProvider):
             wire.extend(entries)
             wire_index.append(len(wire) - 1 if entries else -1)  # -1: this message put nothing on the wire
         wire, wire_index = place_carried_images(wire, wire_index)
+        cut_written_bodies(wire, request.messages)
         close_cut_reply(wire)
         body: dict[str, Any] = {
             "model": model,

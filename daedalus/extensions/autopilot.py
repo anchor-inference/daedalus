@@ -345,6 +345,8 @@ class Autopilot:
         if findings:
             return await self._stop_for_risk(state, run_id, findings, digest)
         preset = predict.helper_preset(manager, self.config.preset)
+        if not preset:
+            return "skipped:no_model"
         try:
             provider, model = manager.providers.rungs_for(manager.config, preset or None)[0]
         except Exception:  # noqa: BLE001 — no model to judge with is a skip, not an error

@@ -45,6 +45,14 @@ class LimitBody(BaseModel):
     """Decimal gigabytes, as the setting is written. 0 is "no limit", null is "follow the default"."""
 
 
+class CachesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace: str = Field(min_length=1, max_length=200)
+    confirm: str = Field(default="", max_length=200)
+    """The folder's name, typed by the operator: needed only for a folder that is a project's checkout."""
+
+
 class CleanupBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,6 +89,16 @@ def _entries(workspace: Path, measurement: Measurement, patterns: list[str]) -> 
     return out
 
 
+def _caches(workspace: Path, max_entries: int) -> list[dict[str, Any]]:
+    """The workspace's regenerable caches with their sizes; synchronous, for a thread."""
+    out = []
+    for path, kind in disk_usage.find_caches(workspace):
+        size = disk_usage.measure(path, max_entries=max_entries, depth=0).bytes
+        if size:
+            out.append({"path": path.relative_to(workspace).as_posix(), "kind": kind, "bytes": size})
+    return out
+
+
 def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     def guard() -> DiskGuard:
         found = app.extensions.get("disk_guard")
@@ -90,6 +108,12 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         made = DiskGuard(app)
         app.extensions["disk_guard"] = made
         return made
+
+    async def checkout(name: str, workspace: Path) -> bool:
+        """Whether a folder is a project's real checkout: a project's folder, or a repository of its own.
+        Its caches are cleared only once the operator has typed its name."""
+        owner = (await guard().owners()).get(name)
+        return (owner is not None and owner.kind == "project") or (workspace / ".git").exists()
 
     async def details(names: list[tuple[str, str]], outside: list[dict[str, str]]) -> dict[str, Any]:
         g = guard()
@@ -103,7 +127,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                 continue
             measurement = await g.measure(name)
             entries = await asyncio.to_thread(_entries, workspace, measurement, patterns)
+            caches = await asyncio.to_thread(_caches, workspace, g.config.walk_max_entries)
             workspaces.append({
+                "caches": caches, "checkout": await checkout(name, workspace),
                 "name": name, "label": label, "bytes": measurement.bytes, "truncated": measurement.truncated,
                 "limit_bytes": g.limit_for(name), "own_limit": g.has_own_limit(name),
                 "over": level_for(measurement.bytes, g.limit_for(name)), "entries": entries,
@@ -184,6 +210,21 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             "name": workspace, "limit_bytes": limit, "own_limit": g.has_own_limit(workspace),
             "default_limit_bytes": g.default_limit, "over": level_for(measurement.bytes, limit),
         }
+
+    @api.post("/api/disk/caches")
+    async def disk_caches(body: CachesBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Clear one folder's regenerable caches, found again here rather than taken from the request, so
+        nothing but a cache can go by this route. Never automatic; a project's checkout needs its name."""
+        g = guard()
+        workspace = g.target_workspace(body.workspace)
+        if workspace is None:
+            raise HTTPException(404, "no such workspace")
+        if await checkout(body.workspace, workspace) and body.confirm != body.workspace:
+            raise HTTPException(409, f"{body.workspace} is a project's checkout; type its name to clear its caches")
+        found = await asyncio.to_thread(_caches, workspace, g.config.walk_max_entries)
+        if not found:
+            return {"freed_bytes": 0, "removed": [], "refused": [], "bytes": (await g.measure(body.workspace)).bytes}
+        return await g.clean(body.workspace, [cache["path"] for cache in found], include_tracked=False)
 
     @api.post("/api/disk/cleanup")
     async def disk_cleanup(body: CleanupBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

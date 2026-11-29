@@ -183,6 +183,7 @@ from daedalus.harness import conditions as member_conditions
 from daedalus.harness.capabilities import CAPABILITIES
 from daedalus.host import (
     attached_files,
+    background_roles,
     capabilities,
     component_install,
     git_branch,
@@ -253,7 +254,7 @@ from daedalus.stores.harness import HarnessStore
 from daedalus.stores.inference_budget import InferenceBudget
 from daedalus.stores.media import MEDIA_TENANT
 from daedalus.stores.projects import Project, ProjectError
-from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, provider_speed, run_speeds
+from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, RATE_SQL, provider_speed, run_speeds
 from daedalus.stores.quota import quota_forecast
 from daedalus.stores.sqlite import ReceiptConflict, message_text
 from daedalus.stores.staff import ACTIVE_STATUSES, HARNESSES, Staff, StaffBusy, StaffError
@@ -2246,8 +2247,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     @api.post("/api/conversation-search/model")
     async def search_download(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         service = await conversation_search()
-        service.downloads.start(SEARCH_MODEL.id)
-        return await service.status()
+        return await service.download()
 
     @api.post("/api/conversation-search/model/cancel")
     async def search_cancel(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -6516,7 +6516,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         recent = await app.db.fetchall(
             "SELECT u.at, u.provider_id, u.model, u.purpose, u.session_id, u.run_id, u.input_tokens, u.output_tokens,"
             " u.cache_read_tokens, u.reasoning_tokens, u.cost_usd, u.duration_ms, u.first_byte_ms, u.first_token_ms,"
-            " u.output_tokens_per_second, u.raw, u.account, s.title session_title"
+            f" {RATE_SQL} AS output_tokens_per_second, u.raw, u.account, s.title session_title"
             " FROM usage_events u LEFT JOIN sessions s ON s.id = u.session_id ORDER BY u.seq DESC LIMIT 200"
         )
         by_session = await app.db.fetchall(
@@ -6954,10 +6954,13 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         # And what an empty main orchestrator preset means: a mid-tier one.
         data["dispatcher"]["middle"] = app.config.middle_preset() or ""
         # What an empty translator preset means: the helpers' cheap one.
-        data["translation"]["suggested"] = translation.translator_preset(app.config)
+        data["translation"]["suggested"] = translation.translator_preset(app.config, manager.providers)
         # And what an empty fallback translator means for it: another route serving the same model, if any.
         data["translation"]["fallback_suggested"] = translation.automatic_fallback(
-            app.config, data["translation"]["suggested"], ready=manager.providers.available(), health=manager.model_health)
+            app.config, data["translation"]["suggested"], ready=manager.providers.available(), health=manager.model_health,
+            providers=manager.providers) if data["translation"]["suggested"] else ""
+        # Every background role and the model it runs on now, with why, so a model chosen for the operator is never silent.
+        data["background_roles"] = background_roles.describe(app.config, manager.providers, ready=manager.providers.available(), health=manager.model_health)
         # Which models are broken or slow, so Settings → Models and providers and every model picker can mark them.
         data["model_health"] = await manager.model_health.view(app.config)
         # What a preset left to its model does with the on-demand tool groups, so the switch can say it.
