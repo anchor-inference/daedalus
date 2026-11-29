@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
+from daedalus.atlas.enrich import TELEGRAM_PACE
 from daedalus.atlas.telegram_client import (
     ChatNotAllowed,
     FloodWait,
@@ -63,7 +64,8 @@ FINISHED = ("done", "failed", "cancelled")
 
 
 class Submit(Protocol):
-    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str: ...
+    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
+                       forward: dict[str, Any] | None = None) -> str: ...
 
 
 Publish = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -173,6 +175,10 @@ class TelegramImporter:
             "include_media": bool(options.get("include_media", True)),
             "max_file_mb": options.get("max_file_mb", DEFAULT_MAX_FILE_MB),
             "since_date": options.get("since_date"),
+            # Whether ``total_estimated`` is a count of the chosen range; when it is not, the page says "N so far".
+            "total_known": bool(options.get("total_known", True)) or job["status"] == "done",
+            "first_message_at": options.get("first_message_at"),
+            "last_message_at": options.get("last_message_at"),
             "stats": counts,
             "skipped": list(stats.get("skipped", [])) if isinstance(stats.get("skipped"), list) else [],
             "error": job["error"],
@@ -196,7 +202,7 @@ class TelegramImporter:
         if self._publish is None:
             return
         view = self.view(job)
-        payload = {key: view[key] for key in ("status", "processed_count", "total_estimated", "last_message_id",
+        payload = {key: view[key] for key in ("status", "processed_count", "total_estimated", "total_known", "last_message_id",
                                                "flood_wait_seconds", "flood_wait_until", "chat_id", "chat_title",
                                                "stats", "error")}
         try:
@@ -206,16 +212,27 @@ class TelegramImporter:
 
     # control
 
-    async def pending(self, chat_id: str = "saved") -> int:
-        """How many messages a new import of ``chat_id`` would read: the chat's count less what earlier jobs
-        took. Asked before an import starts, so the page can say what compiling them will cost."""
+    async def pending(self, chat_id: str = "saved", since_date: datetime | None = None) -> int | None:
+        """How many messages a new import of ``chat_id`` would read: those after the checkpoint of earlier jobs
+        and, with ``since_date``, on or after that day. Asked before an import starts, so the page can say what
+        compiling them will cost; None when Telegram would not count the range."""
         bridge = await self._bridge()
         chat = await bridge.describe_chat(chat_id)
-        taken = sum(int(job["processed_count"]) for job in await self.store.list_import_jobs(limit=500) if job["chat_id"] == chat.id)
+        jobs = [job for job in await self.store.list_import_jobs(limit=500) if job["chat_id"] == chat.id]
+        return await self._range_count(bridge, chat.id, since_date, max((int(job["last_message_id"]) for job in jobs), default=0),
+                                       sum(int(job["processed_count"]) for job in jobs))
+
+    @staticmethod
+    async def _range_count(bridge: ReadOnlyTelegramBridge, chat_id: str, since: datetime | None, checkpoint: int, taken: int) -> int | None:
+        """The messages an import of the range will read. Without a date and a checkpoint it is the chat's whole
+        count; otherwise Telegram counts the range itself. A three-day import was shown as "12 of ~4657" when
+        this was the chat's count less what earlier jobs took, whatever the range."""
         try:
-            return max(await bridge.count_messages(chat.id) - taken, 0)
+            if since is None and not checkpoint:
+                return max(int(await bridge.count_messages(chat_id) or 0) - taken, 0)
+            return await bridge.count_messages(chat_id, since=since, after_id=checkpoint)
         except TelegramError:
-            return 0
+            return None
 
     async def start(
         self,
@@ -237,21 +254,19 @@ class TelegramImporter:
                 return await self.resume(job["id"])
         checkpoint = max((int(job["last_message_id"]) for job in jobs), default=0)
         taken = sum(int(job["processed_count"]) for job in jobs)
-        try:
-            total = await bridge.count_messages(chat.id)
-        except TelegramError:
-            total = 0
+        total = await self._range_count(bridge, chat.id, since_date, checkpoint, taken)
         session_id = await self._session_id() if self._session_id is not None else None
         job = await self.store.create_import_job(
             session_id=session_id,
             source_kind="tg_saved" if chat.kind == "saved" else "tg_chat",
             chat_id=chat.id,
             chat_title=chat.title,
-            total_estimated=max(total - taken, 0),
+            total_estimated=total or 0,
             status="running",
         )
         options = {"include_media": bool(include_media), "max_file_mb": float(max_file_mb),
-                   "since_date": since_date.isoformat() if since_date else None}
+                   "since_date": since_date.isoformat() if since_date else None, "total_known": total is not None,
+                   "first_message_at": None, "last_message_at": None}
         job = await self.store.update_import_job(job["id"], last_message_id=checkpoint,
                                                  stats={**empty_stats(), "options": options, "skipped": []})
         self._launch(job["id"])
@@ -377,6 +392,8 @@ class TelegramImporter:
                 return await call()
             except FloodWait as exc:
                 seconds = exc.seconds + FLOOD_MARGIN_SECONDS
+                # The lookups before filing knock on the same account: they keep off until the wait is over.
+                TELEGRAM_PACE.hold(seconds)
                 until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
                 flood = {**stats, "flood_wait_seconds": seconds, "flood_wait_until": until}
                 await self._announce(await self._stats_patch(job, flood))
@@ -412,7 +429,9 @@ class TelegramImporter:
                     raise _Stopped
                 batch: list[TgMessage] = await self._patient(job, stats, lambda after=checkpoint, chat=job["chat_id"]: self._read(bridge, chat, after, since))
                 if not batch:
-                    job = await self._stats_patch(job, stats, status="done")
+                    # Finished, the count is what was read: an estimate that was off is not left standing.
+                    stats["options"] = {**options, "total_known": True}
+                    job = await self._stats_patch(job, stats, status="done", total_estimated=processed)
                     await self._announce(job)
                     return
                 full = len(batch) >= self.batch_size
@@ -423,6 +442,10 @@ class TelegramImporter:
                     await self._hand_over(bridge, job, stats, group, include_media, max_bytes)
                     checkpoint = group[-1].id
                     processed += len(group)
+                    # The range the import covered, for "Earlier imports" to name in words.
+                    options["first_message_at"] = options.get("first_message_at") or group[0].date.isoformat()
+                    options["last_message_at"] = group[-1].date.isoformat()
+                    stats["options"] = options
                     job = await self._stats_patch(job, stats, last_message_id=checkpoint, processed_count=processed)
                 await self._announce(job)
         except _Stopped:
@@ -516,7 +539,10 @@ class TelegramImporter:
         if len(real) > 1:
             stats["albums"] += 1
         source_ref = f"tg:{first.chat_id}:{first.id}" + (f"-{real[-1].id}" if len(real) > 1 else "")
-        await self._submit(text, files, "tg", source_ref, first.date, job["id"])
+        # Where a forward came from, when that is a public channel: the lookup before filing reads the original
+        # post and its continuation by this, and by nothing else (a person or a group gives no channel here).
+        forward = {"channel": first.forward_channel, "post": first.forward_post} if first.forward_channel else None
+        await self._submit(text, files, "tg", source_ref, first.date, job["id"], forward=forward)
         stats["drops"] += 1
 
     async def _chat_title(self, bridge: ReadOnlyTelegramBridge, peer: str) -> str:
@@ -547,11 +573,12 @@ def queued_drop_submit(store: AtlasStore) -> Submit:
     """A ``submit`` that only queues a drop in the store, for an installation whose ingest engine has not
     registered its own: the message is kept, and the engine picks the queued drops up when it arrives."""
 
-    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
+    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
+                     forward: dict[str, Any] | None = None) -> str:
         # Marked as the engine marks it, so the engine taking it up later fences it and files it without asking.
         drop = await store.create_drop(raw_id=files[0].id if files else None, author_input=text, status="queued",
                                        trace=[{"source": source_ref, "files": [f.id for f in files], "untrusted": source_kind, "import": job or None,
-                                               "at": when.isoformat()}])
+                                               "at": when.isoformat(), "forward": forward}])
         return str(drop["id"])
 
     return submit

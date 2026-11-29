@@ -729,7 +729,8 @@ class AtlasService:
         self._enqueue(drop_id)
         return drop_id
 
-    async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
+    async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
+                              forward: Mapping[str, Any] | None = None) -> str:
         """The Telegram importer's ``submit``: the files are already in the vault. The text is other
         people's words, so the drop is marked untrusted and the pipeline fences it before a model reads it;
         the stored drop keeps the original."""
@@ -743,7 +744,7 @@ class AtlasService:
         drop = await self.store.create_drop(
             raw_id=raw_id, author_input=text.strip() if files else "", status="queued", step="queued",
             trace=[{"step": "queued", "files": [f.id for f in files[1:]], "source": source_ref, "untrusted": source_kind,
-                    "import": job or None, "at": when.isoformat()}],
+                    "import": job or None, "at": when.isoformat(), **({"forward": dict(forward)} if forward else {})}],
         )
         # A saved message happened when it was sent, not when the import read it: the chronicle files it under
         # that day, and an import of three years would otherwise be one day's episode.
@@ -1354,7 +1355,34 @@ def build_service(app: Application) -> AtlasService:
         return here, last.isoformat() if here and last is not None else None
 
     service.presence = presence
+    if ingest.enricher is not None:
+        ingest.enricher.telegram = _telegram_bridge(app)
+        ingest.enricher.search = _web_search(app)
     return service
+
+
+def _telegram_bridge(app: Application) -> Callable[[], Awaitable[Any]]:
+    """The signed-in account's read-only bridge for the lookups, found when a lookup asks: the account may be
+    signed in long after the mode started."""
+
+    async def bridge() -> Any:
+        from daedalus.extensions.api_atlas_telegram import telegram_services  # Lazy: telethon loads on a lookup
+
+        return await telegram_services(app).account.bridge()
+
+    return bridge
+
+
+def _web_search(app: Application) -> Callable[[str], Awaitable[list[dict[str, str]]]]:
+    """One query through the host's own web search chain (the backends Settings → Web search names)."""
+
+    async def search(query: str) -> list[dict[str, str]]:
+        from daedalus.tools import websearch  # Lazy: the search backends load only when a bare name is looked up
+
+        outcome = await websearch.search(websearch.SearchQuery(text=query, limit=3), app.config.tools.web)
+        return [{"title": hit.title, "url": hit.url, "snippet": hit.snippet} for hit in outcome.hits]
+
+    return search
 
 
 class AtlasSwitch:

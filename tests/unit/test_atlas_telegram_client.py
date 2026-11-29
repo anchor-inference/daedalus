@@ -41,11 +41,13 @@ BRIDGE_SURFACE = {
     "connect", "disconnect", "is_authorized", "session_string", "get_me", "readable_chats", "describe_chat",
     "iter_dialogs", "iter_messages", "search_messages", "count_messages", "download_media",
     "start_qr_login", "recreate_qr_login", "wait_qr_login", "send_code", "sign_in_code", "password_hint",
-    "sign_in_password", "log_out",
+    "sign_in_password", "log_out", "public_channel", "public_post",
 }
-"""Every public name the bridge may have. A new one is a decision: it must read, or be part of logging in or out."""
+"""Every public name the bridge may have. A new one is a decision: it must read, or be part of logging in or out.
+``public_channel`` and ``public_post`` read a public broadcast channel a saved post came from, under the policy's
+``public_channels`` switch."""
 
-PLAIN_TYPES = (tc.TgMe, tc.TgDialog, tc.TgMedia, tc.TgMessage, tc.TgDownload, tc.TgQrToken, tc.TgSentCode)
+PLAIN_TYPES = (tc.TgMe, tc.TgChannel, tc.TgDialog, tc.TgMedia, tc.TgMessage, tc.TgDownload, tc.TgQrToken, tc.TgSentCode)
 LEAF_TYPES = (str, int, float, bool, bytes, datetime, type(None))
 
 
@@ -255,3 +257,80 @@ async def test_a_revoked_session_is_erased_and_its_chat_policy_kept(db: Database
 def test_the_phone_is_masked() -> None:
     assert tc.mask_phone("+7 (999) 123-45-67") == "+7••••••••67"
     assert "1234" not in tc.mask_phone("79991234567")
+
+
+# -- public channels a saved post came from ----------------------------------------------------------
+
+
+def _public_bridge(client: Any, *, on: bool = True, allow: set[str] = frozenset(), deny: set[str] = frozenset()) -> ReadOnlyTelegramBridge:  # type: ignore[assignment]
+    async def policy() -> ChatPolicy:
+        return ChatPolicy(frozenset(allow), frozenset(deny), on)
+
+    return ReadOnlyTelegramBridge(client, policy)
+
+
+async def test_a_public_channels_post_is_read_with_its_continuation_and_nothing_is_joined_or_marked() -> None:
+    from tests.support.fake_telegram import PUBLIC_CHANNEL_ID
+
+    client = FakeTelegramClient()
+    bridge = _public_bridge(client)
+    channel, posts = await bridge.public_post("startup_inside", 501, after=5, hours=24)
+    assert channel.username == "startup_inside" and channel.about.startswith("О канале")
+    assert [p.id for p in posts] == [501, 502, 503], "the post and the two later ones within a day, not the one three days on"
+    _assert_plain([channel, *posts])
+    latest_channel, latest = await bridge.public_channel("startup_inside", latest=2)
+    assert [p.id for p in latest] == [503, 504] and latest_channel.id == str(PUBLIC_CHANNEL_ID)
+    sent = {request.__name__ for request in client.requests}
+    assert sent <= {"GetUsersRequest", "ResolveUsernameRequest", "GetFullChannelRequest", "GetHistoryRequest", "GetMessagesRequest"}
+    assert not any("Join" in n or "Read" in n or "Views" in n for n in sent)
+
+
+async def test_a_private_channel_a_group_a_person_a_denied_channel_and_the_switch_off_are_refused() -> None:
+    from tests.support.fake_telegram import PUBLIC_CHANNEL_ID
+
+    client = FakeTelegramClient()
+    await _public_bridge(client).get_me()
+    for name in ("alumni_chat", "someone"):
+        with pytest.raises(ChatNotAllowed):
+            await _public_bridge(client).public_channel(name)
+    with pytest.raises(ChatNotAllowed):
+        await _public_bridge(client, deny={str(PUBLIC_CHANNEL_ID)}).public_post("startup_inside", 501)
+    before = list(client.requests)
+    with pytest.raises(ChatNotAllowed):
+        await _public_bridge(client, on=False).public_post("startup_inside", 501)
+    assert client.requests == before, "with the setting off nothing at all is asked"
+    # Read only by name: a channel with no public name has none to give, so nothing can name it.
+    with pytest.raises(tc.ChatNotFound):
+        await _public_bridge(client).public_channel("-1001110004")
+    history = [r for r in client.requests if r is functions.messages.GetHistoryRequest]
+    assert not history, "no history of a refused source was read"
+
+
+def test_a_forward_from_a_public_channel_carries_its_name_and_post_and_a_private_one_carries_neither() -> None:
+    from datetime import UTC
+
+    from tests.support.fake_telegram import PRIVATE_CHANNEL_ID, PUBLIC_CHANNEL_ID, FakeMessage, Forward, ForwardInfo
+
+    client = FakeTelegramClient()
+    when = datetime(2024, 2, 1, tzinfo=UTC)
+    public = FakeMessage(ME_ID, 1, when, text="пост", fwd_from=Forward(channel_post=501), forward=ForwardInfo(chat=client.entities[PUBLIC_CHANNEL_ID]))
+    private = FakeMessage(ME_ID, 2, when, text="пост", fwd_from=Forward(channel_post=70), forward=ForwardInfo(chat=client.entities[PRIVATE_CHANNEL_ID]))
+    person = FakeMessage(ME_ID, 3, when, text="привет", fwd_from=Forward(from_name="Мария"), forward=ForwardInfo(sender=client.entities[PERSON_ID]))
+    first, second, third = (tc._message_of(m, str(ME_ID)) for m in (public, private, person))
+    assert (first.forward_channel, first.forward_post, first.forwarded_from) == ("startup_inside", 501, "Стартап изнутри")
+    assert (second.forward_channel, second.forward_post) == ("", None) and second.forwarded_from == "Закрытый клуб"
+    assert (third.forward_channel, third.forward_post) == ("", None)
+
+
+async def test_the_count_of_a_range_is_the_messages_after_the_date_not_the_whole_chat() -> None:
+    from datetime import UTC
+
+    client = FakeTelegramClient()
+    bridge = _bridge(client)
+    saved = client.chats[ME_ID]
+    since = saved[-40].date
+    expected = sum(1 for m in saved if m.date >= since)
+    assert await bridge.count_messages("saved") == len(saved)
+    assert await bridge.count_messages("saved", since=since) == expected < 100
+    assert await bridge.count_messages("saved", since=since, after_id=saved[-5].id) == 4
+    assert await bridge.count_messages("saved", since=datetime(2100, 1, 1, tzinfo=UTC)) == 0
