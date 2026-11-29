@@ -1,0 +1,131 @@
+/* Settings rows: the one grammar every page of settings is drawn in (settingsrow.tsx's SetGroup and Row).
+   It lives in the shared sheet rather than in Settings' own: the Atlas mode draws the same groups on a
+   screen of its own, which never loads Settings' sheet, and its rows came out with no card, no padding
+   and headings in the row's own bold.
+
+   A group is a heading, an optional sentence under it as its own paragraph, and one card of rows. A
+   row is its words on the left and one control on the right, in a column of fixed width that every row
+   of every page shares: the controls end at one edge, and a description wraps at one measure. A
+   control takes one of three widths by its kind (tokens.css: number, choice, wide), so a long unit or a
+   long value is cut or wrapped inside its box and never moves the box. Hairlines part every row of a
+   card from the next; the card's own edge closes the last. Before this the rows took the width of
+   whatever they held, a unit hung outside its field at the end of a 64 px slot it could overrun, and a
+   select was a bare value whose right edge sat wherever its words ended. */
+
+/* ── the group ─────────────────────────────────────────────────────────────────────────────── */
+.set-group + .set-group, .set-group + .set-label, .set-card + .set-group, .set-card + .set-label { margin-top: var(--space-6); }
+.set-label { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-3); min-height: 24px; margin: 0 0 var(--space-2); padding: 0 2px; color: var(--fg-2); font-size: var(--fs-13); font-weight: 600; line-height: 1.3; }
+.set-label:not(:first-child) { margin-top: var(--space-6); }
+.set-group > .set-label:first-child { margin-top: 0; }
+.set-label > :first-child { flex: 1; min-width: 0; }
+/* A count or a short word at the heading's far end. A sentence is the group's `help`: as a note it ran
+   on from the heading on one line ("QuestionsAtlas files every drop…"). On a narrow screen the note and
+   the heading's button go to a second line rather than past the screen's edge. */
+.set-label-note { flex: none; max-width: 100%; overflow: hidden; color: var(--fg-3); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.set-help { margin: calc(-1 * var(--space-1)) 0 var(--space-2); padding: 0 2px; max-width: 72ch; color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; text-wrap: pretty; }
+.set-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); }
+.set-card > * + * { border-top: 1px solid var(--line); }
+
+/* ── the row ───────────────────────────────────────────────────────────────────────────────── */
+/* The control column is the lane's width, or a control's own least width where that is more (a row of
+   three buttons): only such a row gives its words less room. */
+.set-card .settings-row, .set-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(min-content, var(--set-lane)); align-items: center; gap: var(--space-2) var(--space-6); min-height: var(--card-row-h); margin: 0; padding: var(--space-3) var(--space-4); font-size: var(--fs-14); }
+.set-card .settings-row-text, .set-row-title { min-width: 0; }
+.set-card .settings-row-title { font-weight: 400; line-height: 1.35; }
+.set-card .settings-row-desc { max-width: none; margin-top: 2px; font-size: var(--fs-13); }
+.set-card .settings-row-ctl { display: flex; align-items: center; justify-content: flex-end; justify-self: end; gap: var(--space-2); min-width: 0; max-width: 100%; }
+.set-row > :not(.set-row-title) { justify-self: end; }
+/* A list, a paragraph or a field that needs the width: the card's padding, no row of its own. */
+.set-block, .set-card .settings-block { display: flex; flex-direction: column; gap: 6px; padding: var(--space-3) var(--space-4); }
+.set-block > .field, .set-card .settings-block > .field { margin: 0; }
+.set-card > .btnrow { margin: 0; padding: var(--space-3) var(--space-4); }
+.set-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: var(--space-3) var(--space-4); }
+.set-hint { color: var(--fg-2); font-size: var(--fs-13); }
+.set-warn { color: var(--bad); font-size: var(--fs-13); }
+.set-card .settings-value { color: var(--fg-2); font-size: var(--fs-14); }
+
+/* ── the controls, by kind ─────────────────────────────────────────────────────────────────── */
+/* Every box is the field's box (chat.css's input.field): the card's ground, a hairline, the control
+   height. A select drew as a bare value and caret, which left a column of boxed numbers beside
+   unboxed choices and no edge to line them up by. */
+.set-card .settings-row-ctl > .settings-num, .set-row > .settings-num { width: var(--set-w-num); }
+.set-card .settings-row-ctl > .dropdown, .set-row > .dropdown { width: var(--set-w-select); max-width: 100%; }
+.set-card .settings-row-ctl > :is(input.field, textarea, .keyproxy-key), .set-row > input.field,
+.set-card .settings-row-ctl > .dropdown.model-pick, .set-row > .dropdown.model-pick,
+.set-card .settings-row-ctl > .task-model { width: var(--set-w-wide); max-width: 100%; margin: 0; }
+.set-card .settings-row-ctl input.field:not(.settings-num input), .set-row > input.field { height: var(--ctl-h); min-height: var(--ctl-h); }
+.set-card :is(.settings-row-ctl, .task-model, .task-effort) > .dropdown > .dropdown-btn, .set-row > .dropdown > .dropdown-btn {
+  width: 100%; max-width: none; min-height: var(--ctl-h); justify-content: space-between; padding: 0 8px 0 10px;
+  border: 1px solid var(--line); background: var(--card); box-shadow: var(--drop-xs); color: var(--fg); font-size: var(--fs-14); font-weight: 400;
+}
+.set-card :is(.settings-row-ctl, .task-model, .task-effort) > .dropdown > .dropdown-btn:hover:not(:disabled), .set-row > .dropdown > .dropdown-btn:hover:not(:disabled) { border-color: var(--line-strong); background: var(--card); }
+.set-card :is(.settings-row-ctl, .task-model, .task-effort) .dropdown-value, .set-row .dropdown-value { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.set-card .settings-row-ctl > .segmented { min-height: var(--ctl-h); }
+.set-card .settings-row-ctl > .btn { min-height: var(--ctl-h); }
+/* A model with the effort it thinks at under it: one box of the wide width over a line that names the
+   effort and gives the rest of the width to its choice, so both end on the lane's edge. */
+.set-card .settings-row-ctl > .task-model { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.set-card .settings-row-ctl > .task-model > .dropdown { width: 100%; max-width: none; }
+.set-card .settings-row-ctl > .task-model .task-effort { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-3); }
+.set-card .settings-row-ctl > .task-model .task-effort-title { color: var(--fg-2); font-size: var(--fs-13); }
+.set-card .settings-row-ctl > .task-model .task-effort > .dropdown { width: 100%; max-width: none; }
+/* A row whose control is a list of models (a picker, the helpers' choice) takes the whole width under
+   its words at every width, as it does outside a card (selection.css): beside them it was clipped. */
+.set-card .settings-row:has(> .settings-row-ctl :is(.sel, .subagent-models, .quick-models)) { grid-template-columns: minmax(0, 1fr); }
+.set-card .settings-row:has(> .settings-row-ctl :is(.sel, .subagent-models, .quick-models)) > .settings-row-ctl { justify-self: stretch; justify-content: stretch; }
+/* Such a list with an effort under it is the row's width; the effort stays a choice of the choice's
+   width at the row's right edge, rather than a bar the width of the card. */
+.set-card .settings-row-ctl > .task-model:has(:is(.sel, .subagent-models, .quick-models)) { width: 100%; }
+.set-card .settings-row-ctl > .task-model:has(:is(.sel, .subagent-models, .quick-models)) .task-effort { grid-template-columns: auto var(--set-w-select); justify-content: end; }
+
+/* ── a number and its unit: one box ────────────────────────────────────────────────────────── */
+/* The unit is a suffix inside the field, after the digits, so a field with a long unit ("$ per 1M
+   tokens"), one with "$" and one with none are the same box at the same edge. The browser's spinner
+   arrows are hidden on every platform: they drew differently on each, took the digits' room, and the
+   arrow keys still step the value. */
+.settings-num { display: inline-flex; align-items: center; box-sizing: border-box; min-width: 0; max-width: 100%; min-height: var(--ctl-h); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); box-shadow: var(--drop-xs); transition: border-color var(--t-fast), box-shadow var(--t-fast); }
+.settings-num:focus-within { border-color: var(--fg-3); box-shadow: var(--shadow-focus); }
+.settings-num:has(input[aria-invalid="true"]) { border-color: var(--bad); }
+.settings-num input.field { flex: 1 1 auto; align-self: stretch; width: 88px; min-width: 0; margin: 0; padding: 0 10px; border: 0; border-radius: inherit; background: transparent; box-shadow: none; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+.settings-num input.field:focus-visible { border: 0; box-shadow: none; }
+.settings-num input.field::-webkit-inner-spin-button, .settings-num input.field::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; appearance: none; }
+.settings-unit { flex: none; max-width: 60%; margin-left: -4px; padding-right: 10px; overflow: hidden; color: var(--fg-3); font-size: var(--fs-13); text-overflow: ellipsis; white-space: nowrap; }
+.settings-unit:empty { display: none; }
+
+/* A screen of settings outside Settings (the Atlas mode's) keeps a phone's 16 px gutter, as Settings'
+   own column does, rather than the 24 a list page keeps; at 24 its fields were 16 px narrower than the
+   same fields in Settings. */
+@media (max-width: 1023px) {
+  .screen.page-list.settings-body { padding-inline: var(--gutter); }
+  /* A phone draws its fields filled (pages.css's phone block). The fill alone is a shade off the card
+     in the dark theme, and a number with no edge read as a bare figure at the row's end, so every box
+     keeps its hairline too: a number, a choice and a line of text look like one kind of control. The
+     hairline is drawn inside the box, so the field in a number's box is the box's full 44 px, the
+     height a finger is promised (check_density.py measures the field). */
+  .settings-num, .set-card :is(.settings-row-ctl, .task-model, .task-effort) > .dropdown > .dropdown-btn, .set-row > .dropdown > .dropdown-btn,
+  .set-card .settings-row-ctl input.field:not(.settings-num input) { border: 0; border-radius: 10px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); }
+  .settings-num:focus-within, .set-card .settings-row-ctl input.field:not(.settings-num input):focus-visible { box-shadow: inset 0 0 0 1px var(--fg-3); }
+  .settings-num:has(input[aria-invalid="true"]) { box-shadow: inset 0 0 0 1px var(--bad); }
+  .set-card :is(.settings-row-ctl, .task-model, .task-effort) > .dropdown > .dropdown-btn:hover:not(:disabled) { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .settings-num input.field { border-radius: inherit; background: transparent; }
+}
+
+/* ── a phone: one rule ─────────────────────────────────────────────────────────────────────── */
+/* Under 600 px every control goes under its words at the row's whole width, and only a switch stays
+   beside them: it is the one control narrow enough at every language. The rows once chose for
+   themselves, so a number, a select and a button stood at three different widths down one card. */
+@media (max-width: 599px) {
+  .set-card .settings-row, .set-row { grid-template-columns: minmax(0, 1fr); }
+  .set-card .settings-row > .settings-row-ctl, .set-row > :not(.set-row-title) { justify-self: stretch; justify-content: flex-start; flex-wrap: wrap; width: 100%; }
+  .set-card .settings-row-ctl > :is(.settings-num, .dropdown, input.field, textarea, .keyproxy-key, .task-model, .segmented, .btn, .set-path, .settings-range),
+  .set-row > :is(.settings-num, .dropdown, input.field) { flex: 1 1 100%; width: 100%; max-width: 100%; }
+  .set-card .settings-row-ctl > .btn { justify-content: center; }
+  /* The segments share the width by their words: in equal parts "Full width" was cut to "Full wi…". */
+  .set-card .settings-row-ctl > .segmented > * { flex: 1 1 auto; min-width: 0; }
+  .set-card .settings-row-ctl > .settings-reset.btn { flex: none; width: auto; }
+  .set-card .settings-row-ctl > .settings-num, .set-card .settings-row-ctl > input.field { height: var(--row-h-touch); min-height: var(--row-h-touch); }
+  .set-card .settings-row-ctl > .task-model .task-effort, .set-card .settings-row-ctl > .task-model:has(:is(.sel, .subagent-models, .quick-models)) .task-effort { grid-template-columns: auto minmax(0, 1fr); justify-content: stretch; }
+  .set-card .settings-row .set-face { width: 100%; }
+  .set-card .settings-row:has(> .settings-row-ctl > .switch), .set-row:has(> .switch) { grid-template-columns: minmax(0, 1fr) auto; }
+  .set-card .settings-row:has(> .settings-row-ctl > .switch) > .settings-row-ctl, .set-row > .switch { justify-self: end; justify-content: flex-end; width: auto; }
+}

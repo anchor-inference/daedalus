@@ -1218,11 +1218,11 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if rel.startswith("/api/atlas/") and fulfil_shared(route):
         return None
     if rel.startswith("/api/sessions/") and rel.split("/")[3] in ATLAS.chat_messages:
-        # The Archivist's session: an ordinary chat whose messages the Atlas stub keeps and answers.
+        # The assistant's session: an ordinary chat whose messages the Atlas stub keeps and answers.
         sid = rel.split("/")[3]
         tail = "/".join(rel.split("/")[4:])
         if tail == "" and request.method == "GET":
-            return respond(route, detail(S6) | {"id": sid, "title": "Архивариус", "messages": ATLAS.chat_messages[sid], "subagents": [], "services": [], "metadata": {"atlas": True}})
+            return respond(route, detail(S6) | {"id": sid, "title": "Atlas", "model": "claude-opus-5", "messages": ATLAS.chat_messages[sid], "subagents": [], "services": [], "metadata": {"atlas": True}})
         if tail == "messages" and request.method == "POST":
             posted = json.loads(request.post_data or "{}")
             return respond(route, ATLAS.chat_post(sid, str(posted.get("text", ""))))
@@ -2631,15 +2631,17 @@ def run_atlas() -> int:
         desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
         page = desk.new_page()
         page.route("**/api/**", stub)
-        for name, route, wait in (("atlas-stream", "atlas", ".atlas-drop"), ("atlas-wiki", "atlas/wiki/tokyo-trip-2027", ".atlas-article"),
-                                  ("atlas-graph", "atlas/graph", ".atlas-graph-canvas canvas"), ("atlas-archivist", "atlas/chat", ".atlas-chat-main"),
-                                  ("atlas-hygiene", "atlas/lint", ".atlas-lint-card"), ("atlas-sources", "atlas/sources", ".atlas-src-card")):
+        for name, route, wait in (("atlas-today", "atlas", ".atlas-today-day"), ("atlas-stream", "atlas/sources/incoming", ".atlas-drop"),
+                                  ("atlas-wiki", "atlas/memory/pages/tokyo-trip-2027", ".atlas-article"), ("atlas-graph", "atlas/memory/graph", ".atlas-graph-canvas canvas"),
+                                  ("atlas-journal", "atlas/memory/journal", ".atlas-run"), ("atlas-people", "atlas/people", ".atlas-person-pane"),
+                                  ("atlas-timeline", "atlas/timeline", ".atlas-episode"), ("atlas-sources", "atlas/sources/telegram", ".atlas-src-card")):
             shot(page, name, route, wait=wait, settle=1200)
         desk.close()
         phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
         page.route("**/api/**", stub)
-        shot(page, "phone-atlas-stream", "atlas", wait=".atlas-drop", settle=900)
+        shot(page, "phone-atlas-today", "atlas", wait=".atlas-daycard", settle=900)
+        shot(page, "phone-atlas-stream", "atlas/sources/incoming", wait=".atlas-drop", settle=900)
         phone.close()
         browser.close()
     return UNHANDLED.report()

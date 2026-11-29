@@ -136,7 +136,10 @@ def due(now: datetime, state: LifeState, config: AtlasConfig) -> list[Wake]:
         gap = since("material")
         if quiet and (gap is None or gap >= timedelta(hours=config.material_min_hours)):
             add("material", f"{state.hand_drops} drops since the last look")
-    if state.imports_done:
+    # An import's job is done when its messages are read and dropped, not when they are filed: woken then, the
+    # roll-up ran over days not yet sealed and the import was marked seen, so its chronicle never got its weeks
+    # (a real-host check caught it one run in two). The wake waits until nothing of an import is compiling.
+    if state.imports_done and not state.import_compiling:
         gap = since("import_done")
         if state.imports_new or gap is None or gap >= IMPORT_RETRY:
             add("import_done", "an import ended: " + ", ".join(state.imports_done[:3]))

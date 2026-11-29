@@ -92,7 +92,7 @@ function QuickCapture({ onClose, toast }: { onClose: () => void; toast: (text: s
   }, [text]);
   const openHit = (hit: NodeRow) => {
     onClose();
-    navigate(atlasPath("wiki", hit.slug));
+    navigate(atlasPath("pages", hit.slug));
   };
   const drop = async () => {
     if (busy || (!text.trim() && !picture)) return;
@@ -107,6 +107,12 @@ function QuickCapture({ onClose, toast }: { onClose: () => void; toast: (text: s
     } finally {
       setBusy(false);
     }
+  };
+  // Ask: the words go to the assistant on Today, which sends them once it has its conversation open.
+  const askAtlas = () => {
+    if (!text.trim()) return;
+    onClose();
+    navigate(atlasPath("today", null, { ask: text.trim() }));
   };
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown" && hits.length) {
@@ -132,6 +138,9 @@ function QuickCapture({ onClose, toast }: { onClose: () => void; toast: (text: s
     <Sheet title={t("atlas.capture.title")} onClose={onClose} size="md" className="atlas-capture"
       footer={<div className="atlas-capture-foot">
         <span className="atlas-capture-hint">{t(chosen >= 0 ? "atlas.capture.hint.open" : "atlas.capture.hint.drop")}</span>
+        <button type="button" className="btn" onClick={askAtlas} disabled={busy || !text.trim()} data-action="capture-ask">
+          <Icon name="atlas" size={16} />{t("atlas.capture.ask")}
+        </button>
         <button type="button" className="btn primary" onClick={() => void drop()} disabled={busy || (!text.trim() && !picture)} data-action="capture-drop">
           <Icon name="download" size={16} />{t("atlas.capture.drop")}
         </button>

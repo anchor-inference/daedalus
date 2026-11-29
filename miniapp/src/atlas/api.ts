@@ -82,9 +82,11 @@ export function resolveWikilinks(body: string, index: LinkIndex): string {
   const parts = body.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
   return parts.map((part, i) => (i % 2 ? part : part.replace(WIKILINK, (_, target: string, _heading: string | undefined, label: string | undefined) => {
     const found = index.get(foldTitle(target));
-    const shown = (label ?? target).trim().replace(/[[\]]/g, "");
-    if (found) return `[${shown}](/app/atlas/wiki/${encodeURIComponent(found.slug)})`;
-    return `[${shown}](/app/atlas/wiki?create=${encodeURIComponent(target.trim())})`;
+    // A link written by its slug ([[some-page]]) reads as the page's title: the slug is an address, not a name.
+    const named = label ?? (found && found.slug === target.trim() ? found.title : target);
+    const shown = named.trim().replace(/[[\]]/g, "");
+    if (found) return `[${shown}](/app/atlas/memory/pages/${encodeURIComponent(found.slug)})`;
+    return `[${shown}](/app/atlas/memory/pages?create=${encodeURIComponent(target.trim())})`;
   }))).join("");
 }
 
@@ -106,6 +108,11 @@ export function dropMoving(status: DropStatus): boolean {
 /** Merges a fresh copy of one drop into a page of the stream, newest first, without moving the rest.
  *  An optimistic row (its id is the client's) is replaced by the host's copy that echoes it. */
 export function mergeDrop(list: Drop[], drop: Drop, replaces?: string): Drop[] {
+  // An older copy never replaces a newer one. The send's own answer (the drop as it was queued) can arrive
+  // after the event of its filing has already been read: written over that, a filed drop stayed "queued"
+  // with no further event to correct it, which a real-host check caught on a two-file drop.
+  const held = list.find((d) => d.id === drop.id);
+  if (held && held.updated_at && drop.updated_at && held.updated_at > drop.updated_at) return list;
   const without = list.filter((d) => d.id !== drop.id && d.id !== replaces);
   const at = without.findIndex((d) => d.created_at < drop.created_at);
   if (at < 0) return [...without, drop];

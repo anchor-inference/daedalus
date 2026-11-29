@@ -3,7 +3,7 @@
 // are a menu over the content (navmenu.tsx); on a phone both are in the drawer (drawer.tsx), which
 // the header's hamburger opens.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { IconName } from "./icons";
 import type { SessionSummary } from "./api";
 import { IconButton } from "./ui/primitives";
@@ -50,8 +50,15 @@ export function Page({ width = "list", className = "", children }: { width?: Pag
  *  keeps both lines beside it instead of the subtitle wrapping under the face; with a `lead` the
  *  subtitle is under the name on a desktop too. Without one, `subtitle` is a count or a status,
  *  beside the title on a desktop and under it on a phone. */
+/** A destination drawn as tabs around screens that each draw their own header (Atlas's Memory and Sources):
+ *  the destination's name stands in for the screen's title and its tabs sit under the header's row, so the
+ *  page has one header, not a tab bar stacked over a second title. */
+export const PageTabs = createContext<{ title: ReactNode; tabs: ReactNode } | null>(null);
+
 export function PageHeader({ title, subtitle, filters, actions, ruled, back, lead }: { title: ReactNode; subtitle?: ReactNode; filters?: ReactNode; actions?: ReactNode; ruled?: boolean; back?: string; lead?: ReactNode }) {
   const phone = useMedia("(max-width: 1023px)");
+  const around = useContext(PageTabs);
+  if (around) title = around.title;
   return (
     <header className={ruled ? "pagehead ruled" : "pagehead"}>
       <div className="pagehead-row">
@@ -67,6 +74,7 @@ export function PageHeader({ title, subtitle, filters, actions, ruled, back, lea
         {actions && <div className="pagehead-actions">{actions}</div>}
       </div>
       {phone && filters}
+      {around?.tabs}
     </header>
   );
 }

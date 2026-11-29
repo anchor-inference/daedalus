@@ -61,6 +61,7 @@ from protocore.runtime.tool_registry import ToolRegistry
 from protocore.tools.tool_search import TOOL_SEARCH_TOOL_NAME, ToolSearchTool
 
 from daedalus import public_address
+from daedalus.atlas import memory_read as atlas_memory_read
 from daedalus.atlas import prompts as atlas_prompts
 from daedalus.browser import cookies as cookie_files
 from daedalus.computer import agent as computer_agent
@@ -68,7 +69,7 @@ from daedalus.computer import awareness as computer_awareness
 from daedalus.computer import wire as computer_wire
 from daedalus.config import (
     AGENT_MESH_TOOLS,
-    ARCHIVIST_TOOLS,
+    ATLAS_TOOLS,
     BTW_TOOLS,
     CHAT_SEARCH_TOOLS,
     COMPANION_ONLY_TOOLS,
@@ -1194,14 +1195,14 @@ class SessionManager:
         for tool in self.tools.list_all():
             if tool.name in DISPATCHER_TOOLS and tool.name not in {t.name for t in self.dispatcher_tools.list_all()}:
                 self.dispatcher_tools.register(tool)
-        # The Archivist reads sensitive pages, so its registry is built from its allowlist and nothing
-        # else: no MCP proxy, no group and no ToolSearch is ever in it, and a tool the host gains later
-        # reaches it only by being named in ARCHIVIST_TOOLS.
-        for tool in build_archivist_tools():
-            if tool.name in ARCHIVIST_TOOLS:
+        # The assistant of Atlas reads sensitive pages, so its registry is built from its allowlist and
+        # nothing else: no MCP proxy, no group and no ToolSearch is ever in it, and a tool the host gains
+        # later reaches it only by being named in ATLAS_TOOLS.
+        for tool in (*build_archivist_tools(), *atlas_memory_read.build()):
+            if tool.name in ATLAS_TOOLS:
                 self.atlas_tools.register(tool)
         for tool in self.tools.list_all():
-            if tool.name in ARCHIVIST_TOOLS and self.atlas_tools.get(tool.name) is None:
+            if tool.name in ATLAS_TOOLS and self.atlas_tools.get(tool.name) is None:
                 self.atlas_tools.register(tool)
         self.service_hooks.setdefault("mcp", self.mcp_service)
         locator.default = None
@@ -2847,7 +2848,7 @@ class SessionManager:
         if not instructions and self.is_dispatcher(state):
             return prompts.DISPATCHER_COMPACTION
         if not instructions and self.is_atlas(state):
-            return atlas_prompts.ARCHIVIST_COMPACTION
+            return atlas_prompts.ASSISTANT_COMPACTION
         return instructions
 
     async def _compact_locked(self, state: SessionState, instructions: str, *, keep_recent: int = 0, reason: str = "manual", own_task_ok: bool = False, prepared: PreparedCompaction | None = None) -> str:
@@ -4788,7 +4789,7 @@ class SessionManager:
         if self.is_atlas(state):
             # Before "trusted": no level of trust lets a stranger, or another agent, read what the Archivist
             # reads. This is what a contact's link and an inbound agent talk are both made through.
-            return "it is the Archivist's conversation, which reads the operator's sensitive pages"
+            return "it is Atlas's conversation, which reads the operator's sensitive pages"
         if tools == "trusted":
             # Served as the operator: a loop or a schedule reading what such a guest said is what the operator chose.
             return ""
@@ -7661,6 +7662,9 @@ class SessionManager:
             # Its own registry is its whole allowlist; the operator may still switch a tool off.
             own = {t.name for t in self.registry_for(state).list_all()}
             off = {str(n) for n in (state.metadata.get("tools_off") or ()) if str(n) in own}
+            if self.is_atlas(state) and not self.config.atlas.read_chats:
+                # Reading ordinary chats is the operator's to allow: off, the tool is not on the surface at all.
+                off |= {"ChatLookup"} & own
             if share_tools.held(self, state.session.id, state.metadata):
                 off |= share_tools.withheld_names(own)
                 off |= own & share_tools.shell_withheld(self, state.session.id, state.metadata)

@@ -51,6 +51,7 @@ CASES: list[tuple[str, LifeState, datetime, list[str]]] = [
      NOW, ["material"]),
     ("an import compiling holds the material wake", state(hand_drops=4, last_drop_at=at(minutes=25), import_compiling=True), NOW, []),
     ("an import ended", state(imports_done=["job1"], imports_new=True), NOW, ["import_done"]),
+    ("an import read to its end but still being filed waits for its days", state(imports_done=["job1"], imports_new=True, import_compiling=True), NOW, []),
     ("a capped consolidation is retried after an hour, not every tick",
      state(imports_done=["job1"], imports_new=False, last={"import_done": at(minutes=20), "dates": at(minutes=1)}), NOW, []),
     ("the night's hour", state(), NOW.replace(hour=3, minute=5), ["night"]),

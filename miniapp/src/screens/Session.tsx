@@ -37,7 +37,7 @@ import { withoutAttachedList } from "../keptfiles";
 import { FileGallery, InlineMedia, mediaCopyText, splitMediaAnswer, withoutMediaRefs } from "../media";
 import { SavedToMemory } from "../memory/savedchip";
 import { conversationMedia, galleryFor, toolImageSource, toolSource, viewerTarget, type HostSource } from "../mediaroute";
-import { Answer, Composer, ComposerHandle } from "../composerbox";
+import { Answer, Composer, ComposerHandle, type ComposerSave } from "../composerbox";
 import type { AgentLangChoice } from "../agentlang";
 import { Approval, QueuedMessage, ReturnedMessage, pendingApproval, queuedAfter, questionsKey, readQueued, readReturned, returnedDraft, returnedNoticeKey, settledIds, withQueued } from "../composer";
 import { ModelChoice } from "../modelselect";
@@ -118,7 +118,7 @@ import type { DifferenceTarget } from "../overviewfacts";
 import { providerLabel } from "../details";
 import type { ProjectEnvironments, QuickAgentRow, QuickWait } from "../api";
 import { notesKey, type NotesListing } from "../notes/model";
-import { atlasToolDetail, isAtlasTool } from "../atlas/tools";
+import { atlasGroup, atlasStep, isAtlasTool } from "../atlas/tools";
 
 // The Notes tab's editor and renderer are a chunk of their own, fetched the first time the tab opens.
 const NotesPanel = lazy(() => import("../notes/NotesPanel").then((module) => ({ default: module.NotesPanel })));
@@ -209,9 +209,15 @@ export type SessionScreenProps = {
   /** What an empty conversation shows in place of the generic "write the first message" (the Archivist's
    *  own first screen), so it never shows two. */
   emptyState?: ReactNode;
+  /** Drawn inside a page that has its own header (Atlas's Today): no chat header, the page's names the place,
+   *  while the composer and its tools stay whole. */
+  headless?: boolean;
+  /** A second action of the composer beside the send (Atlas's Save, which keeps the draft as a drop rather
+   *  than asking); absent everywhere else. */
+  composerSave?: ComposerSave;
 };
 
-export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState }: SessionScreenProps) {
+export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, composerSave }: SessionScreenProps) {
   // Each pane says which session it shows, so a split view reports both and the voice screen's
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
@@ -2006,7 +2012,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     <FocusChatContext.Provider value={focusChat}>
     <ComposeTarget.Provider value={id}>
     <div ref={chatBox} className={`chat ${pane ? `pane pane-${pane}` : ""} ${focus ? `in-project ${focus.kind}` : ""} ${panel.state.tab && !phone ? "with-panel" : ""} ${panel.state.expanded && !phone ? "panel-full" : ""}`} style={panelPx ? { ["--panel-w" as string]: `${panelPx}px` } : undefined}>
-      {bare ? null : phone && !pane ? <>
+      {bare || headless ? null : phone && !pane ? <>
         <SessionTopBar
           title={detail?.title ?? "…"}
           over={phoneOver}
@@ -2272,6 +2278,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
             targetProject={detail?.project?.id}
             targetWorkspace={detail?.workspace}
             idlePlaceholder={remotePaused ? t("remote.composer.paused") : focusPlaceholder}
+            save={composerSave}
             context={detail?.context ?? null}
             onContext={hasDetails ? () => panel.open("context") : undefined}
             asr={asr}
@@ -3567,8 +3574,8 @@ function describe(item: ToolItem, workspace?: string): { verb: string; family: s
       }
       // The names of the agent's own machinery are the tool ids themselves: they are what the agent
       // writes in its own reasoning and what the documentation calls them, so they stay as they are.
-      // The Archivist's tools keep their own names, with the argument that says what each call was about.
-      if (isAtlasTool(item.name)) return { verb: item.name, family: item.name, detail: [t(`atlas.tool.${item.name}.short`), atlasToolDetail(item.name, a)].filter(Boolean).join(" · "), icon: "atlas" };
+      // The assistant of Atlas is not: its steps read as what it did, in words, and never name the tool.
+      if (isAtlasTool(item.name)) return { ...atlasStep(item.name, a, r), icon: "atlas" };
       if (item.name.startsWith("Self")) return { verb: item.name.replace(/^Self/, "Self: "), family: item.name, detail: str("branch") || str("title") || str("repo"), icon: "wrench" };
       if (item.name.startsWith("Schedule")) return { verb: item.name.replace(/^Schedule/, "Schedule: "), family: item.name, detail: str("name") || str("schedule_id"), icon: "clock" };
       if (item.name.startsWith("Service")) {
@@ -3698,6 +3705,7 @@ function ToolGroup({ family, group }: { family: string; group: ToolItem[] }) {
 const GROUPED = ["Exec", "Read", "Write", "Edit", "search", "WebFetch", "SendFile", "media"];
 
 function groupVerb(family: string, running: boolean, n: number, name: string): string {
+  if (family.startsWith("atlas.")) return atlasGroup(family, n, running);
   if (!GROUPED.includes(family)) return plural(`tool.group.other${running ? "" : ".done"}`, n, { name });
   return plural(`tool.group.${family}${running ? "" : ".done"}`, n);
 }

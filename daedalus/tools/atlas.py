@@ -88,8 +88,11 @@ def _unsure(context: ToolContext, service: Any, confidence: float, operator_conf
         bar = 0.80
     if operator_confirmed or confidence >= bar:
         return None
-    return error(context, f"not written: you are {confidence:.2f} sure, under the {bar:.2f} this wiki asks at. Ask the operator "
-                          "(AskUser) what you are unsure of, then call again with their answer and operator_confirmed=true.")
+    # The assistant does not ask: under the bar it files what it is sure of and marks the doubt on the page,
+    # or links two pages rather than merging them; the operator's own words in the conversation lift the bar.
+    return error(context, f"not written: you are {confidence:.2f} sure, under the {bar:.2f} this wiki writes at. File what you are sure "
+                          "of with the doubt marked on the page (settled: false), or link rather than merge; pass operator_confirmed=true "
+                          "only when the operator said it in this conversation.")
 
 
 def _untrusted(body: str, origin: str, source: str) -> str:
@@ -485,7 +488,7 @@ async def wiki_create(context: ToolContext, title: str, kind: str, body: str, su
                 "create": [{"ref": "new1", "title": title, "kind": kind, "body_md": body, "summary": summary, "aliases": aliases or [],
                             "sensitivity": sensitivity}]}
     try:
-        applied = await _write(context, service, proposal, raw_refs=list(raw_refs or []), reason=f"created by the Archivist: {summary}"[:200])
+        applied = await _write(context, service, proposal, raw_refs=list(raw_refs or []), reason=f"created by the assistant: {summary}"[:200])
     except (ProposalInvalid, AtlasError, MarkdownError, ValueError) as exc:
         return _refused(context, exc)
     slug = applied.created[0]
@@ -513,7 +516,7 @@ async def wiki_patch(context: ToolContext, slug: str, patch: str, reason: str, c
     if sensitivity and sensitivity not in VALID_SENSITIVITIES:
         return error(context, f"sensitivity is one of {', '.join(VALID_SENSITIVITIES)}, not {sensitivity!r}")
     refs = [raw_ref.strip()] if raw_ref.strip() else []
-    why = reason.strip() if refs else f"{reason.strip()} (said by the operator in the Archivist chat)"
+    why = reason.strip() if refs else f"{reason.strip()} (said by the operator in the conversation)"
     try:
         if section.strip():
             node = await _patch_section(service, slug, section.strip(), patch.strip(), why, refs, summary, sensitivity)

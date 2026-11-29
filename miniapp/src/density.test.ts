@@ -1043,6 +1043,8 @@ describe("the start page", () => {
 describe("settings", () => {
   const decl = (selector: string) => all.filter((r) => r.selector === selector && !r.media).map((r) => r.body).join(" ");
   const declared = () => all.find((r) => r.selector === ":root" && !r.media)!.body;
+  // A rule outside any media query whose selector list names this selector among others.
+  const within = (selector: string) => all.filter((r) => !r.media && selectors(r).includes(selector)).map((r) => r.body).join(" ");
   // What a desktop reads: the sidebar's rules draw the phone's drawer too, so most of them stand
   // outside any media query and only the column's own (the grid, the fold, the hover) inside the wide one.
   const wide = (selector: string) => all.filter((r) => (!r.media || r.media.includes("min-width: 1024px")) && selectors(r).includes(selector)).map((r) => r.body).join(";");
@@ -1065,8 +1067,31 @@ describe("settings", () => {
     // models at 56, both from tokens so the phone can take them to its own touch sizes.
     expect(declared()).toContain("--card-row-h: 44px");
     expect(declared()).toContain("--card-row-h-lg: 56px");
-    expect(decl(".set-row")).toContain("min-height: var(--card-row-h)");
+    expect(within(".set-row")).toContain("min-height: var(--card-row-h)");
     expect(decl(".prov-row")).toContain("height: var(--card-row-h-lg)");
+  });
+
+  it("draws every row of a card in one grammar: a fixed control lane and three widths of control", () => {
+    // A row's control column is one width on every page, so the controls end at one edge and the
+    // descriptions wrap at one measure; a number, a choice and a wide control (a line of text, a
+    // model) each take one width from the tokens, so a long unit or value never moves a box.
+    expect(declared()).toContain("--set-lane: 320px");
+    expect(declared()).toContain("--set-w-num: 180px");
+    expect(declared()).toContain("--set-w-select: 240px");
+    expect(declared()).toContain("--set-w-wide: var(--set-lane)");
+    expect(within(".set-card .settings-row")).toContain("grid-template-columns: minmax(0, 1fr) minmax(min-content, var(--set-lane))");
+    expect(within(".set-card .settings-row")).toContain("padding: var(--space-3) var(--space-4)");
+    expect(within(".set-card .settings-row-ctl > .settings-num")).toContain("width: var(--set-w-num)");
+    expect(within(".set-card .settings-row-ctl > .dropdown")).toContain("width: var(--set-w-select)");
+    expect(within(".set-card .settings-row-ctl > .task-model")).toContain("width: var(--set-w-wide)");
+    // The unit is inside the number's box, and the browser's own spinner is hidden on every platform.
+    expect(within(".settings-num")).toContain("border: 1px solid var(--line)");
+    expect(within(".settings-num input.field")).toContain("appearance: textfield");
+    expect(within(".settings-num input.field::-webkit-inner-spin-button")).toContain("appearance: none");
+    // One gap above a group, one between a heading (or its sentence) and the card.
+    expect(within(".set-group + .set-group")).toContain("margin-top: var(--space-6)");
+    expect(within(".set-label")).toContain("margin: 0 0 var(--space-2)");
+    expect(within(".set-help")).toContain("margin: calc(-1 * var(--space-1)) 0 var(--space-2)");
   });
 
   it("draws every setting as a touch-height row with its control in one lane", () => {

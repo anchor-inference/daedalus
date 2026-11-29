@@ -7,7 +7,7 @@ import { useMemo, useRef, useState } from "react";
 import { WindowedRows } from "../virtual";
 import { api } from "../api";
 import { relTime } from "../format";
-import { plural, t } from "../i18n";
+import { lang, plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { atlasPath, navigate } from "../router";
 import { go, Page, PageHeader } from "../shell";
@@ -33,10 +33,54 @@ export function sinceOf(range: string, now = Date.now()): string | null {
   return days ? new Date(now - days * 86400000).toISOString() : null;
 }
 
+type Word = { word: string; label_ru: string; label_en: string; count: number; canonical: string | null; status: string; inverse?: string | null };
+
+/** A word of the open vocabulary in the reader's language: its own label, else the word itself. */
+function wordLabel(w: Word): string {
+  return (lang() === "ru" ? w.label_ru : w.label_en) || w.word;
+}
+
+/** The kinds and relations the assistant added to its vocabulary beyond the ten, each with its count; a word
+ *  it has just invented says so, and one folded into another (`canonical`) is not drawn twice. */
+function Vocabulary() {
+  const vocab = useQuery<{ kinds: Word[]; relations: Word[] }>("/api/atlas/vocabulary", { staleMs: 30000 }).data;
+  if (!vocab) return null;
+  const added = vocab.kinds.filter((k) => !(KINDS as readonly string[]).includes(k.word) && !k.canonical && k.count > 0);
+  const relations = vocab.relations.filter((r) => !r.canonical && r.count > 0);
+  return (
+    <>
+      {added.length > 0 && <>
+        <h2 className="atlas-src-group">{t("atlas.kinds.more")}</h2>
+        <div className="atlas-kinds">
+          {added.map((k) => {
+            const href = atlasPath("pages", null, { kind: k.word });
+            return (
+              <a key={k.word} className="atlas-kind-card" href={href} onClick={(e) => go(e, href)} data-kind={k.word}>
+                <span className="atlas-kind-icon" aria-hidden><Icon name="shapes" size={20} /></span>
+                <span className="atlas-kind-body">
+                  <span className="atlas-kind-name">{wordLabel(k)}<span className="num atlas-kind-n">{k.count}</span>
+                    {k.status === "new" && <span className="atlas-chip attn">{t("atlas.kinds.newWord")}</span>}</span>
+                </span>
+              </a>
+            );
+          })}
+        </div>
+      </>}
+      {relations.length > 0 && <>
+        <h2 className="atlas-src-group">{t("atlas.kinds.relations")}</h2>
+        <div className="atlas-relations">
+          {relations.map((r) => <span key={r.word} className="atlas-chip" data-relation={r.word}>{wordLabel(r)} <span className="num">{r.count}</span></span>)}
+        </div>
+      </>}
+    </>
+  );
+}
+
 function Catalogue() {
   const { data: status, error } = useAtlasStatus();
   if (error && !status) return <EmptyState icon="alert" tone="bad" title={t("atlas.status.error")} body={error} />;
   return (
+    <>
     <div className="atlas-kinds">
       {KINDS.map((k) => {
         const href = atlasPath("kinds", k);
@@ -51,6 +95,8 @@ function Catalogue() {
         );
       })}
     </div>
+    <Vocabulary />
+    </>
   );
 }
 
@@ -61,7 +107,7 @@ function ClusterMark({ id, clusters }: { id: string | null; clusters: Cluster[] 
 }
 
 function Item({ node, layout, clusters }: { node: NodeRow; layout: "grid" | "cards" | "rows"; clusters: Cluster[] }) {
-  const href = atlasPath("wiki", node.slug);
+  const href = atlasPath("pages", node.slug);
   const lock = node.sensitivity === "sensitive" && <span className="atlas-sens-mark" aria-label={t("atlas.sens.sensitive")}><Icon name="lock" size={12} /></span>;
   if (layout === "grid") {
     const raw = node.raw_refs[0];
@@ -123,7 +169,7 @@ function KindList({ kind, toast }: { kind: Kind; toast: (text: string) => void }
       invalidate("/api/atlas/nodes?");
       invalidate(LINKS_KEY);
       invalidate(STATUS_KEY);
-      navigate(atlasPath("wiki", node.slug));
+      navigate(atlasPath("pages", node.slug));
     } catch (e) {
       toast(errorText(e));
     }

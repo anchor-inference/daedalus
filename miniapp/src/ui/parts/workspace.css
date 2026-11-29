@@ -325,12 +325,10 @@
 .tgroup .dropdown-btn { min-width: 136px; justify-content: space-between; }
 /* Narrower, the usage takes a line under the words and the Reset and the picker sit at its end. */
 @media (max-width: 899px) {
-  .set-card .settings-row.tgroup { flex-wrap: wrap; }
-  .set-card .tgroup .settings-row-text { flex: 1 1 100%; }
-  .set-card .tgroup .settings-row-ctl { flex: 1 1 100%; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  .set-card .settings-row.tgroup { grid-template-columns: minmax(0, 1fr); }
+  .set-card .tgroup .settings-row-ctl { justify-self: stretch; flex-wrap: wrap; justify-content: flex-end; }
   .tgroup-use { flex: 1 1 100%; width: auto; }
   .tgroup-reset-slot { width: auto; margin-left: auto; }
-  .set-card .tgroup .settings-row-ctl > .dropdown { flex: none; width: auto; }
 }
 .tgroup-note { display: block; }
 /* Settings → Web search: a key beside the name of the engine it opens, and what a check found. */

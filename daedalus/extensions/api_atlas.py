@@ -680,7 +680,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     async def atlas_file_put(name: Literal["index.md", "log.md", "schema.md"], body: SchemaBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
         if name != "schema.md":
-            raise HTTPException(405, f"{name} is written by the Archivist")
+            raise HTTPException(405, f"{name} is written by the assistant")
         await asyncio.to_thread(write_untranslated, _vault_file(s, name), body.body)
         return await _file_answer(s, name)
 

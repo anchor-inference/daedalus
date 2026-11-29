@@ -22,7 +22,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/sources?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/telegram?token=t&lang=ru")
         page.wait_for_selector(".atlas-tg-signin[data-step='choose']")
         # By phone: a number that is not one, a wrong code, then the cloud password (wrong, then right).
         page.locator(".atlas-tg-signin [role='radio']").nth(1).click()
@@ -85,7 +85,14 @@ def main() -> int:
         page.locator("[data-action='tg-resume']").click()
         page.wait_for_selector(".atlas-tg-job[data-status='running']")
         assert page.locator(".atlas-tg-past li").count() >= 2
-        # The other sources, and the calendar's connections reached rather than redrawn.
+        # A day of an import tried as a batch: what would be filed and what the one call cost, nothing written.
+        page.locator("[data-action='tg-try-day']").first.click()
+        page.locator("[data-action='tg-dry-run']").first.click()
+        page.wait_for_selector(".atlas-dry-result [data-action-kind='create']")
+        assert any(w[1].endswith("/dry-run") for w in ATLAS.writes)
+        # The other sources, on the Vault tab, and the calendar's connections reached rather than redrawn.
+        page.locator(".atlas-place-tabs [data-tab='vault']").click()
+        page.wait_for_selector(".atlas-src-card[data-source='vault'] .atlas-src-path")
         assert page.locator(".atlas-src-card[data-source='vault'] .atlas-src-path").inner_text().strip()
         page.locator("[data-action='reindex']").click()
         page.wait_for_timeout(200)
@@ -95,7 +102,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/sources?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/sources/telegram?token=t&lang=ru")
         page.wait_for_selector(".atlas-tg-account")
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
         for selector in (".atlas-src-card", ".atlas-tg-chatlist"):

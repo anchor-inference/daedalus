@@ -111,6 +111,9 @@ GOES: dict[str, str] = {
     **dict.fromkeys(("AtlasAsk", "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "Timeline", "WikiRead", "WikiCreate", "WikiPatch", "WikiReshape", "WikiMerge",
                      "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext", "RemindMe",
                      "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages"), "wiki"),
+    # The assistant's reads by period and episode and beyond the wiki (the chats' memory, the profile, the chats),
+    # its reshaping and its reminders.
+    **dict.fromkeys(("MemoryLookup", "Profile", "ChatLookup", "WikiList", "Timeline", "WikiReshape", "RemindMe"), "wiki"),
 }
 """Every host tool that goes, with its kind. A tool of an MCP server goes as ``accounts`` without being named."""
 

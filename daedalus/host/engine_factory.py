@@ -292,8 +292,8 @@ def build_engine(
     elif role == "dispatcher":
         sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
     elif role == "atlas":
-        # No governance section: it speaks of folders, commands and repositories the Archivist has none of.
-        sections = atlas_prompts.archivist_sections(language=prompts.language_section(config.answer_language))
+        # No governance section: it speaks of folders, commands and repositories the assistant has none of.
+        sections = atlas_prompts.assistant_sections(language=prompts.language_section(config.answer_language))
     else:
         sections = ()  # written below, once the surface the run advertises is known
     engine_config = QueryEngineConfig(

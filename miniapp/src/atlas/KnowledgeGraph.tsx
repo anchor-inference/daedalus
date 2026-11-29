@@ -744,7 +744,7 @@ function NodeInspector({ node, edges, nodesBySlug, clusters, onSelect, onAdd }: 
   const preview = useQuery<NodePreview>(`/api/atlas/nodes/${encodeURIComponent(node.slug)}/preview`, { staleMs: 60000 });
   const cluster = clusters.find((c) => c.id === node.cluster_id);
   const own = edges.filter((e) => e.from_slug === node.slug || e.to_slug === node.slug);
-  const href = atlasPath("wiki", node.slug);
+  const href = atlasPath("pages", node.slug);
   const focus = atlasPath("graph", null, { focus: node.slug });
   return (
     <div className="atlas-insp-body" data-inspect="node" data-slug={node.slug}>
