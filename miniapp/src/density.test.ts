@@ -168,6 +168,9 @@ const LARGE_ALLOWED = [".answer", ".summary-body", ".preview-doc", ".composer-bo
   ".inbox-prose", ".inbox-pane-title",
   // A board card's pane is a pane: its title is a pane's heading (18/500) and its description prose.
   ".task-pane-title", ".task-prose",
+  // The drops page with nothing dropped is a first screen, and its line is that page's hero (--fs-28 is
+  // the token for exactly that): at 15 px the screen read as an empty page with a box in it.
+  ".atlas-hero-title",
   // A Memory entry's pane opens on its title, a pane's heading (18/500).
   ".memory-pane-title",
   // An open secret's pane opens on its name as the pane's heading: 18/500, or 16 in the monospace
@@ -195,6 +198,8 @@ const BOX_ALLOWED = [
   // The companion's canvas is a scene rather than a row or control; its measured height is the
   // viewport for a full 3D pose, and the phone version deliberately uses a smaller viewport.
   ".pet-host", ".pet-figure",
+  // The first screen's mark over its hero line: a 48 px disc around the drop glyph, a picture, not a row.
+  ".atlas-hero-mark",
   // The note editor is a dialog of its own, and its writing and reading panes are pages, not rows:
   // the room under the last line is where the next one is written.
   ".ne-dialog", ".ne-field", ".ne-tint", ".ne-read",

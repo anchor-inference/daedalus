@@ -22,6 +22,7 @@ import asyncio
 import base64
 import binascii
 import re
+from datetime import UTC, date, datetime
 from typing import Any
 
 from protocore.contracts.tools import Tool, ToolContext
@@ -455,14 +456,19 @@ WHY_REQUIRED = (
     description=(
         "Link two pages with a typed, directed edge: relation is supports, contradicts, mentions, inspired_by, part_of, "
         "recommended_by, derived_from, uses or supersedes; why is required, one sentence on why they are linked. raw_id names "
-        "the source that shows it. The same pair and relation again updates the edge."
+        "the source that shows it. The same pair and relation again updates the edge. confidence: how sure you are the link is "
+        "right (0 to 1); under 0.8 it is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def graph_link(context: ToolContext, from_slug: str, to_slug: str, relation: str, why: str = "", confidence: float = 0.9,
-                     raw_id: str | None = None) -> ToolResult:
+async def graph_link(context: ToolContext, from_slug: str, to_slug: str, relation: str, confidence: float, why: str = "",
+                     raw_id: str | None = None, operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    # Held to the bar the page writes are: a guessed "contradicts" or "supersedes" changes what the hygiene
+    # screen asks and what the graph shows as true, as surely as a guessed patch does.
+    if (unsure := _unsure(context, service, float(confidence), operator_confirmed)) is not None:
+        return unsure
     if not (why or "").strip():
         return error(context, WHY_REQUIRED)
     if relation not in VALID_RELATIONS:
@@ -647,8 +653,68 @@ async def bridge_delegate(context: ToolContext, action: str, title: str, brief: 
               session_id=state.session.id)
 
 
+SUGGEST_KINDS = ("calendar", "task", "page")
+
+
+@search_hint("suggest next step buttons calendar task page offer предложить следующий шаг кнопки календарь задача страница")
+@tool(
+    name="SuggestNext",
+    description=(
+        "Offer the operator what to do next with your answer, as buttons under it that do it when pressed: "
+        "kind='calendar' (title, date as YYYY-MM-DD or a timezone-aware ISO time, page: the slug the date belongs to), "
+        "kind='task' (title, body: the hand-over, project_id, pages: slugs to hand over), kind='page' (title, body: the "
+        "page's Markdown). Call it after answering, with at most three; without a call no button is shown. Nothing is "
+        "done until the operator presses one."
+    ),
+)
+async def suggest_next(context: ToolContext, actions: list[dict[str, Any]]) -> ToolResult:
+    service = _service(context)
+    manager = _manager(context)
+    if service is None:
+        return error(context, UNAVAILABLE)
+    offered: list[dict[str, Any]] = []
+    for index, item in enumerate(list(actions or [])[:3], start=1):
+        if not isinstance(item, dict):
+            return error(context, "every action is an object with kind and title")
+        kind, title = str(item.get("kind") or ""), str(item.get("title") or "").strip()
+        if kind not in SUGGEST_KINDS:
+            return error(context, f"kind is one of {', '.join(SUGGEST_KINDS)}, not {kind!r}")
+        if not title:
+            return error(context, f"action {index} has no title; it is the button's words")
+        action: dict[str, Any] = {"id": f"a{index}", "kind": kind, "title": title[:120], "done": None}
+        if kind == "calendar":
+            when, page = str(item.get("date") or "").strip(), str(item.get("page") or "").strip()
+            try:
+                datetime.fromisoformat(when) if len(when) > 10 else date.fromisoformat(when)
+            except ValueError:
+                return error(context, f"action {index}: date {when!r} is not YYYY-MM-DD or an ISO time")
+            if len(when) > 10 and datetime.fromisoformat(when).tzinfo is None:
+                return error(context, f"action {index}: a time needs its offset (2027-01-20T10:00:00+03:00)")
+            if await service.read_page(page, include_sensitive=True) is None:
+                return error(context, f"action {index}: no page {page!r}; the event links back to the page its date is on")
+            action |= {"date": when, "page": page}
+        elif kind == "task":
+            project_id = str(item.get("project_id") or "")
+            projects = [p for p in await manager.projects.list() if not p.settings.system and not p.settings.ephemeral and not p.settings.archived] if manager is not None else []
+            project = next((p for p in projects if p.id == project_id), None)
+            if project is None:
+                listing = "\n".join(f"- {p.id} {p.name}" for p in projects) or "- none: the operator has no projects yet"
+                return error(context, f"action {index}: name the project (project_id); the projects are:\n{listing}")
+            pages, sensitive, missing = await handed_pages(service, [str(s) for s in item.get("pages") or []])
+            if sensitive or missing:
+                return error(context, f"action {index}: " + ("sensitive pages never leave Atlas: " + "; ".join(sensitive) if sensitive else f"no page {', '.join(missing)}"))
+            action |= {"project_id": project.id, "project": project.name, "body": str(item.get("body") or "").strip()[:6000], "pages": [p["slug"] for p in pages]}
+        else:
+            action |= {"body": str(item.get("body") or "").strip()[:24000]}
+        offered.append(action)
+    if not offered:
+        return error(context, "offer at least one action, or do not call this")
+    service.suggestions[context.session_id] = {"actions": offered, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+    return ok(context, f"{len(offered)} button(s) under your answer: " + "; ".join(f"{a['kind']}: {a['title']}" for a in offered), count=len(offered))
+
+
 ATLAS_TOOLS = [raw_store, media_analyze, web_clip, wiki_search, wiki_read, wiki_create, wiki_patch, wiki_merge, graph_link,
-               graph_neighbors, graph_communities, wiki_lint, bridge_calendar, bridge_delegate]
+               graph_neighbors, graph_communities, wiki_lint, bridge_calendar, bridge_delegate, suggest_next]
 """The Archivist's own tools; registered only in its registry, never handed to any other session."""
 
 

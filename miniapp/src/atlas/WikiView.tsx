@@ -18,9 +18,9 @@ import { go, PageHeader, useMedia } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton, Segmented, Select, confirmDialog } from "../ui/primitives";
-import { clusterColour, foldTitle, LINKS_KEY, nodeKey, nodesKey, resolveWikilinks, revisionsKey, STATUS_KEY, useAtlasStatus, useLinks } from "./api";
+import { byId, clusterColour, foldTitle, LINKS_KEY, nodeKey, nodesKey, resolveWikilinks, revisionsKey, STATUS_KEY, useAtlasStatus, useLinks } from "./api";
 import { RawList } from "./raws";
-import { KINDS, type AtlasNode, type Cluster, type Edge, type Kind, type NodeDetail, type NodeLite, type NodePreview, type NodeRow, type Page, type Revision, type Sensitivity, type VaultFile } from "./types";
+import { KINDS, type AtlasNode, type Cluster, type Edge, type Kind, type NodeDetail, type NodeLite, type NodePreview, type NodeRow, type Page, type Revision, type Sensitivity, type Unread, type VaultFile } from "./types";
 
 const FILES = ["index.md", "log.md", "schema.md"] as const;
 
@@ -39,8 +39,10 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
   const [filter, setFilter] = useState("");
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [limit, setLimit] = useState(500);
+  // Archived pages are out of the tree, the search and the graph; this shows them, and only them.
+  const [archived, setArchived] = useState(false);
   const { data: status } = useAtlasStatus();
-  const key = nodesKey({ sort: "title", limit, cluster });
+  const key = nodesKey({ sort: "title", limit, cluster, archived });
   const { data, error, loading, refresh } = useQuery<Page<NodeRow>>(key, { staleMs: 10000 });
   const words = foldTitle(filter);
   const pages = (data?.items ?? []).filter((p) => !words || foldTitle(p.title).includes(words) || p.aliases.some((a) => foldTitle(a).includes(words)));
@@ -57,6 +59,7 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
       <div className="atlas-tree-tools">
         <input className="field atlas-tree-filter" type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("atlas.wiki.filter")} aria-label={t("atlas.wiki.filter")} />
         <Segmented value={by} onChange={setBy} label={t("atlas.wiki.group")} options={[{ id: "cluster", label: t("atlas.wiki.byCluster") }, { id: "kind", label: t("atlas.wiki.byKind") }]} />
+        <Button size="sm" variant={archived ? "primary" : "quiet"} icon="archive" aria-pressed={archived} onClick={() => setArchived((a) => !a)} data-action="wiki-archived">{t("atlas.wiki.archived")}</Button>
       </div>
       {cluster && (
         <a className="atlas-tree-lens" href={atlasPath("wiki")} onClick={(e) => go(e, atlasPath("wiki"))}>
@@ -356,6 +359,26 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
       toast(errorText(e));
     }
   };
+  const unread = node.frontmatter?.unread as Unread | undefined;
+  const archived = !!node.frontmatter?.archived;
+  const readAgain = async () => {
+    if (!unread?.drop) return;
+    try {
+      await api.post(`/api/atlas/drops/${encodeURIComponent(unread.drop)}/read-again`, {});
+      toast(t("atlas.unread.queued"));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
+  const restore = async () => {
+    try {
+      await api.post(`${nodeKey(slug)}/restore`, {});
+      // The banner going is the answer: a page restored says nothing more than that it is back.
+      changed();
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
   const side = (
     <aside className="atlas-side" aria-label={t("atlas.page.side")}>
       <section className="atlas-side-sec">
@@ -381,6 +404,20 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
           {cluster && <span className="atlas-cluster-chip"><span className="atlas-swatch" style={{ background: clusterColour(cluster) }} aria-hidden />{cluster.name}</span>}
           {node.sensitivity !== "normal" && <span className={`atlas-sens sens-${node.sensitivity}`}><Icon name={node.sensitivity === "sensitive" ? "lock" : "eyeoff"} size={12} />{t(`atlas.sens.${node.sensitivity}`)}</span>}
         </div>
+        {unread && (
+          <div className="atlas-unread" role="status" data-unread={unread.reason}>
+            <Icon name="alert" size={16} />
+            <span className="atlas-unread-text">{byId("atlas.unread", unread.reason, t("atlas.unread.other"))}</span>
+            {unread.drop && <Button size="sm" icon="reload" onClick={() => void readAgain()} data-action="page-read-again">{t("atlas.unread.again")}</Button>}
+          </div>
+        )}
+        {archived && (
+          <div className="atlas-unread" role="status" data-archived>
+            <Icon name="archive" size={16} />
+            <span className="atlas-unread-text">{t("atlas.page.archived")}</span>
+            <Button size="sm" icon="undo" onClick={() => void restore()} data-action="page-restore">{t("atlas.page.restore")}</Button>
+          </div>
+        )}
         {editing ? (
           <input className="field atlas-title-field" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} aria-label={t("atlas.page.title")} />
         ) : <h1 className="atlas-article-title">{node.title}</h1>}

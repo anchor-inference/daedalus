@@ -203,9 +203,15 @@ export type SessionScreenProps = {
    *  them, without what reaches past the session — sharing it, deleting or moving it, a side chat, the
    *  switches that lift the operator's checks — and without writing an address the link does not have. */
   visit?: boolean;
+  /** What a page drawing the chat adds to its header's actions (the Archivist's "new conversation"), so the
+   *  page has one header, the chat's, rather than a bar of its own stacked over it. */
+  headActions?: ReactNode;
+  /** What an empty conversation shows in place of the generic "write the first message" (the Archivist's
+   *  own first screen), so it never shows two. */
+  emptyState?: ReactNode;
 };
 
-export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false }: SessionScreenProps) {
+export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState }: SessionScreenProps) {
   // Each pane says which session it shows, so a split view reports both and the voice screen's
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
@@ -2009,7 +2015,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           sub={detail?.bypass ? <><BypassMark on /> {phoneSub}</> : phoneSub}
           back={main || focus?.kind === "member" ? onBack : undefined}
           onTitle={hasDetails ? () => { setDetailsFocus("session"); panel.open("details"); } : undefined}
-          chip={phoneChip ?? undefined}
+          chip={phoneChip ?? headActions ?? undefined}
           onPanel={visit ? undefined : () => panel.open(panel.state.tab ?? "details")}
           onMenu={() => setPhoneSheet("menu")}
           shared={!visit && detail?.share && detail.share.mode !== "local" ? (detail.share.mode === "public" ? "public" : "key") : null}
@@ -2082,6 +2088,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
         {!detail && (busy || saving) && <LiveBar status={status} saving={saving} base={tail} live={live} onJump={jumpToBottom} />}
         {offline && <span className="head-status offline">{t("session.reconnecting")}</span>}
         <div className="head-actions">
+          {headActions}
           {staffId && <StaffControls projectId={focus!.projectId} staffId={staffId} toast={toast} />}
           {!visit && <LiveLinkChip sessionId={id} onOpen={() => setSharing(true)} />}
           {!visit && detail?.share && detail.share.mode !== "local" && (
@@ -2127,16 +2134,16 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
               {/* An imported chat begins with where it came from, above whatever older pages load. */}
               {detail?.imported && <ImportBanner sessionId={id} origin={detail.imported} toast={toast} onPulled={() => void load(true)} />}
               {/* A chat with nothing in it says so where the conversation will be: a blank page above the
-                  composer read as one that had not loaded.  A host screen that brings its own opening words for an
-                  empty conversation (the Archivist's) is left to say them: two empty states stacked pushed
-                  the composer off a phone's screen. */}
-              {detail && !detail.imported && turns.length === 0 && !busy && !sendingMessages.length && !(embedded && flow) && (
+                  composer read as one that had not loaded. A screen around the chat that has its own opening words
+                  (the Archivist's) hands them in as emptyState and they stand in its place: two empty states stacked
+                  pushed the composer off a phone's screen. */}
+              {detail && !detail.imported && turns.length === 0 && !busy && !sendingMessages.length && (emptyState ?? (
                 <div className="chat-empty" role="status">
                   <Icon name="chat" size={20} />
                   <b>{t("session.empty")}</b>
                   <span>{t("session.empty.sub")}</span>
                 </div>
-              )}
+              ))}
               {pageable && <div className="sub older-note">{older === "loading" ? t("session.older") : ""}</div>}
               {snapshots?.pruned && (
                 <div className="sub older-note">

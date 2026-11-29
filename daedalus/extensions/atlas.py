@@ -10,7 +10,8 @@ and compiled by a small pool of workers: an import of ten thousand Telegram mess
 drops and still makes at most ``[atlas] concurrent_drops`` model calls at a time.
 
 With ``[atlas] enabled = false`` nothing is started and :func:`atlas_service` answers None, so the routes
-answer 404 and the tools are not offered. With no model configured the pipeline falls back to its rule
+answer 404 and the tools are not offered; :class:`AtlasSwitch` starts and stops the mode as the setting
+changes, without a restart. With no model configured the pipeline falls back to its rule
 compiler: each drop becomes one page that waits for the operator to confirm it.
 """
 
@@ -32,6 +33,7 @@ from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.embeddings import refresh_page, refresh_stale
+from daedalus.atlas.extract import LASTING_REASONS
 from daedalus.atlas.ingest import AtlasIngest, DropRefused, Source, find_candidates
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 HOOK = "atlas"
+STORE_KEY = "atlas_store"
 
 AUDIO_PREFIX = "audio/"
 _LONE_URL = re.compile(r"^https?://\S+$", re.IGNORECASE)
@@ -114,6 +117,10 @@ class AtlasService:
         self._background: set[asyncio.Task[Any]] = set()
         self._next_nightly: datetime | None = None
         self.last_nightly: dict[str, Any] | None = None
+        self.suggestions: dict[str, dict[str, Any]] = {}
+        """What the Archivist offered under its latest answer, per conversation (``SuggestNext``); cleared when
+        its next turn starts, so a button always belongs to the answer above it. Kept in memory: a restart
+        loses the buttons of the last answer, not anything they would have done."""
         self.lint_run: dict[str, Any] = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": None, "last_trigger": None}
         """The hygiene pass as the screen shows it: whether one runs, and when and why the last one ended."""
 
@@ -380,6 +387,33 @@ class AtlasService:
         self._enqueue(drop_id)
         return updated
 
+    async def read_again(self, drop_id: str, *, reason: str = "operator") -> dict[str, Any]:
+        """Queue a drop that was kept unread to be read and compiled again (a transcriber or a model may
+        have appeared since). 409 unless it was kept unread."""
+        drop = await self.store.get_drop(drop_id)
+        if drop is None:
+            raise AtlasNotFound(f"Drop not found: {drop_id}")
+        if drop["status"] != "done" or drop["step"] != "kept":
+            raise AtlasConflict(f"drop {drop_id} is {drop['status']} ({drop['step']}); only a drop kept unread is read again")
+        trace = [*drop["trace"], {"step": "retry", "reason": f"read_again:{reason}", "at": datetime.now(UTC).isoformat(timespec="milliseconds")}]
+        updated = await self.store.update_drop(drop_id, status="queued", step="queued", trace=trace, error="")
+        self._enqueue(drop_id)
+        return updated
+
+    async def read_unread_again(self, *, limit: int = 50) -> int:
+        """The nightly pass's share of the drops: every drop kept unread for a reason that may since have gone
+        (no transcriber, no model, a site that did not answer) is queued to be read again. A scan with no
+        text layer or a file of an unknown type is not: trying again reads the same nothing."""
+        queued = 0
+        for drop in await self.store.unread_drops(limit=limit):
+            entry = next((e for e in reversed(drop["trace"]) if isinstance(e, Mapping) and e.get("step") == "kept"), {})
+            if str(entry.get("reason") or "") in LASTING_REASONS:
+                continue
+            with contextlib.suppress(AtlasConflict):
+                await self.read_again(drop["id"], reason="nightly")
+                queued += 1
+        return queued
+
     async def undo_drop(self, drop_id: str) -> dict[str, Any]:
         """Take back everything a drop changed: its new pages deleted, its patches undone to the revision
         before it, its edges unlinked. Returns ``{"drop", "undone": [{slug, action, version}]}``."""
@@ -561,9 +595,20 @@ class AtlasService:
                 edge = await self.store.link_nodes(kept, dropped, "supersedes", why or "The operator kept this page's claim over the other's.")
                 changed.append({"slug": edge["from_slug"], "action": "linked", "version": 0})
         elif action == "keep_both":
+            # A mark in the frontmatter alone was invisible on the page: both claims stand, so each page says
+            # in its own text that it is disputed and links to the other, where the operator reads it.
             others = [s for s in (primary, secondary) if s]
             for slug in others:
-                await stamp(slug, disputed=[o for o in others if o != slug] or True)
+                other = next((o for o in others if o != slug), None)
+                node = await self.store.get_node(slug, include_sensitive=True)
+                if node is None:
+                    continue
+                claim = str(payload.get("incoming") if slug == primary else payload.get("existing") or "").strip()
+                note = "> Disputed" + (f" with [[{other}]]" if other else "") + (f": {claim}" if claim else "") + " (kept both from the hygiene screen)"
+                body = f"{node['body_md'].rstrip()}\n\n{note}\n" if note not in node["body_md"] else node["body_md"]
+                updated = await self.store.patch_node(slug, body_md=body, frontmatter={**node["frontmatter"], "disputed": [other] if other else True},
+                                                      reason=reason, actor="operator", expected_version=node["version"])
+                changed.append({"slug": slug, "action": "updated", "version": updated["version"]})
         elif action == "merge":
             if not secondary:
                 raise AtlasError("this issue names one page; there is nothing to merge")
@@ -601,6 +646,17 @@ class AtlasService:
         await self.store._announce("atlas.lint.ready", await atlas_lint.open_counts(self.store))
         return {"issue": resolved, "changed": changed}
 
+    async def restore_page(self, slug: str) -> dict[str, Any]:
+        """Take an archived page out of the archive (an ordinary revision, so Undo archives it again)."""
+        node = await self.store.get_node(slug, include_sensitive=True)
+        if node is None:
+            raise AtlasNotFound(f"Atlas node not found: {slug}")
+        if not node["frontmatter"].get("archived"):
+            raise AtlasConflict(f"{slug} is not archived")
+        frontmatter = {k: v for k, v in node["frontmatter"].items() if k != "archived"}
+        return await self.store.patch_node(slug, frontmatter=frontmatter, reason="restored from the archive", actor="operator",
+                                           expected_version=node["version"])
+
     async def serendipity(self, *, include_sensitive: bool, count: int = 2) -> list[dict[str, Any]]:
         """Forgotten pages worth seeing again, each with why."""
         return await atlas_lint.serendipity(self.store, count=count, include_sensitive=include_sensitive, embedder=self.ingest.embedder)
@@ -615,6 +671,10 @@ class AtlasService:
                                                embedder=self.ingest.embedder, now=now)
         finally:
             self.lint_run.update(running=False, checked=total, last_finished_at=_now(), last_trigger="nightly")
+        try:
+            summary = {**summary, "read_again": await self.read_unread_again()}
+        except Exception:  # noqa: BLE001 — the hygiene is done; the unread drops wait for the next night
+            logger.warning("atlas: unread drops not queued again", exc_info=True)
         self.last_nightly = summary
         return summary
 
@@ -670,16 +730,31 @@ def atlas_service(app: Application) -> AtlasService | None:
     return found if enabled else None
 
 
+def store_of(app: Application) -> AtlasStore:
+    """The application's one store over the vault, whether the mode runs or not.
+
+    One per application because its vault lock is what keeps two writers from interleaving a page file
+    and its row: the Telegram holder is built at the start even with the mode off, and once the mode was
+    switched on in Settings it would otherwise write through a second store beside the service's."""
+    running = app.extensions.get(HOOK)
+    if isinstance(running, AtlasService):
+        return running.store
+    found = app.extensions.get(STORE_KEY)
+    if not isinstance(found, AtlasStore):
+        async def publish(event_type: str, payload: dict[str, Any]) -> None:
+            if app.manager is not None:
+                await app.manager.bus.publish(event_type, payload)
+
+        found = app.extensions[STORE_KEY] = AtlasStore(app.db, app.settings.atlas_dir, publish=publish)
+    return found
+
+
 def build_service(app: Application) -> AtlasService:
     """The service wired to the host: the bus's publish, the vault, the cipher, vision, speech, fetch, the
     conversation index's encoder and the compiling model of ``[atlas]``."""
     manager = app.manager
     assert manager is not None
-
-    async def publish(event_type: str, payload: dict[str, Any]) -> None:
-        await manager.bus.publish(event_type, payload)
-
-    store = AtlasStore(app.db, app.settings.atlas_dir, publish=publish)
+    store = store_of(app)
     ingest = AtlasIngest.for_host(store, manager, speech=app.speech, search=app.search)
     return AtlasService(
         store, ingest, config=lambda: app.config.atlas,
@@ -688,26 +763,80 @@ def build_service(app: Application) -> AtlasService:
     )
 
 
+class AtlasSwitch:
+    """Starts the mode when ``[atlas] enabled`` turns on and stops it when it turns off, at start and after
+    every save of the settings.
+
+    A host started with the mode off used to need a restart before switching it on did anything: the
+    vault, the reconcile, the watcher, the drop queue and the nightly registration were made only at
+    install. Now they are made here, whenever the setting and the running state disagree, and taken down
+    the same way: a drop cut off by the stop is marked and taken up again by the next start."""
+
+    def __init__(self, app: Application) -> None:
+        self.app = app
+        self.service: AtlasService | None = None
+        self._lock = asyncio.Lock()
+
+    def _periodic(self) -> list[Any] | None:
+        periodic = getattr(self.app.extensions.get("scheduler"), "periodic", None)
+        return periodic if isinstance(periodic, list) else None
+
+    async def apply(self) -> None:
+        async with self._lock:
+            wanted = bool(self.app.config.atlas.enabled)
+            if wanted and self.service is None:
+                service = build_service(self.app)
+                await service.start()
+                self.service = service
+                self.app.extensions[HOOK] = service
+                self.app.atlas_submit = service.submit_telegram  # type: ignore[attr-defined]
+                if (periodic := self._periodic()) is not None:
+                    periodic.append(service.tick)
+                logger.info("atlas mode started")
+            elif not wanted and self.service is not None:
+                await self._stop()
+                logger.info("atlas mode stopped: switched off in the settings")
+
+    async def _stop(self) -> None:
+        service, self.service = self.service, None
+        if service is None:
+            return
+        if self.app.extensions.get(HOOK) is service:
+            del self.app.extensions[HOOK]
+        if getattr(self.app, "atlas_submit", None) == service.submit_telegram:
+            # Without the engine a Telegram message is kept as a queued drop, which the next start takes up.
+            self.app.atlas_submit = None  # type: ignore[attr-defined]
+        if (periodic := self._periodic()) is not None and service.tick in periodic:
+            periodic.remove(service.tick)
+        await service.stop()
+
+    async def close(self) -> None:
+        async with self._lock:
+            await self._stop()
+
+
 async def install(app: Application) -> list[asyncio.Task[None]]:
+    switch = AtlasSwitch(app)
+    app.extensions["atlas_switch"] = switch
     if not app.config.atlas.enabled:
-        logger.info("atlas mode is switched off in the configuration")
-        return []
-    service = build_service(app)
-    app.extensions[HOOK] = service
-    await service.start()
-    app.atlas_submit = service.submit_telegram  # type: ignore[attr-defined]
-    scheduler = app.extensions.get("scheduler")
-    periodic = getattr(scheduler, "periodic", None)
-    if isinstance(periodic, list):
-        periodic.append(service.tick)
+        logger.info("atlas mode is switched off in the configuration; switching it on in Settings starts it")
+    await switch.apply()
+
+    async def follow() -> None:
+        try:
+            await switch.apply()
+        except Exception:  # noqa: BLE001 — the setting is saved; the mode follows it at the next save or start
+            logger.warning("atlas mode did not follow the settings", exc_info=True)
+
+    app.config_listeners.append(follow)
 
     async def keeper() -> None:
         try:
             await asyncio.Event().wait()
         finally:
-            await service.stop()
+            await switch.close()
 
     return [asyncio.get_running_loop().create_task(keeper(), name="atlas")]
 
 
-__all__ = ["HOOK", "AtlasService", "DropFile", "atlas_service", "build_service", "drop_files_of", "install"]
+__all__ = ["HOOK", "AtlasService", "AtlasSwitch", "DropFile", "atlas_service", "build_service", "drop_files_of", "install", "store_of"]

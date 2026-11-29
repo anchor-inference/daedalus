@@ -20,13 +20,14 @@ export const nodeKey = (slug: string) => `/api/atlas/nodes/${encodeURIComponent(
 export const revisionsKey = (slug: string) => `${nodeKey(slug)}/revisions?limit=50`;
 
 /** The listing of pages for a filter: one key per filter, so each list keeps its own cache. */
-export function nodesKey(filter: { kind?: string | null; cluster?: string | null; sensitivity?: string | null; q?: string; sort?: "updated" | "title"; limit?: number; since?: string | null }): string {
+export function nodesKey(filter: { kind?: string | null; cluster?: string | null; sensitivity?: string | null; q?: string; sort?: "updated" | "title"; limit?: number; since?: string | null; archived?: boolean }): string {
   const params = new URLSearchParams();
   if (filter.kind) params.set("kind", filter.kind);
   if (filter.cluster) params.set("cluster", filter.cluster);
   if (filter.sensitivity) params.set("sensitivity", filter.sensitivity);
   if (filter.q) params.set("q", filter.q);
   if (filter.since) params.set("since", filter.since);
+  if (filter.archived) params.set("archived", "1");
   params.set("sort", filter.sort ?? "updated");
   params.set("limit", String(filter.limit ?? 200));
   return `/api/atlas/nodes?${params}`;

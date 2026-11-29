@@ -85,6 +85,11 @@ in the worst case, and a page this long held the write lock for minutes while it
 _WORD_RE = re.compile(r"[\w][\w'.-]*", re.UNICODE)
 """A word as :func:`daedalus.stores.sqlite.fts_query` cuts one, for building the alias phrase."""
 
+ARCHIVED_SQL = "coalesce(json_extract({t}frontmatter_json, '$.archived'), 0) NOT IN (0, '', 'false')"
+"""Whether a page was archived from the hygiene screen. An archived page leaves the default listings, the
+search and the graph; it stays readable by its address and in the listing's "archived" filter."""
+
+
 _SENSITIVE_RAW_SQL = """
     (
         EXISTS (
@@ -1805,12 +1810,14 @@ class AtlasStore:
         since: str | None = None,
         sort: str = "updated",
         include_sensitive: bool = False,
+        archived: bool = False,
         limit: int = 200,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         """One page of live nodes and the count of all that match. ``cluster_id="none"`` is the nodes
-        without a cluster; ``title_filter`` is a case-insensitive substring of the title or an alias."""
-        clauses = ["n.deleted_at IS NULL"]
+        without a cluster; ``title_filter`` is a case-insensitive substring of the title or an alias;
+        ``archived`` lists the archived pages instead of the others."""
+        clauses = ["n.deleted_at IS NULL", ARCHIVED_SQL.format(t="n.") if archived else f"NOT {ARCHIVED_SQL.format(t='n.')}"]
         params: list[Any] = []
         if not include_sensitive:
             clauses.append("n.sensitivity != 'sensitive'")
@@ -1920,7 +1927,7 @@ class AtlasStore:
         for edge in edges:
             degree[edge["from_slug"]] = degree.get(edge["from_slug"], 0) + 1
             degree[edge["to_slug"]] = degree.get(edge["to_slug"], 0) + 1
-        clauses = ["n.deleted_at IS NULL"]
+        clauses = ["n.deleted_at IS NULL", f"NOT {ARCHIVED_SQL.format(t='n.')}"]
         params: list[Any] = []
         if not include_sensitive:
             clauses.append("n.sensitivity != 'sensitive'")
@@ -2259,7 +2266,7 @@ class AtlasStore:
             clean_kinds = [k for k in kinds if k in VALID_KINDS]
             if not clean_kinds:
                 return []
-        filters: list[str] = ["n.deleted_at IS NULL"]
+        filters: list[str] = ["n.deleted_at IS NULL", f"NOT {ARCHIVED_SQL.format(t='n.')}"]
         filter_params: list[Any] = []
         if not include_sensitive:
             filters.append("n.sensitivity != 'sensitive'")
@@ -3145,6 +3152,11 @@ class AtlasStore:
                ORDER BY created_at ASC"""
         )
         return [str(r["id"]) for r in rows]
+
+    async def unread_drops(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """The drops kept unread (finished as a page because nothing in them could be read), oldest first."""
+        rows = await self.db.fetchall("SELECT * FROM atlas_drops WHERE status = 'done' AND step = 'kept' ORDER BY created_at ASC LIMIT ?", (limit,))
+        return [_drop_from_row(r) for r in rows]
 
     async def count_drops(self) -> dict[str, int]:
         """Drops per status."""

@@ -409,10 +409,12 @@ async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undo
     await client.post(f"/api/atlas/nodes/{old['slug']}/undo", json={"revision_id": None})
     assert "осенью 2026" in (await store.get_node(old["slug"]))["body_md"]  # type: ignore[index]
 
-    # Keep both: each page is marked disputed with the other.
+    # Keep both: each page is marked disputed with the other, and says so in its own text with a link to it.
     both = await issue(service, "conflict", old["slug"], new["slug"], source="edge")
     assert len((await resolve(both, action="keep_both")).json()["changed"]) == 2
     assert (await store.get_node(new["slug"]))["frontmatter"]["disputed"] == [old["slug"]]  # type: ignore[index]
+    assert f"> Disputed with [[{old['slug']}]]" in (await store.get_node(new["slug"]))["body_md"]  # type: ignore[index]
+    assert f"> Disputed with [[{new['slug']}]]" in (await store.get_node(old["slug"]))["body_md"]  # type: ignore[index]
 
     # Still true and archive stamp the stale page; link and delete act on an orphan; merge folds a twin.
     stale = await issue(service, "stale", new["slug"], None, reason="date passed")
@@ -421,6 +423,17 @@ async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undo
     gone = await issue(service, "stale", new["slug"], None, reason="old")
     await resolve(gone, action="archive")
     assert (await store.get_node(new["slug"]))["frontmatter"]["archived"] is True  # type: ignore[index]
+    # Archived is out of the listing, the search and the graph, in the "archived" filter, and restorable.
+    listed = {n["slug"] for n in (await client.get("/api/atlas/nodes")).json()["items"]}
+    assert new["slug"] not in listed and old["slug"] in listed
+    assert [n["slug"] for n in (await client.get("/api/atlas/nodes", params={"archived": 1})).json()["items"]] == [new["slug"]]
+    assert new["slug"] not in {n["slug"] for n in await service.search(new["title"], include_sensitive=True)}
+    assert new["slug"] not in {n["slug"] for n in (await store.graph_view(include_sensitive=True))["nodes"]}
+    assert (await client.get(f"/api/atlas/nodes/{new['slug']}")).status_code == 200, "still reachable by its address"
+    assert (await client.post(f"/api/atlas/nodes/{new['slug']}/restore")).status_code == 200
+    assert new["slug"] in {n["slug"] for n in (await client.get("/api/atlas/nodes")).json()["items"]}
+    assert (await client.post(f"/api/atlas/nodes/{new['slug']}/restore")).status_code == 409
+    await resolve(await issue(service, "stale", new["slug"], None, reason="old again"), action="archive")
     lonely = await store.create_node(title="Рамэн Afuri в Сибуе", body_md="Посоветовал Алекс.")
     orphan = await issue(service, "orphan", lonely["slug"], None, reason="no edges")
     linked = (await resolve(orphan, action="link", target=new["slug"], relation="part_of", why="место из поездки")).json()
@@ -467,3 +480,51 @@ def test_the_mode_switched_off_in_settings_is_off_at_once(service: AtlasService)
     service._config = lambda: AtlasConfig(enabled=False)
     # Every route and tool asks through this: off in the settings is off without a restart.
     assert atlas_service(app) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("order", ["off-first", "on-first"])
+async def test_switching_the_mode_in_settings_starts_and_stops_it_without_a_restart(order: str, db: Database, settings: Settings,
+                                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host started with the mode off once needed a restart before switching it on did anything; now the
+    switch follows every saved setting, in both directions, as often as it is flipped."""
+    from daedalus.extensions import atlas as atlas_extension
+
+    enabled = order == "on-first"
+    scheduler = SimpleNamespace(periodic=[])
+    app = SimpleNamespace(config=SimpleNamespace(atlas=AtlasConfig(enabled=enabled)), extensions={"scheduler": scheduler},
+                          config_listeners=[], db=db, settings=settings, manager=None)
+    built: list[AtlasService] = []
+
+    def fake_build(host: Any) -> AtlasService:
+        found = build(atlas_extension.store_of(host), Confident(), config=AtlasConfig(enabled=True))
+        found._config = lambda: host.config.atlas
+        built.append(found)
+        return found
+
+    monkeypatch.setattr(atlas_extension, "build_service", fake_build)
+    [keeper] = await atlas_extension.install(app)  # type: ignore[arg-type]
+    [follow] = app.config_listeners
+    try:
+        for _ in range(2):
+            for _flip in range(2):
+                service = atlas_extension.atlas_service(app)  # type: ignore[arg-type]
+                if enabled:
+                    assert service is not None and service is built[-1]
+                    assert service.tick in scheduler.periodic and app.atlas_submit == service.submit_telegram
+                    assert all(not w.done() for w in service._workers) and service.store.vault_dir.is_dir()
+                    drop_id = await service.submit_drop(text=f"Заметка, сделанная после включения №{len(built)}")
+                    await asyncio.wait_for(service.drain(), 5)
+                    assert (await service.store.get_drop(drop_id))["status"] == "done"
+                else:
+                    assert service is None and "atlas" not in app.extensions and scheduler.periodic == []
+                    assert all(w.done() for s in built for w in s._workers)
+                enabled = not enabled
+                app.config = SimpleNamespace(atlas=AtlasConfig(enabled=enabled))
+                await follow()
+        # Four flips: on-first ends switched on again (three starts), off-first ends switched off (two).
+        assert len(built) == (3 if order == "on-first" else 2), "each switch on builds the mode once; each switch off takes it down"
+        assert len({id(s.store) for s in built}) == 1, "one store over the vault, whoever built it"
+    finally:
+        keeper.cancel()
+        await asyncio.gather(keeper, return_exceptions=True)
+    assert atlas_extension.atlas_service(app) is None  # type: ignore[arg-type]

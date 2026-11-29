@@ -7,18 +7,20 @@
 // and the host's copy replaces it when the answer lands; after that its trace fills in from events
 // (or a short poll while the event stream is down, see api.ts).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { WindowedRows } from "../virtual";
 import { api } from "../api";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
-import { relTime, fullTime } from "../format";
-import { atlasPath } from "../router";
+import { absDate, relTime, fullTime } from "../format";
+import { messageBody } from "../project/goalmodel";
+import { atlasPath, navigate } from "../router";
+import { invalidate } from "../store";
 import { go, Page, PageHeader, useMedia } from "../shell";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton } from "../ui/primitives";
 import { recordingName, clock } from "../voicenote";
-import { byId, firstUrl, invalidateAll, postDrop, primeDrop, rawKind, useDrops } from "./api";
+import { byId, firstUrl, invalidateAll, postDrop, primeDrop, rawKind, useAtlasStatus, useDrops } from "./api";
 import { RawList } from "./raws";
 import { openQuickCapture } from "./QuickCaptureModal";
 import { QUICK_KEY } from "./AtlasShell";
@@ -86,7 +88,17 @@ function useRecorder(onFile: (file: File) => void, toast: (text: string) => void
   return { supported, recording: since > 0, seconds: since ? (now - since) / 1000 : 0, start, stop };
 }
 
-function Composer({ toast }: { toast: (text: string) => void }) {
+const HINTS = [
+  { id: "thought", icon: "note" },
+  { id: "link", icon: "link" },
+  { id: "picture", icon: "image" },
+  { id: "file", icon: "attach" },
+  { id: "voice", icon: "mic" },
+] as const;
+
+/** The composer: the operator's words, files, a recording. ``hero`` adds, under it on a desktop and over it
+ *  on a phone, the kinds of thing one can throw in, each of which does what it says. */
+function Composer({ toast, hero = false }: { toast: (text: string) => void; hero?: boolean }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
@@ -119,9 +131,35 @@ function Composer({ toast }: { toast: (text: string) => void }) {
       setProgress(null);
     }
   };
+  // The same words asked of the Archivist instead of filed: the mode's two uses, side by side on one field.
+  const ask = async () => {
+    const words = text.trim();
+    if (!words) return;
+    try {
+      const { session_id } = await api.post<{ session_id: string }>("/api/atlas/chat", {});
+      await api.post(`/api/sessions/${session_id}/messages`, messageBody(words, {}));
+      setText("");
+      invalidate("/api/atlas/chat");
+      navigate(atlasPath("chat"));
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
   const url = firstUrl(text);
-  return (
-    <div className={`atlas-composer ${over ? "over" : ""}`}
+  const hint = (id: (typeof HINTS)[number]["id"]) => {
+    if (id === "voice") return void recorder.start();
+    if (id === "picture" || id === "file") {
+      const input = picker.current;
+      if (!input) return;
+      input.accept = id === "picture" ? "image/*" : "";
+      input.click();
+      return;
+    }
+    if (id === "link" && !text.trim()) setText("https://");
+    field.current?.focus();
+  };
+  const box = (
+    <div className={`atlas-composer ${over ? "over" : ""} ${hero ? "hero" : ""}`}
       onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true); } }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => { e.preventDefault(); setOver(false); add([...e.dataTransfer.files]); }}>
@@ -167,9 +205,87 @@ function Composer({ toast }: { toast: (text: string) => void }) {
         <button type="button" className="iconbtn flat" onClick={() => picker.current?.click()} aria-label={t("atlas.drop.attach")} title={t("atlas.drop.attach")}><Icon name="attach" /></button>
         <button type="button" className="iconbtn flat" onClick={() => void recorder.start()} disabled={!recorder.supported || recorder.recording} aria-label={t("atlas.drop.record")} title={t(recorder.supported ? "atlas.drop.record" : "session.mic.none")}><Icon name="mic" /></button>
         <span className="atlas-composer-hint">{progress !== null ? t("atlas.drop.uploading", { n: Math.round(progress * 100) }) : t("atlas.drop.hint")}</span>
+        <Button icon="chat" onClick={() => void ask()} disabled={!text.trim() || files.length > 0} data-action="drop-ask" title={t("atlas.drop.askTitle")} aria-label={t("atlas.drop.askTitle")}><span className="atlas-ask-label">{t("atlas.drop.ask")}</span></Button>
         <Button variant="primary" icon="up" onClick={() => void send()} disabled={!text.trim() && !files.length} data-action="drop-send">{t("atlas.drop.send")}</Button>
       </div>
     </div>
+  );
+  if (!hero) return box;
+  return (
+    <div className="atlas-composer-wrap">
+      {box}
+      <div className="atlas-drop-hints" role="group" aria-label={t("atlas.drop.hintsLabel")}>
+        {HINTS.map((h) => (
+          <button key={h.id} type="button" className="atlas-drop-hint" onClick={() => hint(h.id)} disabled={h.id === "voice" && !recorder.supported} data-hint={h.id}>
+            <Icon name={h.icon} size={14} /><span>{t(`atlas.drop.kind.${h.id}`)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** What the empty stream says: what this place is, what happens to a drop, where else knowledge comes from. */
+function Hero({ composer }: { composer: ReactNode }) {
+  const sources = atlasPath("sources");
+  const wiki = atlasPath("wiki");
+  const chat = atlasPath("chat");
+  return (
+    <section className="atlas-hero" data-state="empty" aria-labelledby="atlas-hero-title">
+      <div className="atlas-hero-head">
+        <span className="atlas-hero-mark" aria-hidden><Icon name="download" size={24} /></span>
+        <h1 id="atlas-hero-title" className="atlas-hero-title">{t("atlas.drop.heroTitle")}</h1>
+        <p className="atlas-hero-sub">{t("atlas.drop.heroBody")}</p>
+      </div>
+      {composer}
+      <p className="atlas-hero-next">{t("atlas.drop.heroNext")}</p>
+      <p className="atlas-hero-links">
+        <a href={sources} onClick={(e) => go(e, sources)} data-link="telegram"><Icon name="send" size={14} />{t("atlas.drop.fromTelegram")}</a>
+        <a href={wiki} onClick={(e) => go(e, wiki)} data-link="vault"><Icon name="folder" size={14} />{t("atlas.drop.fromVault")}</a>
+        <a href={chat} onClick={(e) => go(e, chat)} data-link="archivist"><Icon name="chat" size={14} />{t("atlas.drop.toArchivist")}</a>
+      </p>
+    </section>
+  );
+}
+
+/** Beside the stream on a wide screen: what the mode knows, and what waits for the operator. */
+function KnowsSide() {
+  const { data } = useAtlasStatus();
+  if (!data) return <aside className="atlas-drops-side" aria-busy="true" />;
+  const c = data.counts;
+  const chat = atlasPath("chat");
+  const rows: [string, number, string][] = [["pages", c.nodes, atlasPath("wiki")], ["links", c.edges, atlasPath("graph")], ["clusters", c.clusters, atlasPath("graph")], ["needs", c.needs_you, atlasPath("drop")], ["lint", c.lint_open, atlasPath("lint")]];
+  return (
+    <aside className="atlas-drops-side" aria-label={t("atlas.drop.sideLabel")}>
+      <a className={`atlas-side-archivist tone-${data.archivist.needs_you ? "waiting" : data.archivist.compiling ? "running" : "idle"}`} href={chat} onClick={(e) => go(e, chat)} data-link="archivist">
+        <Icon name="chat" size={16} />
+        <span className="atlas-side-archivist-t">
+          <b>{t("atlas.view.chat")}</b>
+          <span>{data.archivist.needs_you ? plural("atlas.drop.sideAsks", data.archivist.needs_you) : data.archivist.compiling ? plural("atlas.drop.sideCompiling", data.archivist.compiling) : t("atlas.drop.sideIdle")}</span>
+        </span>
+      </a>
+      <section className="atlas-side-sec">
+        <h2 className="atlas-side-h">{t("atlas.drop.sideKnows")}</h2>
+        <dl className="atlas-knows">
+          {rows.map(([id, n, href]) => (
+            <a key={id} href={href} onClick={(e) => go(e, href)} className={`atlas-knows-row ${id === "needs" && n ? "attn" : ""}`} data-count={id}>
+              <dt>{t(`atlas.drop.count.${id}`)}</dt><dd className="num">{n}</dd>
+            </a>
+          ))}
+        </dl>
+      </section>
+      {data.recent.length > 0 && (
+        <section className="atlas-side-sec">
+          <h2 className="atlas-side-h">{t("atlas.drop.sideRecent")}</h2>
+          <ul className="atlas-knows-recent">
+            {data.recent.slice(0, 8).map((n) => {
+              const href = atlasPath("wiki", n.slug);
+              return <li key={n.slug}><a href={href} onClick={(e) => go(e, href)} className="truncate" data-slug={n.slug}>{n.title}</a></li>;
+            })}
+          </ul>
+        </section>
+      )}
+    </aside>
   );
 }
 
@@ -221,12 +337,35 @@ function Clarify({ drop, onDrop, toast }: { drop: Drop; onDrop: (d: Drop) => voi
 
 /** The stream, windowed: an import of thousands of drops keeps a screenful of cards in the page. A
  *  card's height varies (pictures, a trace, a question), so each is measured as it is drawn. */
+function dayOf(iso: string): string {
+  return new Date(iso).toDateString();
+}
+
+/** A day's heading in the stream: "Today", "Yesterday", else the date in the reader's language. */
+function dayLabel(iso: string): string {
+  const day = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 86400000);
+  if (day.toDateString() === today.toDateString()) return t("atlas.drop.today");
+  if (day.toDateString() === yesterday.toDateString()) return t("atlas.drop.yesterday");
+  return absDate(iso);
+}
+
 function DropRows({ drops, focus, toast }: { drops: Drop[]; focus: string | null; toast: (text: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const keys = useMemo(() => drops.map((d) => d.id), [drops]);
   return (
     <div ref={host} className="atlas-stream">
-      <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-drop" estimate={180} overscan={1200} pin={focus ? keys.indexOf(focus) : -1} render={(i) => <DropCard key={drops[i].id} drop={drops[i]} focused={focus === drops[i].id} toast={toast} />} />
+      <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-drop-row" estimate={200} overscan={1200} pin={focus ? keys.indexOf(focus) : -1} render={(i) => {
+        const drop = drops[i];
+        const day = i === 0 || dayOf(drops[i - 1].created_at) !== dayOf(drop.created_at);
+        return (
+          <div key={drop.id} className="atlas-drop-row">
+            {day && <h3 className="atlas-day"><time dateTime={drop.created_at.slice(0, 10)}>{dayLabel(drop.created_at)}</time></h3>}
+            <DropCard drop={drop} focused={focus === drop.id} toast={toast} />
+          </div>
+        );
+      }} />
     </div>
   );
 }
@@ -293,6 +432,13 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
         </div>
       )}
       {drop.nodes.length > 0 && <div className="atlas-made-list">{drop.nodes.map((n) => <NodeLink key={n.slug} node={n} />)}</div>}
+      {drop.unread && (
+        <div className="atlas-unread" role="status" data-unread={drop.unread.reason}>
+          <Icon name="alert" size={16} />
+          <span className="atlas-unread-text">{byId("atlas.unread", drop.unread.reason, t("atlas.unread.other"))}</span>
+          {!local && <Button size="sm" icon="reload" disabled={busy} onClick={() => void act("read-again", t("atlas.unread.queued"))} data-action="drop-read-again">{t("atlas.unread.again")}</Button>}
+        </div>
+      )}
       {drop.status === "needs_clarification" && drop.clarification && <Clarify drop={drop} onDrop={replace} toast={toast} />}
       {drop.status === "failed" && (
         <div className="atlas-failed" role="alert">
@@ -312,6 +458,7 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
 
 export function DropStream({ focus, toast }: { focus: string | null; toast: (text: string) => void }) {
   const phone = useMedia("(max-width: 1023px)");
+  const wide = useMedia("(min-width: 1280px)");
   const { data, error, loading, refresh } = useDrops();
   const [older, setOlder] = useState<Drop[]>([]);
   const [next, setNext] = useState<string | null | undefined>(undefined);
@@ -341,17 +488,29 @@ export function DropStream({ focus, toast }: { focus: string | null; toast: (tex
   }, [missing, focus, data]);
   const all = missing && linked?.id === focus ? [linked, ...listed] : listed;
   const waiting = all.filter((d) => d.status === "needs_clarification").length;
+  const empty = !!data && all.length === 0;
+  const composer = <Composer toast={toast} hero={empty} />;
   return (
     <>
       <PageHeader title={t("atlas.view.drop")} subtitle={waiting ? plural("atlas.drop.waiting", waiting) : undefined}
         actions={phone ? <IconButton icon="search" label={t("atlas.capture.find")} onClick={() => openQuickCapture()} /> : <Button size="sm" icon="search" onClick={() => openQuickCapture()} kbd={QUICK_KEY}>{t("atlas.capture.find")}</Button>} />
-      <Page width="reading" className="atlas-page atlas-drops">
-      <Composer toast={toast} />
-      {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.drop.loadError")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
-      {loading && <RowSkeleton rows={5} lead="square" />}
-      {data && all.length === 0 && <EmptyState icon="download" title={t("atlas.drop.empty")} body={t("atlas.drop.emptyBody")} />}
-      <DropRows drops={all} focus={focus} toast={toast} />
-      {cursor && <div className="atlas-more"><Button onClick={() => void more()}>{t("atlas.drop.older")}</Button></div>}
+      <Page width="full" className={`atlas-page atlas-drops ${empty ? "empty" : ""} ${wide && !empty ? "with-side" : ""}`}>
+        {empty ? <Hero composer={composer} /> : (
+          <div className="atlas-drops-grid">
+            <div className="atlas-drops-main">
+              {/* On a phone the composer is the last thing on the page, at the thumb and over the keyboard, as
+                  in every chat of the app; on a desktop it heads the column. */}
+              {!phone && composer}
+              {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.drop.loadError")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
+              {loading && <RowSkeleton rows={5} lead="square" />}
+              {all.length > 0 && <h2 className="atlas-stream-label">{t("atlas.drop.streamLabel")}</h2>}
+              <DropRows drops={all} focus={focus} toast={toast} />
+              {cursor && <div className="atlas-more"><Button onClick={() => void more()}>{t("atlas.drop.older")}</Button></div>}
+              {phone && <div className="atlas-composer-dock">{composer}</div>}
+            </div>
+            {wide && <KnowsSide />}
+          </div>
+        )}
       </Page>
     </>
   );

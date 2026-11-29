@@ -28,6 +28,9 @@ from daedalus.host.filesystem import LocalFS
 from daedalus.host.quick_agent import KEY as QUICK_KEY
 from daedalus.host.services import PathOutsideProject
 
+ATLAS_KEY = "atlas"
+"""The mark of an Archivist conversation (``api_atlas_chat.ROLE_KEY``; this module may not import an extension)."""
+
 if TYPE_CHECKING:
     from daedalus.host.session_runner import SessionManager, SessionState
 
@@ -233,14 +236,16 @@ async def _create_new(fs: Any, target: Path, body: str) -> bool:
 
 
 def hidden(metadata: Any) -> bool:
-    """Whether no list shows this session: a coach, or a side question, lives in its chat's window, and a
-    quick agent under the call that started it. Takes stored JSON text too."""
+    """Whether no list shows this session: a coach, or a side question, lives in its chat's window, a
+    quick agent under the call that started it, and an Archivist's conversation in the Atlas mode, since it
+    reads the operator's sensitive pages and every list (the sidebar, the palette, the phone's drawer,
+    Telegram's /sessions and /use) is outside the mode. Takes stored JSON text too."""
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata or "{}")
         except ValueError:
             return False
-    return isinstance(metadata, dict) and bool(metadata.get(COACH_KEY) or metadata.get(BTW_KEY) or metadata.get(QUICK_KEY))
+    return isinstance(metadata, dict) and bool(metadata.get(COACH_KEY) or metadata.get(BTW_KEY) or metadata.get(QUICK_KEY) or metadata.get(ATLAS_KEY))
 
 
 __all__ = [

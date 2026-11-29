@@ -19,13 +19,14 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 
 from daedalus.atlas.prompts import turn_state
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import atlas_service
 from daedalus.memory.privacy import PRIVATE_KEY
-from daedalus.tools.atlas import HOOK
+from daedalus.stores.atlas import AtlasError
+from daedalus.tools.atlas import HOOK, handed_pages, handover_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -124,6 +125,8 @@ class Archivist:
         service = atlas_service(self.app)
         if service is None:
             return "\n- Atlas is switched off on this installation: the wiki's tools answer that it is off. Tell the operator."
+        # A new turn: the buttons offered under the last answer belong to that answer, not to the next one.
+        service.suggestions.pop(state.session.id, None)
         try:
             self._attach_telegram()
             return "\n" + await turn_state(service)
@@ -168,6 +171,48 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     async def open_archivist(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         """The Archivist's session, made the first time the operator opens Atlas's chat."""
         return {"session_id": await office().ensure()}
+
+    @api.get("/api/atlas/chat/actions")
+    async def archivist_actions(session: str = Query(..., max_length=64), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """What the Archivist offered under its latest answer in ``session`` (``SuggestNext``); empty when nothing."""
+        office()
+        service = atlas_service(app)
+        found = service.suggestions.get(session) if service is not None else None
+        return {"actions": list(found["actions"]) if found else [], "at": found["at"] if found else None}
+
+    @api.post("/api/atlas/chat/actions/{action_id}")
+    async def archivist_action_do(action_id: str, session: str = Query(..., max_length=64), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Do one offered action: the event booked (as BridgeCalendar books it), the task put on the project's
+        board with the pages handed over, the page created. 409 when it was already done or is no longer offered."""
+        office()
+        service = atlas_service(app)
+        found = service.suggestions.get(session) if service is not None else None
+        action = next((a for a in (found or {}).get("actions", []) if a["id"] == action_id), None)
+        if service is None or action is None:
+            raise HTTPException(409, "that action is no longer offered")
+        if action["done"]:
+            raise HTTPException(409, "that action was already done")
+        try:
+            if action["kind"] == "calendar":
+                event, _reminder = await service.book_date(action["page"], start_at=action["date"], title=action["title"], all_day=len(action["date"]) == 10,
+                                                           actor="operator")
+                result = {"event_id": event["event_id"], "date": action["date"]}
+            elif action["kind"] == "task":
+                add = (getattr(app.manager, "service_hooks", None) or {}).get("board.add")
+                if add is None:
+                    raise HTTPException(503, "the board is not running on this installation")
+                pages, sensitive, _missing = await handed_pages(service, list(action.get("pages") or []))
+                if sensitive:
+                    raise HTTPException(409, "a sensitive page never leaves Atlas: " + "; ".join(sensitive))
+                task = await add(title=action["title"], notes=handover_text(action.get("body") or action["title"], pages), project_id=action["project_id"], operator=True)
+                result = {"task_id": task["id"], "project_id": action["project_id"]}
+            else:
+                node = await service.create_page(title=action["title"], kind="thought", body_md=action.get("body") or "", reason="saved from an Archivist answer")
+                result = {"slug": node["slug"]}
+        except (AtlasError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from None
+        action["done"] = result
+        return {"action": action}
 
     @api.post("/api/atlas/chat/replace")
     async def replace_archivist(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

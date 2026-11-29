@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ForceSim, clusterAnchor, filterGraph, fitView, hitNode, labelsPerCluster, placeLabels, radiusOf, seedPositions, zoomAt, type GraphEdge, type SimNode } from "./graphlayout";
 import { wordDiff } from "./lintmodel";
 import { applyProgress, importProgress, phoneStage, skippedSummary, tgErrorKey, wizardStep, type TgJob, type TgLogin } from "./telegram";
-import { atlasToolDetail, ATLAS_TOOLS, suggestedActions } from "./tools";
+import { atlasToolDetail, ATLAS_TOOLS } from "./tools";
 import type { GraphNode } from "./types";
 
 function graph(count: number, edges: number): { nodes: GraphNode[]; edges: GraphEdge[] } {
@@ -173,14 +173,9 @@ describe("hygiene and the Archivist", () => {
     expect(parts.filter((p) => p.side === "a").map((p) => p.text.trim()).join(" ")).toContain("весной");
     expect(parts.filter((p) => p.side === "b").map((p) => p.text.trim()).join(" ")).toContain("осенью");
   });
-  it("has nineteen tools and a subject line for each call", () => {
-    expect(ATLAS_TOOLS).toHaveLength(19);
+  it("has twenty tools and a subject line for each call", () => {
+    expect(ATLAS_TOOLS).toHaveLength(20);
     expect(atlasToolDetail("GraphLink", { from_slug: "a", relation: "supports", to_slug: "b" })).toBe("a · supports · b");
     expect(atlasToolDetail("Exec", { command: "ls" })).toBe("");
-  });
-  it("offers a calendar event for a date and a task for a plan", () => {
-    expect(suggestedActions("Билеты лучше брать до 15 января.")).toContain("calendar");
-    expect(suggestedActions("План:\n1. купить\n2. собрать")).toContain("task");
-    expect(suggestedActions("Да.")).toEqual([]);
   });
 });

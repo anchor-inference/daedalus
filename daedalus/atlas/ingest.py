@@ -25,6 +25,7 @@ event arrives twice.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -44,6 +45,7 @@ from daedalus.atlas.extract import (
     HostVision,
     PublicWebFetcher,
     describe,
+    form_of,
 )
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
 from daedalus.security.untrusted import fenced
@@ -66,6 +68,11 @@ class DropRefused(AtlasError):
 
 class ProposalInvalid(AtlasError):
     """A proposal that cannot be applied as it stands; the message says what is wrong, in words a model can fix."""
+
+
+class CompilerUnavailable(Exception):
+    """No model can be asked: the compiling preset names a provider with no live endpoint. The drop is kept
+    unread (``no_model``) rather than failed, and read again once a model is set up."""
 
 
 # -- capture --------------------------------------------------------------------------------------
@@ -584,7 +591,10 @@ def host_ask(manager: Any) -> Ask | None:
     async def ask(messages: list[dict[str, str]]) -> str:
         config = manager.config
         effort = config.atlas.compile_effort
-        provider, model = manager.providers.rungs_for(config, preset)[0]
+        try:
+            provider, model = manager.providers.rungs_for(config, preset)[0]
+        except (KeyError, IndexError, LookupError, ValueError) as exc:
+            raise CompilerUnavailable(f"no model answers for the preset {preset!r}: {exc}") from exc
         request = LLMRequest(
             model=model,
             messages=[Message(role=MessageRole(m["role"]), content_blocks=[TextBlock(text=m["content"])]) for m in messages],
@@ -897,12 +907,41 @@ class AtlasIngest:
                 author = fenced(author, kind="message", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if author else ""
                 read = fenced(read, kind="message's file", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if read else ""
             words = "\n\n".join(part for part in (author, note, read) if part)
-            if not words.strip() and not extracted.description:
-                raise ExtractionError(extracted.note or "nothing could be read from the drop")
+            kept = _kept_slug(trace)
+            if (not words.strip() and not extracted.description) or (extracted.unread and not (author or note or read).strip()):
+                # The operator dropped it so that it is kept: nothing readable is no reason to lose it.
+                # It becomes a page of its kind holding the file and what could be read, marked unread
+                # with why, and is read again when a transcriber or a model appears.
+                return await self._keep(drop_id, trace, raw, extracted, raw_refs, words, extracted.unread or "unknown_type",
+                                        extracted.note or "nothing could be read from the drop", kept)
+            if kept is not None:
+                await self._read_into(kept, extracted, words, raw.id)
+                if isinstance(self.compiler, RuleCompiler):
+                    # Without a model the page the drop already has is the whole result; the rule compiler
+                    # would only make it a second time.
+                    trace.append(_trace("done", created=[], patched=[kept], read_again=True))
+                    return await self.store.update_drop(drop_id, status="done", step="done", trace=trace, created_nodes=[kept], error="")
             candidates = await find_candidates(self.store, f"{words}\n{extracted.description}", embedder=self.embedder, include_sensitive=True)
+            if kept is not None:
+                candidates = [c for c in candidates if c.slug != kept]
+                own = await self.store.get_node(kept, include_sensitive=True)
+                if own is not None:
+                    candidates.insert(0, Candidate(slug=kept, title=own["title"], kind=own["kind"], sensitivity=own["sensitivity"], aliases=own["aliases"],
+                                                   summary=own["summary"], excerpt=own["body_md"][:400], score=2.0, signals=["own-page"]))
             await step("compiling", candidates=[{"slug": c.slug, "score": c.score, "signals": c.signals} for c in candidates])
-            request = CompileRequest(words, extracted.form, extracted.description, candidates, self.today().isoformat(), extracted.note)
-            proposal = await self.compiler.compile(request)
+            hint = extracted.note
+            if kept is not None:
+                hint = (f"{hint} " if hint else "") + (f"This drop already has its own page [[{kept}]], kept while it could not be read; "
+                                                       "patch that page rather than creating another one for the drop itself.")
+            request = CompileRequest(words, extracted.form, extracted.description, candidates, self.today().isoformat(), hint)
+            try:
+                proposal = await self.compiler.compile(request)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a model missing, refusing or talking nonsense keeps the drop, unread
+                logger.info("atlas drop %s kept uncompiled: %s", drop_id, exc)
+                reason = "no_model" if isinstance(exc, CompilerUnavailable) else "model_failed"
+                return await self._keep(drop_id, trace, raw, extracted, raw_refs, words, reason, f"{type(exc).__name__}: {exc}"[:500], kept)
             reasons = clarification_reasons(proposal, threshold=self.clarify_below)
             if confirmed:
                 reasons = [r for r in reasons if r == "conflict"]
@@ -928,19 +967,67 @@ class AtlasIngest:
             return await self.store.update_drop(drop_id, status="failed", step="failed", trace=trace, error=f"{type(exc).__name__}: {exc}"[:500])
 
     async def _extract(self, raw: RawItemResult) -> tuple[Extracted, list[str]]:
-        """The drop's reading, and the raw paths its pages cite: the original, and for a link its Markdown copy."""
+        """The drop's reading, and the raw paths its pages cite: the original, and for a link its Markdown copy.
+
+        A file that cannot be read comes back as an empty reading with ``unread`` saying why; only the
+        original missing from disk raises, since that is a fault of the vault and not of the file."""
         path = self.store.vault_dir / raw.path
         data = await asyncio.to_thread(path.read_bytes)
         if raw.mime == "text/uri-list":
             url = data.decode("utf-8", errors="replace").strip().splitlines()[0]
-            copy, title, meta = await self.extractors.fetch_page(url)
+            try:
+                copy, title, meta = await self.extractors.fetch_page(url)
+            except ExtractionError as exc:
+                return Extracted("", "link", url, {"url": url}, str(exc), exc.reason or "link_unreachable"), [raw.path]
             clip = await self.store.register_raw(copy.encode("utf-8"), "web", url, "text/markdown", "clip.md", extracted_text=copy, ocr_json=meta, status="done")
             body = copy.split("\n\n", 1)[1] if "\n\n" in copy else copy
             return Extracted(body, "link", title, meta | {"clip": clip.path}), [raw.path, clip.path]
         if raw.ocr_json.get("form") == "text":
             return Extracted(data.decode("utf-8", errors="replace"), "text"), [raw.path]
-        extracted = await self.extractors.extract(data, mime=raw.mime, name=Path(raw.path).name, path=path)
+        name = Path(raw.path).name
+        try:
+            extracted = await self.extractors.extract(data, mime=raw.mime, name=name, path=path)
+        except ExtractionError as exc:
+            form = form_of(raw.mime, name)
+            return Extracted("", "binary" if form == "document" else form, "", {"mime": raw.mime}, str(exc), exc.reason or "unknown_type"), [raw.path]
         return extracted, [raw.path]
+
+    async def _keep(self, drop_id: str, trace: list[dict[str, Any]], raw: RawItemResult, extracted: Extracted, raw_refs: Sequence[str],
+                    words: str, reason: str, detail: str, kept: str | None) -> dict[str, Any]:
+        """End a drop that could not be read or compiled as ``done`` with one page of its kind holding the file,
+        whatever was read, and an ``unread`` mark saying why; a drop read again that still cannot be read
+        keeps its page and has the mark brought up to date."""
+        unread = {"reason": reason, "detail": detail[:500], "drop": drop_id, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+        body = words.strip()
+        if extracted.form == "link" and extracted.description and extracted.description not in body:
+            body = f"<{extracted.description}>\n\n{body}".strip()
+        existing = await self.store.get_node(kept, include_sensitive=True) if kept else None
+        if existing is not None:
+            node = await self.store.patch_node(existing["slug"], frontmatter={**existing["frontmatter"], "unread": unread}, reason="read again; still unread",
+                                               actor="system", raw_id=raw.id, expected_version=existing["version"])
+        else:
+            node = await self.store.create_node(
+                title=_kept_title(raw, extracted, words), kind=_FORM_KIND.get(extracted.form, "file"), body_md=body,
+                summary=extracted.description[:200], raw_refs=list(raw_refs), frontmatter={"unread": unread}, confidence=0.5,
+                actor="system", reason=f"drop {drop_id}: kept unread ({reason})", raw_id=raw.id,
+            )
+            with contextlib.suppress(Exception):
+                await refresh_page(self.store, node["slug"], self.embedder)
+        trace.append(_trace("kept", reason=reason, error=detail[:500], slug=node["slug"]))
+        return await self.store.update_drop(drop_id, status="done", step="kept", trace=trace, created_nodes=[node["slug"]], clarification=None, error="")
+
+    async def _read_into(self, slug: str, extracted: Extracted, words: str, raw_id: str) -> None:
+        """A kept page whose drop could be read now: what was read goes into it and the unread mark comes off."""
+        node = await self.store.get_node(slug, include_sensitive=True)
+        if node is None:
+            return
+        frontmatter = {k: v for k, v in node["frontmatter"].items() if k != "unread"}
+        body = node["body_md"].rstrip()
+        addition = words.strip()
+        if addition and addition not in body:
+            body = f"{body}\n\n{addition}" if body else addition
+        await self.store.patch_node(slug, body_md=body, frontmatter=frontmatter, summary=extracted.description[:200] or None,
+                                    reason="read again", actor="system", raw_id=raw_id, expected_version=node["version"])
 
     async def _extract_rest(self, drop: Mapping[str, Any], first: Extracted, raw_refs: list[str]) -> tuple[Extracted, list[str]]:
         """Fold the drop's other files (an album, several files dropped at once) into one reading. The first
@@ -973,7 +1060,9 @@ class AtlasIngest:
         applied = await apply_proposal(self.store, proposal, raw_refs=raw_refs, raw_id=raw_id, reason=f"drop {drop_id}: {proposal.summary}"[:200],
                                        embedder=self.embedder, remind=remind)
         trace.append(_trace("done", created=applied.created, patched=applied.patched, edges=len(applied.edges), reminders=len(applied.reminders)))
-        return await self.store.update_drop(drop_id, status="done", step="done", trace=trace, created_nodes=applied.pages(), clarification=None, error="")
+        kept = _kept_slug(trace)
+        pages = list(dict.fromkeys([kept, *applied.pages()])) if kept else applied.pages()
+        return await self.store.update_drop(drop_id, status="done", step="done", trace=trace, created_nodes=pages, clarification=None, error="")
 
     async def answer(self, drop_id: str, answer: Answer | Mapping[str, Any]) -> dict[str, Any]:
         """Resume a drop that waits for the operator. A drop already answered is a conflict, so a
@@ -1007,6 +1096,22 @@ class AtlasIngest:
             except (AtlasError, ValueError) as exc:
                 trace.append(_trace("failed", error=str(exc)[:500]))
                 return await self.store.update_drop(drop_id, status="failed", step="failed", trace=trace, error=str(exc)[:500])
+
+
+def _kept_slug(trace: Sequence[Any]) -> str | None:
+    """The page a drop was kept as while it could not be read, from its trace; None when it never was."""
+    for entry in reversed(trace):
+        if isinstance(entry, Mapping) and entry.get("step") == "kept" and entry.get("slug"):
+            return str(entry["slug"])
+    return None
+
+
+def _kept_title(raw: RawItemResult, extracted: Extracted, words: str) -> str:
+    """A kept page's title: the operator's first line, else the link or what the reader saw, else the file's name."""
+    first = next((line.strip(" #>-*") for line in words.splitlines() if line.strip(" #>-*")), "")
+    name = Path(raw.path).name
+    name = name.split("-", 1)[1] if "-" in name else name
+    return (first or extracted.description or name or f"{extracted.form} {raw.created_at[:10]}")[:80].strip() or "Untitled"
 
 
 def _untrusted_origin(drop: Mapping[str, Any]) -> str:
@@ -1084,6 +1189,7 @@ __all__ = [
     "Captured",
     "CompileRequest",
     "Compiler",
+    "CompilerUnavailable",
     "Conflict",
     "DateFact",
     "DropRefused",

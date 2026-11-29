@@ -38,10 +38,28 @@ class Extracted:
     meta: dict[str, Any] = field(default_factory=dict)
     note: str = ""
     """Why nothing (or only part) was read; empty when everything was."""
+    unread: str = ""
+    """What kept the item from being read, as one of :data:`UNREAD_REASONS`; empty when it was read. The
+    pipeline keeps an unread drop as a page of its kind rather than failing it, and the app says why in
+    the operator's language from this word, not from ``note`` (which is the reader's own English)."""
+
+
+UNREAD_REASONS = (
+    "no_transcriber", "transcription_failed", "no_vision", "vision_failed", "bad_picture", "pdf_no_text", "pdf_password",
+    "pdf_unreadable", "link_unreachable", "link_not_page", "unknown_type", "document_unreadable", "no_model", "model_failed",
+)
+"""Why a drop was kept unread. The ones in :data:`LASTING_REASONS` do not change by trying again; the
+others may, once a transcriber or a model is set up or a site answers, and the nightly pass retries them."""
+LASTING_REASONS = frozenset({"bad_picture", "pdf_no_text", "pdf_password", "pdf_unreadable", "unknown_type", "document_unreadable", "link_not_page"})
 
 
 class ExtractionError(Exception):
-    """The item could not be read at all: corrupt, refused, or too large. The drop fails with this message."""
+    """The item could not be read at all: corrupt, refused, or too large. The pipeline keeps the drop unread
+    with this message; ``reason`` is the word of :data:`UNREAD_REASONS` the app explains it by."""
+
+    def __init__(self, message: str, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class PictureReader(Protocol):
@@ -96,7 +114,7 @@ def downscale_picture(data: bytes, max_edge: int) -> tuple[bytes, str, dict[str,
             picture = ImageOps.exif_transpose(opened)
             picture.load()
     except (OSError, Image.DecompressionBombError, ValueError) as exc:
-        raise ExtractionError(f"the picture could not be read: {exc}") from exc
+        raise ExtractionError(f"the picture could not be read: {exc}", "bad_picture") from exc
     width, height = picture.size
     meta: dict[str, Any] = {"width": width, "height": height, "format": source_format}
     if max(width, height) > max_edge:
@@ -154,7 +172,7 @@ class HostVision:
         try:
             answer, _model = await look(self._route(), self.manager, data, mime, PICTURE_TASK, detail="full")
         except VisionUnavailable as exc:
-            raise ExtractionError(str(exc)) from exc
+            raise ExtractionError(str(exc), "no_vision") from exc
         return split_picture_answer(answer)
 
 
@@ -200,12 +218,22 @@ class HostSpeech:
         self.manager = manager
 
     async def transcribe(self, path: Path) -> str:
-        from daedalus.speech.service import transcribe_recording  # Lazy: the speech stack loads only for a voice note
+        from daedalus.speech.service import (  # Lazy: the speech stack loads only for a voice note
+            note_transcribers,
+            transcribe_recording,
+        )
 
+        # The host always hands the pipeline this reader, so "no transcriber" is a fact of the settings, not
+        # of the reader's absence: asked without one, the voice note read "could not be transcribed" when
+        # the truth, and what the operator can act on, is that nothing is set up to hear it.
+        # The settings as they are now: the ones this reader was built with go stale at the first save.
+        config = getattr(self.manager, "config", None) or self.config
+        if not note_transcribers(self.speech, config):
+            raise ExtractionError("no speech recognition is set up", "no_transcriber")
         try:
-            return await transcribe_recording(self.speech, self.config, self.manager, path)
+            return await transcribe_recording(self.speech, config, self.manager, path)
         except Exception as exc:  # noqa: BLE001 — TranscriptionError and the engine's own errors read the same here
-            raise ExtractionError(f"the recording could not be transcribed: {exc}") from exc
+            raise ExtractionError(f"the recording could not be transcribed: {exc}", "transcription_failed") from exc
 
 
 # -- web pages ------------------------------------------------------------------------------------
@@ -361,18 +389,18 @@ class PublicWebFetcher:
                         continue
                     declared = int(response.headers.get("content-length") or 0)
                     if declared > self.max_bytes:
-                        raise ExtractionError(f"the page is {declared} bytes, past the {self.max_bytes} a link is copied from")
+                        raise ExtractionError(f"the page is {declared} bytes, past the {self.max_bytes} a link is copied from", "link_not_page")
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         body.extend(chunk)
                         if len(body) > self.max_bytes:
-                            raise ExtractionError(f"the page is larger than the {self.max_bytes} bytes a link is copied from")
+                            raise ExtractionError(f"the page is larger than the {self.max_bytes} bytes a link is copied from", "link_not_page")
                     return FetchedPage(current, response.status_code, response.headers.get("content-type", ""), bytes(body))
-            raise ExtractionError(f"more than {DOWNLOAD_REDIRECTS} redirects from {url}; nothing was read")
+            raise ExtractionError(f"more than {DOWNLOAD_REDIRECTS} redirects from {url}; nothing was read", "link_unreachable")
         except DownloadRefused as exc:
-            raise ExtractionError(str(exc)) from exc
+            raise ExtractionError(str(exc), "link_unreachable") from exc
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            raise ExtractionError(f"the page could not be fetched: {exc}") from exc
+            raise ExtractionError(f"the page could not be fetched: {exc}", "link_unreachable") from exc
         finally:
             if own:
                 await client.aclose()
@@ -401,7 +429,7 @@ def page_markdown(page: FetchedPage) -> tuple[str, str, dict[str, Any]]:
     elif content_type.startswith("text/") or "json" in content_type or "xml" in content_type:
         body = text.strip()
     else:
-        raise ExtractionError(f"the link is a {content_type or 'binary'} file, not a page; drop the file itself instead")
+        raise ExtractionError(f"the link is a {content_type or 'binary'} file, not a page; drop the file itself instead", "link_not_page")
     title = str(meta.get("title") or page.url)
     header = [f"# {title}", "", f"Source: <{page.url}>"]
     if meta.get("description"):
@@ -428,7 +456,7 @@ def pdf_text(data: bytes, max_pages: int) -> tuple[str, dict[str, Any]]:
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
-            raise ExtractionError("the PDF is protected by a password; it is kept, but its text could not be read")
+            raise ExtractionError("the PDF is protected by a password; it is kept, but its text could not be read", "pdf_password")
         total = len(reader.pages)
         parts: list[str] = []
         empty = 0
@@ -441,7 +469,7 @@ def pdf_text(data: bytes, max_pages: int) -> tuple[str, dict[str, Any]]:
         info = reader.metadata
         title = str(info.title) if info is not None and info.title else ""
     except (PdfReadError, ValueError, KeyError, TypeError, OSError) as exc:
-        raise ExtractionError(f"the PDF could not be read: {exc}") from exc
+        raise ExtractionError(f"the PDF could not be read: {exc}", "pdf_unreadable") from exc
     return "\n\n".join(parts), {"pages": total, "pages_read": min(total, max_pages), "pages_without_text": empty, "title": title}
 
 
@@ -521,35 +549,48 @@ class Extractors:
         if form == "voice":
             return await self._voice(path)
         if form == "pdf":
-            text, meta = await asyncio.to_thread(pdf_text, data, self.max_pdf_pages)
-            note = ""
+            try:
+                text, meta = await asyncio.to_thread(pdf_text, data, self.max_pdf_pages)
+            except ExtractionError as exc:
+                return Extracted("", "pdf", "", {}, str(exc), exc.reason or "pdf_unreadable")
+            note, unread = "", ""
             if not text:
-                note = "the PDF has no text layer (a scan?); it is kept, and its pages were not read"
+                note, unread = "the PDF has no text layer (a scan?); it is kept, and its pages were not read", "pdf_no_text"
             elif meta["pages"] > meta["pages_read"]:
                 note = f"only the first {meta['pages_read']} of {meta['pages']} pages were read"
-            return Extracted(text, "pdf", meta.get("title") or f"PDF, {meta['pages']} pages", meta, note)
+            return Extracted(text, "pdf", meta.get("title") or f"PDF, {meta['pages']} pages", meta, note, unread)
         if form == "link":
             raise ExtractionError("a link is read by fetch_page, not extract")
         text, note = await asyncio.to_thread(document_text, data, mime, name)
-        return Extracted(text, "document" if text else "binary", name, {"mime": mime}, note)
+        unread = "" if text else "document_unreadable" if note.startswith("the Word document") else "unknown_type"
+        return Extracted(text, "document" if text else "binary", name, {"mime": mime}, note, unread)
 
     async def _picture(self, data: bytes) -> Extracted:
-        scaled, mime, meta = await asyncio.to_thread(downscale_picture, data, self.picture_edge)
+        try:
+            scaled, mime, meta = await asyncio.to_thread(downscale_picture, data, self.picture_edge)
+        except ExtractionError as exc:
+            # Bytes that are no picture the imaging library knows (a HEIC, a damaged file) are still the
+            # operator's: kept, and said so, rather than ending the drop.
+            return Extracted("", "picture", "", {}, str(exc), "bad_picture")
         if self.pictures is None:
-            return Extracted("", "picture", "", meta, "no vision model is configured, so the picture was kept but not read")
+            return Extracted("", "picture", "", meta, "no vision model is configured, so the picture was kept but not read", "no_vision")
         try:
             text, description = await self.pictures.read(scaled, mime)
         except ExtractionError as exc:
-            return Extracted("", "picture", "", meta, f"the picture was kept but not read: {exc}")
+            return Extracted("", "picture", "", meta, f"the picture was kept but not read: {exc}", "no_vision" if exc.reason == "no_vision" else "vision_failed")
+        except Exception as exc:  # noqa: BLE001 — a vision model that errors is a picture not read, not a lost drop
+            return Extracted("", "picture", "", meta, f"the picture was kept but not read: {type(exc).__name__}: {exc}", "vision_failed")
         return Extracted(text, "picture", description, meta)
 
     async def _voice(self, path: Path) -> Extracted:
         if self.speech is None:
-            return Extracted("", "voice", "", {}, "no speech recognition is set up, so the recording was kept but not transcribed")
+            return Extracted("", "voice", "", {}, "no speech recognition is set up, so the recording was kept but not transcribed", "no_transcriber")
         try:
             heard = await self.speech.transcribe(path)
         except ExtractionError as exc:
-            return Extracted("", "voice", "", {}, f"the recording was kept but not transcribed: {exc}")
+            return Extracted("", "voice", "", {}, f"the recording was kept but not transcribed: {exc}", exc.reason or "transcription_failed")
+        except Exception as exc:  # noqa: BLE001 — as for a picture: the recording stays, unheard
+            return Extracted("", "voice", "", {}, f"the recording was kept but not transcribed: {type(exc).__name__}: {exc}", "transcription_failed")
         cleaned = clean_transcript(heard)
         return Extracted(cleaned, "voice", "voice note", {"raw_transcript": heard})
 
@@ -557,22 +598,25 @@ class Extractors:
         """The Markdown copy of a dropped link, its title and meta."""
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ExtractionError(f"only an http or https address is copied, not {url!r}")
+            raise ExtractionError(f"only an http or https address is copied, not {url!r}", "link_unreachable")
         if self.pages is None:
-            raise ExtractionError("no web fetcher is configured")
+            raise ExtractionError("no web fetcher is configured", "link_unreachable")
         page = await self.pages.fetch(url)
         if page.status >= 400:
-            raise ExtractionError(f"the page answered HTTP {page.status}")
+            raise ExtractionError(f"the page answered HTTP {page.status}", "link_unreachable")
         return page_markdown(page)
 
 
 def describe(extracted: Extracted) -> Mapping[str, Any]:
     """What the drop's trace records about a reading: never the text itself, which may be long or private."""
-    return {"form": extracted.form, "chars": len(extracted.text), "description": extracted.description[:200], "note": extracted.note}
+    return {"form": extracted.form, "chars": len(extracted.text), "description": extracted.description[:200], "note": extracted.note,
+            "unread": extracted.unread}
 
 
 __all__ = [
     "AUDIO_SUFFIXES",
+    "LASTING_REASONS",
+    "UNREAD_REASONS",
     "PICTURE_SUFFIXES",
     "PICTURE_TASK",
     "Extracted",

@@ -187,6 +187,7 @@ class AtlasStub:
         self.schema = SCHEMA_MD
         self.chat_session = ""
         self.chat_messages: dict[str, list[dict]] = {}
+        self.chat_actions = {}
         self.telegram = TelegramStub(self.now)
         self.lint_run = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": iso(self.now - timedelta(hours=19, minutes=12)), "last_trigger": "nightly"}
         self.reindexed = 0
@@ -501,6 +502,8 @@ class AtlasStub:
         self._advance(drop)
         out = {k: v for k, v in drop.items() if not k.startswith("_")}
         out["raws"] = [self.raw_row(self.raws[r]) for r in drop["_raws"] if r in self.raws]
+        # As the host: a drop kept without being read says why from its last "kept" step, else null.
+        out["unread"] = drop.get("_unread") if drop.get("step") == "kept" else None
         nodes = []
         for entry in drop["created_nodes"]:
             action = "patched" if entry.startswith("patched:") else "created"
@@ -572,6 +575,10 @@ class AtlasStub:
 
     # -- the routes ------------------------------------------------------------------------------
 
+    empty = False
+    chat_actions: dict[str, list[dict]]
+    """What the Archivist offered under its latest answer, per conversation; pressed ones carry ``done``."""
+
     def answer(self, method: str, path: str, query: str, body: object) -> tuple[int, str, str | bytes] | None:
         """``(status, content type, body)`` for an Atlas route, or ``None`` for one this does not own
         (the Telegram routes are another stub's)."""
@@ -586,6 +593,10 @@ class AtlasStub:
         if parts[:1] == ["telegram"]:
             return self.telegram.answer(method, parts[1:], one, body)
         head = parts[0] if parts else ""
+        # ``empty``: the stream of a first evening, with nothing dropped yet, which the drops page's first
+        # screen is checked against (check_atlas_drops sets it on the shared stub for its own part).
+        if self.empty and head == "drops" and len(parts) == 1 and method == "GET":
+            return _ok({"items": [], "next": None})
         if head == "status" and method == "GET":
             return _ok(self.status())
         if head == "drops":
@@ -622,6 +633,19 @@ class AtlasStub:
             picks = [n for n in self.live() if n["kind"] in ("link", "concept")][:2]
             return _ok({"items": [{"node": self.row(n), "because": "4 месяца назад сохранено, а сегодня всплыло в дропе про граф", "related": self.lite(self.nodes["llm-wiki-pattern"])} for n in picks]})
         if head == "chat":
+            if parts[1:2] == ["actions"]:
+                # As the host: what the Archivist offered under its latest answer (SuggestNext), and pressing one.
+                offered = self.chat_actions.setdefault(one.get("session", ""), [
+                    {"id": "a1", "kind": "calendar", "title": "Проверить билеты в Токио", "date": "2027-01-10", "page": "tokyo-trip-2027", "done": None},
+                    {"id": "a2", "kind": "page", "title": "Итог про поездку", "done": None},
+                ] if one.get("session") == "a71a5a000001" else [])
+                if method == "GET":
+                    return _ok({"actions": offered, "at": iso(datetime.now(UTC)) if offered else None})
+                action = next((a for a in offered if a["id"] == (parts[2] if len(parts) > 2 else "")), None)
+                if action is None or action["done"]:
+                    return _err(409, "that action is no longer offered")
+                action["done"] = {"event_id": "ev-stub"} if action["kind"] == "calendar" else {"slug": "itog-pro-poezdku"}
+                return _ok({"action": action})
             if parts[1:] == ["replace"] and method == "POST":
                 self.chat_session = _hex(f"chat:{len(self.writes)}")
                 self.chat_messages[self.chat_session] = []
@@ -685,6 +709,13 @@ class AtlasStub:
         if action == "retry" and method == "POST":
             if drop["status"] != "failed":
                 return _err(409, "Only a failed drop is retried")
+            drop.update(status="queued", error="", step="queued")
+            drop["trace"] = drop["trace"] + [host_step("retry", "done", datetime.now(UTC))]
+            self._plan(drop, ask=False)
+            return _ok(self.drop_view(drop))
+        if action == "read-again" and method == "POST":
+            if drop["status"] != "done" or drop.get("step") != "kept":
+                return _err(409, "Only a drop kept unread is read again")
             drop.update(status="queued", error="", step="queued")
             drop["trace"] = drop["trace"] + [host_step("retry", "done", datetime.now(UTC))]
             self._plan(drop, ask=False)
@@ -772,7 +803,9 @@ class AtlasStub:
 
     def _nodes(self, method: str, rest: list[str], q: dict, one: dict, body: object) -> tuple[int, str, str | bytes]:
         if not rest and method == "GET":
-            items = self.live()
+            # As the host: an archived page is listed only when the archived pages are asked for.
+            wanted = one.get("archived") == "1"
+            items = [n for n in self.live() if bool((n.get("frontmatter") or {}).get("archived")) == wanted]
             if q.get("kind"):
                 items = [n for n in items if n["kind"] in q["kind"]]
             if one.get("cluster"):
@@ -837,6 +870,12 @@ class AtlasStub:
         if not action and method == "DELETE":
             node["deleted_at"] = iso(datetime.now(UTC))
             self._count_clusters()
+            return _ok(node)
+        if action == "restore" and method == "POST":
+            if not (node.get("frontmatter") or {}).get("archived"):
+                return _err(409, "not archived")
+            node["frontmatter"] = {k: v for k, v in node["frontmatter"].items() if k != "archived"}
+            node["version"] += 1
             return _ok(node)
         if action == "undo" and method == "POST":
             if node["deleted_at"]:
@@ -922,7 +961,16 @@ class AtlasStub:
         data = self.raw_bytes[raw["id"]]
         if one.get("variant") == "thumb":
             if raw["mime"].startswith("image/"):
-                return 200, raw["mime"], data
+                # As the host: a thumbnail is always a JPEG it made, whatever the original was.
+                import io
+
+                from PIL import Image
+
+                with Image.open(io.BytesIO(data)) as picture:
+                    picture.thumbnail((480, 480))
+                    out = io.BytesIO()
+                    picture.convert("RGB").save(out, "JPEG", quality=80)
+                return 200, "image/jpeg", out.getvalue()
             return _err(404, "no thumbnail for this kind of file")
         return 200, raw["mime"], data
 

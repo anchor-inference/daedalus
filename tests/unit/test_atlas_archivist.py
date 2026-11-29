@@ -42,7 +42,7 @@ from tests.unit.test_tool_surface import _manager
 
 EXPECTED_SURFACE = {
     "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
-    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate",
+    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "AskUser", "HistorySearch", "HistoryExpand",
 }
@@ -252,7 +252,7 @@ async def test_wiki_tools_search_create_patch_merge_and_read_through_the_pipelin
     twin = await service.store.create_node(title="Yoshida-sanso ryokan", kind="concept", summary="duplicate")
     merged = await _call(tools.wiki_merge, context, confidence=0.9, source_slug=twin["slug"], target_slug=slug, reason="одна и та же гостиница")
     assert not merged.is_error and await service.store.get_node(twin["slug"], include_sensitive=True) is None
-    linked = await _call(tools.graph_link, context, from_slug=slug, to_slug=named["trip"], relation="part_of", why="ночь в рёкане — часть поездки")
+    linked = await _call(tools.graph_link, context, from_slug=slug, to_slug=named["trip"], relation="part_of", why="ночь в рёкане — часть поездки", confidence=0.9)
     assert not linked.is_error
     read = await _call(tools.wiki_read, context, slug=slug)
     assert "ночь в рёкане — часть поездки" in read.content and "Ryokan Yoshida-sanso" in read.content and "wiki page from page" in read.content
@@ -268,15 +268,23 @@ async def test_a_write_under_the_bar_is_refused_until_the_operator_has_said_yes(
     sure = await _call(tools.wiki_create, context, title="Может быть, встреча", kind="event", body="В пятницу.", summary="Встреча",
                        confidence=0.6, operator_confirmed=True)
     assert not sure.is_error, sure.content
+    # A link is held to the same bar: a guessed edge is refused, the operator's yes lets it through.
+    guess = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="contradicts",
+                        why="может быть, он против поездки", confidence=0.5)
+    assert guess.is_error and "AskUser" in guess.content
+    assert await db.fetchone("SELECT 1 FROM atlas_edges") is None
+    asked = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="contradicts",
+                        why="он сам сказал, что против поездки", confidence=0.5, operator_confirmed=True)
+    assert not asked.is_error, asked.content
 
 
 async def test_a_link_without_a_why_is_refused_with_the_reason(db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     service, named = await _service(db, settings, pages=5)
     context = _context(monkeypatch, _fake_manager(service, db))
     for why in ("", "   "):
-        result = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="mentions", why=why)
+        result = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="mentions", why=why, confidence=0.9)
         assert result.is_error and result.content == tools.WHY_REQUIRED
-    missing = await tools.graph_link().invoke(context, {"from_slug": named["petrov"], "to_slug": named["trip"], "relation": "mentions"})
+    missing = await tools.graph_link().invoke(context, {"from_slug": named["petrov"], "to_slug": named["trip"], "relation": "mentions", "confidence": 0.9})
     assert missing.is_error and "needs its why" in missing.content
     assert await db.fetchone("SELECT 1 FROM atlas_edges") is None
 
@@ -402,7 +410,7 @@ async def test_a_scripted_archivist_turn_writes_a_page_file_and_an_edge_with_its
             {"tool": "WikiSearch", "args": {"query": "Мария Соколова"}},
             {"tool": "WikiCreate", "args": {"title": "Мария Соколова", "kind": "person", "body": "Гид в Киото, знакомая [[" + named["petrov"] + "]].",
                                             "summary": "Гид в Киото", "confidence": 0.9}},
-            {"tool": "GraphLink", "args": {"from_slug": "мария-соколова", "to_slug": named["trip"], "relation": "part_of", "why": "Мария ведёт нас по Киото в поездке"}},
+            {"tool": "GraphLink", "args": {"from_slug": "мария-соколова", "to_slug": named["trip"], "relation": "part_of", "why": "Мария ведёт нас по Киото в поездке", "confidence": 0.9}},
             {"text": "Записал [[мария-соколова]] и связал с поездкой."},
         ])
         manager.providers.rungs_for = lambda config, preset=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
@@ -455,3 +463,56 @@ async def test_the_archivists_turn_gives_its_telegram_tools_the_one_store_of_the
         assert await office.turn_notes(ordinary) is None
     finally:
         await manager.close()
+
+
+async def test_the_buttons_under_an_answer_are_the_ones_the_archivist_offered_and_each_does_its_thing(
+        db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The buttons came from the answer's wording once ("15 января" made a calendar button whatever the answer
+    was about). Now they are what SuggestNext offered, carried by the host, done by the host when pressed."""
+    import httpx
+    from fastapi import FastAPI
+
+    service, named = await _service(db, settings, pages=5)
+    board: list[dict[str, Any]] = []
+
+    async def add(**task: Any) -> dict[str, Any]:
+        board.append(task)
+        return {"id": f"t{len(board)}"}
+
+    project = SimpleNamespace(id="p1", name="Поездка", settings=SimpleNamespace(system="", ephemeral=False, archived=False))
+    manager = _fake_manager(service, db, projects=SimpleNamespace(list=lambda: _done([project])))
+    manager.service_hooks["board.add"] = add
+    context = _context(monkeypatch, manager, session_id="arch-1")
+    refused = await _call(tools.suggest_next, context, actions=[{"kind": "calendar", "title": "Визы", "date": "15 января", "page": named["trip"]}])
+    assert refused.is_error and "not YYYY-MM-DD" in refused.content
+    offered = await _call(tools.suggest_next, context, actions=[
+        {"kind": "calendar", "title": "Проверить визы", "date": "2027-01-15", "page": named["trip"]},
+        {"kind": "task", "title": "Купить билеты", "body": "Купить билеты в Токио", "project_id": "p1", "pages": [named["trip"]]},
+        {"kind": "page", "title": "Итог разговора о визах", "body": "Визы нужны к 15 января."},
+    ])
+    assert not offered.is_error, offered.content
+
+    api = FastAPI()
+    app = SimpleNamespace(extensions={"atlas": service}, manager=manager, db=db, settings=settings)
+    app.extensions["atlas_archivist"] = api_atlas_chat.Archivist.__new__(api_atlas_chat.Archivist)
+    api_atlas_chat.register(api, app, lambda: {})  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://127.0.0.1") as client:
+        shown = (await client.get("/api/atlas/chat/actions", params={"session": "arch-1"})).json()["actions"]
+        assert [a["kind"] for a in shown] == ["calendar", "task", "page"] and shown[0]["date"] == "2027-01-15"
+        assert (await client.get("/api/atlas/chat/actions", params={"session": "other"})).json()["actions"] == []
+        booked = await client.post("/api/atlas/chat/actions/a1", params={"session": "arch-1"})
+        assert booked.status_code == 200, booked.text
+        event = await db.fetchone("SELECT title FROM calendar_events WHERE id = ?", (booked.json()["action"]["done"]["event_id"],))
+        assert event is not None and event["title"] == "Проверить визы"
+        assert (await client.post("/api/atlas/chat/actions/a1", params={"session": "arch-1"})).status_code == 409, "pressed twice, done once"
+        handed = await client.post("/api/atlas/chat/actions/a2", params={"session": "arch-1"})
+        assert handed.status_code == 200 and board[0]["project_id"] == "p1" and "Купить билеты в Токио" in board[0]["notes"]
+        saved = await client.post("/api/atlas/chat/actions/a3", params={"session": "arch-1"})
+        assert saved.status_code == 200 and (await service.read_page(saved.json()["action"]["done"]["slug"], include_sensitive=True))["body_md"] == "Визы нужны к 15 января."
+    # The next turn of the conversation starts with no buttons: they belonged to the answer before it.
+    service.suggestions.pop("arch-1")
+    assert "arch-1" not in service.suggestions
+
+
+async def _done(value: Any) -> Any:
+    return value

@@ -59,6 +59,7 @@ STEP_VIEW = {
     "retry": ("retry", "", "Tried again"),
     "undo": ("undo", "", "Changes of this drop undone"),
     "failed": ("failed", "", "Failed"),
+    "kept": ("kept", "RawStore", "Kept unread"),
 }
 """How the pipeline's own steps are shown in the drop's trace. The pipeline records what it did in its
 terms (``extracting``, ``compiling``); the page draws a tool chip and a sentence per step."""
@@ -118,7 +119,8 @@ def trace_view(drop: Mapping[str, Any]) -> list[dict[str, Any]]:
             text = f"Found {len(entry['candidates'])} related pages; writing"
         last = index == len(entries) - 1
         status = "failed" if step == "failed" else "running" if last and running else "done"
-        out.append({"step": shown, "tool": tool, "status": status, "text": text, "slug": entry.get("slug"),
+        # A kept step names its page too, but its line is the app's own sentence, not the page's title.
+        out.append({"step": shown, "tool": tool, "status": status, "text": text, "slug": entry.get("slug") if step != "kept" else None,
                     "at": entry.get("at"), "ms": entry.get("ms")})
     return out
 
@@ -188,6 +190,11 @@ async def drop_view(service: AtlasService, drop: Mapping[str, Any]) -> dict[str,
             nodes.append({"slug": slug, "title": slug, "kind": "thought", "action": action, "version": 0, "deleted": True})
     out["nodes"] = nodes
     out["created_nodes"] = slugs
+    # Why a drop was kept as a page without being read, for the card's note and its "Read again"; the app
+    # words it from ``reason`` in the operator's language, ``detail`` is the reader's own message.
+    kept = next((e for e in reversed(drop.get("trace") or []) if isinstance(e, Mapping) and e.get("step") == "kept"), None)
+    out["unread"] = ({"reason": str(kept.get("reason") or ""), "detail": str(kept.get("error") or ""), "slug": kept.get("slug")}
+                     if kept is not None and drop.get("step") == "kept" else None)
     return out
 
 
@@ -411,6 +418,13 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             view["clarification"]["answered"] = answered
         return view
 
+    @api.post("/api/atlas/drops/{drop_id}/read-again")
+    async def atlas_drop_read_again(drop_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        s = service()
+        with _answering():
+            drop = await s.read_again(drop_id)
+        return await drop_view(s, drop)
+
     @api.post("/api/atlas/drops/{drop_id}/retry")
     async def atlas_drop_retry(drop_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
@@ -430,13 +444,20 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.get("/api/atlas/nodes")
     async def atlas_nodes(kind: list[str] | None = Query(None), cluster: str | None = None, sensitivity: str | None = None,
                           q: str = "", sort: Literal["updated", "title"] = "updated", since: str | None = None,
-                          limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
+                          limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0), archived: int = 0,
                           _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
         items, total = await s.store.list_node_page(kinds=kind or None, cluster_id=cluster or None, sensitivity=sensitivity or None,
                                                     title_filter=q, since=since or None, sort=sort, include_sensitive=True,
-                                                    limit=limit, offset=offset)
+                                                    archived=bool(archived), limit=limit, offset=offset)
         return {"items": [node_row(n) for n in items], "total": total, "offset": offset, "limit": limit}
+
+    @api.post("/api/atlas/nodes/{slug}/restore")
+    async def atlas_node_restore(slug: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Bring an archived page back into the listings, the search and the graph."""
+        s = service()
+        with _answering():
+            return await s.restore_page(slug)
 
     @api.post("/api/atlas/nodes", status_code=201)
     async def atlas_node_create(body: NewNode, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

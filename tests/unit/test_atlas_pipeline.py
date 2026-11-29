@@ -307,10 +307,10 @@ async def test_a_picture_without_a_vision_model_is_kept_and_waits_for_the_operat
     assert "no vision model" in reading["note"]
 
 
-async def test_a_corrupt_picture_fails_the_drop_and_keeps_the_original(store: AtlasStore) -> None:
+async def test_a_corrupt_picture_is_kept_unread_with_its_original(store: AtlasStore) -> None:
     drop = await pipeline(store, Scripted(propose()), vision=FakeVision()).run(data=b"\x89PNG not really", filename="x.png", mime="image/png")
-    assert drop["status"] == "failed" and "picture could not be read" in drop["error"]
-    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes")) == (0,)
+    assert drop["status"] == "done" and drop["step"] == "kept" and "picture could not be read" in drop["trace"][-1]["error"]
+    assert tuple(await store.db.fetchone("SELECT kind FROM atlas_nodes")) == ("image",), "one page holds the picture, nothing compiled"
     assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_raw_items")) == (1,)
 
 
@@ -416,9 +416,12 @@ async def test_a_link_to_a_private_address_is_never_fetched(store: AtlasStore, r
     hits: list[str] = []
     ingest = pipeline(store, Scripted(propose()), pages=PublicWebFetcher(user_agent="test", client=fake_web(hits)))
     drop = await ingest.run(url=f"http://{host}/admin")
-    assert drop["status"] == "failed" and "not on the public internet" in drop["error"]
+    assert drop["status"] == "done" and drop["step"] == "kept" and "not on the public internet" in drop["trace"][-1]["error"]
+    assert drop["trace"][-1]["reason"] == "link_unreachable"
     assert hits == (["redirect.example/admin"] if host == "redirect.example" else []), "the redirect's private target is never dialled"
-    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes")) == (0,)
+    # The link is kept as a link page holding its address; nothing was copied from the private side.
+    assert tuple(await store.db.fetchone("SELECT kind FROM atlas_nodes")) == ("link",)
+    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_raw_items WHERE mime = 'text/markdown'")) == (0,)
 
 
 async def test_a_page_over_the_size_limit_is_not_copied(resolver: list[str]) -> None:
@@ -554,7 +557,7 @@ async def test_an_answer_can_edit_discard_or_recompile(store: AtlasStore) -> Non
     assert refused["status"] == "failed" and "edge names 'x'" in refused["error"]
 
 
-async def test_a_model_answer_that_is_not_json_is_retried_once_then_fails_the_drop(store: AtlasStore) -> None:
+async def test_a_model_answer_that_is_not_json_is_retried_once_then_keeps_the_drop_unread(store: AtlasStore) -> None:
     answers = ["Sure! Here is what I think: the wiki should grow.", json.dumps(propose(create=[{"ref": "n", "title": "Рост вики", "kind": "thought"}]))]
     asked: list[list[dict[str, str]]] = []
 
@@ -569,9 +572,10 @@ async def test_a_model_answer_that_is_not_json_is_retried_once_then_fails_the_dr
     async def never(messages: list[dict[str, str]]) -> str:
         return "{not json"
 
-    failed = await pipeline(store, ModelCompiler(never)).run(text="другое")
-    assert failed["status"] == "failed" and "not valid JSON" in failed["error"]
-    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes")) == (1,)
+    kept = await pipeline(store, ModelCompiler(never)).run(text="другое")
+    assert kept["status"] == "done" and kept["step"] == "kept" and "not valid JSON" in kept["trace"][-1]["error"]
+    assert kept["trace"][-1]["reason"] == "model_failed"
+    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes")) == (2,), "the note is kept as its own page, unread"
 
 
 async def test_a_proposal_naming_a_missing_page_or_an_edge_without_why_writes_nothing(store: AtlasStore) -> None:
@@ -582,10 +586,12 @@ async def test_a_proposal_naming_a_missing_page_or_an_edge_without_why_writes_no
         parse_proposal(propose(patch=[{"slug": "net-takoi", "append_md": "x"}]), ["est-takaia"])
     no_why = await pipeline(store, Scripted(propose(create=[{"ref": "a", "title": "A", "kind": "thought"}, {"ref": "b", "title": "B", "kind": "thought"}],
                                                     edges=[{"from": "a", "to": "b", "relation": "supports", "why": "  "}]))).run(text="рёбра")
-    assert no_why["status"] == "failed" and "has no 'why'" in no_why["error"]
+    # A proposal the compiler could not make valid keeps the drop as its own unread page, and writes none of itself.
+    assert no_why["step"] == "kept" and "has no 'why'" in no_why["trace"][-1]["error"]
     bad_kind = await pipeline(store, Scripted(propose(create=[{"ref": "a", "title": "A", "kind": "essay"}]))).run(text="вид")
-    assert bad_kind["status"] == "failed" and "kind must be one of" in bad_kind["error"]
-    assert tuple(await store.db.fetchone("SELECT COUNT(*) FROM atlas_nodes")) == (1,)
+    assert bad_kind["step"] == "kept" and "kind must be one of" in bad_kind["trace"][-1]["error"]
+    titles = {row[0] for row in await store.db.fetchall("SELECT title FROM atlas_nodes")}
+    assert titles == {"Есть такая", "рёбра", "вид"}
     with pytest.raises(ProposalInvalid, match="between 0 and 1"):
         parse_proposal(propose(confidence=1.5, create=[{"title": "x", "kind": "thought"}]), [])
 

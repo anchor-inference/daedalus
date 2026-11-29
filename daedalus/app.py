@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import signal
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,9 @@ class Application:
         self.extension_failures: dict[str, str] = {}
         """Subsystems that raised while installing, by name. Empty on a healthy start; see
         :data:`daedalus.extensions.FATAL` for why a failure here is survivable."""
+        self.config_listeners: list[Callable[[], Awaitable[None]]] = []
+        """Called after every saved configuration, for a subsystem that must start or stop with a setting
+        (the Atlas mode) rather than read it at its next use."""
         self.stopping = asyncio.Event()
         self._shut_down = False
         self._config_lock = asyncio.Lock()
@@ -157,6 +161,8 @@ class Application:
             publish_spend_cap(self.settings.state_dir, config)
         if models_moved:
             await guest_door.routes_changed(self)
+        for listener in list(self.config_listeners):
+            await listener()
 
     async def start(self) -> None:
         self.executions.acquire()
