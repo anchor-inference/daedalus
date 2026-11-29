@@ -112,8 +112,9 @@ def _move_and_archive(page: Page, host: Host, dish: str) -> None:
     assert stale.status_code == 409, stale.text
     open_app(page, host, f"/atlas/wiki/{dish}")
     page.wait_for_selector(".atlas-article")
-    if _drawn(page, "[data-breadcrumb]", timeout=4000):
-        expect(page.locator("[data-breadcrumb]")).to_contain_text("Кулинария")
+    crumbs = "[data-breadcrumb], [class*='crumb']"
+    if _drawn(page, crumbs, timeout=4000):
+        expect(page.locator(crumbs).first).to_contain_text("Кулинария")
     else:
         print("    not drawn in this build: the parent's breadcrumb (the host's parent was checked)")
     # Archived with a reason: the page says so, and the graph and the listings no longer have it.
@@ -156,8 +157,8 @@ def _episode(page: Page, host: Host) -> str:
     page_view = ok(host.api.get(f"/api/atlas/nodes/{sealed['slug']}"))["node"]
     assert "> брать квартиру на Ленина" in page_view["body_md"]
     open_app(page, host, "/atlas/timeline")
-    if _drawn(page, "[data-atlas-view='timeline']"):
-        expect(page.locator("[data-atlas-view='timeline']")).to_contain_text("Выбирал квартиру", timeout=15000)
+    if _drawn(page, ".atlas-timeline"):
+        expect(page.locator(".atlas-timeline")).to_contain_text("Выбирал квартиру", timeout=15000)
     else:
         print("    not drawn in this build: Timeline (the host's timeline was checked)")
     return str(sealed["slug"])
