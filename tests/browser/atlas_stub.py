@@ -608,6 +608,8 @@ class AtlasStub:
 
     empty = False
     blank = False
+    offer_telegram = True
+    """The brief's one-time offer to go to Telegram: a bot is connected and the operator has not answered."""
     chat_actions: dict[str, list[dict]]
     """What the Archivist offered under its latest answer, per conversation; pressed ones carry ``done``."""
 
@@ -803,7 +805,7 @@ class AtlasStub:
             {"section": "overnight", "counts": {"filed": 12, "linked": 5, "merged": 2}},
         ]
         brief = {"date": self.now.date().isoformat(), "items": items, "text_md": "", "prepared_at": iso(self.now - timedelta(hours=2)), "model": "", "cost_usd": 0.0,
-                 "headline": "даты: 2 · напоминания: 1", "offer_telegram": False}
+                 "headline": "даты: 2 · напоминания: 1", "offer_telegram": self.offer_telegram}
         nudges = [n for n in self._nudges().values() if n["status"] in ("shown", "queued")][:3]
         entries = self._journal()[:3]
         return {"brief": brief, "nudges": nudges, "did": {"run_id": "run-night-1", "at": iso(self.now - timedelta(hours=6)), "summary": "Ночью свёл 12 страниц и связал 5",
@@ -863,6 +865,8 @@ class AtlasStub:
             if rest == ["brief"] and method == "POST":
                 return _ok({"brief": self._today()["brief"]})
             if rest == ["brief", "telegram"] and method == "POST":
+                # As the host: answered once, either way, and never offered again.
+                self.offer_telegram = False
                 return _ok({"brief_telegram": bool(sent.get("on")), "offer_telegram": False})
         if head == "nudges":
             rows = self._nudges()

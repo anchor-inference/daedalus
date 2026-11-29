@@ -750,9 +750,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 still on, and the shortcut alone is not a way to stop it on a phone. */}
             {action === "queue" && <button type="button" className="iconbtn flat stop-aside" onClick={onStop} aria-label={t("session.stop")} title={t("session.stop")}><Icon name="stop" size={16} /></button>}
             {props.save && action !== "stop" && action !== "reply" && (
-              <button type="button" className={`btn small composer-save ${keepFirst ? "primary" : ""}`} onClick={() => void keep()} disabled={sending || (!draft.trim() && files.length === 0)}
-                data-action="composer-save" title={props.save.label}>
-                <Icon name="download" size={16} />{props.save.label}
+              // On a phone the word shows only while there is something to save: an empty field's Save is its
+              // icon, so the model's name beside it keeps its room.
+              <button type="button" className={`btn small composer-save ${keepFirst ? "primary" : ""} ${phone && !draft.trim() && files.length === 0 ? "icon-only" : ""}`}
+                onClick={() => void keep()} disabled={sending || (!draft.trim() && files.length === 0)}
+                data-action="composer-save" title={props.save.label} aria-label={props.save.label}>
+                <Icon name="download" size={16} />{(!phone || draft.trim() || files.length > 0) && props.save.label}
               </button>
             )}
             <button type="button" className={`roundbtn primary ${action}`} onClick={primary} disabled={!enabled || fileReadySession !== sessionId || (phone && offline && action !== "stop")} aria-label={primaryLabel} title={primaryLabel} data-action={action}>

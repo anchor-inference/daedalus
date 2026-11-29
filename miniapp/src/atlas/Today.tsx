@@ -18,7 +18,7 @@ import { go, PageHeader, useMedia } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button } from "../ui/primitives";
-import type { SessionDetail } from "../api";
+import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
 import { invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
 import { PreviewCard, usePreview } from "./WikiView";
@@ -256,6 +256,37 @@ function dayChips(today: Today | undefined): string[] {
   return chips;
 }
 
+/** The brief's one offer to go to Telegram, under the first brief, only while the host offers it (a bot is
+ *  connected and the operator has not answered). It names what would leave the machine, titles and dates only,
+ *  and once answered either way the host stops offering it. */
+function TelegramOffer({ brief }: { brief: Brief }) {
+  const settings = useQuery<Settings>("/api/settings", { staleMs: 60000 }).data;
+  const [busy, setBusy] = useState(false);
+  const at = settings?.atlas?.brief_time || "08:30";
+  const sample = brief.items.filter((i) => (i.section === "date" || i.section === "event") && (!i.page || i.page.sensitivity === "normal" || !i.page.sensitivity))
+    .slice(0, 3).map((i) => [i.on ? absDate(i.on) : "", i.what ?? i.title ?? ""].filter(Boolean).join(" · "));
+  const answer = async (on: boolean) => {
+    setBusy(true);
+    try {
+      await api.post("/api/atlas/today/brief/telegram", { on });
+      invalidate(TODAY_KEY);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="atlas-offer" data-part="telegram-offer">
+      <p className="atlas-offer-t">{t("atlas.offer.title")}</p>
+      <p className="atlas-day-quiet">{t("atlas.offer.body")}</p>
+      {sample.length > 0 && <ul className="atlas-offer-sample">{sample.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+      <div className="atlas-nudge-actions">
+        <Button size="sm" variant="primary" busy={busy} onClick={() => void answer(true)} data-action="offer-yes">{t("atlas.offer.yes", { at })}</Button>
+        <Button size="sm" variant="quiet" disabled={busy} onClick={() => void answer(false)} data-action="offer-no">{t("atlas.offer.no")}</Button>
+      </div>
+    </div>
+  );
+}
+
 /** The day's parts, each drawn only when it has something: the brief, the nudges, what the assistant did, its state. */
 function DayParts({ today, view, sessionId, toast }: { today: Today; view: AssistantView | undefined; sessionId: string; toast: (text: string) => void }) {
   const did = today.did?.entries ?? [];
@@ -264,6 +295,7 @@ function DayParts({ today, view, sessionId, toast }: { today: Today; view: Assis
       <section className="atlas-day-sec" data-part="brief">
         <h2 className="atlas-day-h">{t("atlas.day.brief")}</h2>
         <BriefList brief={today.brief} />
+        {today.brief?.offer_telegram && <TelegramOffer brief={today.brief} />}
       </section>
       {today.nudges.length > 0 && (
         <section className="atlas-day-sec" data-part="nudges">
@@ -290,14 +322,13 @@ function DayCard({ today, view, sessionId, toast }: { today: Today; view: Assist
   const [open, setOpen] = useState(false);
   const chips = dayChips(today);
   const headline = today.brief?.headline || (chips.length ? "" : t("atlas.brief.quiet"));
+  // One line in the flow above the conversation, the list starting under it; opened, the day pushes the list down.
+  const line = [headline, ...chips].filter(Boolean).join(" · ");
   return (
     <div className={`atlas-daycard ${open ? "open" : ""}`} data-part="daycard">
       <button type="button" className="atlas-daycard-head" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-action="day-toggle">
-        <span className="atlas-daycard-text">
-          <span className="atlas-daycard-title">{t("atlas.day.title")}</span>
-          {headline && <span className="atlas-daycard-line">{headline}</span>}
-          {chips.length > 0 && <span className="atlas-daycard-chips">{chips.map((c) => <span key={c} className="atlas-chip">{c}</span>)}</span>}
-        </span>
+        <span className="atlas-daycard-title">{t("atlas.day.title")}</span>
+        {line && <span className="atlas-daycard-line">{line}</span>}
         <span className="atlas-daycard-chev" aria-hidden><Icon name="chevron" size={16} /></span>
       </button>
       {open && <div className="atlas-daycard-body"><DayParts today={today} view={view} sessionId={sessionId} toast={toast} /></div>}
@@ -363,7 +394,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   const day = new Date().toLocaleDateString(lang() === "ru" ? "ru-RU" : "en-GB", { weekday: "long", day: "numeric", month: "long" });
   const header = (
     <PageHeader title={t("atlas.view.today")} subtitle={phone ? undefined : day}
-      actions={<><ModelChip view={view} />{phone
+      actions={<>{!phone && <ModelChip view={view} />}{phone
         ? <button type="button" className="iconbtn" onClick={() => void fresh()} data-action="chat-new" aria-label={t("atlas.chat.new")} title={t("atlas.chat.new")}><Icon name="compose" /></button>
         : <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>}</>} />
   );

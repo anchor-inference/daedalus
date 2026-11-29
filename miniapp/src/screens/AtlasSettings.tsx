@@ -15,6 +15,7 @@ import { errorText } from "../ui";
 import type { Runs } from "../atlas/types";
 import { api, type NotificationPreferences, type Settings } from "../api";
 import { plural, t } from "../i18n";
+import { navigate } from "../router";
 import { Page, PageHeader } from "../shell";
 import { prime } from "../store";
 import { CompilePanel } from "../atlas/compile";
@@ -131,26 +132,26 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
           <code className="set-path">{vault.data?.path ?? (atlas.enabled ? t("common.loading") : t("settings.atlas.vault.off"))}</code>
         </Row>
       </SetGroup>
-      <SetGroup title={t("settings.atlas.group.assistant")} data-setting="atlas.assistant">
-        <Row title={t("settings.atlas.chat")} desc={t("settings.atlas.chat.sub")} stack data-setting="atlas.chat_preset">
+      <SetGroup title={t("settings.atlas.group.assistant")} help={t("settings.atlas.group.assistant.help")} data-setting="atlas.assistant">
+        <Row title={t("settings.atlas.chat")} desc={t("settings.atlas.chat.sub")} data-setting="atlas.chat_preset">
           <ModelChoice id="atlas-chat" label={t("settings.atlas.chat")} catalogue={s} value={atlas.chat_preset ?? ""}
             onChange={(chat_preset) => put({ chat_preset })} defaultOption={{ label: t("settings.atlas.chat.default") }} />
         </Row>
         <Row title={t("settings.atlas.briefTime")} desc={t("settings.atlas.briefTime.sub")} data-setting="atlas.brief_time">
           <Select value={atlas.brief_time ?? "08:30"} label={t("settings.atlas.briefTime")} options={TIMES} onChange={(brief_time) => put({ brief_time })} />
         </Row>
-        <Row title={t("settings.atlas.review")} desc={t("settings.atlas.review.sub")} data-setting="atlas.review">
-          <span className="atlas-set-pair">
-            <Select value={atlas.review_day ?? "sun"} label={t("settings.atlas.review")} options={DAYS.map((id) => ({ id, label: t(`settings.atlas.day.${id}`) }))}
-              onChange={(review_day) => put({ review_day })} />
-            <Select value={atlas.review_time ?? "18:00"} label={t("settings.atlas.reviewTime")} options={TIMES} onChange={(review_time) => put({ review_time })} />
-          </span>
+        <Row title={t("settings.atlas.review")} desc={t("settings.atlas.review.sub")} data-setting="atlas.review_day">
+          <Select value={atlas.review_day ?? "sun"} label={t("settings.atlas.review")} options={DAYS.map((id) => ({ id, label: t(`settings.atlas.day.${id}`) }))}
+            onChange={(review_day) => put({ review_day })} />
+        </Row>
+        <Row title={t("settings.atlas.reviewTime")} data-setting="atlas.review_time">
+          <Select value={atlas.review_time ?? "18:00"} label={t("settings.atlas.reviewTime")} options={TIMES} onChange={(review_time) => put({ review_time })} />
         </Row>
         <Row title={t("settings.atlas.readChats")} desc={t("settings.atlas.readChats.sub")} data-setting="atlas.read_chats">
           <Switch checked={!!atlas.read_chats} label={t("settings.atlas.readChats")} onChange={(read_chats) => put({ read_chats })} />
         </Row>
       </SetGroup>
-      <SetGroup title={t("settings.atlas.group.nudges")} data-setting="atlas.nudges">
+      <SetGroup title={t("settings.atlas.group.nudges")} help={t("settings.atlas.group.nudges.help")} data-setting="atlas.nudges">
         <NumRow id="atlas-nudges" setting="atlas.nudges_per_day" title={t("settings.atlas.nudges")} desc={t("settings.atlas.nudges.sub")}
           value={atlas.nudges_per_day ?? 3} min={0} max={20} step={1} onSave={(nudges_per_day) => put({ nudges_per_day })} />
         <Row title={t("settings.atlas.briefTelegram")} desc={t("settings.atlas.briefTelegram.sub")} data-setting="atlas.brief_telegram">
@@ -160,11 +161,11 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
           <Switch checked={!!atlas.brief_push} label={t("settings.atlas.briefPush")} onChange={(brief_push) => put({ brief_push })} />
         </Row>
         <Row title={t("settings.atlas.quiet")} desc={quiet ? t("settings.atlas.quiet.set", { hours: quiet }) : t("settings.atlas.quiet.none")} data-setting="atlas.quiet">
-          <a className="btn small" href="/app/settings/notifications">{t("settings.atlas.quiet.open")}</a>
+          <Button size="sm" icon="bell" onClick={() => navigate("/app/settings/notifications")} data-action="atlas-quiet">{t("settings.atlas.quiet.open")}</Button>
         </Row>
         {atlas.enabled && <Mutes />}
       </SetGroup>
-      <SetGroup title={t("settings.atlas.group.life")} data-setting="atlas.life">
+      <SetGroup title={t("settings.atlas.group.life")} help={t("settings.atlas.group.life.help")} data-setting="atlas.life">
         <Row title={t("settings.atlas.life")} desc={t("settings.atlas.life.sub")} data-setting="atlas.life_on">
           <Switch checked={atlas.life !== false} label={t("settings.atlas.life")} onChange={(life) => put({ life })} />
         </Row>

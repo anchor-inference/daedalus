@@ -82,7 +82,9 @@ export function resolveWikilinks(body: string, index: LinkIndex): string {
   const parts = body.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
   return parts.map((part, i) => (i % 2 ? part : part.replace(WIKILINK, (_, target: string, _heading: string | undefined, label: string | undefined) => {
     const found = index.get(foldTitle(target));
-    const shown = (label ?? target).trim().replace(/[[\]]/g, "");
+    // A link written by its slug ([[some-page]]) reads as the page's title: the slug is an address, not a name.
+    const named = label ?? (found && found.slug === target.trim() ? found.title : target);
+    const shown = named.trim().replace(/[[\]]/g, "");
     if (found) return `[${shown}](/app/atlas/memory/pages/${encodeURIComponent(found.slug)})`;
     return `[${shown}](/app/atlas/memory/pages?create=${encodeURIComponent(target.trim())})`;
   }))).join("");

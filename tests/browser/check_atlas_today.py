@@ -62,6 +62,15 @@ def main() -> int:
         calendar = page.locator("[data-action='suggest-calendar']")
         calendar.click()
         page.wait_for_selector("[data-action='suggest-calendar'][data-done]")
+        # A slug-only wikilink reads as the page's title, and still goes to the page.
+        links = page.locator(".atlas-today-talk a[href='/app/atlas/memory/pages/tokyo-trip-2027']").all_inner_texts()
+        assert links and all(text.strip() != "tokyo-trip-2027" for text in links), links
+        # The brief's one offer to go to Telegram: answered once, gone, and not offered again.
+        offer = day.locator("[data-part='telegram-offer']")
+        assert "08:30" in offer.locator("[data-action='offer-yes']").inner_text()
+        offer.locator("[data-action='offer-no']").click()
+        page.wait_for_selector("[data-part='telegram-offer']", state="detached")
+        assert ("POST", "/api/atlas/today/brief/telegram", {"on": False}) in ATLAS.writes
         # A nudge: Later puts it off and Never mutes its subject, each sent to the host.
         page.locator(".atlas-nudge[data-nudge='n2'] [data-action='nudge-later']").click()
         page.locator(".atlas-nudge[data-nudge='n3'] [data-action='nudge-never']").click()
@@ -106,6 +115,18 @@ def main() -> int:
         assert page.evaluate("() => document.documentElement.scrollHeight <= window.innerHeight + 1 && document.documentElement.scrollWidth <= 390")
         card = page.locator(".atlas-daycard").bounding_box()
         assert card and card["x"] >= 15 and card["x"] + card["width"] <= 375, card
+        # The day's line is part of the flow: the conversation starts under it and nothing of it is covered.
+        covered = page.evaluate("""() => { const c = document.querySelector('.atlas-daycard').getBoundingClientRect();
+          const list = document.querySelector('.atlas-today .chat-body').getBoundingClientRect();
+          return list.top + 1 < c.bottom ? 'the list starts under the card' : ''; }""")
+        assert not covered, covered
+        line = page.locator(".atlas-daycard-line").evaluate("e => [e.scrollWidth > e.clientWidth ? getComputedStyle(e).textOverflow : 'fits', e.getBoundingClientRect().right]")
+        assert line[0] in ("fits", "ellipsis") and line[1] <= 375, line
+        # The phone's header is the title and "new conversation"; the model is named once, in the composer,
+        # and keeps at least ten letters of its name there.
+        assert page.locator(".pagehead .atlas-model-chip").count() == 0
+        model = page.locator(".atlas-today .composer .model-select, .atlas-today .composer [class*='model']").first.inner_text()
+        assert len(model.split("\n")[0].rstrip("…")) >= 10 or "…" not in model, model
         page.locator("[data-action='day-toggle']").click()
         page.wait_for_selector(".atlas-daycard .atlas-nudge [data-action='nudge-do']")
         assert named_tools(page) == []

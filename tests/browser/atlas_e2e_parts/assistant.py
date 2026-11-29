@@ -88,8 +88,6 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     send = page.locator(".atlas-today .composer .roundbtn.primary").bounding_box()
     assert send and send["x"] + send["width"] <= 390 - 8 and send["y"] + send["height"] <= 844, f"the send button leaves its field: {send}"
     assert page.evaluate("() => document.documentElement.scrollWidth <= 390 && document.documentElement.scrollHeight <= innerHeight + 1")
-    # The chip says what the answering model costs, on a phone too.
-    expect(page.locator(".pagehead .atlas-model-price")).to_be_visible()
     # The six places, named, in the drawer the phone opens.
     page.locator(".ph-menu:visible").first.click()
     page.wait_for_selector(".ph-drawer-root.open .atlas-nav .sb-nav-t")
@@ -111,6 +109,17 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
         raise AssertionError(f"no answer from the assistant; the conversation reads: {talk.inner_text()[-800:]!r}") from None
     link = talk.locator(f"a[href='/app/atlas/memory/pages/{quote(cited['slug'], safe='')}']").first
     expect(link).to_be_visible()
+    # Written as [[slug]] by the model, the link reads as the page's title.
+    assert link.inner_text().strip() == cited["title"], (link.inner_text(), cited["title"])
+    # The day's card is a line in the flow: the conversation starts under it, nothing of it covered.
+    covered = page.evaluate("""() => { const c = document.querySelector('.atlas-daycard'); if (!c) return '';
+      const b = c.getBoundingClientRect(), list = document.querySelector('.atlas-today .chat-body').getBoundingClientRect();
+      const line = c.querySelector('.atlas-daycard-line');
+      if (list.top + 1 < b.bottom) return 'the conversation starts under the card';
+      if (line && line.getBoundingClientRect().right > b.right) return 'the line of the card runs past it';
+      return ''; }""")
+    assert not covered, covered
+    assert page.locator(".pagehead .atlas-model-chip").count() == 0, "the phone's header names the model a second time"
     # The lookup reached the note and said where it came from; the step says it in words.
     answered = ["\n".join(str(getattr(b, "content", "")) for m in r.messages for b in m.content_blocks) for r in host.model.seen]
     assert any("MARK-memory" in text and "[memory:" in text for text in answered), "MemoryLookup did not bring the chats' note into the turn"
