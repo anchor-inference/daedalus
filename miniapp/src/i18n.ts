@@ -9046,7 +9046,6 @@ Object.assign(DICT, {
   "atlas.chat.ex3": { en: "Gather everything about LLM wikis from the last month", ru: "Собери всё про LLM-вики за последний месяц" },
   "atlas.chat.ex4": { en: "Which pages link nowhere?", ru: "Какие страницы ни с чем не связаны?" },
   "atlas.chat.error": { en: "The Archivist's chat could not be opened", ru: "Не удалось открыть чат Архивариуса" },
-  "atlas.chat.model": { en: "Answers with {model}", ru: "Отвечает {model}" },
   "atlas.chat.new": { en: "New conversation", ru: "Новый разговор" },
   "atlas.chat.next": { en: "What to do next", ru: "Что сделать дальше" },
   "atlas.chat.subtitle": { en: "A conversation with your knowledge base", ru: "Разговор с вашей базой знаний" },

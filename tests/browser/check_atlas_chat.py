@@ -26,7 +26,9 @@ def main() -> int:
         # The agent's tools are not listed for the reader: the conversation has the full width, and a tool
         # is seen where it was used, as a step of an answer.
         assert page.locator(".atlas-chat-side, .atlas-tools-row").count() == 0
-        assert page.locator(".atlas-chat-bar [data-action='chat-new']").count() == 1
+        # One header, the chat's: "new conversation" is among its actions, and no second bar stands over it.
+        assert page.locator(".chat-head .head-actions [data-action='chat-new']").count() == 1
+        assert page.locator(".atlas-chat-bar").count() == 0 and page.locator(".atlas-chat .chat-head").count() == 1
         # The steps carry the Atlas tools' names, once the folded run is opened.
         page.get_by_text("3 шага").first.click()
         page.wait_for_function("() => document.querySelector('.atlas-chat-main').innerText.includes('GraphNeighbors')")
@@ -48,13 +50,15 @@ def main() -> int:
         page.goto(f"{BASE}/atlas/chat?token=t&lang=ru")
         page.locator("[data-action='chat-new']").first.click()
         page.wait_for_selector(".atlas-chat-empty [data-example]")
+        # One empty state: the Archivist's, in place of the chat's generic one, not under it.
+        assert page.locator(".chat-empty").count() == 0 and page.locator(".atlas-chat-empty").count() == 1
         context.close()
         context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = context.new_page()
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas/chat?token=t&lang=ru")
         page.wait_for_selector(".atlas-chat-main")
-        page.wait_for_selector(".atlas-chat-bar [data-action='chat-new']")
+        page.wait_for_selector(".atlas-chat [data-action='chat-new']")
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
         context.close()
         browser.close()

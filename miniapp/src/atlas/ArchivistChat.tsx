@@ -44,16 +44,6 @@ function Flow({ sessionId, toast }: { sessionId: string; toast: (text: string) =
       setSent(null);
     }
   };
-  if (data && messages.length === 0) {
-    return (
-      <div className="atlas-chat-empty" data-state="empty">
-        <EmptyState icon="chat" title={t("atlas.chat.emptyTitle")} body={t("atlas.chat.emptyBody")} />
-        <div className="atlas-chat-examples">
-          {EXAMPLES.map((key) => <Button key={key} size="sm" onClick={() => void send(t(key), key)} disabled={sent !== null} data-example={key}>{t(key)}</Button>)}
-        </div>
-      </div>
-    );
-  }
   if (!last || busy) return null;
   const actions = suggestedActions(last.text);
   if (actions.length === 0) return null;
@@ -62,6 +52,30 @@ function Flow({ sessionId, toast }: { sessionId: string; toast: (text: string) =
       {actions.includes("calendar") && <Button size="sm" icon="calendar" disabled={sent === `cal-${last.seq}`} onClick={() => void send(t("atlas.chat.askCalendar"), `cal-${last.seq}`)} data-action="suggest-calendar">{t("atlas.chat.calendar")}</Button>}
       {actions.includes("task") && <Button size="sm" icon="board" disabled={sent === `task-${last.seq}`} onClick={() => void send(t("atlas.chat.askTask"), `task-${last.seq}`)} data-action="suggest-task">{t("atlas.chat.task")}</Button>}
       {actions.includes("page") && <Button size="sm" icon="book" disabled={sent === `page-${last.seq}`} onClick={() => void send(t("atlas.chat.askPage"), `page-${last.seq}`)} data-action="suggest-page">{t("atlas.chat.page")}</Button>}
+    </div>
+  );
+}
+
+/** An empty conversation's first screen, drawn by the chat in place of its own "write the first message":
+ *  one empty state, with what one can ask the Archivist as buttons that send it. */
+function ArchivistEmpty({ sessionId, toast }: { sessionId: string; toast: (text: string) => void }) {
+  const [sent, setSent] = useState<string | null>(null);
+  const send = async (key: string) => {
+    setSent(key);
+    try {
+      await api.post(`/api/sessions/${sessionId}/messages`, messageBody(t(key), {}));
+      invalidate(`/api/sessions/${sessionId}`);
+    } catch (e) {
+      toast(errorText(e));
+      setSent(null);
+    }
+  };
+  return (
+    <div className="atlas-chat-empty" data-state="empty">
+      <EmptyState icon="chat" title={t("atlas.chat.emptyTitle")} body={t("atlas.chat.emptyBody")} />
+      <div className="atlas-chat-examples">
+        {EXAMPLES.map((key) => <Button key={key} size="sm" onClick={() => void send(key)} disabled={sent !== null} data-example={key}>{t(key)}</Button>)}
+      </div>
     </div>
   );
 }
@@ -117,14 +131,14 @@ export function ArchivistChat({ toast }: { toast: (text: string) => void }) {
           out();
           navigate(link.getAttribute("href")!);
         }}>
-          <div className="atlas-chat-bar">
-            <span className="atlas-chat-model">{data?.model ? t("atlas.chat.model", { model: data.model }) : t("atlas.chat.subtitle")}</span>
-            <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>
-          </div>
+          {/* One header, the chat's own: "new conversation" joins its actions, and the model is named where the
+              composer names it, once, rather than in a second bar that could disagree with it. */}
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("drop"))} toast={toast}
-                flow={<Flow sessionId={sessionId} toast={toast} />} placeholder={t("atlas.chat.composer")} embedded />
+                flow={<Flow sessionId={sessionId} toast={toast} />} placeholder={t("atlas.chat.composer")} embedded
+                headActions={<Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>}
+                emptyState={<ArchivistEmpty sessionId={sessionId} toast={toast} />} />
             </Suspense>
           )}
           {at && <PreviewCard at={at} />}
