@@ -30,9 +30,11 @@ def main() -> int:
         page.wait_for_selector(".atlas-items.layout-cards .atlas-card")
         page.goto(f"{BASE}/atlas/kinds/file?token=t&lang=en")
         page.wait_for_selector(".atlas-items.layout-rows .atlas-row")
-        everything = page.locator(".atlas-row").count()
+        assert page.locator(".atlas-row:not(:has(.atlas-sens-mark))").count() > 0, "the unfiltered list shows no ordinary page"
         choose_option(page, page.locator(".atlas-filters .dropdown-btn").nth(1), "sensitive")
-        page.wait_for_function(f"() => document.querySelectorAll('.atlas-row').length < {everything}")
+        # The list draws only the rows in view, so a filtered list can draw as many rows as the whole one
+        # did: what the filter changed is which rows they are, not how many.
+        page.wait_for_function("() => { const rows = [...document.querySelectorAll('.atlas-row')]; return rows.length > 0 && rows.every(r => r.querySelector('.atlas-sens-mark')); }")
         assert page.locator(".atlas-row .atlas-sens-mark").count() == page.locator(".atlas-row").count()
         # A title wraps rather than squeezing beside the cluster and the time.
         assert page.locator(".atlas-row-title").first.evaluate("e => e.getBoundingClientRect().width > 300")
