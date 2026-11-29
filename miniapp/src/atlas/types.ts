@@ -239,7 +239,9 @@ export type Today = {
 export type NudgeResult = { nudge: Nudge; resolution?: string; learned?: string;
   result?: { type: "opened" | "asked" | "collected" | string; link?: string; session_id?: string; slug?: string } };
 export type Run = { id: string; wake: string; job: string; started_at: string; finished_at: string | null; status: string; calls: number; cost_usd: number | null; summary: string };
-export type Runs = { runs: Run[]; next_run_at: string | null; running?: unknown; spend_24h: number; cap: { usd: number; tokens: number; on: boolean } };
+/** What the background runs cost in the last 24 h, as the host books it: unpriced calls are counted apart, never as free. */
+export type LifeSpend = { usd: number; tokens: number; calls: number; unpriced: number; by_purpose: Record<string, { usd: number; tokens: number; calls: number }> };
+export type Runs = { runs: Run[]; next_run_at: string | null; running?: unknown; spend_24h: LifeSpend; cap: { usd: number; tokens: number; on: boolean } };
 export type Person = { slug: string; title: string; summary: string; aliases: string[]; last_seen_at: string | null; mentions_30d: number; open_threads: number; wish: string | null };
 export type Episode = { slug: string; title: string; level: "day" | "week" | "month" | "quarter" | "arc"; period_from: string; period_to: string; summary: string;
   raw_count: number; parent_slug: string | null; children: string[]; people: { slug: string; title: string }[] };

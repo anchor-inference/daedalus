@@ -846,7 +846,7 @@ class AtlasStub:
                  "status": "done", "calls": 1, "cost_usd": 0.004, "summary": "Новое: разложил 9 заметок из Telegram"},
                 {"id": "run-weekly-1", "wake": "weekly", "job": "review", "started_at": iso(self.now - timedelta(days=3)), "finished_at": iso(self.now - timedelta(days=3)),
                  "status": "idle", "calls": 0, "cost_usd": 0.0, "summary": ""}]
-        return {"runs": runs, "next_run_at": iso(self.now + timedelta(hours=9)), "running": None, "spend_24h": 0.035, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}}
+        return {"runs": runs, "next_run_at": iso(self.now + timedelta(hours=9)), "running": None, "spend_24h": {"usd": 0.035, "tokens": 41_000, "calls": 5, "unpriced": 0, "by_purpose": {"atlas.life.settle": {"usd": 0.031, "tokens": 36_000, "calls": 4}}}, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}}
 
     _sealed: list[dict] | None = None
     _nudge_rows: dict | None = None
@@ -917,7 +917,7 @@ class AtlasStub:
                         "episode_only": ["m2"], "edges": [], "dates": [], "threads": [], "wishes": [],
                         "spend": {"preset": "deepseek.flash", "model": "deepseek-flash", "billing": "metered", "calls": 1, "input_tokens": 9000, "output_tokens": 900, "cost_usd": 0.0038, "vision": False}})
         if head == "runs" and method == "GET":
-            return _ok({"runs": [], "next_run_at": None, "running": None, "spend_24h": 0.0, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}} if self.blank else self._runs())
+            return _ok({"runs": [], "next_run_at": None, "running": None, "spend_24h": {"usd": 0.0, "tokens": 0, "calls": 0, "unpriced": 0, "by_purpose": {}}, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}} if self.blank else self._runs())
         if head == "life" and rest == ["run"] and method == "POST":
             return _ok({"run_id": "run-now"}, 202)
         if head == "people" and method == "GET":

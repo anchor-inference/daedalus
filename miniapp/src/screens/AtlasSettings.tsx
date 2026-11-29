@@ -82,7 +82,7 @@ function LifeRuns() {
         <Button size="sm" icon="bolt" busy={busy} onClick={() => void think()} data-action="atlas-think">{t("settings.atlas.think.run")}</Button>
       </Row>
       {data && data.runs.length > 0 && (
-        <Row title={t("settings.atlas.runs")} desc={t("settings.atlas.runs.sub", { spent: usd(data.spend_24h), cap: usd(data.cap.usd) })} stack data-setting="atlas.runs">
+        <Row title={t("settings.atlas.runs")} desc={t("settings.atlas.runs.sub", { spent: usd(data.spend_24h.usd), cap: usd(data.cap.usd) })} stack data-setting="atlas.runs">
           <ul className="atlas-mutes">
             {data.runs.slice(0, 5).map((run) => (
               <li key={run.id} className="atlas-mute">
