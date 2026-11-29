@@ -330,6 +330,8 @@ def host_states(host: Any) -> list[State]:
         State("telegram", "/atlas/sources/telegram", "telegram", main=True),
         State("vault", "/atlas/sources/vault", "vault"),
         State("settings", "/atlas/settings", "settings"),
+        # The host's own refusal for a page that is not there: the page words it, never "Atlas node not found: <slug>".
+        State("page-missing", "/atlas/memory/pages/no-such-page", "page"),
     ]
     if episode:
         states.append(State("episode", f"/atlas/timeline/{episode}", "timeline"))
