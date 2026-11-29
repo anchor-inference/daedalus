@@ -25,6 +25,7 @@ import hashlib
 import io
 import json
 import random
+import re
 import struct
 import zipfile
 import zlib
@@ -142,6 +143,11 @@ def iso(at: datetime) -> str:
 
 def _hex(seed: str) -> str:
     return hashlib.sha256(seed.encode()).hexdigest()[:24]
+
+
+ATLAS_MODEL = {"preset": "deepseek.flash", "label": "DeepSeek V4 Flash", "model": "deepseek-flash", "provider": "deepseek", "billing": "metered",
+               "usd_per_mtok": 0.28, "chosen_by": "translation", "effort": ""}
+"""The compiling model the stub's host chose: the translator's, cheap and metered."""
 
 
 def _ok(payload: object, status: int = 200) -> tuple[int, str, str | bytes]:
@@ -514,7 +520,29 @@ class AtlasStub:
             else:
                 nodes.append({"slug": slug, "title": node["title"], "kind": node["kind"], "action": action, "version": node["version"]})
         out["nodes"] = nodes
+        # As the host: the model that read a finished drop and what it cost, summed from its calls.
+        out["spend"] = ({"preset": "deepseek.flash", "model": "deepseek-flash", "billing": "metered", "calls": 1, "input_tokens": 3120,
+                         "output_tokens": 540, "cost_usd": 0.0011, "vision": None} if drop["status"] == "done" and drop["created_nodes"] else None)
+        out["imported"] = False
         return out
+
+    compile_held: bool = False
+
+    def compile_view(self, job: str = "") -> dict:
+        """As the host's ``AtlasService.compile_view``: the models, today's spend, the queue and the pause."""
+        drops = list(self.drops.values())
+        waiting = sum(1 for d in drops if d["status"] == "queued")
+        model = ATLAS_MODEL
+        done = sum(1 for d in drops if d["status"] == "done" and d["created_nodes"])
+        view = {"compiler": model, "vision": {**model, "chosen_by": "vision"},
+                "today": {"usd": round(0.0011 * done, 4), "tokens": 3660 * done, "calls": done, "unpriced": 0},
+                "caps": {"usd_per_day": 1.0, "usd_per_import": 3.0, "confirm_import_usd": 0.5},
+                "queue": {"waiting": waiting, "compiling": 0, "concurrency": 2, "eta_seconds": waiting * 10 if waiting else None},
+                "measured": {"usd_per_drop": 0.0011, "tokens_per_drop": 3660, "measured": True, "drops_per_minute": 6.0},
+                "paused": {"reason": "operator"} if self.compile_held else None}
+        if job:
+            view["import"] = {"job": job, "drops": 0, "compiled": 0, "waiting": 0, "usd": 0.0, "tokens": 0}
+        return view
 
     def _advance(self, drop: dict) -> None:
         """A drop posted in this run compiles by the clock: a step every 0.7 s after a short queue."""
@@ -552,8 +580,8 @@ class AtlasStub:
         drops = [self.drop_view(d) for d in self.drops.values()]
         compiling = sum(1 for d in drops if d["status"] in ("queued", "processing"))
         asking = sum(1 for d in drops if d["status"] == "needs_clarification")
-        conflicts = sum(1 for i in self.lint.values() if i["status"] == "open" and i["kind"] == "conflict")
-        needs = asking + conflicts
+        # As the host: only a real question needs the operator; a conflict is an entry of the journal.
+        needs = asking
         kinds = {k: 0 for k in KINDS}
         for n in self.live():
             kinds[n["kind"]] += 1
@@ -567,6 +595,7 @@ class AtlasStub:
             "clusters": self.clusters[:12],
             "recent": [{**self.lite(n), "updated_at": n["updated_at"]} for n in recent],
             "sources": {"telegram": "active", "calendar": "ok"},
+            "compile": self.compile_view(),
         }
 
     def live_edges(self) -> list[dict]:
@@ -599,8 +628,31 @@ class AtlasStub:
             return _ok({"items": [], "next": None})
         if head == "status" and method == "GET":
             return _ok(self.status())
+        if head == "compile":
+            if parts[1:] == [] and method == "GET":
+                return _ok(self.compile_view(one.get("job", "")))
+            if parts[1:] == ["pause"] and method == "POST":
+                self.compile_held = True
+                return _ok(self.compile_view())
+            if parts[1:] == ["continue"] and method == "POST":
+                self.compile_held = False
+                return _ok(self.compile_view())
+            if parts[1:] == ["estimate"] and method == "GET":
+                n = int(one.get("messages", "0") or 0)
+                view = self.compile_view()
+                return _ok({"messages": n, "compiler": view["compiler"], "usd": round(0.0011 * n, 4), "tokens": 3660 * n, "measured": True,
+                            "usd_per_drop": 0.0011, "minutes": n // 6, "confirm": 0.0011 * n > 0.5, "threshold_usd": 0.5})
         if head == "drops":
             return self._drops(method, parts[1:], one, body)
+        if head == "nodes" and parts[1:] == ["retitle"] and method == "POST":
+            # As the host: pages titled by a stored file's path renamed to what the file is.
+            changed = []
+            for node in self.live():
+                if re.match(r"^[0-9a-f]{24}-", node["title"]):
+                    before = node["title"]
+                    node["title"] = before.split("-", 1)[1]
+                    changed.append({"slug": node["slug"], "before": before, "title": node["title"], "version": node["version"]})
+            return _ok({"changed": changed})
         if head == "nodes":
             return self._nodes(method, parts[1:], q, one, body)
         if head == "search" and method == "GET":
@@ -683,6 +735,14 @@ class AtlasStub:
             return _ok({"items": [self.drop_view(d) for d in page], "next": page[-1]["created_at"] if len(items) > limit else None})
         if not rest and method == "POST":
             return self._post_drop(body)
+        if rest == ["file-all"] and method == "POST":
+            # As the host: every waiting drop filed as proposed, its question kept on the page as a doubt.
+            filed = 0
+            for drop in self.drops.values():
+                if drop["status"] == "needs_clarification":
+                    drop.update(status="done", step="done", clarification=None)
+                    filed += 1
+            return _ok({"filed": filed})
         if not rest:
             return _err(405, "method not allowed")
         drop = self.drops.get(rest[0])
@@ -1342,6 +1402,11 @@ class TelegramStub:
             return _ok({"policy": self.policy})
         if route == "imports" and method == "GET":
             return _ok({"jobs": [self._job_view(j) for j in sorted(self.jobs, key=lambda j: j["updated_at"], reverse=True)]})
+        if route == "import/estimate" and method == "GET":
+            # As the host: the messages a new import would read, and the compiling estimate for them.
+            n = 4200
+            return _ok({"messages": n, "compiler": ATLAS_MODEL, "usd": round(0.0011 * n, 4), "tokens": 3660 * n, "measured": True, "usd_per_drop": 0.0011,
+                        "minutes": n // 6, "confirm": 0.0011 * n > 0.5, "threshold_usd": 0.5})
         if route == "import" and method == "POST":
             if any(j["status"] == "running" for j in self.jobs):
                 return self._fail(409, "import_running", "An import is running")

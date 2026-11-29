@@ -1408,11 +1408,12 @@ class OpenAICompatibleProvider(ILLMProvider):
         normalized["cost_usd"] = cost
         if self._usage_sink is not None:
             obs = request.observability
-            if obs is not None and obs.call_category in ("assist", "memory") and obs.call_purpose:
+            if obs is not None and obs.call_category in ("assist", "memory", "atlas") and obs.call_purpose:
                 # A helper around the operator's messages (the next-message guess, the autopilot judge,
                 # meeting notes) and memory's own calls (the background pass, the classifier, the edit
                 # in words) are booked under their own names, so Usage shows what each one costs apart
-                # from the runs, and a daily cap can be summed from the ledger.
+                # from the runs, and a daily cap can be summed from the ledger. Atlas's calls likewise: an
+                # import's compiling was booked as plain "text", so nothing said the money went to the wiki.
                 purpose = obs.call_purpose
             elif purpose == "stream" and obs is not None and obs.call_category == "compaction":
                 # The host streams its summaries, and a 'stream' row is what the session's prompt size is

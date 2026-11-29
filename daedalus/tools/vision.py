@@ -20,6 +20,7 @@ from protocore.contracts.types import (
 )
 from protocore.tools.decorator import tool
 
+from daedalus.atlas import spend as atlas_spend
 from daedalus.host import task_effort
 from daedalus.host.setting_refs import VISION_MODEL, VISION_OUTPUT, SettingRef
 from daedalus.providers.image_fit import sniffed_mime
@@ -288,12 +289,21 @@ async def _complete(provider: Any, model: str, messages: list[Message], budget: 
     # The session rides on the call so its usage row names it: a live link counts a visitor's pictures
     # against its limit by that, and the account a link holds the session to is chosen by it.
     observability = LLMObservabilityContext(session_id=session_id, call_purpose="vision", call_category="vision") if session_id else None
+    if (purpose := atlas_spend.PURPOSE.get()) is not None:
+        # A picture read for the wiki is booked as Atlas's, so the mode's spend and its daily cap count it.
+        observability = LLMObservabilityContext(call_purpose=purpose, call_category=atlas_spend.CATEGORY)
     request = LLMRequest(model=model, messages=messages, max_tokens=task_effort.helper_tokens(budget, effort), temperature=0.1,
                          extra=task_effort.helper_extra(effort), observability=observability)
     try:
-        return await provider.complete_text(request)
+        response = await provider.complete_text(request)
     except Exception as exc:  # noqa: BLE001
         raise VisionUnavailable(f"vision model {model} failed: {exc}") from exc
+    if purpose is not None:
+        endpoint = getattr(provider, "endpoint", None)
+        plan = bool(endpoint is not None and endpoint.plan_for(model))
+        atlas_spend.note_call(purpose, preset="", model=str(model), input_tokens=response.usage.input_tokens, output_tokens=response.usage.output_tokens,
+                              cost_usd=response.usage.response_cost_usd, billing="subscription" if plan else "metered")
+    return response
 
 
 def _answer(response: LLMResponse) -> str:

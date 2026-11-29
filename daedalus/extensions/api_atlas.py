@@ -29,10 +29,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from daedalus.atlas.ingest import DropRefused
 from daedalus.atlas.markdown import WIKILINK_RE, MarkdownError, ensure_vault_layout
+from daedalus.atlas.settle import journal as settle_journal
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import CLARIFY_LABELS, AtlasService, DropFile, atlas_service
 from daedalus.host.filesystem import write_untranslated
-from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, RawItemResult
+from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, RawItemResult, raw_name
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -95,8 +96,7 @@ def lite(node: Mapping[str, Any]) -> dict[str, Any]:
 def raw_view(raw: RawItemResult, *, full: bool = False) -> dict[str, Any]:
     """A raw item with the two fields the app reads beside the store's: the original name and its URL."""
     out = raw.to_dict()
-    name = Path(raw.path).name
-    out["name"] = name.split("-", 1)[1] if "-" in name else name
+    out["name"] = raw_name(raw.path)
     out["url"] = f"/api/atlas/raw/{raw.id}"
     if not full:
         out["extracted_text"] = raw.extracted_text[:400]
@@ -132,7 +132,10 @@ def clarification_view(drop: Mapping[str, Any]) -> dict[str, Any] | None:
     reasons = list(waiting.get("reasons") or [])
     proposal = waiting.get("proposal") if isinstance(waiting.get("proposal"), Mapping) else {}
     dates = [d for d in proposal.get("dates") or [] if isinstance(d, Mapping)]
-    if "date" in reasons:
+    if waiting.get("filed"):
+        # Filed already: only whether the date also goes into the calendar is open.
+        ids = ["calendar", "wiki"]
+    elif "date" in reasons:
         ids = ["calendar", "wiki", "discard"]
     else:
         ids = ["apply", "discard"]
@@ -195,6 +198,11 @@ async def drop_view(service: AtlasService, drop: Mapping[str, Any]) -> dict[str,
     kept = next((e for e in reversed(drop.get("trace") or []) if isinstance(e, Mapping) and e.get("step") == "kept"), None)
     out["unread"] = ({"reason": str(kept.get("reason") or ""), "detail": str(kept.get("error") or ""), "slug": kept.get("slug")}
                      if kept is not None and drop.get("step") == "kept" else None)
+    # Which model read the drop and what that cost, for the card's quiet line; summed by the pipeline from
+    # the calls themselves, the same rows Usage books under ``atlas.*``.
+    spent = next((e.get("spend") for e in reversed(drop.get("trace") or []) if isinstance(e, Mapping) and isinstance(e.get("spend"), Mapping)), None)
+    out["spend"] = dict(spent) if spent else None
+    out["imported"] = bool((drop.get("trace") or [{}])[0].get("import") or (drop.get("trace") or [{}])[0].get("untrusted")) if drop.get("trace") else False
     return out
 
 
@@ -315,10 +323,10 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         counts = await s.store.counts(include_sensitive=True)
         drops = await s.store.count_drops()
         lint = await s.store.list_lint_page(status="open", limit=100_000)
-        conflicts = sum(1 for i in lint if i["kind"] == "conflict")
         compiling = drops.get("queued", 0) + drops.get("processing", 0)
         asking = drops.get("needs_clarification", 0)
-        needs = asking + conflicts
+        # Only a real question needs the operator; a conflict the wiki found is an entry of its journal.
+        needs = asking
         failed_recent = await s.store.list_drops(status="failed", limit=1)
         state = "needs_you" if needs else "compiling" if compiling else "idle"
         recent, _total = await s.store.list_node_page(include_sensitive=True, limit=8)
@@ -332,7 +340,48 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             "clusters": clusters[:12],
             "recent": [{**lite(n), "updated_at": n["updated_at"]} for n in recent],
             "sources": {"telegram": await _telegram_state(app), "calendar": await _calendar_state(app)},
+            "compile": await s.compile_view(),
         }
+
+    # -- compiling: its models, its spend, its queue
+
+    @api.get("/api/atlas/compile")
+    async def atlas_compile(job: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        return await service().compile_view(job=job)
+
+    @api.post("/api/atlas/compile/pause")
+    async def atlas_compile_pause(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        return await service().pause_compiling()
+
+    @api.post("/api/atlas/compile/continue")
+    async def atlas_compile_continue(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        return await service().continue_compiling()
+
+    @api.get("/api/atlas/compile/estimate")
+    async def atlas_compile_estimate(messages: int = Query(0, ge=0, le=10_000_000), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        return await service().estimate(messages)
+
+    @api.post("/api/atlas/settle", status_code=202)
+    async def atlas_settle(job: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Start the settle pass over one import's pages, or over the pages filed in doubt; the journal says what it did."""
+        s = service()
+        s.in_background(s.settle(job=job), "settle")
+        return {"started": True}
+
+    @api.get("/api/atlas/journal")
+    async def atlas_journal(limit: int = Query(100, ge=1, le=1000), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """What the wiki did by itself (merges, pages marked as probably the same), newest first."""
+        return {"items": (await settle_journal(service().store))[:limit]}
+
+    @api.post("/api/atlas/nodes/retitle")
+    async def atlas_nodes_retitle(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Re-read titles: every page titled by a stored file's path gets the name of what the file is."""
+        return {"changed": await service().retitle()}
+
+    @api.post("/api/atlas/drops/file-all")
+    async def atlas_drops_file_all(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Every drop waiting on a question filed as proposed, each page marked to be confirmed."""
+        return {"filed": await service().file_waiting()}
 
     # -- drops
 

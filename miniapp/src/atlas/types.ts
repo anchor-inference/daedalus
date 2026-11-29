@@ -118,6 +118,9 @@ export type Drop = {
   nodes: DropNode[];
   /** Why the drop was kept as a page without being read; null once it is read. */
   unread?: Unread | null;
+  spend?: DropSpend | null;
+  /** Read from an import (a Telegram chat) rather than dropped by hand. */
+  imported?: boolean;
 };
 
 /** The reason a drop was kept unread (one of the host's reason words), the reader's own message and the page. */
@@ -138,7 +141,50 @@ export type AtlasStatus = {
   clusters: Cluster[];
   recent: NodeLite[];
   sources: { telegram: string; calendar: string };
+  /** The models, the spend and the queue of compiling; absent from a host older than them. */
+  compile?: CompileView;
 };
+
+/** A model Atlas calls, as the host chose it: by the operator's setting, or for being cheap. */
+export type AtlasModel = {
+  preset: string;
+  label: string;
+  model: string;
+  provider: string;
+  billing: "subscription" | "local" | "metered";
+  /** The dearer of the input and output price per million tokens; null when unknown. */
+  usd_per_mtok: number | null;
+  chosen_by: "setting" | "translation" | "vision" | "cheapest" | "rules" | string;
+  effort: string;
+};
+
+export type CompilePause = { reason: "operator" | "no_model" | "daily_cap" | "import_cap" | string; spent_usd?: number; cap_usd?: number; job?: string };
+
+export type CompileView = {
+  compiler: AtlasModel | null;
+  vision: AtlasModel | null;
+  today: { usd: number; tokens: number; calls: number; unpriced: number };
+  caps: { usd_per_day: number; usd_per_import: number; confirm_import_usd: number };
+  queue: { waiting: number; compiling: number; concurrency: number; eta_seconds: number | null };
+  measured: { usd_per_drop: number; tokens_per_drop: number | null; measured: boolean; drops_per_minute: number | null };
+  paused: CompilePause | null;
+  import?: { job: string; drops: number; compiled: number; waiting: number; usd: number; tokens: number };
+};
+
+export type CompileEstimate = {
+  messages: number;
+  compiler: AtlasModel | null;
+  usd: number;
+  tokens: number | null;
+  measured: boolean;
+  usd_per_drop: number;
+  minutes: number | null;
+  confirm: boolean;
+  threshold_usd: number;
+};
+
+/** What reading one drop cost: the compiling model, the tokens and the money (null when a call had no price). */
+export type DropSpend = { preset: string; model: string; billing: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number | null; vision: string | null };
 
 export type VaultFile = { name: "index.md" | "log.md" | "schema.md"; body: string; updated_at: string; editable: boolean; truncated?: boolean };
 
@@ -158,8 +204,9 @@ export type LintIssue = {
   secondary_title: string | null;
 };
 
-/** The seven destinations of the mode, in the order the column lists them. */
+/** The eight destinations of the mode, in the order the column lists them. */
 // The conversation with the Archivist comes second: asking an agent that remembers is what the mode
 // is for, and at the bottom of the list it read as an afterthought.
-export const VIEWS = ["drop", "chat", "wiki", "kinds", "graph", "sources", "lint"] as const;
+// The mode's own settings come last, as Settings comes last in every other mode's column.
+export const VIEWS = ["drop", "chat", "wiki", "kinds", "graph", "sources", "lint", "settings"] as const;
 export type AtlasView = (typeof VIEWS)[number];

@@ -97,7 +97,9 @@
 .atlas-failed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--state-failed) 10%, var(--card)); color: var(--fg); font-size: var(--fs-13); }
 .atlas-failed .ic { color: var(--state-failed); }
 .atlas-failed-text { flex: 1; min-width: 12ch; overflow-wrap: anywhere; }
-.atlas-drop-foot { display: flex; justify-content: flex-end; }
+.atlas-drop-foot { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-2); }
+/* The model that read a drop and its cost: quiet, as a byline is, and the first thing to give way. */
+.atlas-drop-spend { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font-size: var(--fs-12); }
 /* A drop kept without being read, and a page that is unread or archived: a note, not an alarm. */
 .atlas-unread { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--state-waiting) 10%, var(--card)); color: var(--fg); font-size: var(--fs-13); }
 .atlas-unread .ic { color: var(--state-waiting); }
@@ -552,3 +554,12 @@ a.atlas-lint-page:hover { text-decoration: underline; }
   /* Four controls in one row at a phone's width: "Ask" keeps its icon and gives up its word. */
   .atlas-ask-label { display: none; }
 }
+
+/* Who compiles and what it costs: one quiet line each, the model lines leading to the mode's settings. */
+.atlas-compile { display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
+.atlas-compile-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--row-h); padding: 0 var(--space-2); border-radius: var(--radius-sm); color: var(--fg-2); font-size: var(--fs-13); text-decoration: none; max-width: 100%; }
+.atlas-compile-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
+.atlas-compile-paused { margin: 0; padding: 0 var(--space-2); color: var(--fg); font-size: var(--fs-13); }
+.atlas-compile > .btn { margin: var(--space-1) var(--space-2) 0; }
+.atlas-set-now { padding: var(--space-2) 0; }

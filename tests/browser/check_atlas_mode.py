@@ -1,5 +1,5 @@
 """Atlas is a third mode beside Agents and Orchestration: the mode menu reaches it and leaves it, its
-column names its seven places, the palette and the capture key find it from any screen, Companion
+column names its eight places (its own Settings last), the palette and the capture key find it from any screen, Companion
 is still where it was, and a phone draws the same column in its drawer with nothing wider than the
 screen."""
 from __future__ import annotations
@@ -27,7 +27,16 @@ def main() -> int:
         page.wait_for_selector(".atlas-sidebar [data-nav='atlas-wiki']")
         assert page.url.split("?")[0].endswith("/app/atlas"), page.url
         names = page.locator(".atlas-nav .sb-nav-t").all_inner_texts()
-        assert names[:7] == ["Поток", "Архивариус", "Вики", "Типы", "Граф", "Источники", "Гигиена"], names
+        assert names[:8] == ["Поток", "Архивариус", "Вики", "Типы", "Граф", "Источники", "Гигиена", "Настройки"], names
+        # The mode's own Settings, last in the list with the gear, opens inside the mode with the mode's rows.
+        assert page.locator(".atlas-nav [data-nav='atlas-settings'] svg").count() == 1
+        page.locator(".atlas-sidebar [data-nav='atlas-settings']").click()
+        page.wait_for_selector(".atlas-settings [data-setting='atlas.compile_preset']")
+        for row in ("atlas.enabled", "atlas.vault", "atlas.vision_preset", "atlas.concurrent_drops", "atlas.usd_per_day", "atlas.usd_per_import",
+                    "atlas.questions_open", "atlas.max_file_mb", "atlas.nightly"):
+            assert page.locator(f".atlas-settings [data-setting='{row}']").count() == 1, row
+        assert page.url.split("?")[0].endswith("/app/atlas/settings"), page.url
+        assert page.locator(".atlas-sidebar").count() == 1, "the mode's column stays beside its settings"
         # Every place has its name in full: none is cut to fit the column.
         assert page.locator(".atlas-nav .sb-nav-t").evaluate_all("els => els.every(e => e.scrollWidth <= e.clientWidth + 1)")
         assert page.locator(".atlas-archivist").inner_text().strip(), "the Archivist's state is said in the column"
@@ -52,6 +61,9 @@ def main() -> int:
         page.locator(".palette-sheet .combo-input").fill("Атлас: Вики")
         page.wait_for_timeout(300)
         assert any("Атлас: Вики" in row for row in page.locator(".palette-row").all_inner_texts())
+        page.locator(".palette-sheet .combo-input").fill("Атлас: Настройки")
+        page.wait_for_timeout(300)
+        assert any("Атлас: Настройки" in row for row in page.locator(".palette-row").all_inner_texts())
         page.keyboard.press("Escape")
         page.keyboard.press("Control+Shift+Space")
         page.wait_for_selector(".atlas-capture-field")
@@ -73,7 +85,7 @@ def main() -> int:
         page.wait_for_selector(".ph-drawer-root.open .atlas-nav [data-nav='atlas-kinds']")
         page.locator(".ph-drawer-root.open [data-nav='atlas-kinds']").click()
         page.wait_for_selector(".atlas-kind-card")
-        for path in ("/atlas", "/atlas/wiki", "/atlas/wiki/tokyo-trip-2027", "/atlas/kinds/image", "/atlas/kinds/person"):
+        for path in ("/atlas", "/atlas/settings", "/atlas/wiki", "/atlas/wiki/tokyo-trip-2027", "/atlas/kinds/image", "/atlas/kinds/person"):
             page.goto(f"{BASE}{path}?token=t&lang=ru")
             page.wait_for_selector(".atlas-page", timeout=15000)
             page.wait_for_timeout(500)
@@ -89,7 +101,7 @@ def main() -> int:
         page.wait_for_selector(".atlas-tree")
         phone.close()
         browser.close()
-    print("Atlas mode: reached and left from the mode menu, its seven places named, the palette and the capture key find it, Companion intact, a phone's drawer and pages fit 390 px")
+    print("Atlas mode: reached and left from the mode menu, its eight places named with its own Settings, the palette and the capture key find it, Companion intact, a phone's drawer and pages fit 390 px")
     return UNHANDLED.report()
 
 

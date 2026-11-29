@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.telegram_client import TelegramAccount, TelegramError
 from daedalus.atlas.telegram_importer import AtlasTelegram, TelegramImporter, queued_drop_submit
-from daedalus.extensions.atlas import store_of
+from daedalus.extensions.atlas import atlas_service, store_of
 from daedalus.stores.atlas import RawItemResult
 
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ def telegram_services(app: Application) -> AtlasTelegram:
     """The application's one Telegram account and importer, built on first use.
 
     The ingest engine is looked up when a message is handed over, not when this is built: it registers
-    itself as ``app.atlas_submit`` (``submit(text, files, source_kind, source_ref, when) -> drop id``), and
+    itself as ``app.atlas_submit`` (``submit(text, files, source_kind, source_ref, when, job) -> drop id``), and
     until it does a message is kept as a queued drop for it to pick up.
     """
     found = _SERVICES.get(app)
@@ -64,9 +64,9 @@ def telegram_services(app: Application) -> AtlasTelegram:
     account = TelegramAccount(store, AtlasCipher(key_path_for(app.settings.secrets_dir)), publish=publish, env=env)
     fallback = queued_drop_submit(store)
 
-    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str:
+    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
         engine = getattr(app, "atlas_submit", None) or fallback
-        return str(await engine(text, files, source_kind, source_ref, when))
+        return str(await engine(text, files, source_kind, source_ref, when, job))
 
     async def session_id() -> str | None:
         row = await account.session_row()
@@ -264,6 +264,20 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         except TelegramError as exc:
             raise _refused(exc) from None
         return {"job": job}
+
+    @api.get("/api/atlas/telegram/import/estimate")
+    async def telegram_import_estimate(chat_id: str = "saved", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """What importing ``chat_id`` now would compile and cost: the messages it would read, and the Atlas
+        service's estimate for them (the model, the money, the minutes, whether to confirm)."""
+        try:
+            messages = await services().importer.pending(chat_id)
+        except TelegramError as exc:
+            raise _refused(exc) from None
+        service = atlas_service(app)
+        if service is None:
+            return {"messages": messages, "compiler": None, "usd": 0.0, "tokens": None, "measured": False, "usd_per_drop": 0.0,
+                    "minutes": None, "confirm": False, "threshold_usd": 0.0}
+        return await service.estimate(messages)
 
     @api.get("/api/atlas/telegram/import/{job_id}")
     async def telegram_import_get(job_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

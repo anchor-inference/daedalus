@@ -18,10 +18,12 @@ compiler: each drop becomes one page that waits for the operator to confirm it.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import logging
 import re
 import secrets
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -31,12 +33,25 @@ from urllib.parse import quote
 
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
+from daedalus.atlas import settle as atlas_settle
+from daedalus.atlas import spend as atlas_spend
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.embeddings import refresh_page, refresh_stale
 from daedalus.atlas.extract import LASTING_REASONS
-from daedalus.atlas.ingest import AtlasIngest, DropRefused, Source, find_candidates
+from daedalus.atlas.ingest import (
+    TELEGRAM_NAMES,
+    AtlasIngest,
+    DropRefused,
+    Source,
+    _live_slugs,
+    _named_slugs,
+    doubt_of,
+    find_candidates,
+    mark_unsettled,
+    parse_proposal,
+)
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
-from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
+from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
 
 if TYPE_CHECKING:
@@ -100,6 +115,8 @@ class AtlasService:
         cipher: AtlasCipher | None = None,
         concurrency: int = 2,
         watch: bool = True,
+        chooser: Callable[[], Any] | None = None,
+        vision: Callable[[], Any] | None = None,
     ) -> None:
         self.store = store
         self.ingest = ingest
@@ -121,6 +138,13 @@ class AtlasService:
         """What the Archivist offered under its latest answer, per conversation (``SuggestNext``); cleared when
         its next turn starts, so a button always belongs to the answer above it. Kept in memory: a restart
         loses the buttons of the last answer, not anything they would have done."""
+        self._chooser = chooser
+        self._vision = vision
+        self._wake = asyncio.Event()
+        self.pause: dict[str, Any] | None = None
+        """Why compiling waits now (``operator``, ``no_model``, ``daily_cap``, ``import_cap``), or None while it runs."""
+        self._finished: collections.deque[float] = collections.deque(maxlen=30)
+        self._import_spent: dict[str, float] = {}
         self.lint_run: dict[str, Any] = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": None, "last_trigger": None}
         """The hygiene pass as the screen shows it: whether one runs, and when and why the last one ended."""
 
@@ -148,6 +172,12 @@ class AtlasService:
         if self.watch:
             self._stop_watch.clear()
             self._watcher = asyncio.create_task(self._watch(), name="atlas-vault-watch")
+        try:
+            converted = await self.file_waiting(blocking_only=True)
+            if converted:
+                logger.info("atlas: %d drops that waited on a question were filed in doubt", converted)
+        except Exception:  # noqa: BLE001 — they stay waiting, and "file all without asking" still offers the way out
+            logger.warning("atlas: imported questions not converted at start", exc_info=True)
         await self.resume_drops()
 
     async def stop(self) -> None:
@@ -200,10 +230,18 @@ class AtlasService:
     async def _work(self) -> None:
         while True:
             drop_id = await self._queue.get()
+            try:
+                # The drop stays queued (and counted as waiting) while compiling is held: by the operator,
+                # by a spend cap, or because no model may be used. Nothing is marked failed for it.
+                await self._gate(drop_id)
+            except asyncio.CancelledError:
+                self._queue.task_done()
+                raise
             self._queued.discard(drop_id)
             self._compiling.add(drop_id)
             try:
-                await self.ingest.process(drop_id)
+                ended = await self.ingest.process(drop_id)
+                self._count_finished(ended)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 — one drop failing must not end the worker
@@ -211,6 +249,280 @@ class AtlasService:
             finally:
                 self._compiling.discard(drop_id)
                 self._queue.task_done()
+
+    # -- what compiling costs, and when it waits ----------------------------------------------------
+
+    def wake(self) -> None:
+        """Look again at whether compiling may go on: after a save of the settings, a continue, a new day."""
+        self._wake.set()
+
+    def compiler(self) -> atlas_spend.Choice | None:
+        return self._chooser() if self._chooser is not None else None
+
+    def reader(self) -> atlas_spend.Choice | None:
+        return self._vision() if self._vision is not None else None
+
+    async def _held(self) -> dict[str, Any]:
+        return await self.store.kv_get("atlas.compiling") or {"paused": False, "allow": {}}
+
+    async def pause_reason(self, drop: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """Why the next drop may not be compiled now, or None. Checked before every drop, so a cap reached
+        stops the next call rather than the one after the import ends."""
+        held = await self._held()
+        if held.get("paused"):
+            return {"reason": "operator"}
+        if self._chooser is not None and self.compiler() is None:
+            return {"reason": "no_model"}
+        config = self.config
+        allow = held.get("allow") or {}
+        day = atlas_spend.midnight_utc()[:10]
+        if config.usd_per_day > 0:
+            spent = (await self.store.atlas_spend_since(atlas_spend.midnight_utc()))["usd"]
+            cap = config.usd_per_day + float(allow.get(f"day:{day}") or 0.0)
+            if spent >= cap:
+                return {"reason": "daily_cap", "spent_usd": round(spent, 4), "cap_usd": round(cap, 4)}
+        job = _import_of(drop) if drop is not None else ""
+        if job and config.usd_per_import > 0:
+            spent = await self._import_spend(job)
+            cap = config.usd_per_import + float(allow.get(f"import:{job}") or 0.0)
+            if spent >= cap:
+                return {"reason": "import_cap", "job": job, "spent_usd": round(spent, 4), "cap_usd": round(cap, 4)}
+        return None
+
+    async def _gate(self, drop_id: str) -> None:
+        while True:
+            drop = await self.store.get_drop(drop_id)
+            if drop is None or drop["status"] != "queued":
+                self.pause = None
+                return
+            reason = await self.pause_reason(drop)
+            if reason is None:
+                self.pause = None
+                return
+            if self.pause != reason:
+                self.pause = reason
+                # The page reads the queue's state from the status again; this only tells it to look.
+                await self.store._announce("atlas.drop.updated", {"drop_id": drop_id, "status": "queued", "step": "queued", "created_nodes": []})
+            self._wake.clear()
+            # Woken by a continue or a save; otherwise looked at again each minute, as a new UTC day lifts the daily cap.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), timeout=60)
+
+    async def _import_spend(self, job: str) -> float:
+        if job not in self._import_spent:
+            self._import_spent[job] = (await self.store.import_drops_spend(job))["usd"]
+        return self._import_spent[job]
+
+    def _count_finished(self, drop: Mapping[str, Any] | None) -> None:
+        if not drop or drop.get("status") == "queued":
+            return
+        self._finished.append(time.monotonic())
+        job = _import_of(drop)
+        spent = next((e.get("spend") for e in reversed(drop.get("trace") or []) if isinstance(e, Mapping) and isinstance(e.get("spend"), Mapping)), None)
+        if job and spent and job in self._import_spent:
+            self._import_spent[job] += float(spent.get("cost_usd") or 0.0)
+
+    async def pause_compiling(self) -> dict[str, Any]:
+        """The operator holds compiling; the import (if one runs) goes on reading and queueing."""
+        held = await self._held()
+        await self.store.kv_set("atlas.compiling", {**held, "paused": True})
+        self.wake()
+        return await self.compile_view()
+
+    async def continue_compiling(self) -> dict[str, Any]:
+        """Lift the operator's hold, and a cap that was reached by one more cap's worth from what is spent:
+        "continue" past a daily cap of $1 lets another $1 be spent today, never an unbounded amount."""
+        held = await self._held()
+        allow = dict(held.get("allow") or {})
+        reason = await self.pause_reason(None) if not held.get("paused") else None
+        current = self.pause or reason or {}
+        config = self.config
+        # One more cap's worth from what is spent now, so a cap lowered below today's spend still lets the
+        # next drops through, and never more than one cap's worth at a time.
+        if current.get("reason") == "daily_cap":
+            key = f"day:{atlas_spend.midnight_utc()[:10]}"
+            allow[key] = max(0.0, float(current.get("spent_usd") or 0.0) - config.usd_per_day) + config.usd_per_day
+        elif current.get("reason") == "import_cap" and current.get("job"):
+            key = f"import:{current['job']}"
+            allow[key] = max(0.0, float(current.get("spent_usd") or 0.0) - config.usd_per_import) + config.usd_per_import
+        today = atlas_spend.midnight_utc()[:10]
+        allow = {k: v for k, v in allow.items() if not k.startswith("day:") or k >= f"day:{today}"}
+        await self.store.kv_set("atlas.compiling", {"paused": False, "allow": allow})
+        self.pause = None
+        self.wake()
+        return await self.compile_view()
+
+    async def measured(self) -> dict[str, Any]:
+        """The cost of a drop and the pace, measured on the drops compiled last with the current model."""
+        choice = self.compiler()
+        recent = await self.store.recent_drop_spend(limit=40)
+        same = [r for r in recent if choice is None or r.get("preset") in (choice.preset, "")] or recent
+        priced = [float(r["cost_usd"]) for r in same if r.get("cost_usd") is not None]
+        tokens = [int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0) for r in same]
+        if priced:
+            per_drop, measured = sum(priced) / len(priced), True
+        elif choice is not None and choice.billing != "metered":
+            per_drop, measured = 0.0, bool(same)
+        else:
+            per_drop, measured = atlas_spend.DEFAULT_COST_PER_DROP, False
+        rate = None
+        if len(self._finished) >= 2:
+            span = self._finished[-1] - self._finished[0]
+            if span > 0:
+                rate = (len(self._finished) - 1) / span * 60
+        return {"usd_per_drop": round(per_drop, 6), "tokens_per_drop": int(sum(tokens) / len(tokens)) if tokens else None,
+                "measured": measured, "drops_per_minute": round(rate, 2) if rate else None}
+
+    async def compile_view(self, *, job: str = "") -> dict[str, Any]:
+        """Everything the Drops page and Sources say about compiling: the models, the spend, the queue."""
+        choice, reader = self.compiler(), self.reader()
+        drops = await self.store.count_drops()
+        waiting = drops.get("queued", 0)
+        measure = await self.measured()
+        held = await self._held()
+        pause = {"reason": "operator"} if held.get("paused") else self.pause
+        if pause is None and waiting:
+            pause = await self.pause_reason(None)
+        rate = measure["drops_per_minute"]
+        config = self.config
+        today = await self.store.atlas_spend_since(atlas_spend.midnight_utc())
+        view: dict[str, Any] = {
+            "compiler": choice.to_dict() if choice is not None else None,
+            "vision": reader.to_dict() if reader is not None else None,
+            "today": today,
+            "caps": {"usd_per_day": config.usd_per_day, "usd_per_import": config.usd_per_import, "confirm_import_usd": config.confirm_import_usd},
+            "queue": {"waiting": waiting, "compiling": len(self._compiling), "concurrency": self.concurrency,
+                      "eta_seconds": int(waiting / rate * 60) if rate and waiting else None},
+            "measured": measure,
+            "paused": pause,
+        }
+        if job:
+            view["import"] = {"job": job, **await self.store.import_drops_spend(job)}
+        return view
+
+    async def estimate(self, messages: int) -> dict[str, Any]:
+        """What compiling ``messages`` more drops would cost on the current model, and whether to confirm it."""
+        measure = await self.measured()
+        choice = self.compiler()
+        usd = round(measure["usd_per_drop"] * max(0, messages), 4)
+        tokens = measure["tokens_per_drop"] * messages if measure["tokens_per_drop"] else None
+        rate = measure["drops_per_minute"] or (self.concurrency * 6.0)
+        paid = choice is not None and choice.billing == "metered"
+        return {"messages": messages, "compiler": choice.to_dict() if choice is not None else None, "usd": usd if paid else 0.0,
+                "tokens": tokens, "measured": measure["measured"], "usd_per_drop": measure["usd_per_drop"],
+                "minutes": int(messages / rate) if rate else None,
+                "confirm": bool(paid and usd > self.config.confirm_import_usd), "threshold_usd": self.config.confirm_import_usd}
+
+    async def close_moot_questions(self, today: date | None = None) -> int:
+        """Close the wiki's own calendar questions whose dates have all gone by, as "only in the wiki": the
+        answer can no longer change anything, so the question should not wait for one."""
+        day = (today or datetime.now(UTC).date()).isoformat()
+        closed = 0
+        for drop in await self.store.list_drops(status="needs_clarification", limit=1000):
+            waiting = drop.get("clarification") or {}
+            dates = [str(d.get("date") or "")[:10] for d in (waiting.get("proposal") or {}).get("dates") or [] if isinstance(d, Mapping)]
+            if waiting.get("filed") and dates and all(d < day for d in dates):
+                with contextlib.suppress(AtlasConflict):
+                    await self.ingest.answer(drop["id"], {"action": "apply", "remind": False})
+                    closed += 1
+        return closed
+
+    async def unsettled_pages(self, *, limit: int = 500) -> list[str]:
+        """The pages filed in doubt (``settled: false``), oldest change first."""
+        rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
+        found = []
+        for row in reversed(rows):
+            node = await self.store.get_node(row["slug"], include_sensitive=True)
+            if node is not None and node["frontmatter"].get("settled") is False:
+                found.append(row["slug"])
+                if len(found) >= limit:
+                    break
+        return found
+
+    async def import_pages(self, job: str) -> list[str]:
+        """The pages one import made."""
+        rows = await self.store.list_drops(limit=100_000)
+        slugs = []
+        for drop in rows:
+            if _import_of(drop) == job:
+                slugs += [str(s).removeprefix("patched:") for s in drop["created_nodes"]]
+        return list(dict.fromkeys(slugs))
+
+    async def settle(self, *, job: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        """The settle pass over one import's pages, or over the pages filed in doubt: grouped, judged by the
+        compiling model, applied by itself (a merge only when sure), written to the journal. Bounded by
+        ``limit`` groups and held by the same pause and spend caps as compiling."""
+        ask = getattr(self.ingest.compiler, "ask", None)
+        if ask is None:
+            return []
+        slugs = await self.import_pages(job) if job else await self.unsettled_pages()
+
+        async def may_call() -> bool:
+            return await self.pause_reason(None) is None
+
+        return await atlas_settle.settle(self.store, atlas_settle.ModelJudge(ask), slugs, embedder=self.ingest.embedder, limit=limit,
+                                         before_call=may_call)
+
+    async def retitle(self) -> list[dict[str, Any]]:
+        """Give every page titled by a stored file's path (``d02188…-received_file.xls``) the name of what the
+        file is, and take a raw "Forwarded from peer -100…" out of its text. Each change is an ordinary
+        revision, so Undo on the page takes it back; a title that is already a name is left alone. Run by
+        the operator rather than guessed in a migration: it changes words a person may have kept on purpose."""
+        changed: list[dict[str, Any]] = []
+        rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
+        for row in rows:
+            title = str(row["title"])
+            better = without_stored_id(title)
+            if better != title:
+                for pattern, kind in _TELEGRAM_FILE_NAMES:
+                    if pattern.match(better):
+                        better = f"{kind}, {str(row['created_at'])[:10]}"
+                        break
+            node = await self.store.get_node(row["slug"], include_sensitive=True)
+            if node is None:
+                continue
+            body = _PEER_FORWARD.sub("Forwarded message", node["body_md"])
+            if better == title and body == node["body_md"]:
+                continue
+            fields: dict[str, Any] = {}
+            if better != title:
+                fields |= {"title": better, "aliases": list(dict.fromkeys([*node["aliases"], title]))[:20]}
+            if body != node["body_md"]:
+                fields["body_md"] = body
+            updated = await self.store.patch_node(row["slug"], expected_version=node["version"], actor="operator", reason="titles read again", **fields)
+            changed.append({"slug": row["slug"], "before": title, "title": updated["title"], "version": updated["version"]})
+        return changed
+
+    async def file_waiting(self, *, blocking_only: bool = False) -> int:
+        """File every drop that waits on a question as its proposal stands, without asking, each page marked
+        filed in doubt (``settled: false``) with the question kept on it. At start for every drop a question
+        held back (``blocking_only``; nothing is held back now, so this is once), and for the operator's "file
+        all without asking", which also settles the few calendar questions under the budget."""
+        drops = await self.store.list_drops(status="needs_clarification", limit=100_000)
+        filed = 0
+        for drop in drops:
+            waiting = drop.get("clarification") or {}
+            if blocking_only and waiting.get("filed"):
+                # Filed already, asking only about the calendar under the question budget: that one may wait.
+                continue
+            source = waiting.get("proposal") or {}
+            try:
+                proposal = parse_proposal(source, await _live_slugs(self.store, _named_slugs(source)))
+            except AtlasError:
+                continue
+            mark = doubt_of(drop["id"], proposal, list(waiting.get("reasons") or []))
+            if waiting.get("question"):
+                mark["question"] = str(waiting["question"])[:600]
+            try:
+                await self.ingest.answer(drop["id"], {"action": "apply", "remind": False})
+            except AtlasConflict:
+                continue
+            settled = await self.store.get_drop(drop["id"])
+            if settled is None or settled["status"] != "done":
+                continue
+            await mark_unsettled(self.store, [str(r).removeprefix("patched:") for r in settled["created_nodes"]], mark, raw_id=settled["raw_id"])
+            filed += 1
+        return filed
 
     async def drain(self) -> None:
         """Wait until every queued drop has been handled. For tests and the importer's end."""
@@ -253,7 +565,7 @@ class AtlasService:
         self._enqueue(drop_id)
         return drop_id
 
-    async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str:
+    async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
         """The Telegram importer's ``submit``: the files are already in the vault. The text is other
         people's words, so the drop is marked untrusted and the pipeline fences it before a model reads it;
         the stored drop keeps the original."""
@@ -267,7 +579,7 @@ class AtlasService:
         drop = await self.store.create_drop(
             raw_id=raw_id, author_input=text.strip() if files else "", status="queued", step="queued",
             trace=[{"step": "queued", "files": [f.id for f in files[1:]], "source": source_ref, "untrusted": source_kind,
-                    "at": when.isoformat()}],
+                    "import": job or None, "at": when.isoformat()}],
         )
         self._enqueue(str(drop["id"]))
         return str(drop["id"])
@@ -675,6 +987,14 @@ class AtlasService:
             summary = {**summary, "read_again": await self.read_unread_again()}
         except Exception:  # noqa: BLE001 — the hygiene is done; the unread drops wait for the next night
             logger.warning("atlas: unread drops not queued again", exc_info=True)
+        try:
+            summary = {**summary, "closed_questions": await self.close_moot_questions()}
+        except Exception:  # noqa: BLE001 — they stay asked until the next night
+            logger.warning("atlas: moot questions not closed", exc_info=True)
+        try:
+            summary = {**summary, "settled": len(await self.settle())}
+        except Exception:  # noqa: BLE001 — the pages filed in doubt wait for the next night
+            logger.warning("atlas: the settle pass did not run", exc_info=True)
         self.last_nightly = summary
         return summary
 
@@ -712,6 +1032,20 @@ class AtlasService:
         task = asyncio.create_task(guarded(), name=f"atlas-{name}")
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+
+
+_PEER_FORWARD = re.compile(r"Forwarded from peer -?\d+")
+"""What the importer wrote before it named a forward's origin: an id the operator cannot read."""
+
+_TELEGRAM_FILE_NAMES = TELEGRAM_NAMES
+
+
+def _import_of(drop: Mapping[str, Any]) -> str:
+    """The import job a drop came from, '' for one dropped by hand."""
+    trace = drop.get("trace") or []
+    if trace and isinstance(trace[0], Mapping):
+        return str(trace[0].get("import") or "")
+    return ""
 
 
 def atlas_service(app: Application) -> AtlasService | None:
@@ -760,6 +1094,8 @@ def build_service(app: Application) -> AtlasService:
         store, ingest, config=lambda: app.config.atlas,
         cipher=AtlasCipher(key_path_for(app.settings.secrets_dir)),
         concurrency=app.config.atlas.concurrent_drops,
+        chooser=lambda: atlas_spend.compiler_choice(manager) if manager.config.presets else atlas_spend.RULES,
+        vision=lambda: atlas_spend.vision_choice(manager),
     )
 
 
@@ -793,6 +1129,9 @@ class AtlasSwitch:
                 if (periodic := self._periodic()) is not None:
                     periodic.append(service.tick)
                 logger.info("atlas mode started")
+            elif wanted and self.service is not None:
+                # A saved setting may have chosen a model or raised a cap: a held queue looks again.
+                self.service.wake()
             elif not wanted and self.service is not None:
                 await self._stop()
                 logger.info("atlas mode stopped: switched off in the settings")

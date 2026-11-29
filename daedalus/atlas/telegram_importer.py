@@ -63,7 +63,7 @@ FINISHED = ("done", "failed", "cancelled")
 
 
 class Submit(Protocol):
-    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str: ...
+    async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str: ...
 
 
 Publish = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -143,6 +143,8 @@ class TelegramImporter:
         self._sleep = sleep
         self.batch_size = max(2, min(int(batch_size), 100))
         self._retry_delays = tuple(retry_delays)
+        self._titles: dict[str, str] | None = None
+        """The account's dialogs by id, read once when a forward has no name of its own."""
         self._session_id = session_id
         self._task: asyncio.Task[None] | None = None
         self._job_id: str | None = None
@@ -203,6 +205,17 @@ class TelegramImporter:
             logger.debug("atlas.import.progress not published: %s", type(exc).__name__)
 
     # control
+
+    async def pending(self, chat_id: str = "saved") -> int:
+        """How many messages a new import of ``chat_id`` would read: the chat's count less what earlier jobs
+        took. Asked before an import starts, so the page can say what compiling them will cost."""
+        bridge = await self._bridge()
+        chat = await bridge.describe_chat(chat_id)
+        taken = sum(int(job["processed_count"]) for job in await self.store.list_import_jobs(limit=500) if job["chat_id"] == chat.id)
+        try:
+            return max(await bridge.count_messages(chat.id) - taken, 0)
+        except TelegramError:
+            return 0
 
     async def start(
         self,
@@ -456,8 +469,9 @@ class TelegramImporter:
             return
         first = real[0]
         texts: list[str] = []
-        if first.forwarded_from:
-            texts.append(f"Forwarded from {first.forwarded_from}")
+        if first.forwarded_from or first.forwarded_peer:
+            origin = first.forwarded_from or await self._chat_title(bridge, first.forwarded_peer)
+            texts.append(f"Forwarded from {origin}" if origin else "Forwarded message")
         texts += [m.text for m in real if m.text.strip()]
         files: list[RawItemResult] = []
         for message in real:
@@ -502,8 +516,24 @@ class TelegramImporter:
         if len(real) > 1:
             stats["albums"] += 1
         source_ref = f"tg:{first.chat_id}:{first.id}" + (f"-{real[-1].id}" if len(real) > 1 else "")
-        await self._submit(text, files, "tg", source_ref, first.date)
+        await self._submit(text, files, "tg", source_ref, first.date, job["id"])
         stats["drops"] += 1
+
+    async def _chat_title(self, bridge: ReadOnlyTelegramBridge, peer: str) -> str:
+        """A forward's origin by its title, from the account's own list of dialogs (a listing reads no
+        message, so it stays within the read-only bridge); '' when the account has no such dialog."""
+        if not peer or peer == "unknown":
+            return ""
+        titles = self._titles
+        if titles is None:
+            titles = {}
+            try:
+                async for dialog in bridge.iter_dialogs(limit=5000):
+                    titles[str(dialog.id)] = dialog.title
+            except TelegramError:
+                logger.info("atlas telegram: dialogs not listed; forwards are named without their origin")
+            self._titles = titles
+        return titles.get(peer, "")
 
     @staticmethod
     def _skip(stats: dict[str, Any], message: TgMessage, reason: str) -> None:
@@ -517,9 +547,11 @@ def queued_drop_submit(store: AtlasStore) -> Submit:
     """A ``submit`` that only queues a drop in the store, for an installation whose ingest engine has not
     registered its own: the message is kept, and the engine picks the queued drops up when it arrives."""
 
-    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime) -> str:
+    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
+        # Marked as the engine marks it, so the engine taking it up later fences it and files it without asking.
         drop = await store.create_drop(raw_id=files[0].id if files else None, author_input=text, status="queued",
-                                       trace=[{"source": source_ref, "files": [f.id for f in files], "at": when.isoformat()}])
+                                       trace=[{"source": source_ref, "files": [f.id for f in files], "untrusted": source_kind, "import": job or None,
+                                               "at": when.isoformat()}])
         return str(drop["id"])
 
     return submit

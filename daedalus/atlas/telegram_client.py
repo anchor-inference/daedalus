@@ -295,6 +295,9 @@ class TgMessage:
     service: str
     """The kind of a service message ("the title changed", "someone joined"); empty for a real message."""
     media: TgMedia | None
+    forwarded_peer: str = ""
+    """The id of the chat or person a forward came from when Telegram gave no name for it; the importer
+    names it from the account's dialogs, and says only "forwarded" when it cannot. Never shown as is."""
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -442,15 +445,22 @@ def _media_of(message: Any) -> TgMedia | None:
     )
 
 
-def _forwarded_from(message: Any) -> str:
+def _forwarded_from(message: Any) -> tuple[str, str]:
+    """``(name, peer id)`` of a forward's origin: the name Telegram gave, else the chat or person it resolved
+    from the entities that came with the message (no request is made for it), else the bare peer id for the
+    importer to name. A raw "peer -100…" in the text told the operator and the compiler nothing."""
     header = getattr(message, "fwd_from", None)
     if header is None:
-        return ""
+        return "", ""
     name = getattr(header, "from_name", None) or getattr(header, "post_author", None)
     if name:
-        return str(name)
+        return str(name), ""
+    forward = getattr(message, "forward", None)
+    for entity in (getattr(forward, "chat", None), getattr(forward, "sender", None)):
+        if entity is not None and (shown := _display_name(entity)):
+            return shown, ""
     peer = getattr(header, "from_id", None)
-    return f"peer {_peer_id(peer)}" if peer is not None else "someone"
+    return "", (_peer_id(peer) if peer is not None else "") or "unknown"
 
 
 def _message_of(message: Any, chat_id: str) -> TgMessage:
@@ -458,6 +468,7 @@ def _message_of(message: Any, chat_id: str) -> TgMessage:
     reply = getattr(message, "reply_to", None)
     sender = getattr(message, "sender", None)
     sender_id = getattr(message, "sender_id", None)
+    forwarded = _forwarded_from(message)
     return TgMessage(
         id=int(message.id),
         chat_id=chat_id,
@@ -468,9 +479,10 @@ def _message_of(message: Any, chat_id: str) -> TgMessage:
         outgoing=bool(getattr(message, "out", False)),
         grouped_id=int(message.grouped_id) if getattr(message, "grouped_id", None) else None,
         reply_to_id=int(reply.reply_to_msg_id) if reply is not None and getattr(reply, "reply_to_msg_id", None) else None,
-        forwarded_from=_forwarded_from(message),
+        forwarded_from=forwarded[0],
         service=_service_of(message),
         media=_media_of(message),
+        forwarded_peer=forwarded[1],
     )
 
 

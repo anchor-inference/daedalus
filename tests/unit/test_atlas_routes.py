@@ -174,26 +174,35 @@ async def test_a_raw_item_only_sensitive_pages_stand_on_is_never_cached(service:
     assert (await client.get("/api/atlas/nodes", params={"sensitivity": "sensitive"})).json()["total"] == 1
 
 
-async def test_a_drop_without_a_model_waits_and_is_answered_by_option_or_words(store: AtlasStore, db: Database, settings: Settings) -> None:
+async def test_a_drop_without_a_model_is_filed_and_asks_only_about_its_future_date(store: AtlasStore, db: Database, settings: Settings) -> None:
     service = build(store, RuleCompiler())
     await service.start()
     api = FastAPI()
     api_atlas.register(api, SimpleNamespace(extensions={"atlas": service}, db=db, settings=settings), lambda: {})  # type: ignore[arg-type]
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://127.0.0.1") as client:
-            first = (await client.post("/api/atlas/drops", json={"text": "Купить билеты в Токио"})).json()["drop"]["id"]
+            plain = (await client.post("/api/atlas/drops", json={"text": "Мысль о рёканах"})).json()["drop"]["id"]
+            assert (await settle(service, client, plain))["status"] == "done", "an unsure page is filed, not asked about"
+            first = (await client.post("/api/atlas/drops", json={"text": "Купить билеты в Токио до 2099-03-01"})).json()["drop"]["id"]
             drop = await settle(service, client, first)
-            assert drop["status"] == "needs_clarification"
-            assert drop["clarification"]["options"][0]["id"] in ("apply", "calendar") and drop["clarification"]["answered"] is None
-            answered = await client.post(f"/api/atlas/drops/{first}/clarify", json={"option": drop["clarification"]["default"], "text": ""})
-            assert answered.status_code == 200 and answered.json()["clarification"]["answered"]["option"] == drop["clarification"]["default"]
+            assert drop["status"] == "needs_clarification" and drop["nodes"], "the page is written before the calendar is asked about"
+            assert [o["id"] for o in drop["clarification"]["options"]] == ["calendar", "wiki"] and drop["clarification"]["answered"] is None
+            answered = await client.post(f"/api/atlas/drops/{first}/clarify", json={"option": "wiki", "text": ""})
+            assert answered.status_code == 200 and answered.json()["clarification"]["answered"]["option"] == "wiki"
             assert (await settle(service, client, first, until=("done", "failed")))["status"] == "done"
             again = await client.post(f"/api/atlas/drops/{first}/clarify", json={"option": "apply"})
             assert again.status_code == 409
             assert (await client.post(f"/api/atlas/drops/{first}/retry")).status_code == 409
             undone = (await client.post(f"/api/atlas/drops/{first}/undo")).json()
             assert undone["undone"] and undone["undone"][0]["action"] == "deleted" and undone["drop"]["created_nodes"] == []
-            assert (await client.get("/api/atlas/nodes")).json()["total"] == 0
+            assert (await client.get("/api/atlas/nodes")).json()["total"] == 1
+            status = (await client.get("/api/atlas/status")).json()
+            assert status["compile"]["queue"]["waiting"] == 0 and status["counts"]["needs_you"] == 0
+            assert (await client.post("/api/atlas/compile/pause")).json()["paused"] == {"reason": "operator"}
+            assert (await client.post("/api/atlas/compile/continue")).json()["paused"] is None
+            estimate = (await client.get("/api/atlas/compile/estimate", params={"messages": 100})).json()
+            assert estimate["messages"] == 100 and estimate["confirm"] is False
+            assert (await client.post("/api/atlas/drops/file-all")).json() == {"filed": 0}
     finally:
         await service.stop()
 
