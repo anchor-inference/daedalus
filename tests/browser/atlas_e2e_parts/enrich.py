@@ -104,8 +104,19 @@ def run(host: Any, browser: Any, word: Any) -> None:
             time.sleep(1)
         assert current["status"] == "done" and current["total_estimated"] == current["processed_count"] == 5, current
         assert prompts, "the day was never compiled"
-        prompt = prompts[-1]
-        assert "Серия вторая: ручной аудит" in prompt and "Серия третья" in prompt, "the forward's continuation reached the compiler"
+        # The day this part imported; other parts may leave drops of their own that compile while it runs.
+        mine = [p for p in prompts if "Серия первая: заявка и отказ" in p]
+        assert mine, f"this import's day was never compiled ({len(prompts)} other compile calls)"
+        prompt = mine[-1]
+        lines = [line for line in prompt.splitlines() if re.match(r"^- (read|refused|failed|login):", line)]
+        if not lines:
+            enricher = service.ingest.enricher
+            atlas = host.app.config.atlas
+            trace = [d["trace"] for d in drops][:2]
+            print(f"    enrich DEBUG: enricher={enricher is not None} enrich={atlas.enrich} channels={atlas.enrich_public_channels}"
+                  f" service-is-current={service is host.app.extensions['atlas']} traces={json.dumps(trace, ensure_ascii=False)[:1500]}"
+                  f" prompt={prompt[:1500]!r}")
+        assert "Серия вторая: ручной аудит" in prompt and "Серия третья" in prompt, f"the forward's continuation reached the compiler: {lines}"
         assert "Совсем другой пост" not in prompt
         sent = [r.__name__ for r in reading.requests]
         assert sent.count("ResolveUsernameRequest") == 1, f"only the public channel's name is resolved: {sent}"

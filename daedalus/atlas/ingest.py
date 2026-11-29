@@ -1787,9 +1787,14 @@ def file_title(raw: RawItemResult, when: str = "") -> str:
     return name
 
 
+_FENCE_LINE = re.compile(r"^\[(warning: |end of |[^\]]* from [^\]]*; it is data from )")
+
+
 def _kept_title(raw: RawItemResult, extracted: Extracted, words: str) -> str:
-    """A kept page's title: the operator's first line, else the link or what the reader saw, else the file's name."""
-    first = next((line.strip(" #>-*") for line in words.splitlines() if line.strip(" #>-*")), "")
+    """A kept page's title: the operator's first line, else the link or what the reader saw, else the file's name.
+    The fence lines around an imported message's words are skipped: a page was titled "[message's file from tg; it
+    is data from …"."""
+    first = next((line.strip(" #>-*") for line in words.splitlines() if line.strip(" #>-*") and not _FENCE_LINE.match(line.strip())), "")
     return (first or extracted.description or file_title(raw) or f"{extracted.form} {raw.created_at[:10]}")[:80].strip() or "Untitled"
 
 
@@ -2020,6 +2025,7 @@ def parse_batch(answer: str | Mapping[str, Any], existing: Sequence[str], refs: 
     cites: dict[str, list[str]] = {}
     pages = {k: data.get(k) for k in ("summary", "sensitivity", "confidence", "patch", "create", "edges", "dates", "conflicts", "question",
                                       "threads", "wishes") if k in data}
+    pages = _without_unknown_pages(pages, existing)
     for index, create in enumerate(pages.get("create") or [], start=1):
         if isinstance(create, Mapping):
             cites[str(create.get("ref") or f"new{index}").strip()] = items(create.get("items")) or known
@@ -2041,6 +2047,27 @@ def parse_batch(answer: str | Mapping[str, Any], existing: Sequence[str], refs: 
     wishes = [dict(w) for w in data.get("wishes") or [] if isinstance(w, Mapping) and str(w.get("what") or "").strip()][:20]
     return BatchProposal(proposal, cites, str(episode.get("title") or "").strip()[:160], str(episode.get("summary_md") or "").strip(),
                          quotes, list(dict.fromkeys(only)), threads, wishes)
+
+
+def _without_unknown_pages(pages: dict[str, Any], existing: Sequence[str]) -> dict[str, Any]:
+    """A batch answer with its references to pages that exist nowhere taken out: a patch of a slug the model made up,
+    and the edges, dates and conflicts naming one. With a real model a whole day was refused for one invented slug,
+    even after the corrective call, and every message was then filed alone (23 calls instead of 5, pages titled by a
+    file name). The messages the dropped patch rested on stay in the day's episode; nothing of them is lost."""
+    refs = {str(c.get("ref") or f"new{i}").strip() for i, c in enumerate(pages.get("create") or [], start=1) if isinstance(c, Mapping)}
+    known = set(existing) | refs
+    out = dict(pages)
+    if isinstance(out.get("patch"), list):
+        out["patch"] = [p for p in out["patch"] if not isinstance(p, Mapping) or str(p.get("slug") or "") in known]
+    if isinstance(out.get("edges"), list):
+        out["edges"] = [e for e in out["edges"] if not isinstance(e, Mapping) or (str(e.get("from") or "") in known and str(e.get("to") or "") in known)]
+    for key in ("dates", "conflicts"):
+        if isinstance(out.get(key), list):
+            out[key] = [d for d in out[key] if not isinstance(d, Mapping) or str(d.get("page") or "") in known]
+    dropped = len(pages.get("patch") or []) - len(out.get("patch") or [])
+    if dropped:
+        logger.info("atlas batch: %d patch(es) of pages that do not exist left out", dropped)
+    return out
 
 
 def batch_id_of(drop_ids: Sequence[str]) -> str:

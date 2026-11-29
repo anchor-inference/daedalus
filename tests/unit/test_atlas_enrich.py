@@ -519,3 +519,28 @@ def test_the_importer_names_the_person_a_forward_came_from_but_never_a_bot() -> 
     bot = FakeMessage(ME_ID, 2, when, text="+3°C", fwd_from=Forward(from_name="Weather"), forward=ForwardInfo(sender=client.entities[BOT_ID]))
     assert tc._message_of(person, str(ME_ID)).forward_user == "someone"
     assert tc._message_of(bot, str(ME_ID)).forward_user == ""
+
+
+def test_a_kept_page_is_never_titled_by_the_fence_around_an_imported_message() -> None:
+    from daedalus.atlas.extract import Extracted
+    from daedalus.atlas.ingest import _kept_title
+    from daedalus.security.untrusted import fenced
+
+    words = fenced("+44 20 7946 0958", kind="message's file", origin="tg", source="a Telegram import", quoted_by="the wiki's importer")
+    raw = type("Raw", (), {"path": "raw/2026-11-29/abc-message.txt", "created_at": "2026-11-29T10:00:00"})()
+    assert _kept_title(raw, Extracted("", "text"), words) == "+44 20 7946 0958"  # type: ignore[arg-type]
+
+
+def test_a_batch_answer_patching_a_page_that_does_not_exist_is_filed_without_that_patch() -> None:
+    """A real model patched a slug it made up; the whole day was refused and every message filed alone."""
+    from daedalus.atlas.ingest import parse_batch
+
+    answer = {"episode": {"title": "День", "summary_md": "Записал идеи.", "quotes": []}, "confidence": 0.9,
+              "create": [{"ref": "new1", "items": ["m1"], "title": "CRDT", "kind": "concept", "body_md": "Типы данных."}],
+              "patch": [{"slug": "obsidian-s3-sync", "items": ["m2"], "append_md": "Ещё мысль.", "reason": "то же"}],
+              "edges": [{"from": "new1", "to": "obsidian-s3-sync", "relation": "mentions", "why": "синк"}],
+              "dates": [{"date": "2026-12-15", "what": "встреча", "page": "obsidian-s3-sync"}]}
+    parsed = parse_batch(answer, [], ["m1", "m2"])
+    assert parsed.proposal is not None and [c.title for c in parsed.proposal.creates] == ["CRDT"]
+    assert not parsed.proposal.patches and not parsed.proposal.edges and not parsed.proposal.dates
+    assert "m2" in parsed.episode_only
