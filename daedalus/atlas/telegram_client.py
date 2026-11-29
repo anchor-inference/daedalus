@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
@@ -929,8 +930,14 @@ class _Login:
 
 def qr_svg(url: str) -> str:
     """The login URL as an SVG picture, dark on light whatever the app's theme, because phone cameras read
-    a QR code reliably only that way round."""
-    return str(segno.make(url, error="m").svg_inline(scale=6, border=3, dark="#000000", light="#ffffff"))
+    a QR code reliably only that way round.
+
+    The page draws it as an image from a data address, and an SVG is an image only with its namespace:
+    segno's inline form leaves that out, for markup pasted into a page, and the browser then showed a
+    broken picture in the white box where the code belongs."""
+    out = io.BytesIO()
+    segno.make(url, error="m").save(out, kind="svg", scale=6, border=3, dark="#000000", light="#ffffff", xmldecl=False, svgns=True, nl=False)
+    return out.getvalue().decode("utf-8")
 
 
 class TelegramAccount:
