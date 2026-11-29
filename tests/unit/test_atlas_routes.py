@@ -249,7 +249,8 @@ async def test_the_wiki_routes_edit_conflict_undo_merge_and_search(service: Atla
     # The name of a deleted page can be given to a new one.
     again = await service.store.create_node(title="Паттерн снова", slug=slug)
     assert again["slug"] == slug
-    assert (await client.post("/api/atlas/nodes", json={"title": "x", "kind": "nonsense"})).status_code == 400
+    # A kind is an open word now, but it must be one: Cyrillic or punctuation is refused with the nearest words.
+    assert (await client.post("/api/atlas/nodes", json={"title": "x", "kind": "не слово!"})).status_code == 400
     assert (await client.get("/api/atlas/nodes/Not A Slug!")).status_code in (400, 404)
 
 
@@ -431,7 +432,9 @@ async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undo
     assert (await store.get_node(new["slug"]))["frontmatter"]["verified"]  # type: ignore[index]
     gone = await issue(service, "stale", new["slug"], None, reason="old")
     await resolve(gone, action="archive")
-    assert (await store.get_node(new["slug"]))["frontmatter"]["archived"] is True  # type: ignore[index]
+    archived = await store.get_node(new["slug"], include_sensitive=True)
+    assert archived is not None and archived["archived_at"] and archived["archive_reason"]
+    assert await store.get_node(new["slug"]) is None, "an archived page is not read outside the mode"
     # Archived is out of the listing, the search and the graph, in the "archived" filter, and restorable.
     listed = {n["slug"] for n in (await client.get("/api/atlas/nodes")).json()["items"]}
     assert new["slug"] not in listed and old["slug"] in listed

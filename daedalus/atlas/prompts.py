@@ -3,14 +3,12 @@
 The brief is the system prompt and never varies, so it stays in the provider's cache across every turn and
 every conversation. Everything that changes (the operator's ``schema.md``, which they edit by hand in
 Obsidian, the counts, the day) is read fresh at the start of a turn and goes into the turn context after
-it, never into the cached prefix.
+it (:mod:`daedalus.atlas.context`), never into the cached prefix.
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
-from typing import Any
 
 SCHEMA_MAX_CHARS = 12_000
 """How much of ``schema.md`` a turn carries. The operator's conventions fit in far less; a file pasted
@@ -78,22 +76,4 @@ def read_schema(vault_dir: Path) -> str:
     return text if len(text) <= SCHEMA_MAX_CHARS else text[:SCHEMA_MAX_CHARS] + "\n… (schema.md is longer; the rest was left out)"
 
 
-async def turn_state(service: Any) -> str:
-    """The turn context's block on the vault: the counts, the drops waiting for the operator, and ``schema.md``.
-
-    Read at the start of every turn, so an edit of the schema in Obsidian reaches the very next answer."""
-    store = service.store
-    counts = await store.counts(include_sensitive=True)
-    drops = await store.drop_counts()
-    issues = sum((await store.open_lint_counts()).values())
-    queued = drops.get("queued", 0) + drops.get("processing", 0)
-    schema = await asyncio.to_thread(read_schema, service.vault_dir)
-    lines = [
-        f"Atlas now: {counts['nodes']} page(s), {counts['edges']} link(s), {queued} drop(s) "
-        f"being filed, {drops.get('needs_clarification', 0)} waiting for the operator, {issues} open hygiene finding(s).",
-    ]
-    lines.append("The operator's schema.md:\n" + (schema.strip() or "(empty)"))
-    return "\n".join(lines)
-
-
-__all__ = ["ASSISTANT", "ASSISTANT_COMPACTION", "SCHEMA_MAX_CHARS", "assistant_sections", "read_schema", "turn_state"]
+__all__ = ["ASSISTANT", "ASSISTANT_COMPACTION", "SCHEMA_MAX_CHARS", "assistant_sections", "read_schema"]

@@ -242,7 +242,7 @@ async def test_wiki_tools_search_create_patch_merge_and_read_through_the_pipelin
     slug = created.metadata["slug"]
     page = await service.store.get_node(slug, include_sensitive=True)
     assert page is not None and page["raw_refs"] == [source.metadata["raw_id"]] and (service.vault_dir / "wiki").exists()
-    assert not (await _call(tools.wiki_create, context, confidence=0.9, title="x", kind="nonsense", body="", summary="")).content.startswith("created")
+    assert not (await _call(tools.wiki_create, context, confidence=0.9, title="x", kind="не вид!", body="", summary="")).content.startswith("created")
     refused = await _call(tools.wiki_patch, context, confidence=0.9, slug=slug, patch="Цена 40000 ₽", reason="  ")
     assert refused.is_error and "say why" in refused.content
     patched = await _call(tools.wiki_patch, context, confidence=0.9, slug=named["trip"], patch="Ночь в [[" + slug + "]].", reason="добавлен рёкан", raw_ref=source.metadata["raw_id"])
@@ -430,7 +430,7 @@ async def test_a_scripted_archivist_turn_writes_a_page_file_and_an_edge_with_its
         assert ASSISTANT.split("\n", 1)[0] in system and "Мои правила" not in system
         opening = next(m for m in first.messages if m.role is MessageRole.user)
         context_text = "".join(b.text for b in opening.content_blocks if isinstance(b, TextBlock))
-        assert "Мои правила" in context_text and "page(s)" in context_text
+        assert "Мои правила" in context_text and "pages (" in context_text
         created = [slug for (slug,) in await db.fetchall("SELECT slug FROM atlas_nodes WHERE title = 'Мария Соколова' AND deleted_at IS NULL")]
         assert len(created) == 1, created
         page = await service.store.get_node(created[0], include_sensitive=True)
@@ -465,7 +465,7 @@ async def test_the_archivists_turn_gives_its_telegram_tools_the_one_store_of_the
         state = await manager.get_state(await office.ensure())
         assert state is not None
         notes = await office.turn_notes(state)
-        assert notes is not None and "page(s)" in notes and "schema.md" in notes
+        assert notes is not None and "pages (" in notes and "<atlas-schema>" in notes
         assert manager.atlas_telegram.store is service.store  # type: ignore[attr-defined]
         ordinary = await manager.create_session("chat")
         assert await office.turn_notes(ordinary) is None
