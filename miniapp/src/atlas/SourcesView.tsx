@@ -387,7 +387,8 @@ function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) 
             ))}
           </ul>
           <details className="atlas-dry-messages">
-            <summary>{plural("atlas.dry.messages", result.messages.length)}</summary>
+            {/* A bare count as the summary read as a row of the list above with its title missing. */}
+            <summary><span className="atlas-chev" aria-hidden><Icon name="chevron" size={12} /></span>{t("atlas.dry.showMessages", { n: result.messages.length })}</summary>
             <ul className="atlas-did">
               {result.messages.map((m) => (
                 <li key={m.ref} className="atlas-did-row" data-ref={m.ref}>

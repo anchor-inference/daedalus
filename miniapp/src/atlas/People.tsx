@@ -20,14 +20,18 @@ function PersonRow({ person, on }: { person: Person; on: boolean }) {
   return (
     <a className={`atlas-person-row ${on ? "on" : ""}`} href={href} onClick={(e) => go(e, href)} data-person={person.slug} aria-current={on ? "page" : undefined}>
       <span className="atlas-person-avatar" aria-hidden>{person.title.trim().charAt(0).toUpperCase()}</span>
+      {/* The chips sit on the summary's line, the time on the name's: in a column of their own beside both
+          lines they took a third of a phone's row, and the names were cut to a dozen letters. */}
       <span className="atlas-person-text">
-        <span className="atlas-person-name">{person.title}</span>
-        {person.summary && <span className="atlas-person-sum">{person.summary}</span>}
-      </span>
-      <span className="atlas-person-aside">
-        {person.last_seen_at && <span className="atlas-person-when num">{relTime(person.last_seen_at)}</span>}
-        {person.open_threads > 0 && <span className="atlas-chip attn">{plural("atlas.people.threads", person.open_threads)}</span>}
-        {person.wish && <span className="atlas-chip">{t("atlas.people.wish")}</span>}
+        <span className="atlas-person-line">
+          <span className="atlas-person-name">{person.title}</span>
+          {person.last_seen_at && <span className="atlas-person-when num">{relTime(person.last_seen_at)}</span>}
+        </span>
+        <span className="atlas-person-line">
+          <span className="atlas-person-sum">{person.summary}</span>
+          {person.open_threads > 0 && <span className="atlas-chip attn">{plural("atlas.people.threads", person.open_threads)}</span>}
+          {person.wish && <span className="atlas-chip">{t("atlas.people.wish")}</span>}
+        </span>
       </span>
     </a>
   );

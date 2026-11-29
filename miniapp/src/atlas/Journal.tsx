@@ -12,7 +12,7 @@ import { go, Page, PageHeader } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, RowSkeleton } from "../ui/primitives";
-import { invalidateAll } from "./api";
+import { foldTitle, invalidateAll, useLinks } from "./api";
 import { LintFindings } from "./LintDashboard";
 import type { JournalEntry, Run, Runs } from "./types";
 
@@ -21,6 +21,7 @@ export const RUNS_KEY = "/api/atlas/runs?limit=30";
 
 function Entry({ entry, toast }: { entry: JournalEntry; toast: (text: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const { index } = useLinks();
   const undo = async () => {
     setBusy(true);
     try {
@@ -39,7 +40,8 @@ function Entry({ entry, toast }: { entry: JournalEntry; toast: (text: string) =>
         {entry.summary}
         {(entry.slugs ?? []).slice(0, 3).map((slug) => {
           const href = atlasPath("pages", slug);
-          return <a key={slug} className="atlas-did-page" href={href} onClick={(e) => go(e, href)}>{slug}</a>;
+          // The page's title: the slug once stood here, a file name where the operator reads names.
+          return <a key={slug} className="atlas-did-page" href={href} onClick={(e) => go(e, href)}>{index.get(foldTitle(slug))?.title ?? slug}</a>;
         })}
       </span>
       <span className="atlas-did-when num">{relTime(entry.at)}</span>

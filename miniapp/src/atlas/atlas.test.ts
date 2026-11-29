@@ -7,6 +7,7 @@ import { clusterColour, dropMoving, firstUrl, foldTitle, linkIndex, linkedSlugs,
 import { isCaptureKey, snippetParts } from "./QuickCaptureModal";
 import { diffLines, groupPages } from "./WikiView";
 import { layoutOf, sinceOf } from "./EntityGallery";
+import { bodyLines } from "./Timeline";
 import type { Drop, NodeLite, NodeRow } from "./types";
 
 const pages: NodeLite[] = [
@@ -119,5 +120,12 @@ describe("an agent the Archivist handed work to", () => {
     const note = systemNote({ role: "user", text: "Узнай сроки продления", origin: "atlas" });
     expect(note?.kind).toBe("atlas");
     expect(t("turn.note.atlas")).not.toContain("{");
+  });
+});
+
+describe("an episode's pane", () => {
+  it("draws the body's lines without the title and the lead its header already shows", () => {
+    const body = "# Сентябрь\n\nСентябрь: ремонт кухни начался.\n\n> Марина: смету пришлю к пятнице\n\nКупили плитку";
+    expect(bodyLines(body, { title: "Сентябрь", summary: "Сентябрь: ремонт кухни начался" })).toEqual(["> Марина: смету пришлю к пятнице", "Купили плитку"]);
   });
 });

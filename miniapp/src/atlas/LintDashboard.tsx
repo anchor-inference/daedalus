@@ -34,6 +34,13 @@ function str(payload: Record<string, unknown>, key: string): string {
 
 type Resolve = (issue: LintIssue, body: Record<string, unknown>) => Promise<void>;
 
+/** A conflicting field by its name in the reader's language: the compiler writes the frontmatter's own key
+ *  ("date"), which stood as it was in a Russian sentence. A key with no word of its own is shown as written. */
+const FIELDS = ["date", "place", "status", "amount", "deadline", "person"];
+function fieldName(field: string): string {
+  return FIELDS.includes(field) ? t(`atlas.lint.fieldName.${field}`) : field;
+}
+
 function PageLink({ slug, title }: { slug: string; title: string }) {
   const href = atlasPath("pages", slug);
   return <a className="atlas-lint-page" href={href} onClick={(e) => go(e, href)} data-slug={slug}>{title}</a>;
@@ -63,7 +70,7 @@ function Conflict({ issue, resolve, busy }: { issue: LintIssue; resolve: Resolve
         </div>
       </div>
       <div className="atlas-lint-diff" aria-label={t("atlas.lint.diff")}>
-        {field && <span className="atlas-lint-field">{t("atlas.lint.field", { field })}</span>}
+        {field && <span className="atlas-lint-field">{t("atlas.lint.field", { field: fieldName(field) })}</span>}
         <span className="atlas-lint-difftext">
           {diff.map((part, i) => part.side === "same" ? <span key={i}>{part.text}</span> : part.side === "a" ? <del key={i}>{part.text}</del> : <ins key={i}>{part.text}</ins>)}
         </span>
