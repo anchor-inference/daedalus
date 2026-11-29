@@ -3,7 +3,7 @@
 // should reproduce (`?panel=preview&path=reports/menu.md`), the browser remembers the width and the
 // last open tab, and the component in panel.tsx is the only thing that turns either into pixels.
 
-import { inShare } from "./visit";
+import { inShare, visitFiles } from "./visit";
 export type PanelTab = "overview" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "canvas" | "attachments";
 
 /** Every tool a panel can hold, for a route or a stored state to be read against. */
@@ -53,7 +53,10 @@ export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[]
   }
   const questions: PanelTab[] = context === "main" || (context === "session" && opts.questions) ? ["questions"] : [];
   const project = context === "member" ? PROJECT_TABS : [];
-  return ["overview", ...questions, ...work, ...agent, ...materials, ...project, ...info];
+  // A live link that leaves its visitor none of the conversation's files has no Files tab and no Preview,
+  // which reads them too: the host refuses both routes, and a tab of refusals reads as a broken page.
+  const folderless = inShare() && visitFiles() === "none";
+  return ["overview", ...questions, ...work.filter((tab) => !folderless || (tab !== "files" && tab !== "preview")), ...agent, ...materials, ...project, ...info];
 }
 
 /** Every tool a route may name in this context. A link to `?panel=browser` must open the tab even

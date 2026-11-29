@@ -62,8 +62,6 @@
 .live-sec-head { display: flex; align-items: center; gap: 12px; }
 .live-sec-title { margin: 0; font-size: var(--fs-15); font-weight: 600; letter-spacing: -0.01em; }
 .live-sec-sub { margin: -4px 0 4px; font-size: var(--fs-13); line-height: 1.5; max-width: 72ch; }
-.live-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
-.live-grid2 .field-box { margin: 0; }
 
 /* A link without a password is drawn as the less safe state it is: the warning's colour, not the calm
    card a password gets. */
@@ -126,20 +124,19 @@
 .live-chipbtn.own { display: inline-flex; align-items: center; gap: 4px; cursor: default; opacity: 1; }
 .live-allowed-note { margin: 0 0 8px; }
 
-.live-limit { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); }
-.live-limit.quiet { background: none; border-style: dashed; }
-.live-limit.quiet .field-label { color: var(--fg-2); }
-.live-limit-input { display: flex; align-items: center; gap: 6px; }
-.live-limit-input .field { width: 9em; }
-.live-limit-unit { color: var(--fg-2); font-size: var(--fs-14); }
-.live-limit-sub { font-size: var(--fs-12); line-height: 1.45; }
+/* The window's settings are the app's settings rows (setrows.css): a card, words left, one control right.
+   A limit's row carries what is counted and what is spent under it, inside the same card. */
+.live-card { margin-top: 4px; }
+.live-limit-more { padding-top: 0; }
+.live-limit.quiet .settings-row-title { color: var(--fg-2); }
+.live-unpriced-old { align-items: center; margin-bottom: 8px; }
+.live-win-rowwarn { display: inline-flex; align-items: center; gap: 4px; color: var(--warn); font-size: var(--fs-12); }
 .live-spent { display: flex; flex-direction: column; gap: 4px; }
 .live-spent-line { font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
 .live-bar { height: 6px; border-radius: var(--radius-pill); background: var(--surface-2); overflow: hidden; }
 .live-bar > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .live-bar > span.near { background: var(--warn); }
 .live-bar > span.full { background: var(--bad); }
-.live-term { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 4px; background: var(--card); }
 /* Whether a limit can count the chosen models: said beside the limit, before the link exists. */
 .live-measure { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-12); line-height: 1.45; }
 .live-measure .ic { flex: none; margin-top: 2px; color: var(--ok); }
@@ -176,7 +173,7 @@
   .live-win { display: block; padding: 0 var(--gutter); }
   .live-win-pane, .live-win-body { min-height: auto; }
   .live-win-list { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-  .live-grid2, .live-withheld { grid-template-columns: minmax(0, 1fr); }
+  .live-withheld { grid-template-columns: minmax(0, 1fr); }
   .live-role { grid-template-columns: minmax(0, 1fr); }
   .live-role-choice { grid-column: 1; }
   .live-allowed { padding: 8px; }

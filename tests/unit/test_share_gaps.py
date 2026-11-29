@@ -221,7 +221,7 @@ async def test_an_unpriced_model_is_refused_under_a_money_limit_unless_allowed(d
 
     await SqliteSessionStore(db).create(Session(id="sess", tenant_id="t", title="x"))
     admission = HostInferenceAdmission.__new__(HostInferenceAdmission)
-    admission.manager = SimpleNamespace(db=db, link_of=lambda sid: "s1" if sid == "visited" else "")  # type: ignore[assignment]
+    admission.manager = SimpleNamespace(db=db, config=SimpleNamespace(providers={}), link_of=lambda sid: "s1" if sid == "visited" else "")  # type: ignore[assignment]
     unpriced = SimpleNamespace(kind="openai", plan_for=lambda model: False, pricing_for=lambda model: None)
     priced = SimpleNamespace(kind="openai", plan_for=lambda model: False, pricing_for=lambda model: SimpleNamespace(input=1.0, output=2.0))
     request = LLMRequest(model="m", messages=[], observability=LLMObservabilityContext(session_id="visited"))
@@ -271,7 +271,7 @@ async def test_no_commands_withholds_and_refuses_the_shell_tools_and_an_old_link
         other = await manager.create_session("other")
         await _link(db, other.session.id, "s2", {})
         await share_tools.refresh(manager, other)
-        share_tools.mark_shell(manager, other.session.id, {"shell": "none"}, "host")
+        share_tools.mark_reach(manager, other.session.id, {"shell": "none"}, "host")
         assert manager.policy_gate(other.session.id, "r").decide("Exec", {"command": "id"}).action == "deny"
     finally:
         await manager.close()

@@ -2026,7 +2026,7 @@ def live_options(place: str = "container") -> dict:
               "presets": presets}
              for rid, label, pickable, chooser, (preset, effort, account), listed in LIVE_ROLES]
     terminals = ["all", "container", "none"] if place == "container" else ["all", "none"]
-    return {"roles": roles, "place": place, "terminals": terminals, "shell": terminals, "withheld": [{"id": wid, "label": label, "why": why} for wid, label, why in LIVE_WITHHELD]}
+    return {"roles": roles, "place": place, "terminals": terminals, "shell": terminals, "files": ["all", "read", "none"], "withheld": [{"id": wid, "label": label, "why": why} for wid, label, why in LIVE_WITHHELD]}
 
 
 class LiveLinks:
@@ -2065,6 +2065,8 @@ class LiveLinks:
             return "policy.terminals", "Not one of all, container, none."
         if policy.get("shell", "all") not in (["all", "container", "none"] if self.place == "container" else ["all", "none"]):
             return "policy.shell", "Not one this session's place offers."
+        if policy.get("files", "all") not in ("all", "read", "none"):
+            return "policy.files", "Not one of all, read, none."
         if "allow_unpriced" in policy and not isinstance(policy["allow_unpriced"], bool):
             return "policy.allow_unpriced", "True or false."
         return None
@@ -2142,6 +2144,8 @@ class VisitDoor:
 
     def answer(self, method: str, path: str, body: object) -> tuple[int, dict] | None:
         """``(status, body)`` for a door route, a lock for any other while locked, else ``None``."""
+        if path == "/api/share/unlock" and method == "GET":
+            return 200, {"retry_after": max(0, int(self.slow_until - time.time() + 0.99)) if time.time() < self.slow_until else 0}
         if path == "/api/share/unlock" and method == "POST":
             if time.time() < self.slow_until:
                 return 429, {"detail": "Too many tries.", "code": "slow", "retry_after": max(1, int(self.slow_until - time.time() + 0.99))}

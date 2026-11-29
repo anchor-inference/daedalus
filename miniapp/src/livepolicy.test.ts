@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { setLang } from "./i18n";
-import { amount, billingsInUse, buildPolicy, fieldSection, formOf, freshForm, generatePassword, lockAll, measurable, revalue, summarize, toggleAllowed, toggleIn, withOwn, type LiveOptions, type RolePreset } from "./livepolicy";
+import { amount, billingsInUse, buildPolicy, fieldSection, formOf, freshForm, generatePassword, lockAll, measurable, revalue, summarize, toggleAllowed, toggleIn, unpricedUncounted, withOwn, type LiveOptions, type RolePreset } from "./livepolicy";
 import { allowedEfforts, roleLocked, type VisitLimits } from "./visit";
 
 const preset = (id: string, provider: string, billing: "subscription" | "metered", efforts: string[] = [], accounts: string[] = []): RolePreset => ({
@@ -185,12 +185,33 @@ describe("a live link's policy", () => {
     form.roles.main = { ...form.roles.main, mode: "set", allowed: [{ preset: "flash", accounts: [], efforts: [] }] };
     const said = summarize(form, OPTIONS, true);
     expect(said).toContain("Opens with a password.");
-    expect(said).toContain("Chats with opus or one of 1 more models.");
+    expect(said).toContain("Chats with opus or 1 more model.");
     expect(said).toContain("$5.00");
     expect(said).toContain("3% of the week");
     expect(said).toContain("No terminals.");
     expect(said).toContain("loses 1 reach");
     expect(summarize(freshForm(OPTIONS), OPTIONS, false)).toContain("no password");
+    // The count agrees with its noun in Russian too: "ещё 1 моделей" was built by hand.
+    setLang("ru");
+    expect(summarize(form, OPTIONS, true)).toContain("или ещё с 1 моделью.");
+    form.roles.main = { ...form.roles.main, allowed: [{ preset: "flash", accounts: [], efforts: [] }, { preset: "sonnet", accounts: [], efforts: [] }] };
+    expect(summarize(form, OPTIONS, true)).toContain("или одной из ещё 2 моделей.");
+    setLang("en");
+  });
+
+  it("leaves a host session's files to read and a container's to change, and marks a link that counts no unpriced model", () => {
+    const host: LiveOptions = { ...OPTIONS, place: "host", terminals: ["all", "none"], shell: ["all", "none"], files: ["all", "read", "none"] };
+    expect(buildPolicy(freshForm(host), host).files).toBe("read");
+    const container: LiveOptions = { ...OPTIONS, files: ["all", "read", "none"] };
+    expect(buildPolicy(freshForm(container), container).files).toBe("all");
+    // A link from before the setting keeps every file tool, as it did.
+    expect(formOf({ roles: {} }, host).files).toBe("all");
+    expect(formOf({ roles: {}, files: "none" }, host).files).toBe("none");
+    expect(fieldSection("policy.files")).toBe("terminals");
+    expect(unpricedUncounted({ budget_usd: 3 })).toBe(true);
+    expect(unpricedUncounted({ budget_usd: 3, allow_unpriced: true })).toBe(false);
+    expect(unpricedUncounted({ budget_weekly_pct: 3 })).toBe(false);
+    expect(unpricedUncounted(undefined)).toBe(false);
   });
 
   it("makes a password of four groups and names a refused field's section", () => {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { attachmentSource } from "./attachments";
-import { ownerOnly, routed, shareToken } from "./visit";
+import { tabsFor } from "./panel";
+import { ownerOnly, routed, setVisitLimits, shareToken, visitFiles } from "./visit";
 
 const TOKEN = "A".repeat(43);
 
@@ -43,5 +44,24 @@ describe("a live link's page", () => {
     } finally {
       window.history.pushState({}, "", "/");
     }
+  });
+
+  it("draws no Files tab where the link leaves the visitor none of the conversation's files", () => {
+    const limits = (files: "all" | "read" | "none") => ({ roles: {}, budget: { usd: null, weekly_pct: null }, terminals: "none" as const, files });
+    window.history.pushState({}, "", `/v/${TOKEN}/`);
+    try {
+      setVisitLimits(limits("read"));
+      expect(visitFiles()).toBe("read");
+      expect(tabsFor("session")).toContain("files");
+      setVisitLimits(limits("none"));
+      expect(tabsFor("session")).not.toContain("files");
+      expect(tabsFor("session")).not.toContain("preview");
+    } finally {
+      setVisitLimits(null);
+      window.history.pushState({}, "", "/");
+    }
+    // The operator's app is never narrowed by it.
+    expect(visitFiles()).toBe("all");
+    expect(tabsFor("session")).toContain("files");
   });
 });

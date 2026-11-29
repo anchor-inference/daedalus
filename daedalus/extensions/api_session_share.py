@@ -31,8 +31,8 @@ A link with a password opens its page and the page's files to anyone, and nothin
 typed it: every route and socket answers ``401 locked`` (sockets close with 4401) until the browser holds the
 link's pass, a cookie this door sets on ``POST /api/share/unlock``, scoped to the link's own path, and reads
 itself before it drops the cookies like any other. What the link's policy narrows is narrowed here too: the
-terminals it shows (``all``, the container's alone, or ``none``, answered as if the session had none), and a
-spent budget, which refuses what would start a turn with ``402 budget`` before the handler runs. The model
+terminals it shows (``all``, the container's alone, or ``none``, answered as if the session had none), the
+folder's files (``read`` refuses the uploads, ``none`` the Files tab altogether), and a spent budget, which refuses what would start a turn with ``402 budget`` before the handler runs. The model
 picks a policy allows are judged by the handlers that take them, which read the policy of the link named on
 the request (``share_policy``).
 
@@ -56,6 +56,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import FileResponse
 
+from daedalus.config import is_keyproxy_url, keyproxy_upstream
 from daedalus.extensions import api_services_door, share_policy
 from daedalus.extensions.api_panel import picker_settings
 from daedalus.extensions.session_share import (
@@ -70,6 +71,7 @@ from daedalus.extensions.session_share import (
     seconds_left,
 )
 from daedalus.host import share_roles, share_spend, share_tools, share_turns
+from daedalus.providers.accounts import ACCOUNT_UPSTREAMS
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -232,6 +234,8 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         # The slash commands are not: most of them act on the whole installation (/delete, /rebuild,
         # /settings), so a visitor's composer offers none and the route that runs them is not on this list.
         ("GET", "/api/commands", OWN),
+        # The accounts the visitor's model picker offers: those the link lets them pick, names only.
+        ("GET", "/api/subscription-accounts", OWN),
         ("GET", "/api/skills", OPEN),
         ("GET", "/api/asr", OPEN),
         ("GET", "/api/settings", OWN),
@@ -249,10 +253,19 @@ NARROWED: dict[str, Callable[[str], dict[str, str]]] = {
 }
 """The query this door gives a whole-app listing: the session alone. What the visitor asked is kept only
 where it cannot widen the answer (``after``, ``types``, ``client``, ``kind``, ``last``, ``output``)."""
-OWN_PATHS = {"/api/share": "/api/share/link", "/api/settings": "/api/share/settings", "/api/auth/me": "/api/share/me", "/api/commands": "/api/share/commands"}
-SPENDING = re.compile(_S + r"/(messages|retry|answer|asks/answer|steer/" + _PART + ")")
+OWN_PATHS = {"/api/share": "/api/share/link", "/api/settings": "/api/share/settings", "/api/auth/me": "/api/share/me", "/api/commands": "/api/share/commands",
+             "/api/subscription-accounts": "/api/share/accounts"}
+SPENDING = re.compile(_S + r"/(messages|upload|transcribe|retry|answer|asks/answer|steer/" + _PART + ")")
 """The routes that start or feed a turn of the agent: refused once the link's budget is spent, since a
-turn is what spends it. Stopping, reading and approving are not, so a visitor can still end what runs."""
+turn is what spends it. Stopping, reading and approving are not, so a visitor can still end what runs.
+A message sent with files (``upload``) starts a turn as a plain one does, and was let through a spent link
+until it was listed here; a voice note is a call of the speech service, which may cost."""
+FOLDER_READS = re.compile(_S + rf"(/folders/{_ID})?/(files|files/grep|files/search|download)")
+"""The Files tab's reads of the session's folders: refused when the link's ``files`` is ``none``."""
+FOLDER_WRITES = re.compile(_S + rf"(/folders/{_ID})?/files/upload")
+"""The Files tab's uploads into the session's folders: refused unless the link's ``files`` is ``all``. A
+message's own attachments (``…/upload``) are not among them: they land in the conversation's inbox under
+names of their own, replace nothing of what is there, and are the message the visitor came to send."""
 NO_TERMINALS = {"envs": [], "terminals": [], "capacity": {"running": 0, "cap": 0, "queued": 0}}
 KEPT_QUERY = frozenset({"after", "types", "client", "kind", "limit", "tail", "before"})
 
@@ -407,6 +420,12 @@ class ShareDoor:
             if not socket and method == "POST" and rest == UNLOCK:
                 await self.unlock(shares, row, token, scope, receive, send)
                 return
+            if not socket and method == "GET" and rest == UNLOCK:
+                # How long the link still waits out its guessers. The count is kept on the link's row, so a
+                # page opened again (or the host restarted) after too many tries showed an open form, and
+                # learned of the wait only by spending one more try on it.
+                await answer_json(send, 200, {"retry_after": await shares.waiting(str(row["id"]))})
+                return
             if not any(pass_valid(row, value) for value in cookies(scope, PASS_COOKIE)):
                 await (refuse_socket(receive, send, 4401) if socket else answer(send, 401, "this link asks for its password", "locked"))
                 return
@@ -424,6 +443,12 @@ class ShareDoor:
         terminals = share_policy.terminals(policy)
         if not await self.allowed(rule, match, sid, terminals):
             await (refuse_socket(receive, send) if socket else answer(send, 404, "not in this conversation"))
+            return
+        reach = share_policy.files(policy)
+        if (reach != "all" and FOLDER_WRITES.fullmatch(rest)) or (reach == "none" and FOLDER_READS.fullmatch(rest)):
+            # The visitor's own hands on the folder obey the same setting as the agent's: a link that keeps
+            # the agent from changing the operator's files must not hand the visitor an upload instead.
+            await answer(send, 403, "this link does not open the conversation's files that way", "files")
             return
         if rule == NARROW and rest == "/api/terminals" and terminals == "none":
             await answer_json(send, 200, NO_TERMINALS)
@@ -759,6 +784,35 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                 picked["model"] = {"preset": str(main.get("preset") or "")}
         return picked
 
+    @api.get("/api/share/accounts")
+    async def share_accounts(who: dict[str, Any] = Depends(visitor)) -> dict[str, Any]:
+        """The subscription accounts the visitor's account chip offers: of the model their turns run on,
+        only those the link lets them switch to, by name and nothing more (no address, plan, usage or the
+        command that signs one in). The chip read the operator's whole listing, which the door refused,
+        so a link that let the visitor choose between two accounts gave them no way to."""
+        state = await manager.get_state(str(who["session_id"]))
+        if state is None:
+            raise HTTPException(404, "no such session")
+        policy = await link_policy(who)
+        rule = share_turns.rule_of(policy, "main")
+        chosen = share_turns.choice(rule, share_turns.pick_of(state.metadata, str(who["share"]))) if rule is not None else None
+        preset_id = str((chosen or {}).get("preset") or "") or str((await manager.live.load(state.session.id)).get("preset") or "")
+        preset = app.config.presets.get(preset_id)
+        provider = app.config.providers.get(preset.provider) if preset is not None else None
+        upstream = keyproxy_upstream(provider.base_url) if provider is not None and is_keyproxy_url(provider.base_url) else ""
+        if not upstream or upstream not in ACCOUNT_UPSTREAMS:
+            return {"upstreams": []}
+        store = manager.subscription_accounts
+        default = store.choice(upstream).default_account
+        accounts = [
+            {"id": account.id, "label": account.label, "default": account.id == default, "configured": True, "usage": None}
+            for account in store.accounts(upstream)
+            if share_policy.allows(policy, "main", preset_id, None, account.id)
+        ]
+        # "Follow the usual order" is a pick of its own, which a link that names its accounts may leave out.
+        follow = share_policy.allows(policy, "main", preset_id, None, "")
+        return {"upstreams": [{"upstream": upstream, "accounts": accounts, "follow": follow}]}
+
     @api.get("/api/share/commands")
     async def share_commands(_: dict[str, Any] = Depends(visitor)) -> list[dict[str, Any]]:
         return []
@@ -804,7 +858,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         # A turn already under way was given its tools before the link existed; a visitor's steer into
         # it must not find the ones a shared conversation does not have.
         share_tools.mark_shared(manager, session_id)
-        share_tools.mark_shell(manager, session_id, policy or {}, await place_of(session_id))
+        share_tools.mark_reach(manager, session_id, policy or {}, await place_of(session_id))
         return made
 
     @api.get("/api/sessions/{session_id}/live-shares/options")
@@ -818,6 +872,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             "terminals": share_policy.terminal_choices(place),
             # The agent's own commands: on a session in a host folder they run on the operator's computer.
             "shell": share_policy.terminal_choices(place),
+            # The session's files, for the agent and for the visitor's Files tab alike.
+            "files": list(share_policy.FILES),
             "withheld": share_tools.withheld(app, session_id),
         }
 
@@ -831,8 +887,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             raise HTTPException(404, "no such session")
         policy = await policy_of(session_id, body.policy)
         if policy is not None:
-            # A tightened shell holds from the turn's next call, as a new link's does.
-            share_tools.mark_shell(manager, session_id, policy, await place_of(session_id))
+            # Tightened commands or files hold from the turn's next call, as a new link's do.
+            share_tools.mark_reach(manager, session_id, policy, await place_of(session_id))
         try:
             return await found.update(session_id, share_id, label=body.label, password=body.password, clear_password=body.clear_password,
                                       policy=policy, expires_hours=body.expires_hours)

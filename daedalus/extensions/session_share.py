@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import secrets
 import time
@@ -325,6 +326,13 @@ class SessionShares:
 
     async def _forget_tries(self, share_id: str) -> None:
         await self.app.db.execute("UPDATE session_shares SET unlock_failures = 0, unlock_wait_until = NULL WHERE id = ?", (share_id,))
+
+    async def waiting(self, share_id: str) -> int:
+        """Whole seconds the link still refuses passwords for after too many wrong ones; 0 when it takes one."""
+        row = await self.app.db.fetchone("SELECT unlock_wait_until FROM session_shares WHERE id = ?", (share_id,))
+        until = _when(row["unlock_wait_until"]) if row is not None else None
+        left = (until - datetime.now(UTC)).total_seconds() if until is not None else 0.0
+        return max(0, math.ceil(left))
 
     async def touch(self, share_id: str, visitor: str, name: str) -> None:
         """Record that a visitor used the link; at most every :data:`TOUCH_SECONDS` per visitor."""

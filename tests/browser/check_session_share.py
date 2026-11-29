@@ -2,7 +2,8 @@
 
 The operator makes the link in the share dialog. A fresh browser context, which holds nothing of the
 operator's, opens it on the services door, gives a name, sends a message and watches the answer stream
-in; the Files tab shows what the agent wrote. With the link's token in hand the API refuses another
+in; the Files tab shows what the agent wrote. Links that leave the files to read only or not at all, and
+terminals kept to the container, are opened the same way. With the link's token in hand the API refuses another
 session, the settings, the secrets and the session list. The operator's header counts the visitor. Then
 the link is revoked and the open page loses the conversation at once.
 
@@ -68,13 +69,20 @@ class SlowProvider(ScriptedProvider):
         self.started = threading.Event()
         self.helpers: list[tuple[str, str]] = []
         """``(purpose, model)`` of each short helper call (a title, a summary), in order."""
+        self.surfaces: list[set[str]] = []
+        """The tool names each streamed request offered, in order: a turn with no ``Write`` is still a turn."""
+
+    def accepts_images(self, model: str) -> bool:
+        """It takes pictures, so ImageView hands the picture back with its result instead of a description."""
+        return True
 
     async def complete_text(self, request: Any) -> Any:  # type: ignore[override]
         self.helpers.append((str(getattr(request.observability, "call_purpose", "") or ""), str(request.model)))
         return await super().complete_text(request)
 
     async def stream_with_tools(self, request: Any) -> AsyncIterator[ProviderDelta]:  # type: ignore[override]
-        if not any(tool.name == "Write" for tool in request.tools):
+        self.surfaces.append({tool.name for tool in request.tools})
+        if not any(tool.name in ("Write", "Read", "HistorySearch") for tool in request.tools):
             yield ProviderDelta(kind=ProviderDeltaKind.text, content="Menu")
             yield ProviderDelta(kind=ProviderDeltaKind.usage, usage={"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0})
             yield ProviderDelta(kind=ProviderDeltaKind.finish, finish_reason="stop")
@@ -127,6 +135,11 @@ class Host:
         self.provider = SlowProvider()
         self.app: Application | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
+
+    def run(self, work: Any) -> Any:
+        """A coroutine on the host's loop, from the browser's thread: what the host's own code would do."""
+        assert self.loop is not None
+        return asyncio.run_coroutine_threadsafe(work, self.loop).result(timeout=30)
 
     def publish(self, kind: str, payload: dict[str, Any], **ids: str) -> None:
         """An event on the host's bus, from the browser's thread, as the host's own code would publish it."""
@@ -229,7 +242,10 @@ def attached_files(browser: Any, host: Host, base: str, token: str, api: Any) ->
                      files=[("files", ("sent-chart.png", png(48, 32, (200, 60, 60)), "image/png")),
                             ("files", ("sent-report.csv", b"item,price\nbread,3\ncoffee,2\n", "text/csv"))])
     assert put.status_code == 200, put.text
+    # The first step looks at the chart: its picture comes back with the tool's result and is served by the call.
+    looked = f"call_{len(host.provider.requests) + 1}"
     script = [
+        {"tool": "ImageView", "args": {"path": "sent-chart.png"}},
         {"tool": "SendFile", "args": {"path": "sent-report.csv"}},
         {"tool": "SendFile", "args": {"path": "sent-chart.png"}},
         {"tool": "AttachMedia", "args": {"items": [{"path": "sent-chart.png", "alt": "chart"}]}},
@@ -246,6 +262,14 @@ def attached_files(browser: Any, host: Host, base: str, token: str, api: Any) ->
             break
     else:
         raise AssertionError("the gallery's run did not finish")
+    # A file orchestration keeps by handle, carried by a message of this conversation as its attachment.
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    from daedalus.host import attached_files as kept_files
+    manager = host.app.manager  # type: ignore[union-attr]
+    kept = host.run(manager.files.add(png(40, 30, (40, 160, 90)), name="kept-plan.png", mime="image/png", origin="operator", scope="main", actor="operator"))
+    host.run(manager.sessions.append_transcript(gallery, [Message(role=MessageRole.user, content_blocks=[TextBlock(text="The plan, kept")],
+                                                                  metadata={kept_files.METADATA_KEY: [kept_files.kept_entry(kept.id, "kept-plan.png", "image/png", 0)]})]))
     link = api("POST", f"/api/sessions/{gallery}/live-shares", {})["url"]
 
     guest = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -258,10 +282,20 @@ def attached_files(browser: Any, host: Host, base: str, token: str, api: Any) ->
     def decoded(selector: str) -> list[int]:
         return page.eval_on_selector_all(selector, "els => els.map(e => e.complete ? e.naturalWidth : 0)")
 
-    # The picture the operator attached: a thumbnail above their message.
-    expect(page.locator(".msg-thumb.ready img")).to_have_count(1, timeout=15000)
+    # The picture the operator attached, and the kept file a message carries: thumbnails above their messages,
+    # the kept one through the conversation's own route.
+    expect(page.locator(".msg-thumb.ready img")).to_have_count(2, timeout=15000)
     page.wait_for_function("() => [...document.querySelectorAll('.msg-thumb.ready img')].every(e => e.complete && e.naturalWidth > 0)", timeout=10000)
-    assert decoded(".msg-thumb.ready img") == [64], decoded(".msg-thumb.ready img")
+    assert sorted(decoded(".msg-thumb.ready img")) == [40, 64], decoded(".msg-thumb.ready img")
+    kept_src = page.eval_on_selector_all(".msg-thumb.ready img", "els => els.map(e => e.currentSrc || e.src)")
+    assert any(f"/api/sessions/{gallery}/kept/{kept.id}/download" in src for src in kept_src) or any(src.startswith("blob:") for src in kept_src), kept_src
+    # The picture the agent's ImageView returned, as the browser decodes it from the call's own route.
+    token_path = "/v/" + link.split("/v/")[1].rstrip("/")
+    width = page.evaluate(f"""() => new Promise(resolve => {{ const img = new Image(); img.onload = () => resolve(img.naturalWidth); img.onerror = () => resolve(-1);
+        img.src = '{token_path}/api/sessions/{gallery}/tool-results/{looked}/images/download?path=image-1.png'; }})""")
+    assert width == 48, f"the tool's picture did not reach the visitor: {width}"
+    status = page.evaluate(f"() => fetch('{token_path}/api/sessions/{gallery}/kept/{kept.id}/download?path=kept-plan.png').then(r => r.status)")
+    assert status == 200, status
     # The file they attached: a card that opens the file in the panel with its words in it.
     card = page.locator(".msg-file", has_text="notes.txt")
     expect(card).to_have_count(1)
@@ -349,6 +383,75 @@ def limits_held(browser: Any, host: Host, base: str, api: Any) -> None:
     guest.close()
 
 
+def files_held(browser: Any, host: Host, base: str, token: str, api: Any) -> None:
+    """What a link leaves of the conversation's files, for the agent and for the visitor's own hands, and the
+    terminals kept to the container. Read only: the visitor's turn offers the agent reading tools and no
+    writing ones, the Files tab lists the folder with no upload, and an upload is refused. None: the menu
+    has no Files tab and the folder's routes are refused. Terminals in the container only: the stream
+    carries a container terminal's events and none of a host terminal's."""
+    chat = api("POST", "/api/sessions", {"title": word("Ledger", "Книга учёта")})["id"]
+    put = httpx.post(f"{base}/api/sessions/{chat}/files/upload", headers={"x-daedalus-token": token}, timeout=30,
+                     files=[("files", ("ledger.csv", b"day,sum\nmonday,12\n", "text/csv"))])
+    assert put.status_code == 200, put.text
+    reading = api("POST", f"/api/sessions/{chat}/live-shares", {"policy": {"files": "read", "shell": "none", "terminals": "none"}})
+    assert reading["policy"].get("files") == "read", reading["policy"]
+    v = "/v/" + reading["url"].split("/v/")[1].rstrip("/")
+    guest = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = guest.new_page()
+    page.goto(f"{reading['url']}?lang={LANG}")
+    expect(page.locator(".composer")).to_be_visible(timeout=15000)
+    host.provider.script = [{"text": "streamed"}]
+    asked = len(host.provider.surfaces)
+    page.locator(".composer .composer-field").fill(word("What is in the ledger?", "Что в книге учёта?"))
+    page.locator(".composer .roundbtn.primary").click()
+    deadline = time.monotonic() + 30
+    while not any("Read" in tools for tools in host.provider.surfaces[asked:]) and time.monotonic() < deadline:
+        page.wait_for_timeout(100)
+    offered = next((tools for tools in host.provider.surfaces[asked:] if "Read" in tools), set())
+    assert {"Read", "Find", "Search"} <= offered and not offered & {"Write", "Edit", "AppendFile", "FinalizeFile", "Exec"}, sorted(offered)
+    wait_idle(api, chat)
+    page.get_by_role("button", name=word("Session actions", "Действия с сессией")).click()
+    page.get_by_role("menuitem", name=word("Project files", "Файлы проекта")).click()
+    expect(page.locator(".panel").get_by_text("ledger.csv").first).to_be_visible(timeout=10000)
+    expect(page.locator(".panel").get_by_role("button", name=word("upload", "загрузить"))).to_have_count(0)
+    shot(page, "files-read")
+    sent = page.evaluate(f"""() => {{ const form = new FormData(); form.append('files', new Blob(['x']), 'note.txt');
+        return fetch('{v}/api/sessions/{chat}/files/upload', {{method: 'POST', body: form}}).then(r => r.status); }}""")
+    assert sent == 403, sent
+    # Terminals kept to the container: the link's row says so (a host session offers no such choice, so the
+    # row is written as a container session's link would be), and the stream sorts the terminals' events.
+    host.run(host.app.db.execute("UPDATE session_shares SET policy = ? WHERE id = ?", ('{"files": "read", "shell": "none", "terminals": "container"}', reading["id"])))  # type: ignore[union-attr]
+    page.evaluate(f"""() => {{ window.__titles = []; const source = new EventSource('{v}/api/events?session={chat}');
+        source.addEventListener('terminal.title', (e) => window.__titles.push(JSON.parse(e.data).terminal_id));
+        source.addEventListener('session.status', () => window.__titles.push('status'));
+        return new Promise(resolve => source.addEventListener('hello', () => resolve(true))); }}""")
+    host.publish("terminal.created", {"env": "container", "owner_kind": "session", "owner_id": chat, "title": "", "cwd": "/workspace", "profile": "shell", "sandbox": True},
+                 session_id=chat, terminal_id="boxed-term")
+    host.publish("terminal.title", {"title": "cat ~/.ssh/config"}, session_id=chat, terminal_id="host-term")
+    host.publish("terminal.title", {"title": "npm test"}, session_id=chat, terminal_id="boxed-term")
+    host.publish("session.status", {"status": "idle"}, session_id=chat)
+    page.wait_for_function("() => window.__titles.includes('status')", timeout=10000)
+    page.wait_for_timeout(300)
+    titles = page.evaluate("() => window.__titles")
+    assert titles == ["boxed-term", "status"], f"a host terminal's event reached the visitor: {titles}"
+    guest.close()
+
+    # No files at all: no Files tab in the menu, and the folder's routes are refused.
+    closed = api("POST", f"/api/sessions/{chat}/live-shares", {"policy": {"files": "none", "shell": "none", "terminals": "none"}})
+    v = "/v/" + closed["url"].split("/v/")[1].rstrip("/")
+    guest = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = guest.new_page()
+    page.goto(f"{closed['url']}?lang={LANG}")
+    expect(page.locator(".composer")).to_be_visible(timeout=15000)
+    page.get_by_role("button", name=word("Session actions", "Действия с сессией")).click()
+    expect(page.get_by_role("menuitem", name=word("Notes", "Заметки"))).to_be_visible()
+    expect(page.get_by_role("menuitem", name=word("Project files", "Файлы проекта"))).to_have_count(0)
+    page.keyboard.press("Escape")
+    statuses = page.evaluate(f"() => Promise.all(['files', 'download?path=ledger.csv', 'files/search?q=day'].map(p => fetch('{v}/api/sessions/{chat}/' + p).then(r => r.status)))")
+    assert statuses == [403, 403, 403], statuses
+    guest.close()
+
+
 def open_attachments(page: Any) -> None:
     """The Attachments tab of the visitor's panel, through the menu a visitor has."""
     page.get_by_role("button", name=word("Session actions", "Действия с сессией")).click()
@@ -397,7 +500,14 @@ def main() -> None:
         # commands are set, and a new link starts with them off. The translation and service models are rows
         # of their own, kept at their present values.
         expect(window.locator("[data-shell-host]")).to_be_visible()
-        expect(window.locator("[data-shell='none'] input")).to_be_checked()
+        expect(window.locator("[data-live-row='shell']")).to_have_attribute("data-value", "none")
+        # The files there are the operator's own, so a new link reads them and changes none; this conversation's
+        # agent is to write a file for its visitor, which the operator allows here by hand.
+        files_row = window.locator("[data-live-row='files']")
+        expect(files_row).to_have_attribute("data-value", "read")
+        expect(files_row.locator("[role=radio][aria-checked=true]")).to_have_text(word("Read", "Читать"))
+        files_row.get_by_role("radio", name=word("Change", "Менять"), exact=True).click()
+        expect(files_row).to_have_attribute("data-value", "all")
         expect(window.locator(".live-role[data-role='service']")).to_have_count(1)
         expect(window.locator(".live-role[data-role='translation']")).to_have_count(1)
         own_row = main_role.locator(".live-allowed-row[data-preset='fake']")
@@ -419,7 +529,7 @@ def main() -> None:
         own.keyboard.press("Escape")
         share_token = link.split("/v/")[1].rstrip("/")
         whole = api("GET", f"/api/sessions/{mine}/live-shares")["links"][0]["policy"]
-        assert whole.get("shell") == "none" and {"service", "translation"} <= set(whole["roles"]) and whole.get("allow_unpriced") is False, whole
+        assert whole.get("shell") == "none" and whole.get("files", "all") == "all" and {"service", "translation"} <= set(whole["roles"]) and whole.get("allow_unpriced") is False, whole
         stored = api("GET", f"/api/sessions/{mine}/live-shares")["links"][0]["policy"]["roles"]
         kept = stored["main"]
         assert kept == {"preset": "fake", "effort": "high", "account": "", "allowed": [{"preset": "fake", "accounts": [], "efforts": ["high", "low"]},
@@ -597,6 +707,9 @@ def main() -> None:
 
         # 5c. What the link holds beyond the models: its notes, its service model, its event stream.
         limits_held(browser, host, base, api)
+
+        # 5d. What it leaves of the conversation's files, and terminals kept to the container.
+        files_held(browser, host, base, token, api)
 
         # 6. Revoked: the open page loses the conversation at once.
         listed = api("GET", f"/api/sessions/{mine}/live-shares")

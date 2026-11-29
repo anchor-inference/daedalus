@@ -1,7 +1,7 @@
 """Every page of settings keeps one row grammar, in a real browser.
 
-Opens every section of Settings and the Atlas mode's own settings screen at 1920 and 390 px, dark, and
-measures each row of every card. It fails when:
+Opens every section of Settings, the Atlas mode's own settings screen, a live link's window and the
+calendar's settings sheet at 1920 and 390 px, dark, and measures each row of every card. It fails when:
 
   (a) two controls of one kind differ in height, or (except a button's or a segmented choice's width
       on a desktop, which is their words') in width;
@@ -25,6 +25,7 @@ Exit 0 when every page holds.
 from __future__ import annotations
 
 import collections
+import functools
 import json
 import os
 import sys
@@ -33,8 +34,10 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import api_stub  # noqa: E402
 from api_stub import DEFAULT_APP, expect_app  # noqa: E402
-from screenshots import UNHANDLED, stub  # noqa: E402
+from calendar_stub import ZONE, CalendarStub  # noqa: E402
+from screenshots import S1, UNHANDLED, stub  # noqa: E402
 
 BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
@@ -99,6 +102,12 @@ MEASURE = r"""
 """
 
 
+def calendar_route(planner: CalendarStub, route) -> None:  # type: ignore[no-untyped-def]
+    """The calendar's own routes from its stub, the rest from the installation's."""
+    if not planner.fulfil(route):
+        stub(route)
+
+
 def distinct(values: list[float]) -> list[float]:
     """The values that differ by more than a pixel of rounding."""
     out: list[float] = []
@@ -153,7 +162,8 @@ def check(width: int, pages: dict[str, dict]) -> list[str]:
         for name, values in measures.items():
             found = distinct([v for v, _ in values])
             if len(found) > 1:
-                faults.append(f"(a) {width}: {kind} {name} takes {len(found)} values {found}: " + ", ".join(f"{w} {v:.0f}" for v, w in values if abs(v - found[0]) > 1.01)[:600])
+                common = collections.Counter(round(v) for v, _ in values).most_common(1)[0][0]
+                faults.append(f"(a) {width}: {kind} {name} takes {len(found)} values {found}: " + ", ".join(f"{w} {v:.0f}" for v, w in values if abs(v - common) > 1.01)[:600])
     for name, values in gaps.items():
         found = sorted({v for v, _ in values}, key=str)
         if len(found) > 1:
@@ -185,7 +195,43 @@ def main() -> int:
                     continue
                 page.wait_for_timeout(300)
                 pages[section] = page.evaluate(MEASURE)
-            assert len(pages) >= 30, f"only {len(pages)} sections drew rows at {width}"
+            # Two windows outside Settings draw settings rows too: a live link's (its access, limits, commands,
+            # files and terminals) and the calendar's settings sheet.
+            api_stub.LIVE = api_stub.LiveLinks()
+
+            def links(route) -> None:  # type: ignore[no-untyped-def]
+                parts = route.request.url.split("?", 1)[0].split("/api/", 1)[1].split("/")
+                body = json.loads(route.request.post_data) if route.request.post_data else None
+                status, kind, answer = api_stub.LIVE.answer(route.request.method, S1, parts[3] if len(parts) > 3 else "", body)
+                route.fulfill(status=status, content_type=kind, body=answer)
+
+            page.route(f"**/api/sessions/{S1}/live-shares**", links)
+            page.goto(f"{BASE}/agents/{S1}?token=t&lang=ru")
+            page.get_by_role("button", name="Действия с сессией", exact=True).click()
+            page.wait_for_selector(".ph-session-menu, [role='menu']", timeout=5000)
+            menu = page.locator(".ph-session-menu")
+            (menu.get_by_role("button", name="Поделиться…", exact=True) if menu.count() else page.get_by_role("menuitem", name="Поделиться…", exact=True)).click()
+            page.locator(".live-links").get_by_role("button", name="Создать живую ссылку").click()
+            page.wait_for_selector("[data-live-window] .set-card .settings-row", timeout=10000)
+            page.wait_for_timeout(300)
+            pages["@live-link"] = page.evaluate(MEASURE)
+            context.close()
+            context = browser.new_context(viewport={"width": width, "height": 1000}, color_scheme="dark", timezone_id=ZONE, locale="ru-RU")
+            page = context.new_page()
+            planner = CalendarStub(lang="ru", plan=False)
+            page.route("**/api/**", functools.partial(calendar_route, planner))
+            page.goto(f"{BASE}/calendar?token=t&lang=ru")
+            page.wait_for_selector(".cal-header, .cal-app, main", timeout=15000)
+            gear = page.get_by_role("button", name="Настройки календаря")
+            if gear.count():
+                gear.first.click()
+            else:
+                page.get_by_role("button", name="Меню календаря").click()
+                page.get_by_role("menuitem", name="Настройки календаря").click()
+            page.wait_for_selector(".cal-settings .set-card .settings-row", timeout=10000)
+            page.wait_for_timeout(300)
+            pages["@calendar"] = page.evaluate(MEASURE)
+            assert len(pages) >= 32, f"only {len(pages)} sections drew rows at {width}"
             faults += check(width, pages)
             context.close()
         browser.close()

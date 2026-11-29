@@ -270,6 +270,10 @@ class HostInferenceAdmission:
         if (note := await share_spend.unpriced_refused(self.manager, share, endpoint, request.model)) is not None:
             raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
                 reason=ProviderFailureReason.budget, retryable=False, provider_message=note))
+        usd, pct = await share_spend.bound(self.manager.db, self.manager.config, endpoint, request)
+        if (note := await share_spend.reserve(self.manager, share, usd, pct)) is not None:
+            raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
+                reason=ProviderFailureReason.budget, retryable=False, provider_message=note))
 
     async def cost(self, reservation_id: str, raw: dict[str, Any], normalized: dict[str, Any]) -> float | None:
         row = await self.db.fetchone("SELECT quote_json FROM inference_reservations WHERE id = ?", (reservation_id,))
