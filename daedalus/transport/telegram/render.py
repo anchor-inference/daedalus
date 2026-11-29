@@ -33,6 +33,8 @@ _TOOL_ICONS = {
     "Read": "📖",
     "Write": "✏️",
     "Edit": "✏️",
+    "AppendFile": "✏️",
+    "FinalizeFile": "✅",
     "Find": "🔎",
     "Search": "🔎",
     "WebFetch": "🌐",
@@ -343,7 +345,7 @@ class RunRenderer:
             args = p.get("final_input") or {}
             v.tool_lines[call_id] = len(v.tools)
             v.tools.append(f"{_TOOL_ICONS.get(name, '•')} {name} {_args_summary(name, args)}")
-            if name in ("Write", "Edit") and args.get("path"):
+            if name in ("Write", "AppendFile", "FinalizeFile", "Edit") and args.get("path"):
                 v.changed_files.add(str(args["path"]))
             if name == "Widget" and isinstance(args, dict):
                 v.widget_calls[call_id] = " ".join(str(args.get("title") or "").split())[:120]
