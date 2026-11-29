@@ -637,7 +637,7 @@ class NudgeBook:
             raise ValueError("the reminder's time needs its offset")
         nudge_id = uuid.uuid4().hex
         pages = [dict(page)] if page else []
-        action = {"type": "open", "link": f"/app/atlas/wiki/{page['slug']}" if page else "/app/atlas", "reminder_id": reminder_id}
+        action = {"type": "open", "link": f"/app/atlas/memory/pages/{page['slug']}" if page else "/app/atlas", "reminder_id": reminder_id}
         await self.db.execute(
             "INSERT INTO atlas_nudges(id, kind, subject_key, subject_hash, title, body, pages_json, action_json, score, status, due_at, created_at)"
             " VALUES (?, ?, ?, '', ?, '', ?, ?, 1, 'queued', ?, ?)",

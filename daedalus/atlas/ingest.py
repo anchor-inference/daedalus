@@ -31,7 +31,6 @@ import json
 import logging
 import mimetypes
 import re
-import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -53,6 +52,7 @@ from daedalus.atlas.extract import (
 )
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
 from daedalus.atlas.model import EpisodeItem
+from daedalus.atlas.nudges import NudgeBook
 from daedalus.atlas.profile import append_line, ensure_profile
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import (
@@ -1594,16 +1594,10 @@ async def file_reminder(store: AtlasStore, text: str, at: str, slug: str = "") -
     reminder_id = None
     if node is not None:
         reminder_id = (await store.create_reminder(node_slug=node["slug"], trigger_kind="date", trigger_value=when.isoformat()))["id"]
-    nudge_id = uuid.uuid4().hex
-    pages = [{"slug": node["slug"], "title": node["title"]}] if node is not None else []
-    action = {"type": "open", "link": f"/app/atlas/wiki/{node['slug']}" if node is not None else "/app/atlas", "reminder_id": reminder_id}
-    # The same row, in the same shape, as the conversation's RemindMe writes; the suggestions' runner fires it.
-    await store.db.execute(
-        "INSERT INTO atlas_nudges(id, kind, subject_key, subject_hash, title, body, pages_json, action_json, score, status, due_at, created_at)"
-        " VALUES (?, 'remind', ?, '', ?, '', ?, ?, 1, 'queued', ?, ?)",
-        (nudge_id, f"remind:{nudge_id}", text[:300], json.dumps(pages, ensure_ascii=False), json.dumps(action, ensure_ascii=False),
-         when.astimezone(UTC).isoformat(timespec="seconds"), now.isoformat(timespec="seconds")))
-    return nudge_id
+    # The same row as the conversation's RemindMe writes, by the same function, so the two cannot drift apart.
+    made = await NudgeBook(store.db).create_reminder(text, when, page={"slug": node["slug"], "title": node["title"]} if node is not None else None,
+                                                     reminder_id=reminder_id, now=now)
+    return made.id
 
 
 def _spent() -> dict[str, Any] | None:

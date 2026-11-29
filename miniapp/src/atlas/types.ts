@@ -30,6 +30,9 @@ export type NodeRow = {
 };
 
 export type AtlasNode = NodeRow & {
+  /** The page it was moved under, by slug; null for a page at the top. */
+  parent_slug?: string | null;
+  role?: string;
   body_md: string;
   frontmatter: Record<string, unknown>;
   file_hash: string;

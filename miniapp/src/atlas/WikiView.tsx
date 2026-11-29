@@ -308,6 +308,7 @@ function History({ slug, onUndo }: { slug: string; onUndo: (revision: Revision) 
 }
 
 function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (text: string) => void }) {
+  const { index: links } = useLinks();
   const { data, error, loading, refresh } = useQuery<NodeDetail>(nodeKey(slug), { staleMs: 3000 });
   const { data: status } = useAtlasStatus();
   const [editing, setEditing] = useState(false);
@@ -402,8 +403,15 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
   return (
     <div className={`atlas-pagewrap ${wide ? "wide" : ""}`}>
       <article className="atlas-article" data-slug={slug} data-sensitivity={node.sensitivity}>
+        {node.parent_slug && (
+          // Where the page was put: its parent, a link back up.
+          <nav className="atlas-crumbs" data-breadcrumb aria-label={t("atlas.page.parent")}>
+            <a href={atlasPath("pages", node.parent_slug)} onClick={(e) => go(e, atlasPath("pages", node.parent_slug!))}>{links.get(node.parent_slug)?.title ?? node.parent_slug}</a>
+            <Icon name="forward" size={12} />
+          </nav>
+        )}
         <div className="atlas-article-over">
-          <span className="atlas-kind-chip" data-kind={node.kind}>{t(`atlas.kind.${node.kind}`)}</span>
+          <span className="atlas-kind-chip" data-kind={node.kind}>{byId("atlas.kind", node.kind, node.kind)}</span>
           {cluster && <span className="atlas-cluster-chip"><span className="atlas-swatch" style={{ background: clusterColour(cluster) }} aria-hidden />{cluster.name}</span>}
           {node.sensitivity !== "normal" && <span className={`atlas-sens sens-${node.sensitivity}`}><Icon name={node.sensitivity === "sensitive" ? "lock" : "eyeoff"} size={12} />{t(`atlas.sens.${node.sensitivity}`)}</span>}
         </div>
