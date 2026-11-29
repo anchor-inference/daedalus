@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -225,7 +226,7 @@ def _ranges(numbers: list[int]) -> str:
 def page_count(path: Path) -> int:
     """The number of pages, read by pypdf, which ships with the host: counting needs no page parsed."""
     from pypdf import PdfReader  # Lazy: only a PDF read needs the reader
-    from pypdf.errors import PdfReadError
+    from pypdf.errors import PdfReadError  # Lazy: as the reader above
 
     try:
         reader = PdfReader(path)
@@ -261,7 +262,7 @@ def extract(path: Path, numbers: list[int], count: int) -> Pages:
             logger.info("pdftotext failed on %s (%s); reading with pypdf", path, exc)
             read.texts.clear()
     from pypdf import PdfReader  # Lazy: as in page_count
-    from pypdf.errors import PdfReadError
+    from pypdf.errors import PdfReadError  # Lazy: as in page_count
 
     try:
         reader = PdfReader(path)
@@ -290,8 +291,6 @@ def _runs(numbers: list[int]) -> list[tuple[int, int]]:
 
 
 def _pdftotext(binary: str, path: Path, first: int, last: int) -> list[str]:
-    import subprocess
-
     try:
         done = subprocess.run([binary, "-layout", "-enc", "UTF-8", "-f", str(first), "-l", str(last), str(path), "-"],
                               capture_output=True, timeout=EXTRACT_SECONDS, check=False)
@@ -310,8 +309,6 @@ def render_pages(path: Path, numbers: list[int], name: str) -> list[ToolResultIm
     binary = shutil.which("pdftoppm")
     if binary is None:
         raise DocumentError("rendering a page needs poppler's pdftoppm, which is not installed here")
-    import subprocess
-
     from PIL import Image  # Lazy: only a rendered page needs the imaging library
 
     images: list[ToolResultImage] = []
