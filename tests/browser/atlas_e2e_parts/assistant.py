@@ -7,9 +7,9 @@ on any of its screens."""
 from __future__ import annotations
 
 import tempfile
-from urllib.parse import quote
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import quote
 
 from playwright.sync_api import Browser, Page, expect
 from protocore.contracts.memory import MemoryScope
