@@ -1641,6 +1641,45 @@ class AtlasConfig(BaseModel):
     """A page not touched for this long while an active page still links to it is reported as stale."""
     serendipity_count: int = Field(default=2, ge=0, le=10)
     """How many forgotten pages the nightly pass brings back beside what was touched recently; 0 = none."""
+    life: bool = True
+    """The background work between requests: episodes, roll-ups, the map, the profile, the brief. Off, only
+    compiling and the nightly hygiene run."""
+    life_usd_per_day: float = Field(default=0.25, ge=0)
+    """What the background work may cost over a rolling 24 hours, apart from compiling's ``usd_per_day``;
+    reached, a job stops as capped and the rest waits for the next wake. 0 = no model calls at all."""
+    life_tokens_per_day: int = Field(default=400_000, ge=0)
+    """The same bound for a plan or a local model, which has no price to sum: tokens over a rolling 24 hours."""
+    material_quiet_minutes: int = Field(default=20, ge=1, le=24 * 60)
+    """New drops wake the background work only once none has arrived for this long, so a burst is read once."""
+    material_min_hours: float = Field(default=2.0, ge=0.25, le=48)
+    """The least time between two runs woken by new drops; more drops never bring one forward."""
+    brief: bool = True
+    """Prepare a morning brief on Today: dates, reminders, open threads, what was reorganised overnight."""
+    brief_time: str = Field(default="08:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    """Local time the brief is published at (earlier if the operator arrives after a night away)."""
+    review_day: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "sun"
+    """The day of the weekly review."""
+    review_time: str = Field(default="18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    """Local time of the weekly review."""
+    nudges_per_day: int = Field(default=3, ge=0, le=20)
+    """Suggestions shown in a local day, besides the brief and reminders the operator asked for."""
+    nudge_repeat_days: int = Field(default=30, ge=1, le=365)
+    """A suggestion about the same thing is not shown again for this long unless what it is about changed."""
+    brief_telegram: bool = False
+    """Send the brief to Telegram as well. It leaves the machine, so it carries only titles of ordinary pages
+    and dates, never page text, quotes, the profile or anything private or sensitive; off unless chosen."""
+    brief_push: bool = False
+    """Send a push notification when the brief is ready; off unless chosen."""
+    chat_preset: str = ""
+    """The model the Atlas conversation answers with; empty = the default preset. The operator's visible choice:
+    background jobs never use it."""
+    read_chats: bool = False
+    """Let the Atlas conversation search ordinary chats' history, beyond their memory. That history holds tool
+    output, code and pasted keys, so it stays off unless chosen, and no background pass ever reads it."""
+    batch_messages: int = Field(default=25, ge=1, le=200)
+    """Imported messages of one day filed in one compiling call, at most."""
+    batch_chars: int = Field(default=12_000, ge=1000, le=200_000)
+    """The most text one batch of imported messages may carry; a longer day is split."""
 
 
 class AssistConfig(BaseModel):

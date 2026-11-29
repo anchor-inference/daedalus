@@ -4530,6 +4530,283 @@ async def _share_unlock_tries(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _share_unlock_tries))
 
+
+# The wiki as the assistant's own memory. A page's kind and an edge's relation become words of a
+# vocabulary the agent may grow (``atlas_vocabulary``), so their CHECK constraints go; SQLite drops a
+# CHECK only by rebuilding the table, which is why atlas_nodes and atlas_edges are rebuilt here with
+# foreign_keys=OFF: dropping atlas_nodes with them on would cascade-delete every embedding, edge,
+# revision, lint issue and reminder that names a page. Every row is copied with its own key, and the
+# indexes dropped with the old tables are made again by the same names. The full-text table and the
+# vectors are separate tables keyed by slug and are not touched, so they survive as they were.
+# What a page's frontmatter used to carry for the host (``settled``, ``archived``) moves into columns
+# the host can index and filter on; the keys are taken out of the stored frontmatter so there is one
+# source. The settle pass's "probably the same" marks become edges of their own relation, since the
+# edge table can now take one, and the journal moves out of the kv table into rows.
+ATLAS_MEMORY_SQL = """
+CREATE TABLE atlas_nodes_rebuilt (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL DEFAULT '',
+    aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(aliases_json)),
+    frontmatter_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(frontmatter_json)),
+    raw_refs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(raw_refs_json)),
+    cluster_id TEXT REFERENCES atlas_clusters(id) ON DELETE SET NULL,
+    sensitivity TEXT NOT NULL DEFAULT 'normal' CHECK (sensitivity IN ('normal', 'private', 'sensitive')),
+    confidence REAL NOT NULL DEFAULT 1.0,
+    version INTEGER NOT NULL DEFAULT 1,
+    file_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    role TEXT NOT NULL DEFAULT '' CHECK (role IN ('', 'episode', 'overview', 'filing', 'profile')),
+    parent_slug TEXT REFERENCES atlas_nodes(slug) ON DELETE SET NULL ON UPDATE CASCADE,
+    settled INTEGER NOT NULL DEFAULT 1 CHECK (settled IN (0, 1)),
+    settled_version INTEGER NOT NULL DEFAULT 0,
+    archived_at TEXT,
+    archive_reason TEXT NOT NULL DEFAULT '',
+    occurred_from TEXT,
+    occurred_to TEXT
+);
+INSERT INTO atlas_nodes_rebuilt(id, slug, kind, title, summary, body_md, aliases_json, frontmatter_json, raw_refs_json, cluster_id,
+    sensitivity, confidence, version, file_hash, created_at, updated_at, deleted_at, settled, archived_at, archive_reason)
+SELECT id, slug, kind, title, summary, body_md, aliases_json,
+       -- Rewritten only where a key leaves: json_remove re-serialises, and an untouched page keeps its bytes.
+       CASE WHEN json_type(frontmatter_json, '$.settled') IS NULL AND json_type(frontmatter_json, '$.archived') IS NULL
+                 AND json_type(frontmatter_json, '$.archive_reason') IS NULL THEN frontmatter_json
+            ELSE json_remove(frontmatter_json, '$.settled', '$.archived', '$.archive_reason') END,
+       raw_refs_json, cluster_id, sensitivity, confidence, version, file_hash, created_at, updated_at, deleted_at,
+       CASE WHEN coalesce(json_extract(frontmatter_json, '$.settled'), 1) IN (0, '', 'false') THEN 0 ELSE 1 END,
+       CASE WHEN coalesce(json_extract(frontmatter_json, '$.archived'), 0) IN (0, '', 'false') THEN NULL
+            WHEN json_type(frontmatter_json, '$.archived') = 'text' AND json_extract(frontmatter_json, '$.archived') GLOB '[0-9][0-9][0-9][0-9]-*'
+                THEN json_extract(frontmatter_json, '$.archived')
+            ELSE updated_at END,
+       coalesce(json_extract(frontmatter_json, '$.archive_reason'), '')
+FROM atlas_nodes;
+DROP TABLE atlas_nodes;
+ALTER TABLE atlas_nodes_rebuilt RENAME TO atlas_nodes;
+CREATE INDEX atlas_nodes_active ON atlas_nodes(deleted_at, sensitivity, updated_at DESC);
+CREATE INDEX atlas_nodes_by_kind ON atlas_nodes(kind, sensitivity) WHERE deleted_at IS NULL;
+CREATE INDEX atlas_nodes_by_cluster ON atlas_nodes(cluster_id) WHERE deleted_at IS NULL;
+CREATE INDEX atlas_nodes_by_role ON atlas_nodes(role);
+CREATE INDEX atlas_nodes_by_parent ON atlas_nodes(parent_slug);
+CREATE INDEX atlas_nodes_by_period ON atlas_nodes(occurred_from, occurred_to);
+CREATE INDEX atlas_nodes_unsettled ON atlas_nodes(settled) WHERE deleted_at IS NULL;
+
+CREATE TABLE atlas_edges_rebuilt (
+    id TEXT PRIMARY KEY,
+    from_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    to_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    relation TEXT NOT NULL,
+    why TEXT NOT NULL CHECK (length(trim(why)) > 0),
+    confidence REAL NOT NULL DEFAULT 0.9,
+    raw_id TEXT REFERENCES atlas_raw_items(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(from_slug, to_slug, relation)
+);
+INSERT INTO atlas_edges_rebuilt(id, from_slug, to_slug, relation, why, confidence, raw_id, created_at)
+SELECT id, from_slug, to_slug, relation, why, confidence, raw_id, created_at FROM atlas_edges;
+DROP TABLE atlas_edges;
+ALTER TABLE atlas_edges_rebuilt RENAME TO atlas_edges;
+CREATE INDEX atlas_edges_from ON atlas_edges(from_slug);
+CREATE INDEX atlas_edges_to ON atlas_edges(to_slug);
+CREATE INDEX atlas_edges_relation ON atlas_edges(relation);
+
+-- One edge per pair, written from the slug that sorts first, so a pair marked from both ends is one link.
+INSERT OR IGNORE INTO atlas_edges(id, from_slug, to_slug, relation, why, confidence, raw_id, created_at)
+SELECT lower(hex(randomblob(16))), min(n.slug, m.value), max(n.slug, m.value), 'probably_same',
+       'settle: probably the same', 0.5, NULL, n.updated_at
+FROM atlas_nodes n, json_each(n.frontmatter_json, '$.doubt.same_as') m
+WHERE m.value != n.slug AND EXISTS (SELECT 1 FROM atlas_nodes o WHERE o.slug = m.value);
+UPDATE atlas_nodes SET frontmatter_json = json_remove(frontmatter_json, '$.doubt.same_as')
+WHERE json_extract(frontmatter_json, '$.doubt.same_as') IS NOT NULL;
+UPDATE atlas_nodes SET frontmatter_json = json_remove(frontmatter_json, '$.doubt')
+WHERE json_type(frontmatter_json, '$.doubt') = 'object' AND json_extract(frontmatter_json, '$.doubt') = '{}';
+
+ALTER TABLE atlas_raw_items ADD COLUMN occurred_at TEXT;
+-- An imported message's drop carries the message's own date as the first trace entry's ``at``; a hand
+-- drop's is when it was dropped, which is also when it happened.
+UPDATE atlas_raw_items SET occurred_at = coalesce(
+    (SELECT min(json_extract(d.trace_json, '$[0].at')) FROM atlas_drops d
+     WHERE d.raw_id = atlas_raw_items.id
+        OR EXISTS (SELECT 1 FROM json_each(d.trace_json, '$[0].files') f WHERE f.value = atlas_raw_items.id)),
+    created_at);
+CREATE INDEX atlas_raw_items_by_occurred ON atlas_raw_items(occurred_at);
+
+UPDATE atlas_nodes SET
+    occurred_from = (SELECT min(r.occurred_at) FROM json_each(atlas_nodes.raw_refs_json) ref
+                     JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value),
+    occurred_to = (SELECT max(r.occurred_at) FROM json_each(atlas_nodes.raw_refs_json) ref
+                   JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value);
+
+-- What a reshape changed beside the text (kind, role, parent, settled, archive), so its undo can put it back.
+ALTER TABLE atlas_revisions ADD COLUMN run_id TEXT;
+ALTER TABLE atlas_revisions ADD COLUMN prev_state_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(prev_state_json));
+CREATE INDEX atlas_revisions_by_run ON atlas_revisions(run_id) WHERE run_id IS NOT NULL;
+
+CREATE TABLE atlas_vocabulary (
+    axis TEXT NOT NULL CHECK (axis IN ('kind', 'relation')),
+    word TEXT NOT NULL,
+    canonical TEXT,
+    label_ru TEXT NOT NULL DEFAULT '',
+    label_en TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    inverse TEXT,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('seed', 'active', 'new')),
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (axis, word)
+);
+INSERT INTO atlas_vocabulary(axis, word, canonical, label_ru, label_en, description, inverse, status, created_by, created_at) VALUES
+    ('kind', 'thought', NULL, 'Мысль', 'Thought', 'A thought or note of the operator''s own', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'image', NULL, 'Картинка', 'Image', 'A picture, photo or screenshot', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'link', NULL, 'Ссылка', 'Link', 'A web page or article', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'file', NULL, 'Файл', 'File', 'A document or other file', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'concept', NULL, 'Понятие', 'Concept', 'An idea or subject', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'decision', NULL, 'Решение', 'Decision', 'Something decided', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'quote', NULL, 'Цитата', 'Quote', 'Words kept as they were said', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'event', NULL, 'Событие', 'Event', 'Something that happens or happened at a time', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'person', NULL, 'Человек', 'Person', 'Someone the operator knows or mentions', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'project', NULL, 'Проект', 'Project', 'Work with an aim', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'episode', NULL, 'Эпизод', 'Episode', 'What happened over a period, with exact quotes', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'people', 'person', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'human', 'person', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'человек', 'person', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'idea', 'thought', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'article', 'link', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'url', 'link', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'photo', 'image', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'screenshot', 'image', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'doc', 'file', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('kind', 'pdf', 'file', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'supports', NULL, 'подтверждает', 'supports', 'One page backs up the other', 'supported_by', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'contradicts', NULL, 'противоречит', 'contradicts', 'The two pages disagree', 'contradicts', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'mentions', NULL, 'упоминает', 'mentions', 'One page names the other', 'mentioned_in', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'inspired_by', NULL, 'навеяно', 'inspired by', 'One page grew out of the other', 'inspired', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'part_of', NULL, 'часть', 'part of', 'One page is a part of the other', 'has_part', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'recommended_by', NULL, 'посоветовал', 'recommended by', 'Someone recommended it', 'recommended', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'derived_from', NULL, 'взято из', 'derived from', 'One page is made from the other', 'source_of', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'uses', NULL, 'использует', 'uses', 'One thing uses the other', 'used_by', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'supersedes', NULL, 'заменяет', 'supersedes', 'One page replaces the other', 'superseded_by', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'probably_same', NULL, 'похоже, то же', 'probably the same', 'The two pages are likely about one thing; not sure enough to merge', 'probably_same', 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'related', 'mentions', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00'),
+    ('relation', 'about', 'mentions', '', '', '', NULL, 'seed', 'system', '2026-11-29T00:00:00+00:00');
+-- A word the vault already uses beyond the seed (none can today, the CHECKs refused them) is still counted.
+INSERT OR IGNORE INTO atlas_vocabulary(axis, word, status, created_by, created_at)
+SELECT DISTINCT 'kind', kind, 'active', 'system', '2026-11-29T00:00:00+00:00' FROM atlas_nodes;
+
+CREATE TABLE atlas_episode_items (
+    episode_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    raw_id TEXT NOT NULL REFERENCES atlas_raw_items(id) ON DELETE CASCADE,
+    level TEXT NOT NULL CHECK (level IN ('day', 'week', 'month', 'quarter', 'arc')),
+    quote TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (episode_slug, raw_id),
+    UNIQUE (raw_id, level)
+);
+
+CREATE TABLE atlas_keys (
+    provider TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    ext_id TEXT NOT NULL,
+    node_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (provider, namespace, ext_id)
+);
+CREATE INDEX atlas_keys_by_node ON atlas_keys(node_slug);
+
+CREATE TABLE atlas_dates (
+    id TEXT PRIMARY KEY,
+    node_slug TEXT NOT NULL REFERENCES atlas_nodes(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    on_date TEXT NOT NULL,
+    what TEXT NOT NULL DEFAULT '',
+    raw_id TEXT REFERENCES atlas_raw_items(id) ON DELETE SET NULL,
+    yearly INTEGER NOT NULL DEFAULT 0 CHECK (yearly IN (0, 1)),
+    created_at TEXT NOT NULL,
+    UNIQUE (node_slug, on_date, what)
+);
+CREATE INDEX atlas_dates_by_day ON atlas_dates(on_date);
+INSERT OR IGNORE INTO atlas_dates(id, node_slug, on_date, what, raw_id, yearly, created_at)
+SELECT 'rem-' || r.id, r.node_slug, substr(r.trigger_value, 1, 10), n.title, NULL, 0, r.created_at
+FROM atlas_reminders r JOIN atlas_nodes n ON n.slug = r.node_slug
+WHERE r.trigger_kind = 'date' AND r.trigger_value GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*';
+
+CREATE TABLE atlas_runs (
+    id TEXT PRIMARY KEY,
+    wake TEXT NOT NULL,
+    job TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'idle', 'done', 'capped', 'failed')),
+    calls INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL,
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX atlas_runs_by_start ON atlas_runs(started_at DESC);
+CREATE INDEX atlas_runs_by_job ON atlas_runs(job, started_at DESC);
+
+CREATE TABLE atlas_journal (
+    id TEXT PRIMARY KEY,
+    run_id TEXT REFERENCES atlas_runs(id) ON DELETE SET NULL,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'agent',
+    action TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    slugs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(slugs_json)),
+    revision_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(revision_ids_json)),
+    undo_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(undo_json)),
+    undone_at TEXT
+);
+CREATE INDEX atlas_journal_by_at ON atlas_journal(at DESC);
+CREATE INDEX atlas_journal_by_run ON atlas_journal(run_id);
+INSERT OR IGNORE INTO atlas_journal(id, run_id, at, actor, action, summary, slugs_json, revision_ids_json, undo_json, undone_at)
+SELECT coalesce(json_extract(e.value, '$.id'), lower(hex(randomblob(16)))), NULL,
+       coalesce(json_extract(e.value, '$.at'), '1970-01-01T00:00:00+00:00'), 'agent',
+       coalesce(json_extract(e.value, '$.action'), 'settled'), coalesce(json_extract(e.value, '$.why'), ''),
+       CASE WHEN json_extract(e.value, '$.into') IS NOT NULL
+            THEN json_insert(coalesce(json_extract(e.value, '$.pages'), json('[]')), '$[#]', json_extract(e.value, '$.into'))
+            ELSE coalesce(json_extract(e.value, '$.pages'), json('[]')) END,
+       '[]', e.value, NULL
+FROM kv, json_each(kv.value) e
+WHERE kv.key = 'atlas.journal' AND json_valid(kv.value) AND json_type(kv.value) = 'array';
+DELETE FROM kv WHERE key = 'atlas.journal';
+
+CREATE TABLE atlas_nudges (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    subject_key TEXT NOT NULL,
+    subject_hash TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    pages_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pages_json)),
+    action_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(action_json)),
+    score REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'shown', 'done', 'later', 'never', 'expired')),
+    due_at TEXT,
+    shown_at TEXT,
+    decided_at TEXT,
+    snooze_until TEXT,
+    run_id TEXT REFERENCES atlas_runs(id) ON DELETE SET NULL,
+    delivered_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(delivered_json)),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX atlas_nudges_by_status ON atlas_nudges(status, due_at);
+CREATE INDEX atlas_nudges_by_subject ON atlas_nudges(subject_key);
+
+CREATE TABLE atlas_nudge_mutes (
+    subject TEXT PRIMARY KEY,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+"""
+
+MIGRATIONS.append((ATLAS_MEMORY_SQL, True))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""
