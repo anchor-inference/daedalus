@@ -378,8 +378,11 @@ def parse_json_arguments(raw: str) -> dict[str, Any]:
     braces and quotes closed (a call cut off by the output cap). Every repair is
     logged so a semantically wrong call can be traced back to its raw text.
     """
-    text = (raw or "").strip()
-    if not text:
+    # Only the front is trimmed: the end of a call the cap cut is inside an open string, and a space or a
+    # newline there is part of the body (a cut AppendFile lost the space after "c =" and the next part
+    # joined on as "c =3").
+    text = (raw or "").lstrip()
+    if not text.strip():
         return {}
     try:
         value = json.loads(text)
@@ -413,7 +416,7 @@ _SINGLE_QUOTED_RE = re.compile(r"'((?:[^'\\]|\\.)*)'")
 
 def _repair_arguments(text: str) -> tuple[Any, str]:
     candidates: list[tuple[str, str]] = []
-    fenced = _ARGS_FENCE_RE.match(text)
+    fenced = _ARGS_FENCE_RE.match(text.rstrip())
     if fenced:
         candidates.append(("fence", fenced.group(1)))
     base = fenced.group(1) if fenced else text
@@ -431,8 +434,28 @@ def _repair_arguments(text: str) -> tuple[Any, str]:
     return _repair_json(base), "truncated"
 
 
+_REPAIR_BACKOFF_CHARS = 64
+"""How far back from a cut a repair may give up characters to reach JSON that closes."""
+
+
 def _repair_json(text: str) -> Any:
-    """Best-effort repair of a truncated JSON object (balance braces and quotes)."""
+    """Best-effort repair of a truncated JSON object (balance braces and quotes).
+
+    Closing what is open is not always enough: a cut inside an escape (``…\\`` or ``…\\u00``) or
+    right after a key (``"content":``) leaves text no closing makes valid, and this used to answer
+    ``{}`` there, which threw away the path and the whole body written so far along with the one
+    broken character. So the cut is moved back a character at a time, a short way, until the text
+    closes: what is lost is the half-written escape or the dangling key, never the body before it.
+    """
+    for back in range(min(len(text), _REPAIR_BACKOFF_CHARS) + 1):
+        value = _closed(text[: len(text) - back] if back else text)
+        if value is not None:
+            return value
+    return {}
+
+
+def _closed(text: str) -> Any:
+    """``text`` with its open string, arrays and objects closed, parsed; ``None`` when that is not JSON."""
     depth_curly = depth_square = 0
     in_string = False
     escaped = False
@@ -462,7 +485,7 @@ def _repair_json(text: str) -> Any:
     try:
         return json.loads(candidate)
     except json.JSONDecodeError:
-        return {}
+        return None
 
 
 __all__ = ["arguments_cut", "images_left_out", "messages_to_wire", "parse_json_arguments", "place_carried_images", "tools_to_wire"]

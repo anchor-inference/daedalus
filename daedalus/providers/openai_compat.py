@@ -505,6 +505,7 @@ class CallTiming:
     first_byte: float | None = None
     first_token: float | None = None
     last_token: float | None = None
+    ended: float | None = None
     streamed_reasoning: bool = False
 
     def token(self, *, reasoning: bool = False) -> None:
@@ -513,6 +514,10 @@ class CallTiming:
             self.first_token = now
         self.last_token = now
         self.streamed_reasoning = self.streamed_reasoning or reasoning
+
+    def end(self) -> None:
+        """The stream closed: the model has stopped generating, whether or not its last tokens were shown."""
+        self.ended = time.monotonic()
 
     def measures(self, normalized: dict[str, Any]) -> tuple[int | None, int | None, float | None]:
         """``(first byte ms, first token ms, output tokens per second)``; ``None`` where not measured.
@@ -529,7 +534,12 @@ class CallTiming:
             output = int(normalized.get("output_tokens") or 0)
             if not self.streamed_reasoning:
                 output -= int(normalized.get("reasoning_tokens") or 0)
-            generation = self.last_token - self.first_token
+            # Measured to the end of the stream, not to the last token seen. The model keeps generating
+            # through stretches the stream does not show — a tool argument the API holds back until it is
+            # whole, thinking with its text left out — and a call cut by the cap inside such a stretch
+            # showed its first tokens for a third of a second, then nothing for four minutes: 32,000
+            # tokens over the visible stretch read as 90,083 a second for a model that wrote about 135.
+            generation = (self.ended or self.last_token) - self.first_token
             if output >= MIN_RATE_TOKENS and generation >= MIN_RATE_SECONDS:
                 rate = round(output / generation, 2)
         return ms(self.first_byte), ms(self.first_token), rate
@@ -740,6 +750,7 @@ class OpenAICompatibleProvider(ILLMProvider):
                 await response.aclose()
         except httpx.HTTPError as exc:
             raise self._transport_failure(exc) from exc
+        timing.end()
         if not saw_done and (finish_reason is None or garbled_last):
             # The same answer as a connection the transport saw drop: retried, and no call it opened
             # is ever closed, so none of them can run.
@@ -761,7 +772,7 @@ class OpenAICompatibleProvider(ILLMProvider):
         for delta_out in self._close_tools(open_tools, resolved_finish):
             yield delta_out
         normalized = normalize_usage(usage_raw or {})
-        await self._record_usage(request, "stream", usage_raw or {}, normalized, started, reservation, timing=timing, account=route[0] if route else "")
+        await self._record_usage(request, "stream", usage_raw or {}, normalized, started, reservation, timing=timing, account=route[0] if route else "", finish_reason=resolved_finish)
         yield ProviderDelta(kind=ProviderDeltaKind.usage, usage=normalized)
         kept = (reasoning_envelope(self.endpoint.id, request.model, details, normalized["reasoning_tokens"]),) if details else None
         yield ProviderDelta(kind=ProviderDeltaKind.finish, finish_reason=_map_finish(resolved_finish), reasoning_items=kept)
@@ -1381,6 +1392,7 @@ class OpenAICompatibleProvider(ILLMProvider):
         *,
         timing: CallTiming | None = None,
         account: str = "",
+        finish_reason: str = "",
     ) -> float | None:
         """Price the call and book it. ``timing`` is a streamed call's clock; a call answered whole has
         none, since its first byte is its whole answer and ``duration_ms`` already says how long that
@@ -1426,7 +1438,9 @@ class OpenAICompatibleProvider(ILLMProvider):
                     provider_id=self.endpoint.id,
                     model=model,
                     purpose=purpose,
-                    raw=raw,
+                    # Why the call stopped rides with the usage it reported, so a call listed as slow, short
+                    # or huge says whether it ended on its own, on a tool call, or at the output cap.
+                    raw={**raw, "finish_reason": finish_reason} if finish_reason else raw,
                     normalized=normalized,
                     cost_usd=cost,
                     duration_ms=int((time.monotonic() - started) * 1000),

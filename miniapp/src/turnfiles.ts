@@ -63,7 +63,7 @@ export function replacedLines(old: string, now: string): LineChange {
  * for a call that carries no text to count (a patch, an imported tool, arguments cut short).
  */
 export function lineChange(name: string, args: Record<string, unknown>, result = ""): LineChange | null {
-  if (name === "Write") return typeof args.content === "string" ? { added: linesOf(args.content).length, removed: 0 } : null;
+  if (name === "Write" || name === "AppendFile") return typeof args.content === "string" ? { added: linesOf(args.content).length, removed: 0 } : null;
   if (name !== "Edit" && name !== "MultiEdit") return null;
   const edits = Array.isArray(args.edits) ? (args.edits as Record<string, unknown>[]) : [args];
   let added = 0;
@@ -97,7 +97,7 @@ export function sumLines(changes: readonly (LineChange | null)[]): LineChange | 
 /** A path as the session's folders know it: relative to the workspace (`folder` empty) or to another folder of its project. */
 export type Place = { rel: string; folder: string };
 
-const WRITERS = new Set(["Write", "Edit", "MultiEdit"]);
+const WRITERS = new Set(["Write", "AppendFile", "Edit", "MultiEdit"]);
 const SIZE_RE = /\(([\d.,]+\s?[KMG]?B)\)/i;
 const BYTES_RE = /\((\d+) bytes\)/i;
 

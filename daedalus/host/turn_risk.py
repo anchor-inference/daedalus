@@ -41,7 +41,7 @@ from daedalus.host.notify_text import render
 KINDS = ("migration", "containers", "services", "git_history", "delete_outside", "database", "write_outside")
 """What the operator may allow for the rest of a goal, one rule family each."""
 
-WRITE_TOOLS = ("Write", "Edit")
+WRITE_TOOLS = ("Write", "AppendFile", "Edit")
 NEVER_RAN_KINDS = frozenset({"permission", "validation", "unknown_tool"})
 """The core's error kinds for a call it answered without running the tool."""
 ERROR_KIND_KEY = "tool_dispatch.replay_error_kind"
@@ -215,6 +215,9 @@ def writes_of(calls: Iterable[Call], scope: Scope) -> list[FileWrite]:
             edits = tuple((str(e.get("old_string") or ""), str(e.get("new_string") or "")) for e in call.arguments.get("edits") or [] if isinstance(e, dict))
         elif call.tool == "Edit":
             edits = ((str(call.arguments.get("old_string") or ""), str(call.arguments.get("new_string") or "")),)
+        elif call.tool == "AppendFile":
+            # An append only adds: read as an insertion, not as the whole-file replacement a Write is.
+            edits = (("", str(call.arguments.get("content") or "")),)
         out.append(FileWrite(call.tool, _absolute(named, scope.work_dir, scope.home), edits))
     return out
 
