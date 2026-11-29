@@ -23,9 +23,10 @@ def main() -> int:
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas/chat?token=t&lang=ru")
         page.wait_for_selector(".atlas-chat .atlas-chat-main a[href='/app/atlas/wiki/tokyo-trip-2027']")
-        # The tools: nineteen in five groups, each with its line.
-        assert page.locator(".atlas-chat-side .atlas-tools-row").count() == 19
-        assert page.locator(".atlas-chat-side .atlas-tools-group").count() == 5
+        # The agent's tools are not listed for the reader: the conversation has the full width, and a tool
+        # is seen where it was used, as a step of an answer.
+        assert page.locator(".atlas-chat-side, .atlas-tools-row").count() == 0
+        assert page.locator(".atlas-chat-bar [data-action='chat-new']").count() == 1
         # The steps carry the Atlas tools' names, once the folded run is opened.
         page.get_by_text("3 шага").first.click()
         page.wait_for_function("() => document.querySelector('.atlas-chat-main').innerText.includes('GraphNeighbors')")
@@ -53,8 +54,7 @@ def main() -> int:
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas/chat?token=t&lang=ru")
         page.wait_for_selector(".atlas-chat-main")
-        page.locator("[data-action='chat-tools']").click()
-        page.wait_for_selector("[role='dialog'] .atlas-tools-row")
+        page.wait_for_selector(".atlas-chat-bar [data-action='chat-new']")
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
         context.close()
         browser.close()

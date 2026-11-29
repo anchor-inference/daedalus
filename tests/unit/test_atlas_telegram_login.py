@@ -63,6 +63,8 @@ async def test_a_qr_login_refreshes_the_code_and_stores_only_a_sealed_session(db
     account, factory, store, cipher = _account(db, settings, factory, events)
     view = await account.start_qr()
     assert view["state"] == "qr_waiting" and view["qr_svg"].startswith("<svg") and view["expires_at"]
+    # Drawn by the page as an image, which an SVG is only when it names its namespace.
+    assert 'xmlns="http://www.w3.org/2000/svg"' in view["qr_svg"].split(">", 1)[0], view["qr_svg"][:120]
     assert factory.made[0][1]["receive_updates"] is True and factory.made[0][1]["api_id"] == 123456
     _no_secret(view)
     assert await account.start_qr() == account.login_view()  # a second press answers the same login

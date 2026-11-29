@@ -27,7 +27,7 @@ def main() -> int:
         page.wait_for_selector(".atlas-sidebar [data-nav='atlas-wiki']")
         assert page.url.split("?")[0].endswith("/app/atlas"), page.url
         names = page.locator(".atlas-nav .sb-nav-t").all_inner_texts()
-        assert names[:7] == ["Поток", "Вики", "Типы", "Граф", "Архивариус", "Источники", "Гигиена"], names
+        assert names[:7] == ["Поток", "Архивариус", "Вики", "Типы", "Граф", "Источники", "Гигиена"], names
         # Every place has its name in full: none is cut to fit the column.
         assert page.locator(".atlas-nav .sb-nav-t").evaluate_all("els => els.every(e => e.scrollWidth <= e.clientWidth + 1)")
         assert page.locator(".atlas-archivist").inner_text().strip(), "the Archivist's state is said in the column"
