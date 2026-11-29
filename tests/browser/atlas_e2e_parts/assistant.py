@@ -6,6 +6,7 @@ on any of its screens."""
 
 from __future__ import annotations
 
+import re
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -113,7 +114,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     assert any("MARK-memory" in text and "[memory:" in text for text in answered), "MemoryLookup did not bring the chats' note into the turn"
     # The turn's steps fold under one line, and two look-ups in a row under their family's sentence; opened,
     # each says in words what it did.
-    folded = talk.get_by_text(word("step", "шаг")).first
+    # The question's own turn is the last one: an earlier part's turn folds its steps under the same words.
+    folded = talk.get_by_text(re.compile(word(r"\d+ steps?", r"\d+ шаг"))).last
     if folded.count():
         folded.click()
     for group in talk.locator(".group").all():

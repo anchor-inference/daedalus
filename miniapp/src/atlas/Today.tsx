@@ -10,7 +10,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { SessionScreen } from "../chunks";
 import { absDate, relTime, usd } from "../format";
-import { lang, plural, t } from "../i18n";
+import { DICT, lang, plural, t } from "../i18n";
 import { setWikilinkResolver } from "../md";
 import { messageBody } from "../project/goalmodel";
 import { atlasPath, navigate } from "../router";
@@ -135,7 +135,10 @@ function itemLine(item: BriefItem): string {
 
 /** The night's work as counts: "filed 12 pages, linked 3". */
 function overnight(counts: Record<string, number>): string {
-  const parts = Object.entries(counts).filter(([, n]) => n > 0).map(([action, n]) => plural(`atlas.did.${action}`, n));
+  // The journal's actions the screen has words for; the rest (a later job's) are counted together, never shown by key.
+  const known = Object.entries(counts).filter(([action, n]) => n > 0 && DICT[`atlas.did.${action}`]);
+  const rest = Object.entries(counts).filter(([action, n]) => n > 0 && !DICT[`atlas.did.${action}`]).reduce((sum, [, n]) => sum + n, 0);
+  const parts = [...known.map(([action, n]) => plural(`atlas.did.${action}`, n)), ...(rest ? [plural("atlas.did.other", rest)] : [])];
   return parts.length ? t("atlas.brief.overnight", { what: parts.join(", ") }) : "";
 }
 
@@ -244,7 +247,8 @@ function dayChips(today: Today | undefined): string[] {
   const dates = items.filter((i) => i.section === "date" || i.section === "event").length;
   const chips = [];
   if (dates) chips.push(plural("atlas.chip.dates", dates));
-  if (today.nudges.length) chips.push(plural("atlas.chip.nudges", today.nudges.length));
+  // The day shows at most three, and the chip counts what it shows.
+  if (today.nudges.length) chips.push(plural("atlas.chip.nudges", Math.min(3, today.nudges.length)));
   if (today.state.compiling) chips.push(plural("atlas.chip.compiling", today.state.compiling));
   const night = items.find((i) => i.section === "overnight");
   if (night) {
