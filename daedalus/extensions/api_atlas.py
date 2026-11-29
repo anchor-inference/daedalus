@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from daedalus.atlas.ingest import DropRefused
 from daedalus.atlas.markdown import WIKILINK_RE, MarkdownError, ensure_vault_layout
+from daedalus.atlas.settle import journal as settle_journal
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import CLARIFY_LABELS, AtlasService, DropFile, atlas_service
 from daedalus.host.filesystem import write_untranslated
@@ -359,6 +360,18 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.get("/api/atlas/compile/estimate")
     async def atlas_compile_estimate(messages: int = Query(0, ge=0, le=10_000_000), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         return await service().estimate(messages)
+
+    @api.post("/api/atlas/settle", status_code=202)
+    async def atlas_settle(job: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Start the settle pass over one import's pages, or over the pages filed in doubt; the journal says what it did."""
+        s = service()
+        s.in_background(s.settle(job=job), "settle")
+        return {"started": True}
+
+    @api.get("/api/atlas/journal")
+    async def atlas_journal(limit: int = Query(100, ge=1, le=1000), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """What the wiki did by itself (merges, pages marked as probably the same), newest first."""
+        return {"items": (await settle_journal(service().store))[:limit]}
 
     @api.post("/api/atlas/nodes/retitle")
     async def atlas_nodes_retitle(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

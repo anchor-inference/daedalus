@@ -33,6 +33,7 @@ from urllib.parse import quote
 
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
+from daedalus.atlas import settle as atlas_settle
 from daedalus.atlas import spend as atlas_spend
 from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.embeddings import refresh_page, refresh_stale
@@ -411,6 +412,42 @@ class AtlasService:
                 "tokens": tokens, "measured": measure["measured"], "usd_per_drop": measure["usd_per_drop"],
                 "minutes": int(messages / rate) if rate else None,
                 "confirm": bool(paid and usd > self.config.confirm_import_usd), "threshold_usd": self.config.confirm_import_usd}
+
+    async def unsettled_pages(self, *, limit: int = 500) -> list[str]:
+        """The pages filed in doubt (``settled: false``), oldest change first."""
+        rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
+        found = []
+        for row in reversed(rows):
+            node = await self.store.get_node(row["slug"], include_sensitive=True)
+            if node is not None and node["frontmatter"].get("settled") is False:
+                found.append(row["slug"])
+                if len(found) >= limit:
+                    break
+        return found
+
+    async def import_pages(self, job: str) -> list[str]:
+        """The pages one import made."""
+        rows = await self.store.list_drops(limit=100_000)
+        slugs = []
+        for drop in rows:
+            if _import_of(drop) == job:
+                slugs += [str(s).removeprefix("patched:") for s in drop["created_nodes"]]
+        return list(dict.fromkeys(slugs))
+
+    async def settle(self, *, job: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        """The settle pass over one import's pages, or over the pages filed in doubt: grouped, judged by the
+        compiling model, applied by itself (a merge only when sure), written to the journal. Bounded by
+        ``limit`` groups and held by the same pause and spend caps as compiling."""
+        ask = getattr(self.ingest.compiler, "ask", None)
+        if ask is None:
+            return []
+        slugs = await self.import_pages(job) if job else await self.unsettled_pages()
+
+        async def may_call() -> bool:
+            return await self.pause_reason(None) is None
+
+        return await atlas_settle.settle(self.store, atlas_settle.ModelJudge(ask), slugs, embedder=self.ingest.embedder, limit=limit,
+                                         before_call=may_call)
 
     async def retitle(self) -> list[dict[str, Any]]:
         """Give every page titled by a stored file's path (``d02188…-received_file.xls``) the name of what the
@@ -932,6 +969,10 @@ class AtlasService:
             summary = {**summary, "read_again": await self.read_unread_again()}
         except Exception:  # noqa: BLE001 — the hygiene is done; the unread drops wait for the next night
             logger.warning("atlas: unread drops not queued again", exc_info=True)
+        try:
+            summary = {**summary, "settled": len(await self.settle())}
+        except Exception:  # noqa: BLE001 — the pages filed in doubt wait for the next night
+            logger.warning("atlas: the settle pass did not run", exc_info=True)
         self.last_nightly = summary
         return summary
 
