@@ -74,6 +74,7 @@ from daedalus.config import (  # noqa: E402
     Settings,
 )
 from daedalus.providers import modelsdev, registry  # noqa: E402
+from tests.browser import offline  # noqa: E402
 from tests.support import fake_telegram  # noqa: E402
 from tests.unit.test_session_runner import ScriptedProvider  # noqa: E402
 
@@ -949,10 +950,12 @@ AFTER: list[tuple[str, Callable[[Page, Host], None]]] = [
 
 
 def main() -> int:
+    offline.refuse_the_network()
     clip = ThreadingHTTPServer(("127.0.0.1", free_port()), Clip)
     threading.Thread(target=clip.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(prefix="atlas-e2e-") as scratch, sync_playwright() as playwright:
         root = Path(scratch)
+        print(f"  encoder: {'copied from this machine' if offline.seed_encoder(root / 'state') else 'none (search by words)'}")
         model = Model()
         telegram = fake_telegram.FakeFactory()
         browser = playwright.chromium.launch(executable_path=CHROMIUM, headless=True, args=["--no-sandbox"])
@@ -996,6 +999,7 @@ def main() -> int:
         assert not errors, f"the page threw: {errors[:3]}"
         browser.close()
     clip.shutdown()
+    offline.assert_offline("check_atlas_e2e")
     print(f"check_atlas_e2e ({LANG}): ok")
     return 0
 

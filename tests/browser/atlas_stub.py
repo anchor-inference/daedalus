@@ -501,6 +501,8 @@ class AtlasStub:
         self._advance(drop)
         out = {k: v for k, v in drop.items() if not k.startswith("_")}
         out["raws"] = [self.raw_row(self.raws[r]) for r in drop["_raws"] if r in self.raws]
+        # As the host: a drop kept without being read says why from its last "kept" step, else null.
+        out["unread"] = drop.get("_unread") if drop.get("step") == "kept" else None
         nodes = []
         for entry in drop["created_nodes"]:
             action = "patched" if entry.startswith("patched:") else "created"
@@ -689,6 +691,13 @@ class AtlasStub:
             drop["trace"] = drop["trace"] + [host_step("retry", "done", datetime.now(UTC))]
             self._plan(drop, ask=False)
             return _ok(self.drop_view(drop))
+        if action == "read-again" and method == "POST":
+            if drop["status"] != "done" or drop.get("step") != "kept":
+                return _err(409, "Only a drop kept unread is read again")
+            drop.update(status="queued", error="", step="queued")
+            drop["trace"] = drop["trace"] + [host_step("retry", "done", datetime.now(UTC))]
+            self._plan(drop, ask=False)
+            return _ok(self.drop_view(drop))
         if action == "undo" and method == "POST":
             if drop["status"] in ("processing", "queued"):
                 return _err(409, "The drop is still being compiled")
@@ -837,6 +846,12 @@ class AtlasStub:
         if not action and method == "DELETE":
             node["deleted_at"] = iso(datetime.now(UTC))
             self._count_clusters()
+            return _ok(node)
+        if action == "restore" and method == "POST":
+            if not (node.get("frontmatter") or {}).get("archived"):
+                return _err(409, "not archived")
+            node["frontmatter"] = {k: v for k, v in node["frontmatter"].items() if k != "archived"}
+            node["version"] += 1
             return _ok(node)
         if action == "undo" and method == "POST":
             if node["deleted_at"]:

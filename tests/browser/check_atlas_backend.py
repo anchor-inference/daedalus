@@ -52,6 +52,7 @@ from daedalus.config import (  # noqa: E402
     Settings,
 )
 from daedalus.providers import modelsdev, registry  # noqa: E402
+from tests.browser import offline  # noqa: E402
 from tests.unit.test_session_runner import ScriptedProvider  # noqa: E402
 
 MARK = re.compile(r"MARK-[A-Za-z0-9]+")
@@ -264,8 +265,10 @@ def a_hand_edit_is_followed(api: httpx.Client, vault: Path) -> None:
 
 
 def main() -> int:
+    offline.refuse_the_network()
     with tempfile.TemporaryDirectory(prefix="atlas-backend-") as scratch:
         root = Path(scratch)
+        print(f"encoder: {'copied from this machine' if offline.seed_encoder(root / 'state') else 'none (search by words)'}")
         model = AtlasModel()
         with Host(root, model) as (api, vault):
             the_mode_works(api, vault)
@@ -285,6 +288,7 @@ def main() -> int:
             for method, path in (("GET", "/api/atlas/status"), ("GET", "/api/atlas/nodes"), ("POST", "/api/atlas/drops")):
                 answer = api.request(method, path, json={"text": "x"} if method == "POST" else None)
                 assert answer.status_code == 404, f"{method} {path} answered {answer.status_code} with the mode off"
+    offline.assert_offline("check_atlas_backend")
     print("check_atlas_backend: ok")
     return 0
 
