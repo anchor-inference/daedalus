@@ -312,3 +312,169 @@ async def test_a_browser_may_belong_to_a_service_and_every_browser_row_survives(
         assert len(await db.fetchall("SELECT * FROM browser_groups")) == 41
     finally:
         await db.close()
+
+
+MEMORY = next(i for i, step in enumerate(MIGRATIONS) if isinstance(step, tuple) and "CREATE TABLE atlas_vocabulary" in step[0])
+_ATLAS_REFERENCING = ("atlas_embeddings", "atlas_edges", "atlas_revisions", "atlas_lint_issues", "atlas_reminders")
+
+
+def _atlas_shape(path: Path) -> dict[str, object]:
+    """The indexes, triggers and foreign keys of every atlas table, by name and SQL."""
+    connection = sqlite3.connect(path)
+    try:
+        return {
+            "indexes": sorted(connection.execute(
+                "SELECT name, tbl_name, coalesce(sql, '') FROM sqlite_master WHERE type = 'index' AND tbl_name LIKE 'atlas%'")),
+            "triggers": sorted(connection.execute("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'trigger'")),
+            "references": sorted(
+                (name, row[2], row[3], row[4], row[5], row[6]) for name in _ATLAS_REFERENCING
+                for row in connection.execute(f"PRAGMA foreign_key_list('{name}')")),
+        }
+    finally:
+        connection.close()
+
+
+def _rows(path: Path, sql: str) -> list[tuple]:
+    connection = sqlite3.connect(path)
+    try:
+        return list(connection.execute(sql))
+    finally:
+        connection.close()
+
+
+_NODE_COLUMNS = ("id, slug, kind, title, summary, body_md, aliases_json, raw_refs_json, cluster_id, sensitivity, confidence, "
+                 "version, file_hash, created_at, updated_at, deleted_at")
+
+
+async def _vault_before_memory(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A vault as the import left it: pages in doubt, one archived from Hygiene, a "probably the same" pair,
+    an imported message dated by its trace, a reminder with a date, the settle journal in the kv table."""
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "MIGRATIONS", MIGRATIONS[:MEMORY])
+        db = Database(path, local_env="container")
+        await db.open()
+        try:
+            for i, (slug, frontmatter) in enumerate((
+                ("max", '{"settled": false, "doubt": {"confidence": 0.6, "same_as": ["maksim"]}}'),
+                ("maksim", '{"settled": false, "doubt": {"same_as": ["max"]}}'),
+                ("old-note", '{"archived": "2026-11-20T10:00:00+00:00", "archive_reason": "empty"}'),
+                ("plain", '{"color": "green"}'),
+                ("flagged", '{"archived": true}'),
+            )):
+                await db.execute(
+                    "INSERT INTO atlas_nodes(id, slug, kind, title, body_md, frontmatter_json, raw_refs_json, created_at, updated_at) "
+                    "VALUES (?, ?, 'person', ?, 'Тело страницы', ?, ?, '2026-11-01T00:00:00+00:00', '2026-11-02T00:00:00+00:00')",
+                    (f"n{i}", slug, slug.title(), frontmatter, '["raw/2026-07-01/a.txt"]' if slug == "plain" else "[]"))
+                await db.execute("INSERT INTO atlas_nodes_fts(slug, title, aliases, summary, body_md) VALUES (?, ?, '', '', 'Тело страницы')",
+                                 (slug, slug.title()))
+            await db.execute("INSERT INTO atlas_raw_items(id, sha256, source_kind, path, created_at) "
+                             "VALUES ('r1', 'h1', 'tg', 'raw/2026-07-01/a.txt', '2026-11-29T09:00:00+00:00'), "
+                             "('r2', 'h2', 'drop', 'raw/2026-11-29/b.txt', '2026-11-29T09:30:00+00:00')")
+            await db.execute("INSERT INTO atlas_drops(id, raw_id, trace_json, created_at, updated_at) "
+                             "VALUES ('d1', 'r1', '[{\"at\": \"2025-07-01T07:11:21+00:00\", \"files\": [\"r1\"]}]', 't', 't')")
+            await db.execute("INSERT INTO atlas_edges(id, from_slug, to_slug, relation, why, created_at) "
+                             "VALUES ('e1', 'plain', 'max', 'mentions', 'names him', 't')")
+            await db.execute("INSERT INTO atlas_embeddings(node_slug, model, dimension, vector, updated_at) VALUES ('plain', 'm', 2, x'00000000', 't')")
+            await db.execute("INSERT INTO atlas_revisions(id, node_slug, version, actor, created_at) VALUES ('v1', 'plain', 1, 'agent', 't')")
+            await db.execute("INSERT INTO atlas_lint_issues(id, kind, primary_slug, created_at) VALUES ('l1', 'orphan', 'plain', 't')")
+            await db.execute("INSERT INTO atlas_reminders(id, node_slug, trigger_kind, trigger_value, created_at) "
+                             "VALUES ('m1', 'plain', 'date', '2026-12-24', 't'), ('m2', 'plain', 'context', 'at the shop', 't')")
+            await db.kv_set("atlas.journal", [{"id": "g1:merge", "at": "2026-11-28T03:00:00+00:00", "action": "merged", "into": "max",
+                                               "pages": ["mx"], "confidence": 0.95, "why": "one person"}])
+        finally:
+            await db.close()
+
+
+async def test_the_memory_migration_opens_kinds_and_relations_and_keeps_every_atlas_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "vault.sqlite"
+    await _vault_before_memory(path, monkeypatch)
+    before = _atlas_shape(path)
+    kept = {
+        "nodes": f"SELECT {_NODE_COLUMNS} FROM atlas_nodes ORDER BY id",
+        "edges": "SELECT * FROM atlas_edges ORDER BY id",
+        "fts": "SELECT slug, title, aliases, summary, body_md FROM atlas_nodes_fts ORDER BY slug",
+        "embeddings": "SELECT * FROM atlas_embeddings",
+        "revisions": "SELECT id, node_slug, version, diff_unified, prev_body_md, prev_title, prev_summary, prev_aliases_json, "
+                     "prev_frontmatter_json, prev_sensitivity, actor, reason, raw_id, created_at FROM atlas_revisions",
+        "lint": "SELECT * FROM atlas_lint_issues",
+        "reminders": "SELECT * FROM atlas_reminders ORDER BY id",
+        "raws": "SELECT id, sha256, source_kind, path, created_at FROM atlas_raw_items ORDER BY id",
+        "drops": "SELECT * FROM atlas_drops",
+    }
+    rows_before = {name: _rows(path, sql) for name, sql in kept.items()}
+
+    db = Database(path, local_env="container")
+    await db.open()
+    try:
+        assert int((await db.fetchone("SELECT version FROM schema_version"))["version"]) == len(MIGRATIONS)
+        assert [r[0] for r in await db.fetchall("PRAGMA integrity_check")] == ["ok"]
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
+        nodes = {r["slug"]: r for r in await db.fetchall("SELECT * FROM atlas_nodes")}
+        # A kind and a relation outside the old lists are taken now.
+        await db.execute("UPDATE atlas_nodes SET kind = 'recipe' WHERE slug = 'plain'")
+        await db.execute("INSERT INTO atlas_edges(id, from_slug, to_slug, relation, why, created_at) VALUES ('e9', 'plain', 'max', 'cooked_by', 'his', 't')")
+        await db.execute("DELETE FROM atlas_edges WHERE id = 'e9'")
+        await db.execute("UPDATE atlas_nodes SET kind = 'person' WHERE slug = 'plain'")
+        same = [tuple(r) for r in await db.fetchall("SELECT from_slug, to_slug, relation FROM atlas_edges WHERE relation = 'probably_same'")]
+        await db.execute("DELETE FROM atlas_edges WHERE relation = 'probably_same'")
+        dates = [tuple(r) for r in await db.fetchall("SELECT node_slug, on_date, yearly FROM atlas_dates")]
+        journal = [tuple(r) for r in await db.fetchall("SELECT id, action, summary, slugs_json FROM atlas_journal")]
+        assert await db.kv_get("atlas.journal") is None
+        occurred = {r["id"]: r["occurred_at"] for r in await db.fetchall("SELECT id, occurred_at FROM atlas_raw_items")}
+        words = {(r["axis"], r["word"]): r["canonical"] for r in await db.fetchall("SELECT axis, word, canonical FROM atlas_vocabulary")}
+    finally:
+        await db.close()
+
+    assert {name: _rows(path, sql) for name, sql in kept.items()} == rows_before
+    # Every index of the old tables is back under its own name and SQL, and no trigger or reference changed.
+    after = _atlas_shape(path)
+    assert set(before["indexes"]) <= set(after["indexes"])
+    assert {name for name, *_ in set(after["indexes"]) - set(before["indexes"])} == {
+        "atlas_nodes_by_role", "atlas_nodes_by_parent", "atlas_nodes_by_period", "atlas_nodes_unsettled",
+        "atlas_raw_items_by_occurred", "atlas_revisions_by_run", "sqlite_autoindex_atlas_vocabulary_1",
+        "sqlite_autoindex_atlas_episode_items_1", "sqlite_autoindex_atlas_episode_items_2", "sqlite_autoindex_atlas_keys_1",
+        "atlas_keys_by_node", "sqlite_autoindex_atlas_dates_1", "sqlite_autoindex_atlas_dates_2", "atlas_dates_by_day",
+        "sqlite_autoindex_atlas_runs_1", "atlas_runs_by_start", "atlas_runs_by_job", "sqlite_autoindex_atlas_journal_1",
+        "atlas_journal_by_at", "atlas_journal_by_run", "sqlite_autoindex_atlas_nudges_1", "atlas_nudges_by_status",
+        "atlas_nudges_by_subject", "sqlite_autoindex_atlas_nudge_mutes_1",
+    }
+    assert after["triggers"] == before["triggers"]
+    assert after["references"] == before["references"]
+
+    # What the frontmatter carried for the host is in columns now, and only there.
+    assert (nodes["max"]["settled"], nodes["plain"]["settled"]) == (0, 1)
+    assert nodes["old-note"]["archived_at"] == "2026-11-20T10:00:00+00:00" and nodes["old-note"]["archive_reason"] == "empty"
+    assert nodes["flagged"]["archived_at"] == nodes["flagged"]["updated_at"] and nodes["plain"]["archived_at"] is None
+    assert nodes["max"]["frontmatter_json"] == '{"doubt":{"confidence":0.6}}'
+    assert nodes["maksim"]["frontmatter_json"] == "{}" and nodes["old-note"]["frontmatter_json"] == "{}"
+    assert nodes["plain"]["frontmatter_json"] == '{"color": "green"}'
+    assert same == [("maksim", "max", "probably_same")]
+    assert occurred == {"r1": "2025-07-01T07:11:21+00:00", "r2": "2026-11-29T09:30:00+00:00"}
+    assert (nodes["plain"]["occurred_from"], nodes["plain"]["occurred_to"]) == ("2025-07-01T07:11:21+00:00",) * 2
+    assert dates == [("plain", "2026-12-24", 0)]
+    assert journal == [("g1:merge", "merged", "one person", '["mx","max"]')]
+    assert words[("kind", "человек")] == "person" and words[("relation", "related")] == "mentions"
+    assert words[("relation", "probably_same")] is None
+
+    # A second start runs nothing and changes nothing.
+    schema = _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name")
+    content = {name: _rows(path, sql) for name, sql in {**kept, "all nodes": "SELECT * FROM atlas_nodes ORDER BY id"}.items()}
+    again = Database(path, local_env="container")
+    await again.open()
+    await again.close()
+    assert _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name") == schema
+    assert {name: _rows(path, sql) for name, sql in {**kept, "all nodes": "SELECT * FROM atlas_nodes ORDER BY id"}.items()} == content
+
+
+async def test_a_memory_migration_that_raises_leaves_the_vault_as_it_was_and_closes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "vault.sqlite"
+    await _vault_before_memory(path, monkeypatch)
+    schema = _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name")
+    broken = (MIGRATIONS[MEMORY][0] + "\nSELECT no_such_function();", True)
+    monkeypatch.setattr(database_module, "MIGRATIONS", [*MIGRATIONS[:MEMORY], broken])
+    db = Database(path, local_env="container")
+    with pytest.raises(sqlite3.OperationalError):
+        await db.open()
+    assert db._conn is None
+    assert _rows(path, "SELECT name, sql FROM sqlite_master ORDER BY name") == schema
+    assert _rows(path, "SELECT version FROM schema_version") == [(MEMORY,)]

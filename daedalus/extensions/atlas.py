@@ -50,6 +50,7 @@ from daedalus.atlas.ingest import (
     mark_unsettled,
     parse_proposal,
 )
+from daedalus.atlas.life import Life
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
@@ -141,6 +142,8 @@ class AtlasService:
         self._chooser = chooser
         self._vision = vision
         self._wake = asyncio.Event()
+        self.life = Life(self)
+        """The background jobs, registered by name by each part of the assistant that owns one."""
         self.pause: dict[str, Any] | None = None
         """Why compiling waits now (``operator``, ``no_model``, ``daily_cap``, ``import_cap``), or None while it runs."""
         self._finished: collections.deque[float] = collections.deque(maxlen=30)
