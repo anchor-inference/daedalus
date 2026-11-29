@@ -84,6 +84,35 @@ _MAGIC = {".pdf": b"%PDF-", ".zip": b"PK\x03\x04", ".docx": b"PK\x03\x04", ".xls
 """How a few common files begin, to say when a saved file is not what its name claims."""
 
 
+def http_failure(exc: Exception, url: str, *, timeout: float) -> str:
+    """What went wrong with a request, in words that say what to do next.
+
+    httpx raises its timeouts and several protocol errors with an empty message, so ``f"fetch failed: {exc}"``
+    once told the agent "fetch failed: " and nothing more after twenty seconds of waiting: it could not tell a
+    slow site from a blocked one, and tried the same thing again. The type always says what happened; the
+    first cause with a message says why; the advice is the one that type calls for.
+    """
+    said = str(exc).strip()
+    cause: BaseException | None = exc.__cause__ or exc.__context__
+    while not said and cause is not None:
+        said = str(cause).strip()
+        cause = cause.__cause__ or cause.__context__
+    what = type(exc).__name__ + (f": {said}" if said else "")
+    host = urlsplit(url).hostname or url
+    if isinstance(exc, httpx.TimeoutException):
+        advice = (f"{host} did not answer within {timeout:.0f} s. It may be slow or refuse this address: try once more, "
+                  "or find the same document elsewhere with WebSearch, or open it in the browser (BrowserOpen).")
+    elif isinstance(exc, httpx.ConnectError):
+        advice = f"could not connect to {host} (the name does not resolve, or the server refused): check the address, or find another source."
+    elif isinstance(exc, httpx.InvalidURL | httpx.UnsupportedProtocol):
+        advice = "the address is not a valid http(s) URL: correct it."
+    elif isinstance(exc, httpx.RemoteProtocolError):
+        advice = f"{host} closed the connection mid-answer: try once more, or open it in the browser (BrowserOpen)."
+    else:
+        advice = "try once more, or find the same document elsewhere."
+    return f"{what} — {advice}"
+
+
 class DownloadRefused(Exception):
     """Why a fetch was not made, in words the model reads."""
 
@@ -332,7 +361,7 @@ async def _download(context: ToolContext, url: str, save_to: str) -> ToolResult:
     except DownloadRefused as exc:
         return error(context, str(exc))
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        return error(context, f"download failed: {type(exc).__name__}: {exc}")
+        return error(context, f"download failed: {http_failure(exc, current, timeout=web.fetch_timeout_seconds)}")
     except OSError as exc:
         return error(context, f"could not save the download: {exc}")
     finally:
@@ -384,7 +413,7 @@ async def web_fetch(context: ToolContext, url: str, max_chars: int | None = None
     except DownloadRefused as exc:
         return error(context, str(exc))
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        return error(context, f"fetch failed: {exc}")
+        return error(context, f"fetch failed: {http_failure(exc, current, timeout=web.fetch_timeout_seconds)}")
     content_type = response.headers.get("content-type", "")
     head = ""
     if "html" in content_type:
