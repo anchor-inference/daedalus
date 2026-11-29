@@ -170,7 +170,7 @@ class HostInferenceAdmission:
         return tuple(result)
 
     async def start(self, endpoint: ProviderEndpoint, request: LLMRequest, body: dict[str, Any]) -> str | None:
-        await self._refuse_spent_link(request)
+        await self._refuse_spent_link(endpoint, request)
         try:
             async with self.db.transaction() as conn:
                 await assert_admission_open_in(conn)
@@ -247,19 +247,27 @@ class HostInferenceAdmission:
             raise LLMProviderError(f"inference authority: {exc}", classified=ProviderFailure(
                 reason=ProviderFailureReason.unknown, retryable=False, provider_message=str(exc))) from exc
 
-    async def _refuse_spent_link(self, request: LLMRequest) -> None:
+    async def _refuse_spent_link(self, endpoint: ProviderEndpoint, request: LLMRequest) -> None:
         """Refuse a call of a live link's visitor's turn once the link's limit is spent.
 
         Here, before every call, rather than only after one: the core's cooperative stop, asked for from
         the event of a finished call, let the same turn make two more calls before it ended."""
         observer = request.observability
-        link_of = getattr(self.manager, "link_of", None)
-        share = link_of(observer.session_id) if link_of is not None and observer is not None and observer.session_id else ""
+        session_id = observer.session_id if observer is not None else None
+        link_for = getattr(self.manager, "link_for_call", None)
+        if link_for is not None:
+            share = link_for(session_id)
+        else:
+            link_of = getattr(self.manager, "link_of", None)
+            share = link_of(session_id) if link_of is not None and session_id else ""
         if not share:
             return
         spent = await share_spend.exhausted(self.manager, share)
         if spent is not None:
             note = share_spend.STOPPED[spent]
+            raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
+                reason=ProviderFailureReason.budget, retryable=False, provider_message=note))
+        if (note := await share_spend.unpriced_refused(self.manager, share, endpoint, request.model)) is not None:
             raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
                 reason=ProviderFailureReason.budget, retryable=False, provider_message=note))
 

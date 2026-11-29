@@ -424,16 +424,26 @@ class Translations:
         instructions = PROMPT.format(source=LANGUAGES.get(source, source) if source else "the language it is written in", target=LANGUAGES.get(target, target))
         config = manager.config
         health = getattr(manager, "model_health", None)
-        preset = translator_preset(config)
-        if health is not None:
-            preset = health.usable(config, preset, task="the translator")
-        providers = getattr(manager, "providers", None)
-        fallback = fallback_preset(config, preset, ready=providers.available() if providers is not None else None, health=health)
+        effort = settings.effort
+        link_service = getattr(manager, "link_service", None)
+        held = await link_service("translation", session_id or None) if link_service is not None else None
+        if held is not None:
+            # A live link's visitor is translated on the link's model and nothing else: no stand-in for a model
+            # marked broken and no second route, either of which would be a model the operator did not allow.
+            preset, effort = held["preset"], held["effort"]
+            fallback = preset
+        else:
+            preset = translator_preset(config)
+            if health is not None:
+                preset = health.usable(config, preset, task="the translator")
+            providers = getattr(manager, "providers", None)
+            fallback = fallback_preset(config, preset, ready=providers.available() if providers is not None else None, health=health)
+        exact = held is not None
 
         async def attempt(chosen: str, effort: str) -> str:
             started = asyncio.get_running_loop().time()
             try:
-                answer = await manager.small_model(masked, chosen, purpose=PURPOSE, session_id=session_id, max_tokens=output_tokens(masked), temperature=0.0, instructions=instructions, effort=effort)
+                answer = await manager.small_model(masked, chosen, purpose=PURPOSE, session_id=session_id, max_tokens=output_tokens(masked), temperature=0.0, instructions=instructions, effort=effort, exact=exact)
             except asyncio.CancelledError:
                 # Abandoned for the other attempt, or for the limit: the wait is the slowness that never
                 # reaches Usage, since a cancelled call books nothing.
@@ -449,7 +459,7 @@ class Translations:
             return restore(translated, kept)
 
         limit = settings.blocking_timeout_seconds if blocking else settings.timeout_seconds
-        return await self._first_of(lambda: attempt(preset, settings.effort), lambda: attempt(fallback, ""), hedge_after(masked), limit)
+        return await self._first_of(lambda: attempt(preset, effort), lambda: attempt(fallback, "" if held is None else effort), hedge_after(masked), limit)
 
     @staticmethod
     async def _first_of(first: Any, second: Any, hedge: float, limit: float) -> str:

@@ -92,14 +92,19 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     def store() -> NoteStore:
         return store_for(app.manager)
 
-    async def scopes(session_id: str) -> tuple[Scope, Scope | None, dict[str, Any] | None]:
+    async def scopes(session_id: str, who: dict[str, Any]) -> tuple[Scope, Scope | None, dict[str, Any] | None]:
         try:
-            return await scopes_for_session(app.db, session_id)
+            chat, project, about = await scopes_for_session(app.db, session_id)
         except NoteError as exc:
             raise refused(exc) from exc
+        if who.get("via") == "share":
+            # A live link opens one conversation: its own notes. The project's are shared by every chat of
+            # the project and were the operator's to read and rewrite through any one link.
+            return chat, None, None
+        return chat, project, about
 
-    async def scope_of(session_id: str, kind: str) -> Scope:
-        chat, project, _ = await scopes(session_id)
+    async def scope_of(session_id: str, kind: str, who: dict[str, Any]) -> Scope:
+        chat, project, _ = await scopes(session_id, who)
         if kind == "chat":
             return chat
         if project is None:
@@ -107,10 +112,10 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         return project
 
     @api.get("/api/sessions/{session_id}/notes")
-    async def notes_listing(session_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+    async def notes_listing(session_id: str, who: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         """Both scopes of a chat at once, each with its notes and files: the panel shows a count on
         each sub-tab and resolves a chat note's reference to a project file without a second call."""
-        chat, project, about = await scopes(session_id)
+        chat, project, about = await scopes(session_id, who)
         notes = store()
         listing: dict[str, Any] = {"session_id": session_id, "project": about, "chat": {"notes": await notes.notes(chat), "files": await notes.files(chat)}, "project_scope": None}
         if project is not None:
@@ -118,21 +123,21 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         return listing
 
     @api.post("/api/sessions/{session_id}/notes", status_code=201)
-    async def note_create(session_id: str, body: NewNote, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        scope = await scope_of(session_id, body.scope)
+    async def note_create(session_id: str, body: NewNote, who: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        scope = await scope_of(session_id, body.scope, who)
         try:
             return await store().create(scope, title=body.title, body=body.body, color=body.color, pinned=body.pinned)
         except NoteError as exc:
             raise refused(exc) from exc
 
     @api.post("/api/sessions/{session_id}/notes/order")
-    async def note_order(session_id: str, body: Order, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        scope = await scope_of(session_id, body.scope)
+    async def note_order(session_id: str, body: Order, who: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        scope = await scope_of(session_id, body.scope, who)
         return {"notes": await store().reorder(scope, body.ids)}
 
     @api.post("/api/sessions/{session_id}/notes/files", status_code=201)
-    async def note_files_upload(session_id: str, scope: Literal["chat", "project"] = Form("chat"), files: list[UploadFile] = File(...), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        target = await scope_of(session_id, scope)
+    async def note_files_upload(session_id: str, scope: Literal["chat", "project"] = Form("chat"), files: list[UploadFile] = File(...), who: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        target = await scope_of(session_id, scope, who)
         if len(files) > UPLOAD_FILES_MAX:
             raise HTTPException(400, f"at most {UPLOAD_FILES_MAX} files at once")
         made: list[dict[str, Any]] = []
@@ -191,8 +196,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             raise refused(exc) from exc
 
     @api.post("/api/notes/{note_id}/move")
-    async def note_move(note_id: str, body: Move, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        target = await scope_of(body.session_id, body.scope)
+    async def note_move(note_id: str, body: Move, who: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        target = await scope_of(body.session_id, body.scope, who)
         try:
             return await store().move(note_id, target)
         except NoteError as exc:

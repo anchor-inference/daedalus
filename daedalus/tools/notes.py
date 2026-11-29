@@ -15,6 +15,7 @@ from protocore.contracts.tools import ToolContext
 from protocore.contracts.types import ToolResult
 from protocore.tools.decorator import tool
 
+from daedalus.host import share_tools
 from daedalus.stores.notes import (
     FILE_MAX_BYTES,
     Conflict,
@@ -41,7 +42,13 @@ def _store(context: ToolContext) -> NoteStore:
 
 
 async def _scopes(context: ToolContext) -> tuple[Scope, Scope | None]:
-    chat, project, _ = await scopes_for_session(_manager(context).db, context.session_id)
+    manager = _manager(context)
+    chat, project, _ = await scopes_for_session(manager.db, context.session_id)
+    state = getattr(manager, "_states", {}).get(context.session_id)
+    if project is not None and share_tools.held(manager, context.session_id, getattr(state, "metadata", None)):
+        # A conversation shared by a live link keeps to its own notes: the project's belong to every chat of it,
+        # and whoever holds the link would read and rewrite them through the agent.
+        return chat, None
     return chat, project
 
 

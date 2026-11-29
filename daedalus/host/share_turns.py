@@ -34,6 +34,42 @@ PICKS_KEY = "daedalus.share_picks"
 
 _visiting: contextvars.ContextVar[str] = contextvars.ContextVar("daedalus_share_visiting", default="")
 
+_run_session: contextvars.ContextVar[str] = contextvars.ContextVar("daedalus_share_run_session", default="")
+"""The session whose run this task is (set at the top of every run's task): a call made inside it that names
+no session, the action review or a page read, is still the run's, and so its link's."""
+
+_charging: contextvars.ContextVar[str | None] = contextvars.ContextVar("daedalus_share_charging", default=None)
+"""The link a piece of work outside any run is done for (a visitor's message translated before their turn
+starts), "" for work said to be nobody's, None when nothing said either way."""
+
+
+def enter_run(session_id: str) -> None:
+    """Mark the current task as one session's run. Every run has a task of its own, so this is set once at
+    its top and never reset: the next run, started from this one's end, sets its own. The charge mark is
+    cleared with it, so a queued run of the operator's does not inherit the visitor's request it was copied from."""
+    _run_session.set(session_id)
+    _charging.set("")
+
+
+def run_session() -> str:
+    return _run_session.get()
+
+
+@contextmanager
+def charging(share_id: str) -> Iterator[None]:
+    """Count (and govern) the model calls made inside as the link's: work done because of a visitor outside their turn."""
+    token = _charging.set(share_id)
+    try:
+        yield
+    finally:
+        _charging.reset(token)
+
+
+def charged_link() -> str:
+    """The link work outside a run is done for: the one said by :func:`charging`, else the visitor's request being accepted."""
+    found = _charging.get()
+    return found if found is not None else _visiting.get()
+
 
 @contextmanager
 def visiting(share_id: str) -> Iterator[None]:
@@ -177,4 +213,5 @@ def applied(overrides: dict[str, Any], chosen: dict[str, str], presets: dict[str
     return result
 
 
-__all__ = ["PICKS_KEY", "agent_pick", "allows", "applied", "choice", "members", "pick_of", "policy_of", "role_of", "rule_of", "starting_share", "visiting"]
+__all__ = ["PICKS_KEY", "agent_pick", "allows", "applied", "charged_link", "charging", "choice", "enter_run", "members", "pick_of", "policy_of",
+           "role_of", "rule_of", "run_session", "starting_share", "visiting"]

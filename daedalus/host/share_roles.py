@@ -7,11 +7,13 @@ presets, accounts and efforts the operator may put in its place or leave open to
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from daedalus.config import REASONING_EFFORTS, keyproxy_upstream
 from daedalus.host import subagent_models
-from daedalus.host.share_spend import billing_of
+from daedalus.host.share_spend import billing_of, unpriced
+from daedalus.host.translation import translator_preset
 from daedalus.providers.accounts import ACCOUNT_UPSTREAMS
 
 if TYPE_CHECKING:
@@ -22,17 +24,42 @@ ROLES = (
     ("subagents", "Subagents", False, "agent"),
     ("quick", "Quick agent", False, "agent"),
     ("vision", "Picture reading", False, "none"),
+    ("translation", "Translation", False, "none"),
+    ("service", "Service models", False, "none"),
 )
 """``(id, label, pickable, chooser)``. Only the conversation has a control on a visitor's screen (the model
 picker). The helpers' models are chosen by the agent, from a set, when it starts one: the installation lets
-the operator name several, and a link narrows that set instead of the visitor. Vision has one value."""
+the operator name several, and a link narrows that set instead of the visitor. Vision has one value.
+
+``translation`` is the translator of a visitor's messages and of the answers they read, the one before
+their turn starts included. ``service`` is one row for the small calls a turn makes around its work: the
+action review, the prompt-injection check of a fetched page, the browser's page reading and its injection
+monitor, the summary of a compaction and the chat's title. They are six settings in the installation, but
+each is the same kind of short helper call, most installations leave all six on the table's middle preset,
+and six rows would bury the two that matter; a link that sets the row runs all six on its one model."""
+
+
+def service_presets(config: Any, main: str) -> list[str]:
+    """The preset each of the service role's six calls runs on in the installation now, in a fixed order:
+    review, injection check, page reading, injection monitor, compaction, title. The row's current value is
+    the one most of them use, so a link that keeps it changes as few of them as possible."""
+    middle = config.middle_preset() or ""
+
+    def own(name: str) -> str:
+        return name if name in config.presets else middle
+
+    return [
+        own(config.action_rules.review_preset), own(config.action_rules.injection_preset),
+        own(config.browser.extract_preset), own(config.browser.injection_monitor_preset),
+        config.compaction.preset if config.compaction.preset in config.presets else main, main,
+    ]
 
 
 async def describe(app: Application, session_id: str) -> list[dict[str, Any]]:
     """Every role of the session, in the order the dialog lists them.
 
     Each is ``{"id", "label", "pickable", "chooser", "current": {"preset", "effort", "account", "allowed"},
-    "presets": [{"id", "label", "provider", "provider_name", "model", "billing", "efforts": [...],
+    "presets": [{"id", "label", "provider", "provider_name", "model", "billing", "measured", "efforts": [...],
     "accounts": [{"id", "name"}]}]}``. ``pickable`` says the visitor's own screen has a control for the role,
     so leaving it open means something; ``chooser`` says who picks within the role's set: ``visitor``,
     ``agent`` (a helper's model, named when the agent starts it) or ``none``. ``current.allowed`` is the
@@ -64,9 +91,22 @@ async def describe(app: Application, session_id: str) -> list[dict[str, Any]]:
         return {
             "id": pid, "label": preset.display(pid), "provider": preset.provider,
             "provider_name": (provider.name if provider is not None and provider.name else preset.provider),
-            "model": preset.model, "billing": billing_of(config, preset.provider),
+            "model": preset.model, "billing": billing_of(config, preset.provider), "measured": measured(pid),
             "efforts": ["none", *REASONING_EFFORTS] if preset.thinking else [], "accounts": accounts,
         }
+
+    def measured(pid: str) -> str:
+        """Whether the link's limit for this preset's billing can be counted: ``price`` (dollars, from its
+        price), ``unpriced`` (metered, no price: refused under a money limit unless allowed), ``readings``
+        (weekly share, priced from the key proxy's readings) or ``estimate`` (weekly share at the declared rate)."""
+        preset = config.presets[pid]
+        if billing_of(config, preset.provider) == "subscription":
+            return "readings" if getattr(manager, "quota_reader", None) is not None else "estimate"
+        try:
+            endpoint = manager.providers.get(preset.provider).endpoint
+        except (KeyError, AttributeError):
+            return "unpriced"
+        return "unpriced" if unpriced(endpoint, preset.model) else "price"
 
     def account_for(pid: str) -> str:
         preset = config.presets.get(pid)
@@ -91,6 +131,10 @@ async def describe(app: Application, session_id: str) -> list[dict[str, Any]]:
         "quick": (quick[0] if quick else "", config.subagents.quick_effort, list(quick)),
         "vision": (vision[0] if vision else "", manager.vision_effort_for(session_id), [pid for pid in ready if config.presets[pid].images]),
     }
+    currents["translation"] = (translator_preset(config), config.translation.effort, ready)
+    service = service_presets(config, main)
+    counted = Counter(pid for pid in service if pid in config.presets)
+    currents["service"] = (counted.most_common(1)[0][0] if counted else "", "", ready)
     # The installation's own lists name presets and no efforts: a helper may be started on any effort of them.
     sets = {"subagents": list(helpers), "quick": list(quick)}
     roles = []
@@ -117,4 +161,4 @@ async def describe(app: Application, session_id: str) -> list[dict[str, Any]]:
     return roles
 
 
-__all__ = ["ROLES", "describe"]
+__all__ = ["ROLES", "describe", "service_presets"]

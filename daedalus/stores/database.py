@@ -4516,6 +4516,20 @@ CREATE INDEX browser_groups_by_status ON browser_groups(status, env);
 
 MIGRATIONS.append((BROWSER_SERVICE_OWNER_SQL, True))
 
+
+# A live link's wrong passwords, kept with the link: counted in memory they started again from five free
+# tries at every restart, so a guesser who could make the host restart (or simply waited for an update)
+# was never slowed for long. ``unlock_wait_until`` is wall-clock ISO time, which a restart does not reset.
+async def _share_unlock_tries(conn: aiosqlite.Connection) -> None:
+    """Each column is added only when it is missing, for the reason ``_usage_speed`` gives."""
+    present = {row[1] for row in await (await conn.execute("PRAGMA table_info(session_shares)")).fetchall()}
+    for name, definition in (("unlock_failures", "INTEGER NOT NULL DEFAULT 0"), ("unlock_wait_until", "TEXT")):
+        if name not in present:
+            await conn.execute(f"ALTER TABLE session_shares ADD COLUMN {name} {definition}")
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _share_unlock_tries))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

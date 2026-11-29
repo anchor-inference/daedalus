@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { attachmentSource } from "./attachments";
 import { ownerOnly, routed, shareToken } from "./visit";
 
 const TOKEN = "A".repeat(43);
@@ -27,6 +28,18 @@ describe("a live link's page", () => {
     window.history.pushState({}, "", `/v/${TOKEN}/`);
     try {
       expect(ownerOnly("/api/computer")).toBeNull();
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+
+  it("opens a kept file through the conversation on a link's page, and by its handle in the operator's app", () => {
+    const kept = { name: "spec.pdf", mime: "application/pdf", kept: "0123456789ab" };
+    expect(attachmentSource("s1", kept).base).toBe("/api/files/0123456789ab");
+    window.history.pushState({}, "", `/v/${TOKEN}/`);
+    try {
+      // The handle's own route names no conversation and the door refuses it.
+      expect(attachmentSource("s1", kept)).toEqual({ base: "/api/sessions/s1/kept/0123456789ab", path: "spec.pdf", mime: "application/pdf" });
     } finally {
       window.history.pushState({}, "", "/");
     }

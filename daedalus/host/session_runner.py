@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import ExitStack, asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -320,6 +320,10 @@ class HostEventType(StrEnum):
     ACCOUNT_SWITCH = "account_switch"
     """A call of the run was refused for its subscription account's limit and went on another account:
     ``{provider, from, to, from_label, to_label, reason}``. Live only; the turn's stamp keeps the account."""
+
+
+LINK_READING_GAP_S = 60.0
+"""The least time between two readings of the subscriptions' windows taken for live links' turns."""
 
 
 @dataclass(slots=True)
@@ -979,6 +983,9 @@ class SessionManager:
         """What the operator's windows show: whether a finished run was watched, and when an unread
         result has been seen."""
         self._background: set[asyncio.Task[Any]] = set()
+        self.quota_reader: Callable[[], Awaitable[Any]] | None = None
+        """Takes a reading of the subscriptions' windows (set by the quota sampler when a key proxy is configured)."""
+        self._link_read_at = -LINK_READING_GAP_S
         self.jobs: dict[str, dict[str, Any]] = {}
         """Each session's background jobs by id, shared with its tools; :mod:`daedalus.extensions.jobs`
         watches them and wakes the session when one ends."""
@@ -2627,7 +2634,9 @@ class SessionManager:
         if not source:
             return ""
         try:
-            rungs, _ = self.resolve_model(await self.live.load(session_id))
+            held = await self.link_service("service", session_id)
+            # A visitor's first message names the chat on the link's service model, not the operator's.
+            rungs = self.providers.rungs_for(self.config, held["preset"])[:1] if held is not None else self.resolve_model(await self.live.load(session_id))[0]
         except Exception:  # noqa: BLE001 — no model means the clip of the message stays
             return ""
         if not rungs:
@@ -2938,6 +2947,10 @@ class SessionManager:
 
         With ``model.fallback_to_session`` off, a chosen preset is the only model asked, and one that
         cannot be used refuses the compaction here with the reason and the row to fix it."""
+        if (held := await self.link_service("service", state.session.id)) is not None:
+            # A visitor's turn of a live link summarises on the link's service model alone: the session's own
+            # rungs are the operator's model, which the link may have kept the visitor from.
+            return self.providers.rungs_for(self.config, held["preset"])[:1]
         rungs, _ = self.resolve_model(await self.live.load(state.session.id))
         chosen: list[tuple[Any, str]] = []
         preset_rung, problem = self._compaction_preset_rung()
@@ -4248,7 +4261,11 @@ class SessionManager:
         if state is None:
             raise RuntimeError("the session is gone")
         text = str(held.delivery.get("text") or "")
-        outgoing = await self.translations.outgoing(state, text)
+        visitor = (held.delivery.get("kwargs") or {}).get("visitor")
+        # Translated by the delivery's worker, outside any run and any request: said to be the visitor's when
+        # the words are, and nobody's otherwise, since the worker may have been started by a visitor's request.
+        with share_turns.charging(str(visitor["share"]) if isinstance(visitor, dict) and visitor.get("share") else ""):
+            outgoing = await self.translations.outgoing(state, text)
         await wait_turn()
         await self.submit(session_id, text, held.attachments, client_message_id=held.id, _outgoing=outgoing, **dict(held.delivery.get("kwargs") or {}))
         return _translation_outcome([outgoing.mark])
@@ -4261,18 +4278,22 @@ class SessionManager:
             raise RuntimeError("the session is gone")
         answers = [dict(answer) for answer in delivery.get("answers") or []]
         marks: list[dict[str, Any] | None] = []
-        for answer in answers:
-            custom = answer.get("custom")
-            if isinstance(custom, str) and custom.strip():
-                outgoing = await self.translations.outgoing(state, custom)
-                answer["custom"] = outgoing.text
-                marks.append(outgoing.mark)
+        share = str(delivery.get("share") or "")
+        with share_turns.charging(share):
+            for answer in answers:
+                custom = answer.get("custom")
+                if isinstance(custom, str) and custom.strip():
+                    outgoing = await self.translations.outgoing(state, custom)
+                    answer["custom"] = outgoing.text
+                    marks.append(outgoing.mark)
         await wait_turn()
         state = await self.get_state(session_id)
         if state is None or state.pending is None or state.pending.tool_call_id != delivery.get("question"):
             raise RuntimeError("the question was answered meanwhile")
-        await self.answer(session_id, answers, via=str(delivery.get("via") or "app"), source=str(delivery.get("source") or "user"),
-                          claimed=True, attachments=list(delivery.get("files") or []), _translated=True)
+        # The visitor's mark, as their request would have carried it, so the turn the answer resumes is theirs.
+        with share_turns.visiting(share) if share else nullcontext():
+            await self.answer(session_id, answers, via=str(delivery.get("via") or "app"), source=str(delivery.get("source") or "user"),
+                              claimed=True, attachments=list(delivery.get("files") or []), _translated=True)
         return _translation_outcome(marks)
 
     async def submit(
@@ -4620,7 +4641,9 @@ class SessionManager:
                     # Those two sentences are what an upload says when the operator typed nothing.
                     # They are the same for every file, so a title taken from them would be too.
                     source = ", ".join(Path(item.name or item.path.name).name for item in attachments)
-                self._schedule_entitle(session_id, source, provisional)
+                # The title of a chat a visitor opened is their work: counted and governed as the link's.
+                with share_turns.charging(str(visitor["share"]) if visitor and visitor.get("share") else ""):
+                    self._schedule_entitle(session_id, source, provisional)
             if client_message_id:
                 receipt, created = await self.live.accept(session_id, client_message_id, "input", receipt_payload)
                 if not created and receipt["status"] != "accepted":
@@ -4978,7 +5001,10 @@ class SessionManager:
                 session_id, held_id=f"answer:{pending.tool_call_id}", kind="answer",
                 entry={"text": words, "from": languages[0], "to": languages[1], "question": pending.tool_call_id},
                 delivery={"answers": [dict(a) for a in answers], "via": via, "source": source, "question": pending.tool_call_id,
-                          "files": [dict(entry) for entry in attachments]},
+                          "files": [dict(entry) for entry in attachments],
+                          # A live link's visitor's answer, delivered later by the translator's worker, which
+                          # runs outside the visitor's request: kept so the rest of the turn is still theirs.
+                          "share": share_turns.charged_link()},
             )
             return ""
         questions = [q.get("question", "") for q in pending.payload.get("questions", [])]
@@ -6000,6 +6026,8 @@ class SessionManager:
             # Before the context and the engine, both of which follow it: the turn boundary is where a
             # live link takes the tools away or gives them back (daedalus.host.share_tools).
             await share_tools.refresh(self, state)
+        if state.share_id:
+            self.read_quota_for_link(state.share_id)
         if message is not None and not continue_turn:
             message = await self._with_turn_context(state, message)
         if state.engine is None or not continue_turn:
@@ -6393,6 +6421,9 @@ class SessionManager:
     ) -> None:
         run_id = engine.config.run_id
         status = "completed"
+        # Every call this task makes, and every task it starts, is this session's run's: a call that names no
+        # session (the action review, a page read) is still counted against the link of a visitor's turn.
+        share_turns.enter_run(state.session.id)
         pinned = fork_identity(state.metadata)
         if pinned and pinned.get("cache_key"):
             # This task's own context: the routing reaches every request of the run and nothing else.
@@ -6600,6 +6631,8 @@ class SessionManager:
             logger.exception("run %s snapshot failed", run_id)
         finally:
             state.settled.set()  # the next run may start: the history is written and the files are snapshotted
+        if state.share_id:
+            self.read_quota_for_link(state.share_id)
         if carried:
             try:
                 await self.sessions.update_metadata(session_id, state.session.metadata)
@@ -7596,6 +7629,7 @@ class SessionManager:
             blocked.add("AtlasAsk")
         if share_tools.held(self, state.session.id, state.metadata):
             blocked |= share_tools.withheld_names(known)
+            blocked |= known & share_tools.shell_withheld(self, state.session.id, state.metadata)
         return blocked
 
     async def _load_capability_ancestors(self, state: SessionState) -> None:
@@ -7625,6 +7659,7 @@ class SessionManager:
             off = {str(n) for n in (state.metadata.get("tools_off") or ()) if str(n) in own}
             if share_tools.held(self, state.session.id, state.metadata):
                 off |= share_tools.withheld_names(own)
+                off |= own & share_tools.shell_withheld(self, state.session.id, state.metadata)
             return guest_turns.narrowed(ToolVisibilityPolicy(blocked=off), state.guest_turn, own)
         policy = ToolVisibilityPolicy(blocked=self.blocked_tools_for(state))
         return guest_turns.narrowed(policy, state.guest_turn, (t.name for t in self.tools.list_all()))
@@ -8272,6 +8307,8 @@ class SessionManager:
             state = self._states.get(session_id)
             if state is not None and tool not in share_tools.STAYS and share_tools.held(self, session_id, state.metadata):
                 return Decision("deny", "not available while this conversation is shared by a link", share_tools.RULE, told=share_tools.refusal(tool))
+            if state is not None and tool in share_tools.shell_withheld(self, session_id, state.metadata):
+                return Decision("deny", "the live link over this conversation gives the agent no commands", share_tools.RULE, told=share_tools.shell_refusal(tool))
             if state is not None and not policy_admits(self.tool_policy_for(state), tool):
                 return Decision("deny", "the tool is outside this session's effective capability set", "session.capabilities")
             turn = guest_turns.restricted(state.guest_turn) if state is not None else None
@@ -9023,6 +9060,50 @@ class SessionManager:
         """The live link whose visitor's turn the session is running now, "" when it runs none."""
         state = self._states.get(session_id or "")
         return state.share_id if state is not None and state.running and state.share_id else ""
+
+    def link_for_call(self, session_id: str | None) -> str:
+        """The live link a model call is made for: the session it names running a visitor's turn, else the
+        run whose task makes it (the action review and a page read name no session), else work said to be
+        a visitor's outside any run (their message translated before their turn). "" for the operator's."""
+        return self.link_of(session_id) or self.link_of(share_turns.run_session()) or share_turns.charged_link()
+
+    def read_quota_for_link(self, share_id: str) -> None:
+        """Take a reading of the subscriptions' windows at a visitor's turn's start and end, when the link has
+        a weekly limit, so the share of the week a turn costs has two readings to be priced from.
+
+        Without them the price was known only while the Usage screen or the sampler happened to read, and a
+        weekly limit counted nothing. Asked of the key proxy at most once a minute for the whole installation
+        (:data:`LINK_READING_GAP_S`): the providers' usage endpoints are not to be asked per turn."""
+        reader = self.quota_reader
+        if reader is None:
+            return
+        now = time.monotonic()
+        if now - self._link_read_at < LINK_READING_GAP_S:
+            return
+        self._link_read_at = now
+
+        async def read() -> None:
+            policy = await share_turns.policy_of(self.db, share_id)
+            if policy.get("budget_weekly_pct") is None:
+                return
+            try:
+                await reader()
+            except Exception:  # noqa: BLE001 — a reading not had leaves the estimate to the declared rate
+                logger.warning("could not read the subscriptions' windows for live link %s", share_id, exc_info=True)
+
+        self._spawn_background(read(), f"link-quota:{share_id}")
+
+    async def link_service(self, role: str, session_id: str | None = None) -> dict[str, str] | None:
+        """What a link's policy runs a service role (``translation``, ``service``) on for this call, None when
+        the call is not a visitor's or the policy leaves the role as the installation has it."""
+        share = self.link_for_call(session_id)
+        if not share:
+            return None
+        rule = share_turns.rule_of(await share_turns.policy_of(self.db, share), role)
+        if rule is None:
+            return None
+        chosen = share_turns.choice(rule, None)
+        return chosen if chosen["preset"] in self.config.presets else None
 
     def _share_of_run(self, state: SessionState, message: Message | None) -> str:
         """The link a run starting now belongs to: the visitor's words or request, else a helper's leader's

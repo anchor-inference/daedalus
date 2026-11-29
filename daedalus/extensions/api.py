@@ -147,6 +147,7 @@ from daedalus.extensions import (
     guest_door,
     keyproxy_clients,
     launcher_updates,
+    share_policy,
 )
 from daedalus.extensions import commands as slash
 from daedalus.extensions.api_host_pane import HostPane
@@ -197,7 +198,7 @@ from daedalus.host.config_validation import UNKNOWN_REFERENCE_PATHS, ConfigConfl
 from daedalus.host.deliverables import WORKTREE_PANE, parse_worktree_pane, secret_part, worktree_root
 from daedalus.host.deliverables import locate as locate_deliverable
 from daedalus.host.dependencies import DependencyPlanner
-from daedalus.host.events import EventFilter, event_stream, streamed_types
+from daedalus.host.events import EventFilter, event_stream, streamed_types, visitor_keeps
 from daedalus.host.filesystem import foreign_paths, machine_of
 from daedalus.host.host_exec import BRIDGE_DOWN
 from daedalus.host.installation_reach import secrets_hidden_from_commands
@@ -2607,12 +2608,22 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             window = int(state.context_window or preset.context_window or 0)
         except Exception:  # noqa: BLE001 — a helper with no usable model shows no window, not an error
             window = int(state.context_window or 0)
-        return {
+        card = {
             "model": await session_model_label(state),
             "provider": await session_provider(state),
             "effort": str(thinking["reasoning_effort"] or "") if thinking["thinking"] else "off",
             "window": window,
         }
+        pick = share_turns.pick_of(state.metadata, state.share_id) if getattr(state, "share_id", "") else None
+        if pick is not None and str(pick.get("preset") or "") in app.config.presets:
+            # A helper of a visitor's turn runs on the model the agent picked from the link's set, kept on the
+            # helper beside the link; read from the helper's own overrides the card named the session's model.
+            chosen = app.config.presets[str(pick["preset"])]
+            effort = str(pick.get("effort") or "")
+            card.update(model=chosen.display(str(pick["preset"])), provider=chosen.provider, window=int(chosen.context_window or card["window"]))
+            if effort:
+                card["effort"] = "off" if effort == "none" else effort
+        return card
 
     async def session_provider(state: Any, who: dict[str, Any] | None = None) -> str:
         """The provider id the session's next call goes to (for the usage card beside the chat)."""
@@ -2867,13 +2878,18 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         overrides = await manager.live.load(session_id)
         allowed = manager.subagent_allowance(state.metadata, overrides)
         available = set(manager.providers.available())
+        # A visitor of a link that leaves the helpers as they are is shown what they may run on, not the
+        # installation's whole table of presets, which the visitor's page has no use for and the operator
+        # did not hand over.
+        listed = list(allowed.presets) if who is not None and who.get("via") == "share" else None
         return {
             "mode": mode, "presets": chosen, "inherited": inherited, "allowed": list(allowed.presets),
             "default": app.config.subagents.models.model_dump(mode="json"),
             "session_preset": manager.session_preset_id(overrides),
             # Set from the session that started this one: a helper's helpers cannot reach further than it could.
             "from_parent": bool(state.metadata.get("subagent_of") or state.metadata.get("spawned_by")) and not inherited,
-            "options": [{"id": pid, "label": preset.display(pid)} for pid, preset in app.config.presets.items() if preset.provider in available and preset.model],
+            "options": [{"id": pid, "label": preset.display(pid)} for pid, preset in app.config.presets.items()
+                        if preset.provider in available and preset.model and (listed is None or pid in listed)],
         }
 
     @api.get("/api/sessions/{session_id}/subagent-models")
@@ -2903,10 +2919,14 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                     "options": [{"id": pid, "label": app.config.presets[pid].display(pid)} for pid in members]}
         presets, inherited = quick_agent.chosen(state.metadata, app.config.subagents.quick_models)
         available = set(manager.providers.available())
+        quick = manager.quick_models(state.metadata)
+        # A visitor is shown the quick agent's own list, not every preset of the installation (as above).
+        listed = list(quick) if who is not None and who.get("via") == "share" else None
         return {
-            "presets": presets, "inherited": inherited, "allowed": manager.quick_models(state.metadata),
+            "presets": presets, "inherited": inherited, "allowed": quick,
             "default": list(app.config.subagents.quick_models),
-            "options": [{"id": pid, "label": preset.display(pid)} for pid, preset in app.config.presets.items() if preset.provider in available and preset.model],
+            "options": [{"id": pid, "label": preset.display(pid)} for pid, preset in app.config.presets.items()
+                        if preset.provider in available and preset.model and (listed is None or pid in listed)],
         }
 
     @api.get("/api/sessions/{session_id}/quick-models")
@@ -3121,9 +3141,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             if not visiting:
                 await presence.stream_closed(client, kind)
 
+        keep = None
+        if visiting:
+            # The door narrows the stream to the link's session; what of that session the visitor may see
+            # is narrowed here, by type and by the link's terminal setting (``events.visitor_keeps``).
+            row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
+            keep = visitor_keeps(share_policy.terminals(share_policy.parse(row["policy"] if row is not None else None)))
         frames = event_stream(
             manager.bus, flt, after=cursor, is_disconnected=request.is_disconnected, client=client, kind=kind,
-            on_open=opened, on_close=closed,
+            on_open=opened, on_close=closed, keep=keep,
         )
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(frames, media_type="text/event-stream", headers=headers)
@@ -4834,6 +4860,11 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     @api.get("/api/sessions/{session_id}/suggestion")
     async def next_message(session_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, str]:
         """The operator's likely next message, for the empty composer to show as ghost text."""
+        if _.get("via") == "share":
+            # The guess is of the operator's next words, in their style, on the operator's helper model, and
+            # it costs a call: for a live link's visitor it would spend outside every limit of the link and
+            # show them how the operator writes.
+            return {"text": "", "skipped": "visitor"}
         try:
             return await predictor.suggest(session_id)
         except KeyError:
@@ -4867,7 +4898,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         if state is None:
             raise HTTPException(404, "no such session")
         try:
-            message = await manager.translations.asked(state, seq)
+            # Asked by a live link's visitor, the translation is their work: on the link's model, counted against it.
+            with share_turns.charging(str(_.get("share") or "")) if _.get("via") == "share" else nullcontext():
+                message = await manager.translations.asked(state, seq)
         except LookupError:
             raise HTTPException(404, "no such message") from None
         except ValueError as exc:
@@ -5704,7 +5737,10 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     @api.post("/api/sessions/{session_id}/compact")
     async def compact_session(session_id: str, body: CompactBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         try:
-            summary = await manager.compact(session_id, body.instructions)
+            # A compaction a live link's visitor asks for is their work: on the link's service model, counted
+            # against the link, and refused once it is spent. Outside a turn, nothing else would say so.
+            with share_turns.charging(str(_.get("share") or "")) if _.get("via") == "share" else nullcontext():
+                summary = await manager.compact(session_id, body.instructions)
         except KeyError as exc:
             if setting_of(exc) is not None:
                 raise refusal(409, exc) from exc

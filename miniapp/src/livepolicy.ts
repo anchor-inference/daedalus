@@ -16,6 +16,10 @@ export type RolePreset = {
   provider_name: string;
   model: string;
   billing: Billing;
+  /** Whether the link's limit for this preset's billing can be counted: `price` (dollars from its price),
+   *  `unpriced` (per token with no price: refused under a money limit unless allowed), `readings` (the
+   *  weekly share, priced from the subscription's readings) or `estimate` (at the host's declared rate). */
+  measured?: "price" | "unpriced" | "readings" | "estimate";
   efforts: string[];
   accounts: RoleAccount[];
 };
@@ -28,7 +32,8 @@ export type Chooser = "visitor" | "agent" | "none";
 export type ShareRole = { id: string; label: string; pickable: boolean; chooser: Chooser; current: RoleValue & { allowed?: AllowedEntry[] }; presets: RolePreset[] };
 export type Terminals = "all" | "container" | "none";
 /** `withheld` is what the agent loses for the whole conversation while any link is live. */
-export type LiveOptions = { roles: ShareRole[]; place: "container" | "host"; terminals: Terminals[]; withheld?: { id: string; label: string; why: string }[] };
+/** `shell` is what the agent's own commands may be under the link, offered like the terminals. */
+export type LiveOptions = { roles: ShareRole[]; place: "container" | "host"; terminals: Terminals[]; shell?: Terminals[]; withheld?: { id: string; label: string; why: string }[] };
 
 export type AllowedEntry = { preset: string; accounts: string[]; efforts: string[] };
 export type RolePolicy = RoleValue & { allowed: AllowedEntry[] };
@@ -37,6 +42,8 @@ export type LivePolicy = {
   budget_usd?: number | null;
   budget_weekly_pct?: number | null;
   terminals?: Terminals;
+  shell?: Terminals;
+  allow_unpriced?: boolean;
 };
 
 /** `locked`: the role runs on the value and nothing else. `set`: on one of `allowed`, which in the form
@@ -49,6 +56,9 @@ export type LiveForm = {
   budgetUsd: string;
   budgetPct: string;
   terminals: Terminals;
+  /** The agent's own commands. A session in a host folder runs them on the operator's computer. */
+  shell: Terminals;
+  allowUnpriced: boolean;
 };
 
 const valueOf = (role: ShareRole): RoleValue => ({ preset: role.current.preset, effort: role.current.effort, account: role.current.account });
@@ -127,7 +137,11 @@ export function freshForm(options: LiveOptions): LiveForm {
   const roles: Record<string, RoleForm> = {};
   for (const role of options.roles) roles[role.id] = roleForm(role, valueOf(role), role.chooser === "agent" ? role.current.allowed ?? [] : []);
   const terminals: Terminals = options.terminals.includes("none") ? "none" : options.terminals[0] ?? "none";
-  return { roles, budgetUsd: "", budgetPct: "", terminals };
+  // On the operator's computer the agent's commands are off for a new link; in a container they stay on,
+  // since what they reach there is the container's.
+  const shells = options.shell ?? ["all"];
+  const shell: Terminals = options.place === "host" && shells.includes("none") ? "none" : shells.includes("all") ? "all" : shells[0] ?? "none";
+  return { roles, budgetUsd: "", budgetPct: "", terminals, shell, allowUnpriced: false };
 }
 
 /** The form an existing link's policy opens as. A role the policy leaves out is shown at the session's
@@ -142,6 +156,12 @@ export function formOf(policy: LivePolicy | undefined, options: LiveOptions): Li
   form.budgetUsd = policy?.budget_usd != null ? String(policy.budget_usd) : "";
   form.budgetPct = policy?.budget_weekly_pct != null ? String(policy.budget_weekly_pct) : "";
   if (policy?.terminals && options.terminals.includes(policy.terminals)) form.terminals = policy.terminals;
+  // A link saved before these existed meant every command and unpriced models allowed; it reads back so.
+  if (policy) {
+    const shell = policy.shell ?? "all";
+    if ((options.shell ?? ["all"]).includes(shell)) form.shell = shell;
+    form.allowUnpriced = policy.allow_unpriced ?? true;
+  }
   return form;
 }
 
@@ -165,7 +185,10 @@ export function buildPolicy(form: LiveForm, options: LiveOptions): LivePolicy {
   }
   const usd = amount(form.budgetUsd);
   const pct = amount(form.budgetPct);
-  return { roles, budget_usd: usd === null || Number.isNaN(usd) ? null : usd, budget_weekly_pct: pct === null || Number.isNaN(pct) ? null : pct, terminals: form.terminals };
+  return {
+    roles, budget_usd: usd === null || Number.isNaN(usd) ? null : usd, budget_weekly_pct: pct === null || Number.isNaN(pct) ? null : pct,
+    terminals: form.terminals, shell: form.shell, allow_unpriced: form.allowUnpriced,
+  };
 }
 
 /** Which ways of paying the models a visitor can reach use: it decides which limit is the one that bites. */
@@ -230,6 +253,7 @@ export function summarize(form: LiveForm, options: LiveOptions, password: boolea
   const limits = [usd && !Number.isNaN(usd) ? formatUsd(usd) : "", pct && !Number.isNaN(pct) ? t("live.sum.pct", { n: formatPct(pct) }) : ""].filter(Boolean);
   parts.push(limits.length ? t("live.sum.limits", { limits: limits.join(t("live.sum.and")) }) : t("live.sum.nolimits"));
   parts.push(t(`live.sum.term.${form.terminals}`));
+  parts.push(t(`live.sum.shell.${form.shell}`));
   if (options.withheld?.length) parts.push(plural("live.sum.withheld", options.withheld.length));
   return parts.join(" ");
 }
@@ -251,9 +275,34 @@ export function generatePassword(random: (n: number) => number = (n) => crypto.g
 
 /** The field a host's refusal names, mapped to the section of the window that shows it. */
 export function fieldSection(field: string): "access" | "models" | "limits" | "terminals" | "" {
+  if (/^policy\.shell/.test(field)) return "terminals";
+  if (/^policy\.allow_unpriced/.test(field)) return "limits";
   if (/^(label|password|expires_hours|clear_password)/.test(field)) return "access";
   if (/^policy\.roles/.test(field)) return "models";
   if (/^policy\.budget/.test(field)) return "limits";
   if (/^policy\.terminals/.test(field)) return "terminals";
   return "";
+}
+
+/** What each limit can actually count for the models a visitor's turn can reach, before the link is made:
+ *  `usd` is `none` with no metered model, `all` when every metered one has a price, `unpriced` when some
+ *  have none; `pct` is `none` with no subscription model, `readings` when the host reads the windows, and
+ *  `estimate` when it can only count at its declared rate. */
+export function measurable(form: LiveForm, options: LiveOptions): { usd: "none" | "all" | "unpriced"; pct: "none" | "readings" | "estimate"; unpriced: string[] } {
+  const reached = new Map<string, RolePreset>();
+  for (const role of options.roles) {
+    const kept = form.roles[role.id];
+    if (!kept) continue;
+    const ids = new Set([kept.preset, ...keptSet(role, kept).map((entry) => entry.preset)]);
+    for (const preset of role.presets) if (ids.has(preset.id)) reached.set(preset.id, preset);
+  }
+  const all = [...reached.values()];
+  const metered = all.filter((preset) => preset.billing === "metered");
+  const plans = all.filter((preset) => preset.billing === "subscription");
+  const unpriced = metered.filter((preset) => preset.measured === "unpriced").map((preset) => preset.label);
+  return {
+    usd: !metered.length ? "none" : unpriced.length ? "unpriced" : "all",
+    pct: !plans.length ? "none" : plans.some((preset) => preset.measured === "estimate") ? "estimate" : "readings",
+    unpriced,
+  };
 }
