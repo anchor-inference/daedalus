@@ -438,6 +438,10 @@ class NotificationService:
     def preferences(self) -> NotificationsConfig:
         return self._preferences()
 
+    def telegram_bound(self) -> bool:
+        """Whether a Telegram bot is there to send through now; a producer offering Telegram asks this first."""
+        return self._front() is not None
+
     def language(self) -> str:
         return self.presence.locale()[0] if self.presence is not None else ""
 

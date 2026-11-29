@@ -64,6 +64,7 @@ class Assistant:
         self.app = app
         self.book = NudgeBook(app.db)
         self._registered: int | None = None
+        self._acting: dict[str, asyncio.Lock] = {}
 
     # -- what the rules read of the host
 
@@ -218,7 +219,8 @@ class Assistant:
 
     async def offer_telegram(self) -> bool:
         """Whether Today offers, this once, to send the brief to Telegram: a bot is bound, it is off, never answered."""
-        if self.app.config.atlas.brief_telegram or getattr(self.app, "front", None) is None:
+        notifications = self.app.notifications
+        if self.app.config.atlas.brief_telegram or notifications is None or not notifications.telegram_bound():
             return False
         return not await self.app.db.kv_get(atlas_brief.OFFER_KEY, False)
 
@@ -233,11 +235,17 @@ class Assistant:
     async def act(self, nudge_id: str, choice: Literal["do", "later", "never"], *, via: str = "app", from_notification: bool = False) -> dict[str, Any]:
         """Do it, Later or Never about this, from Today, the Inbox, a lock screen or Telegram; the first answer wins.
 
-        Raises ``LookupError`` (no such suggestion) and ``ValueError`` (already answered)."""
-        nudge, learned = await self.book.decide(nudge_id, choice, datetime.now(UTC))
-        result: dict[str, Any] | None = None
-        if choice == "do":
-            result = await self._do(nudge)
+        Raises ``LookupError`` (no such suggestion) and ``ValueError`` (already answered). "Do it" is done
+        before it is recorded, under one lock per suggestion: a hub page that could not be written leaves the
+        suggestion waiting rather than marked done with nothing done, and two taps cannot both do it."""
+        async with self._acting.setdefault(nudge_id, asyncio.Lock()):
+            current = await self.book.get(nudge_id)
+            if current is None or current.kind == "remind":
+                raise LookupError(nudge_id)
+            if current.status not in ("shown", "queued"):
+                raise ValueError(f"already answered: {current.status}")
+            result = await self._do(current) if choice == "do" else None
+            nudge, learned = await self.book.decide(nudge_id, choice, datetime.now(UTC))
         resolution = render({"do": "atlas.nudge.done", "later": "atlas.nudge.put_off", "never": "atlas.nudge.muted"}[choice], self.language())
         if not from_notification and self.app.notifications is not None:
             await self.app.notifications.resolve(f"{REF}:{nudge.id}:", resolution, via=via)
@@ -286,10 +294,10 @@ class Assistant:
         slugs = [str(s) for s in nudge.action.get("pages") or [p["slug"] for p in nudge.pages]]
         title = str(nudge.action.get("title") or nudge.title)[:120]
         lines = [render("atlas.nudge.hub", self.language()), ""] + [f"- [[{slug}]]" for slug in slugs]
-        hub = await service.create_page(title=title, kind="concept", body_md="\n".join(lines), actor="atlas", reason="collected from a suggestion the operator accepted")
+        hub = await service.create_page(title=title, kind="concept", body_md="\n".join(lines), actor="agent", reason="collected from a suggestion the operator accepted")
         for slug in slugs:
             try:
-                await service.store.reshape_node(slug, "move", actor="atlas", reason=f"collected under [[{hub['slug']}]]", parent=hub["slug"])
+                await service.store.reshape_node(slug, "move", actor="agent", reason=f"collected under [[{hub['slug']}]]", parent=hub["slug"])
             except Exception:  # noqa: BLE001 — the hub links every page either way; a page that cannot move stays where it is
                 logger.warning("atlas: %s not moved under %s", slug, hub["slug"], exc_info=True)
         return {"type": "collected", "link": _wiki_link(hub["slug"]), "slug": hub["slug"]}
@@ -335,7 +343,7 @@ class Assistant:
             "nudges": nudges,
             "did": did,
             "state": {
-                "compiling": service.compiling(), "unsettled": int(unsettled["n"]) if unsettled else 0,
+                "compiling": service.compiling, "unsettled": int(unsettled["n"]) if unsettled else 0,
                 "spend": {"compile_today": compile_today, "life_24h": float(life["usd"]) if life else 0.0,
                           "caps": {"compile": atlas.usd_per_day, "life": atlas.life_usd_per_day}},
                 "next_run_at": next_run,
