@@ -108,7 +108,7 @@ GOES: dict[str, str] = {
     # The ordinary chats' reader of the wiki, and the Archivist's own registry (whose conversation is never
     # shared at all; classified anyway, so a tool moved between registries is still decided).
     **dict.fromkeys(("AtlasAsk", "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge",
-                     "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate",
+                     "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
                      "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages"), "wiki"),
 }
 """Every host tool that goes, with its kind. A tool of an MCP server goes as ``accounts`` without being named."""

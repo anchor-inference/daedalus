@@ -42,7 +42,7 @@ from tests.unit.test_tool_surface import _manager
 
 EXPECTED_SURFACE = {
     "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
-    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate",
+    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "AskUser", "HistorySearch", "HistoryExpand",
 }
@@ -463,3 +463,56 @@ async def test_the_archivists_turn_gives_its_telegram_tools_the_one_store_of_the
         assert await office.turn_notes(ordinary) is None
     finally:
         await manager.close()
+
+
+async def test_the_buttons_under_an_answer_are_the_ones_the_archivist_offered_and_each_does_its_thing(
+        db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The buttons came from the answer's wording once ("15 января" made a calendar button whatever the answer
+    was about). Now they are what SuggestNext offered, carried by the host, done by the host when pressed."""
+    import httpx
+    from fastapi import FastAPI
+
+    service, named = await _service(db, settings, pages=5)
+    board: list[dict[str, Any]] = []
+
+    async def add(**task: Any) -> dict[str, Any]:
+        board.append(task)
+        return {"id": f"t{len(board)}"}
+
+    project = SimpleNamespace(id="p1", name="Поездка", settings=SimpleNamespace(system="", ephemeral=False, archived=False))
+    manager = _fake_manager(service, db, projects=SimpleNamespace(list=lambda: _done([project])))
+    manager.service_hooks["board.add"] = add
+    context = _context(monkeypatch, manager, session_id="arch-1")
+    refused = await _call(tools.suggest_next, context, actions=[{"kind": "calendar", "title": "Визы", "date": "15 января", "page": named["trip"]}])
+    assert refused.is_error and "not YYYY-MM-DD" in refused.content
+    offered = await _call(tools.suggest_next, context, actions=[
+        {"kind": "calendar", "title": "Проверить визы", "date": "2027-01-15", "page": named["trip"]},
+        {"kind": "task", "title": "Купить билеты", "body": "Купить билеты в Токио", "project_id": "p1", "pages": [named["trip"]]},
+        {"kind": "page", "title": "Итог разговора о визах", "body": "Визы нужны к 15 января."},
+    ])
+    assert not offered.is_error, offered.content
+
+    api = FastAPI()
+    app = SimpleNamespace(extensions={"atlas": service}, manager=manager, db=db, settings=settings)
+    app.extensions["atlas_archivist"] = api_atlas_chat.Archivist.__new__(api_atlas_chat.Archivist)
+    api_atlas_chat.register(api, app, lambda: {})  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://127.0.0.1") as client:
+        shown = (await client.get("/api/atlas/chat/actions", params={"session": "arch-1"})).json()["actions"]
+        assert [a["kind"] for a in shown] == ["calendar", "task", "page"] and shown[0]["date"] == "2027-01-15"
+        assert (await client.get("/api/atlas/chat/actions", params={"session": "other"})).json()["actions"] == []
+        booked = await client.post("/api/atlas/chat/actions/a1", params={"session": "arch-1"})
+        assert booked.status_code == 200, booked.text
+        event = await db.fetchone("SELECT title FROM calendar_events WHERE id = ?", (booked.json()["action"]["done"]["event_id"],))
+        assert event is not None and event["title"] == "Проверить визы"
+        assert (await client.post("/api/atlas/chat/actions/a1", params={"session": "arch-1"})).status_code == 409, "pressed twice, done once"
+        handed = await client.post("/api/atlas/chat/actions/a2", params={"session": "arch-1"})
+        assert handed.status_code == 200 and board[0]["project_id"] == "p1" and "Купить билеты в Токио" in board[0]["notes"]
+        saved = await client.post("/api/atlas/chat/actions/a3", params={"session": "arch-1"})
+        assert saved.status_code == 200 and (await service.read_page(saved.json()["action"]["done"]["slug"], include_sensitive=True))["body_md"] == "Визы нужны к 15 января."
+    # The next turn of the conversation starts with no buttons: they belonged to the answer before it.
+    service.suggestions.pop("arch-1")
+    assert "arch-1" not in service.suggestions
+
+
+async def _done(value: Any) -> Any:
+    return value

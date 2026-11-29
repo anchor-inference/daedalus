@@ -7,6 +7,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { api } from "../api";
+import { absDate } from "../format";
 import { SessionScreen } from "../chunks";
 import { t } from "../i18n";
 import { setWikilinkResolver } from "../md";
@@ -18,40 +19,45 @@ import { errorText } from "../ui";
 import { Button, EmptyState } from "../ui/primitives";
 import type { SessionDetail } from "../api";
 import { resolveWikilinks, useLinks } from "./api";
-import { suggestedActions } from "./tools";
 import { PreviewCard, usePreview } from "./WikiView";
 
 const CHAT_KEY = "/api/atlas/chat";
 
 const EXAMPLES = ["atlas.chat.ex1", "atlas.chat.ex2", "atlas.chat.ex3", "atlas.chat.ex4"];
 
-/** Under the latest turn: what to ask while the conversation is empty, and what to do next after an
- *  answer. A button sends the request as the operator's own message, so the Archivist does it with its
- *  tools and the step is in the conversation like any other. */
+type Offered = { id: string; kind: "calendar" | "task" | "page"; title: string; date?: string; page?: string; project?: string; done: Record<string, unknown> | null };
+
+/** Under the latest answer: exactly what the Archivist offered for it (its SuggestNext call), each a button
+ *  that does the thing when pressed — the event booked with its date shown first, the task on the project's
+ *  board, the page made. No offer, no buttons: nothing is guessed from the answer's words. */
 function Flow({ sessionId, toast }: { sessionId: string; toast: (text: string) => void }) {
   const { data } = useQuery<SessionDetail>(`/api/sessions/${sessionId}?tail=6`, { pollMs: 8000, staleMs: 2000 });
-  const [sent, setSent] = useState<string | null>(null);
-  const messages = data?.messages ?? [];
-  const last = [...messages].reverse().find((m) => m.role === "assistant" && m.text?.trim());
   const busy = data?.status === "running";
-  const send = async (text: string, id: string) => {
-    setSent(id);
+  const key = `${CHAT_KEY}/actions?session=${encodeURIComponent(sessionId)}`;
+  const offer = useQuery<{ actions: Offered[] }>(busy ? null : key, { pollMs: 15000, staleMs: 2000 });
+  const [pressed, setPressed] = useState<string | null>(null);
+  const actions = offer.data?.actions ?? [];
+  if (busy || actions.length === 0) return null;
+  const run = async (action: Offered) => {
+    setPressed(action.id);
     try {
-      await api.post(`/api/sessions/${sessionId}/messages`, messageBody(text, {}));
-      invalidate(`/api/sessions/${sessionId}`);
+      await api.post(`${CHAT_KEY}/actions/${encodeURIComponent(action.id)}?session=${encodeURIComponent(sessionId)}`, {});
+      toast(t(`atlas.chat.done.${action.kind}`, { title: action.title, date: action.date ? absDate(action.date) : "", project: action.project ?? "" }));
+      invalidate(key);
     } catch (e) {
       toast(errorText(e));
-      setSent(null);
+    } finally {
+      setPressed(null);
     }
   };
-  if (!last || busy) return null;
-  const actions = suggestedActions(last.text);
-  if (actions.length === 0) return null;
+  const label = (a: Offered) => a.kind === "calendar" ? t("atlas.chat.offer.calendar", { title: a.title, date: a.date ? absDate(a.date) : "" })
+    : a.kind === "task" ? t("atlas.chat.offer.task", { project: a.project ?? "" }) : t("atlas.chat.offer.page", { title: a.title });
   return (
-    <div className="atlas-chat-actions" role="group" aria-label={t("atlas.chat.next")} data-for={last.seq}>
-      {actions.includes("calendar") && <Button size="sm" icon="calendar" disabled={sent === `cal-${last.seq}`} onClick={() => void send(t("atlas.chat.askCalendar"), `cal-${last.seq}`)} data-action="suggest-calendar">{t("atlas.chat.calendar")}</Button>}
-      {actions.includes("task") && <Button size="sm" icon="board" disabled={sent === `task-${last.seq}`} onClick={() => void send(t("atlas.chat.askTask"), `task-${last.seq}`)} data-action="suggest-task">{t("atlas.chat.task")}</Button>}
-      {actions.includes("page") && <Button size="sm" icon="book" disabled={sent === `page-${last.seq}`} onClick={() => void send(t("atlas.chat.askPage"), `page-${last.seq}`)} data-action="suggest-page">{t("atlas.chat.page")}</Button>}
+    <div className="atlas-chat-actions" role="group" aria-label={t("atlas.chat.next")}>
+      {actions.map((a) => (
+        <Button key={a.id} size="sm" icon={a.done ? "check" : a.kind === "calendar" ? "calendar" : a.kind === "task" ? "board" : "book"} disabled={!!a.done || pressed !== null}
+          onClick={() => void run(a)} data-action={`suggest-${a.kind}`} data-done={a.done ? "" : undefined} title={a.title}>{label(a)}</Button>
+      ))}
     </div>
   );
 }

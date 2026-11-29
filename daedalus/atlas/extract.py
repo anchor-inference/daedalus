@@ -218,7 +218,10 @@ class HostSpeech:
         self.manager = manager
 
     async def transcribe(self, path: Path) -> str:
-        from daedalus.speech.service import note_transcribers, transcribe_recording  # Lazy: the speech stack loads only for a voice note
+        from daedalus.speech.service import (  # Lazy: the speech stack loads only for a voice note
+            note_transcribers,
+            transcribe_recording,
+        )
 
         # The host always hands the pipeline this reader, so "no transcriber" is a fact of the settings, not
         # of the reader's absence: asked without one, the voice note read "could not be transcribed" when

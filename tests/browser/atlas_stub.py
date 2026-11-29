@@ -187,6 +187,7 @@ class AtlasStub:
         self.schema = SCHEMA_MD
         self.chat_session = ""
         self.chat_messages: dict[str, list[dict]] = {}
+        self.chat_actions = {}
         self.telegram = TelegramStub(self.now)
         self.lint_run = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": iso(self.now - timedelta(hours=19, minutes=12)), "last_trigger": "nightly"}
         self.reindexed = 0
@@ -575,6 +576,8 @@ class AtlasStub:
     # -- the routes ------------------------------------------------------------------------------
 
     empty = False
+    chat_actions: dict[str, list[dict]]
+    """What the Archivist offered under its latest answer, per conversation; pressed ones carry ``done``."""
 
     def answer(self, method: str, path: str, query: str, body: object) -> tuple[int, str, str | bytes] | None:
         """``(status, content type, body)`` for an Atlas route, or ``None`` for one this does not own
@@ -630,6 +633,19 @@ class AtlasStub:
             picks = [n for n in self.live() if n["kind"] in ("link", "concept")][:2]
             return _ok({"items": [{"node": self.row(n), "because": "4 месяца назад сохранено, а сегодня всплыло в дропе про граф", "related": self.lite(self.nodes["llm-wiki-pattern"])} for n in picks]})
         if head == "chat":
+            if parts[1:2] == ["actions"]:
+                # As the host: what the Archivist offered under its latest answer (SuggestNext), and pressing one.
+                offered = self.chat_actions.setdefault(one.get("session", ""), [
+                    {"id": "a1", "kind": "calendar", "title": "Проверить билеты в Токио", "date": "2027-01-10", "page": "tokyo-trip-2027", "done": None},
+                    {"id": "a2", "kind": "page", "title": "Итог про поездку", "done": None},
+                ] if one.get("session") == "a71a5a000001" else [])
+                if method == "GET":
+                    return _ok({"actions": offered, "at": iso(datetime.now(UTC)) if offered else None})
+                action = next((a for a in offered if a["id"] == (parts[2] if len(parts) > 2 else "")), None)
+                if action is None or action["done"]:
+                    return _err(409, "that action is no longer offered")
+                action["done"] = {"event_id": "ev-stub"} if action["kind"] == "calendar" else {"slug": "itog-pro-poezdku"}
+                return _ok({"action": action})
             if parts[1:] == ["replace"] and method == "POST":
                 self.chat_session = _hex(f"chat:{len(self.writes)}")
                 self.chat_messages[self.chat_session] = []

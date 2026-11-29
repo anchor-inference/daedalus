@@ -36,14 +36,15 @@ def main() -> int:
         # A wikilink previews on hover and opens the page.
         page.locator(".atlas-chat-main a[href='/app/atlas/wiki/alex-k']").first.hover()
         page.wait_for_selector(".atlas-preview .atlas-preview-title")
-        # An answer with a date offers a calendar event; the button sends the request.
-        page.wait_for_selector("[data-action='suggest-calendar']")
-        sid = ATLAS.chat_session
-        before = len(ATLAS.chat_messages[sid])
-        page.locator("[data-action='suggest-calendar']").click()
-        page.wait_for_timeout(500)
-        assert len(ATLAS.chat_messages[sid]) > before
-        assert "календарь" in ATLAS.chat_messages[sid][before]["text"]
+        # The buttons are what the Archivist offered (SuggestNext), the date shown before the event is made;
+        # pressing one does it on the host and the button says it is done.
+        calendar = page.locator("[data-action='suggest-calendar']")
+        calendar.wait_for()
+        assert "10 янв" in calendar.inner_text() and page.locator("[data-action='suggest-page']").count() == 1
+        assert page.locator("[data-action='suggest-task']").count() == 0, "a button the Archivist did not offer"
+        calendar.click()
+        page.wait_for_selector("[data-action='suggest-calendar'][data-done]")
+        assert any(w[0] == "POST" and w[1] == "/api/atlas/chat/actions/a1" for w in ATLAS.writes)
         page.locator(".atlas-chat-main a[href='/app/atlas/wiki/tokyo-trip-2027']").first.click()
         page.wait_for_url("**/atlas/wiki/tokyo-trip-2027**")
         # A fresh conversation says what to ask.
@@ -62,7 +63,7 @@ def main() -> int:
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
         context.close()
         browser.close()
-    print("Archivist: the session's conversation, wikilinks with a preview, Atlas tool steps, a calendar suggestion sent, nineteen tools, an empty conversation's prompts, the phone's tool sheet")
+    print("Archivist: the session's conversation, wikilinks with a preview, Atlas tool steps, the Archivist's offered buttons done on press, one header, one empty state")
     return UNHANDLED.report()
 
 

@@ -117,6 +117,10 @@ class AtlasService:
         self._background: set[asyncio.Task[Any]] = set()
         self._next_nightly: datetime | None = None
         self.last_nightly: dict[str, Any] | None = None
+        self.suggestions: dict[str, dict[str, Any]] = {}
+        """What the Archivist offered under its latest answer, per conversation (``SuggestNext``); cleared when
+        its next turn starts, so a button always belongs to the answer above it. Kept in memory: a restart
+        loses the buttons of the last answer, not anything they would have done."""
         self.lint_run: dict[str, Any] = {"running": False, "started_at": None, "checked": 0, "total": 0, "last_finished_at": None, "last_trigger": None}
         """The hygiene pass as the screen shows it: whether one runs, and when and why the last one ended."""
 

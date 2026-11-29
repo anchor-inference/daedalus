@@ -605,6 +605,7 @@ def part_archivist(page: Page, host: Host) -> None:
         {"tool": "WikiCreate", "args": {"title": "Архив переписки с Kenji", "kind": "project", "body": "Что обсуждали с Kenji.", "summary": "Переписка с Kenji", "confidence": 0.9}},
         {"tool": "GraphLink", "args": {"from_slug": "архив-переписки-с-kenji", "to_slug": target["slug"], "relation": "part_of",
                                        "why": "Переписка ведётся в той же вики", "confidence": 0.9}},
+        {"tool": "SuggestNext", "args": {"actions": [{"kind": "calendar", "title": "Созвон с Kenji", "date": "2027-02-03", "page": "архив-переписки-с-kenji"}]}},
         {"text": "Готово: завёл страницу [[Архив переписки с Kenji]] и связал её с [[" + target["slug"] + "]]."},
     ]
     open_app(page, host, "/atlas/chat")
@@ -619,6 +620,14 @@ def part_archivist(page: Page, host: Host) -> None:
         folded.click()
     for name in ("WikiSearch", "WikiCreate", "GraphLink"):
         expect(main).to_contain_text(name)
+    # The button under the answer is the one the Archivist offered, with its date, and pressing it books the event.
+    offered = page.locator("[data-action='suggest-calendar']")
+    expect(offered).to_contain_text("2027", timeout=20000)
+    assert page.locator("[data-action='suggest-task'], [data-action='suggest-page']").count() == 0
+    offered.click()
+    page.wait_for_selector("[data-action='suggest-calendar'][data-done]", timeout=15000)
+    booked = host.call(lambda app: app.db.fetchone("SELECT COUNT(*) AS n FROM calendar_events WHERE title = ?", ("Созвон с Kenji",)))
+    assert booked["n"] == 1, "pressing the offered button made no event"
     # Outside the mode the Archivist's conversation is nowhere: not in the sidebar, not in the palette, while an
     # ordinary chat made beside it is in both (so the selectors are known to find a chat when there is one).
     archivist = ok(host.api.get("/api/atlas/chat"))
