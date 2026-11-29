@@ -32,6 +32,8 @@ export type VisitLimits = {
   roles: Record<string, RoleLimit>;
   budget: { usd: { limit: number; spent: number } | null; weekly_pct: { limit: number; spent: number } | null };
   terminals: "all" | "container" | "none";
+  /** The conversation's files: `read` browses and downloads, `none` has no Files tab. */
+  files?: "all" | "read" | "none";
 };
 
 let limits: VisitLimits | null = null;
@@ -52,6 +54,11 @@ export function setVisitPick(next: VisitPick | null): void {
 /** What the link lets this visitor choose, as ``GET /api/share`` said; null in the operator's app. */
 export function visitLimits(): VisitLimits | null {
   return limits;
+}
+
+/** What a live link leaves its visitor of the conversation's files; `all` in the operator's app. */
+export function visitFiles(): "all" | "read" | "none" {
+  return limits?.files ?? "all";
 }
 
 export function setVisitLimits(next: VisitLimits | null): void {

@@ -170,6 +170,15 @@ function UnlockScreen({ onOpen }: { onOpen: () => void }) {
   const [problem, setProblem] = useState("");
   const [wait, setWait] = useState(0);
 
+  // A wait already running when the form opens (a reload, or the host restarted after too many tries) is
+  // shown at once: the form used to look open and say so only after one more press.
+  useEffect(() => {
+    api.get<{ retry_after?: number }>("/api/share/unlock").then((found) => {
+      const left = Math.ceil(Number(found?.retry_after) || 0);
+      if (left > 0) { setWait(left); setProblem(t("visit.lock.slow")); }
+    }).catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     if (wait <= 0) return;
     const timer = window.setTimeout(() => setWait((n) => n - 1), 1000);

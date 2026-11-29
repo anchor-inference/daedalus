@@ -195,7 +195,7 @@ export function EventView({ occurrence, calendars, types, groups, zone, phone, p
       )}
       {readOnly && <div className="cal-note"><Icon name="lock" size={14} /> {t("cal.readonly")}</div>}
       {(event.pending_sync || ticks.pendingFor(occurrence.event_id).length > 0) && (
-        <div className="cal-view-pending"><Icon name="reload" size={12} /> {ticks.pendingFor(occurrence.event_id).length ? t("cal.queued.here") : t("cal.pending")}</div>
+        <div className="cal-view-pending" data-sync-held={occurrence.sync_held ?? undefined}><Icon name={occurrence.sync_held ? "alert" : "reload"} size={12} /> {ticks.pendingFor(occurrence.event_id).length ? t("cal.queued.here") : occurrence.sync_held ? t("cal.held.repeating") : t("cal.pending")}</div>
       )}
       {description && !blocks.length && <MarkdownView text={description} className="cal-view-desc" />}
       {loadingBody && <div className="cal-view-loading" role="progressbar" aria-label={t("common.loading")} />}
