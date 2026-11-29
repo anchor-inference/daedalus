@@ -56,6 +56,10 @@ mode leaves it out in the SQL itself: an ordinary chat's `AtlasAsk` does not fin
 agent or a task refuses it by name and sends nothing, the export leaves it out unless you tick the box,
 and a live link never carries any Atlas tool or route. The assistant's own conversation is never shared.
 
+An imported day is judged message by message: a page is as sensitive as the messages it is made from, so a
+page about a public repository stays ordinary on a day that also holds a passport scan, while the day's
+episode, which retells every message, is as sensitive as the most sensitive of them.
+
 ## The assistant
 
 Today is a conversation with the agent that keeps the wiki. It has its own tools and no others: it searches
