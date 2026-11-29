@@ -4020,11 +4020,12 @@ class AtlasStore:
         if f.person is not None:
             clauses.append(f"""(EXISTS (SELECT 1 FROM atlas_edges pe WHERE (pe.from_slug = {t}slug AND pe.to_slug = ?)
                                                                    OR (pe.to_slug = {t}slug AND pe.from_slug = ?))
-                               OR EXISTS (SELECT 1 FROM atlas_episode_items pi JOIN atlas_nodes pp ON pp.slug = ?,
-                                          json_each(pp.raw_refs_json) pr
+                               OR EXISTS (SELECT 1 FROM atlas_episode_items pi, atlas_nodes pp, json_each(pp.raw_refs_json) pr
                                           JOIN atlas_raw_items praw ON praw.id = pr.value OR praw.path = pr.value
-                                          WHERE pi.episode_slug = {t}slug AND pi.raw_id = praw.id))""")
-            params.extend([f.person, f.person, f.person])
+                                          WHERE pi.episode_slug = {t}slug AND pi.raw_id = praw.id AND pp.deleted_at IS NULL
+                                            AND (pp.slug = ? OR EXISTS (SELECT 1 FROM atlas_edges pq
+                                                 WHERE (pq.from_slug = pp.slug AND pq.to_slug = ?) OR (pq.to_slug = pp.slug AND pq.from_slug = ?)))))""")
+            params.extend([f.person, f.person, f.person, f.person, f.person])
         if f.episode is not None:
             clauses.append(f"""{t}slug != ? AND EXISTS (SELECT 1 FROM atlas_episode_items ei, json_each({t}raw_refs_json) er
                                                        JOIN atlas_raw_items eraw ON eraw.id = er.value OR eraw.path = er.value
