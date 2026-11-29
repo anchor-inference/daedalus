@@ -283,3 +283,14 @@ async def test_the_journal_and_the_runs_are_rows(store: AtlasStore) -> None:
 
 def test_the_vault_files_stay_flat(tmp_path: Path) -> None:
     assert wiki_path_for(tmp_path, "a-b").parent == tmp_path / "wiki"
+
+
+async def test_the_operators_own_edit_settles_a_page_and_its_doubt_stays_in_the_history(store: AtlasStore) -> None:
+    page = await store.create_node(title="Отпуск", kind="event", frontmatter={"settled": False, "doubt": {"question": "когда?"}})
+    edited = await store.patch_node(page["slug"], body_md="В июле.", reason="уточнил", actor="operator")
+    assert edited["settled"] is True and "doubt" not in edited["frontmatter"]
+    history = await store.list_revisions(page["slug"], include_sensitive=True)
+    assert history[0]["prev_frontmatter"]["frontmatter"]["doubt"] == {"question": "когда?"}
+    # An agent's patch leaves the doubt where it is.
+    other = await store.create_node(title="Поход", kind="event", frontmatter={"settled": False, "doubt": {"question": "куда?"}})
+    assert (await store.patch_node(other["slug"], body_md="В горы.", reason="дописал", actor="agent"))["settled"] is False

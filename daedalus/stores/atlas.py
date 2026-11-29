@@ -1200,6 +1200,10 @@ class AtlasStore:
                 new_body = current["body_md"] if body_md is None else body_md.replace("\r\n", "\n")
                 new_aliases = current["aliases"] if aliases is None else _dedupe_str_list(aliases)
                 new_extra_fm, columns = _split_header(current["frontmatter"] if frontmatter is None else frontmatter, current, now=now)
+                if actor == "operator" and frontmatter is None and (body_md is not None or title is not None or summary is not None):
+                    # The operator's own edit settles a page filed in doubt; the doubt stays in this revision.
+                    columns["settled"] = 1
+                    new_extra_fm.pop("doubt", None)
                 if role is not None:
                     columns["role"] = role
                 if parent is not _UNSET:
