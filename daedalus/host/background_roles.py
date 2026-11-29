@@ -1,0 +1,79 @@
+"""Every background role and the model it runs on now, with why: what Settings → Models for tasks lists.
+
+A role whose own preset is empty is resolved by the price rule (:mod:`daedalus.host.helper_models`), and a
+model chosen for the operator must never be silent: this is the one place that says, for each role, which
+preset that came to and on whose word. It reads the same functions the roles call, so the list cannot
+name a model the role would not use.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from daedalus.host import helper_models, translation
+from daedalus.host.model_health import same_model
+from daedalus.memory.synthesis import choose_model
+
+
+def _fixed(chosen_by: str, preset: str = "", config: Any = None, providers: Any = None) -> dict[str, Any]:
+    """A role whose answer is not the price rule's: the chat's own model, switched off, or a role's own list."""
+    if preset and config is not None and preset in config.presets:
+        found = helper_models.choice_of(config, providers, preset, chosen_by)
+        return {"preset": preset, "label": found.label, "chosen_by": chosen_by, "billing": found.billing, "usd_per_mtok": found.usd_per_mtok}
+    return {"preset": "", "label": "", "chosen_by": chosen_by, "billing": "", "usd_per_mtok": None}
+
+
+def describe(config: Any, providers: Any = None, *, ready: Any = None, health: Any = None) -> list[dict[str, Any]]:
+    """``[{"id", "setting", **resolved}]`` in the order Settings lists them; ``setting`` is the configuration
+    path of the role's own preset, so the row can link to where it is chosen.
+
+    ``chosen_by`` is ``setting``, ``translation`` / ``vision`` / ``guess`` (a neighbour the operator named),
+    ``cheapest``, ``none`` (nothing safe: the role is skipped or degrades), ``same_model`` (the translator's
+    model on another route), ``same_route`` (no second route: the translator is asked again), ``recommended`` (memory's own recommended cheap model), ``chat`` (the
+    conversation's own model, which the operator chose for it) or ``off``."""
+    rows: list[dict[str, Any]] = []
+
+    def add(role: str, setting: str, resolved: dict[str, Any]) -> None:
+        rows.append({"id": role, "setting": setting, **resolved})
+
+    add("guess", "assist.predict_preset", helper_models.resolved(config, providers, config.assist.predict_preset))
+    judge = config.autopilot.preset if config.autopilot.preset in config.presets else ""
+    judged = helper_models.resolved(config, providers, judge or config.assist.predict_preset)
+    if not judge and judged["chosen_by"] == "setting":
+        judged = {**judged, "chosen_by": "guess"}  # empty: the guess's own model, which the operator named for the guess
+    add("autopilot", "autopilot.preset", judged)
+    translator = helper_models.resolved(config, providers, config.translation.preset)
+    add("translation", "translation.preset", translator)
+    if translator["preset"]:
+        named = config.translation.fallback_preset
+        if named and named in config.presets:
+            second = _fixed("setting", named, config, providers)
+        else:
+            chosen = translation.automatic_fallback(config, translator["preset"], ready=ready, health=health, providers=providers)
+            first, other = config.presets[translator["preset"]], config.presets[chosen]
+            if chosen == translator["preset"]:
+                how = "same_route"  # nothing else may be asked: the translator is asked again
+            elif same_model(other.model, first.model):
+                how = "same_model"
+            else:
+                found = helper_models.automatic(config, providers, avoid_provider=first.provider)
+                how = found.chosen_by if found is not None and found.preset == chosen else "cheapest"
+            second = _fixed(how, chosen, config, providers)
+        add("translation_fallback", "translation.fallback_preset", second)
+    add("review", "action_rules.review_preset", helper_models.resolved(config, providers, config.action_rules.review_preset))
+    add("injection", "action_rules.injection_preset", helper_models.resolved(config, providers, config.action_rules.injection_preset))
+    add("page_reading", "browser.extract_preset", helper_models.resolved(config, providers, config.browser.extract_preset))
+    add("injection_monitor", "browser.injection_monitor_preset", helper_models.resolved(config, providers, config.browser.injection_monitor_preset))
+    add("vision", "vision.preset", helper_models.resolved(config, providers, config.vision.preset if config.vision.preset in config.presets and config.presets[config.vision.preset].images else "", images=True))
+    classifier = config.memory.classify_preset
+    add("memory_classify", "memory.classify_preset", _fixed("setting", classifier, config, providers) if classifier in config.presets else _fixed("off"))
+    memory = choose_model(config)
+    how = "setting" if config.memory.synthesis_preset == memory.preset and memory.preset else "recommended" if not memory.reason or memory.reason == "fallback" else "cheapest" if memory.preset else "none"
+    add("memory_synthesis", "memory.synthesis_preset", _fixed(how, memory.preset, config, providers) if memory.preset else _fixed("none"))
+    compaction = config.compaction.preset
+    add("compaction", "compaction.preset", _fixed("setting", compaction, config, providers) if compaction in config.presets else _fixed("chat"))
+    add("title", "", _fixed("chat"))
+    return rows
+
+
+__all__ = ["describe"]

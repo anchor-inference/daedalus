@@ -48,7 +48,7 @@ from protocore.contracts.llm import LLMObservabilityContext, LLMRequest
 from protocore.contracts.memory import MemoryRecord
 from protocore.contracts.types import Message, MessageRole, TextBlock
 
-from daedalus.host import share_tools, task_effort
+from daedalus.host import helper_models, share_tools, task_effort
 from daedalus.host.engine_factory import TENANT
 from daedalus.host.prompts import split_headline, without_host_notes
 from daedalus.memory import tidy
@@ -566,7 +566,8 @@ class ModelChoice:
 
 def choose_model(config: RuntimeConfig) -> ModelChoice:
     """The model memory's calls run on: the operator's choice; else the recommended cheap model;
-    else the classifier's, the summariser's or a middle preset — never silently the strongest one."""
+    else the classifier's when it is safe, else the cheapest safe one (:mod:`daedalus.host.helper_models`) —
+    never silently an expensive one."""
     presets = config.presets
     memory = config.memory
     missing = ""
@@ -582,9 +583,14 @@ def choose_model(config: RuntimeConfig) -> ModelChoice:
         note = missing + ("" if first == RECOMMENDED_PRESETS[0] else f"{RECOMMENDED_PRESETS[0]} is not configured; using {first}")
         reason = "chosen_missing" if gone else ("" if first == RECOMMENDED_PRESETS[0] else "fallback")
         return ModelChoice(first, tuple(recommended[1:]), note.rstrip("; "), reason, gone)
-    for preset, why in ((memory.classify_preset, "the classifier's model"), (config.compaction.preset, "the summariser's model"), (config.middle_preset() or "", "a middle model of the table")):
-        if preset and preset in presets:
-            return ModelChoice(preset, (), f"{missing}no recommended model is configured; using {why}, {preset}", "chosen_missing" if gone else "substitute", gone)
+    # The summariser's model and a middle preset of the table used to follow here, and either could be a
+    # metered Opus; the substitute is now memory's own classifier when it is safe, else the host's price rule.
+    classifier = memory.classify_preset
+    if classifier in presets and helper_models.safe(helper_models.choice_of(config, None, classifier, "setting"), config.assist.auto_usd_per_mtok):
+        return ModelChoice(classifier, (), f"{missing}no recommended model is configured; using the classifier's model, {classifier}", "chosen_missing" if gone else "substitute", gone)
+    found = helper_models.automatic(config)
+    if found is not None:
+        return ModelChoice(found.preset, (), f"{missing}no recommended model is configured; using the cheapest safe model, {found.preset}", "chosen_missing" if gone else "substitute", gone)
     return ModelChoice("", (), missing + "no model is configured", "none", gone)
 
 

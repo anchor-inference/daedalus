@@ -2472,6 +2472,17 @@ export type ActionRulesSettings = {
   injection_effort?: string;
 };
 
+/** One background role and the model it runs on now (daedalus/host/background_roles.py). */
+export type BackgroundRole = {
+  id: string;
+  setting: string;
+  preset: string;
+  label: string;
+  chosen_by: "setting" | "translation" | "vision" | "guess" | "cheapest" | "none" | "same_model" | "same_route" | "recommended" | "chat" | "off";
+  billing: "" | "subscription" | "local" | "metered";
+  usd_per_mtok: number | null;
+};
+
 export type Settings = {
   revision: string;
   /** The language every answer is written in; "auto" answers in the operator's own. */
@@ -2486,6 +2497,8 @@ export type Settings = {
   model_health?: Record<string, ModelHealth>;
   /** What each preset costs and where that comes from, by preset id. */
   prices?: Record<string, PriceView>;
+  /** Every background role and the model it resolves to now, with why. */
+  background_roles?: BackgroundRole[];
   providers: Record<string, ProviderConf>;
   provider_kinds?: string[];
   prompt: { rules: string; default_rules?: string };
@@ -2523,7 +2536,7 @@ export type Settings = {
   /** The sidebar's pinned rows and its More launcher (navconfig.ts reads it). Missing on an older host. */
   navigation?: NavConfig;
   /** The helpers around the operator's messages; absent from a host older than them. */
-  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number };
+  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number; auto_usd_per_mtok?: number };
   /** Autopilot: the master switch, the judge's model, the turns after one message, the daily allowance. */
   autopilot?: { enabled: boolean; preset?: string; effort?: string; max_continuations: number; usd_per_day: number };
   /** Talking to the agent in another language: the operator's own, the default for the agent, the

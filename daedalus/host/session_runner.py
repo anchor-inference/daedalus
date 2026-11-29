@@ -5205,7 +5205,11 @@ class SessionManager:
         """
         if not exact:
             preset = self.model_health.usable(self.config, preset, task=purpose)
-        provider, model = self.providers.rungs_for(self.config, preset or None)[0]
+        if not preset:
+            # An empty preset reached ``rungs_for`` as "the default model", so a helper with no safe model
+            # quietly ran on the operator's main one, whatever it cost.
+            raise RuntimeError("no model for this helper: none is chosen in Settings and none of the table is safe to spend on unasked")
+        provider, model = self.providers.rungs_for(self.config, preset)[0]
         if self.budget_exceeded() and not self.provider_costs_nothing(provider.endpoint.id, model):
             raise RuntimeError("daily inference budget exceeded")
         lead = [Message(role=MessageRole.system, content_blocks=[TextBlock(text=instructions)])] if instructions.strip() else []

@@ -775,7 +775,8 @@ class VisionConfig(BaseModel):
     """Model used by the ImageView tool (cheap, fast, image-capable)."""
 
     preset: str = ""
-    """A preset with ``images = true``; empty picks the first image-capable preset."""
+    """A preset with ``images = true``; empty = the cheapest safe one that takes images
+    (:mod:`daedalus.host.helper_models`)."""
     effort: TaskEffort = ""
     """How hard the vision model thinks: ``none`` or a reasoning effort. Empty is no thinking, as a short helper call wants."""
     max_output_tokens: int = Field(default=2000, ge=100, le=32_000)
@@ -787,7 +788,10 @@ class VisionConfig(BaseModel):
     """How many of the newest pictures tools returned (ImageView, a document's pages, screenshots) still
     ride in each request; older ones leave it in batches and are named in their result's text instead.
     Each costs the model 1,500 to 4,800 tokens on every request it rides in. DocView shows at most this
-    many pages in one call, so a call's pages all reach the model at least once."""
+    many pages in one call, so a call's pages all reach the model at least once. The computer tools'
+    screenshots are tool pictures too and share this number, since the core keeps one retention for every
+    tool picture: the core's own default kept three screenshots, this keeps four, one more picture on each
+    request of a computer-use run."""
 
 
 class SearxngSearchConfig(BaseModel):
@@ -1171,7 +1175,8 @@ class ActionRulesConfig(BaseModel):
     request and the action and answers allow, block or ask. ``on_command`` is always reviewed — the
     review is what checks that the operator asked — and is asked about when no review can be had."""
     review_preset: str = ""
-    """The model preset the review asks; empty = a middle one of the table. A fast, cheap model: it
+    """The model preset the review asks; empty = chosen by price (:mod:`daedalus.host.helper_models`), and
+    with nothing safe the review cannot be made and the action becomes a question to the operator. A fast, cheap model: it
     answers one word and a sentence, and the action waits for it."""
     review_effort: TaskEffort = ""
     """How hard the review's model thinks. Empty is no thinking, as a short helper call wants."""
@@ -1182,7 +1187,7 @@ class ActionRulesConfig(BaseModel):
     """Whether WebFetch also asks a small model whether a page talks to the agent, beyond the
     patterns every fetched or browsed page is scanned for. Off by default: a model call per fetch."""
     injection_preset: str = ""
-    """The model preset that check asks; empty = a middle one of the table."""
+    """The model preset that check asks; empty = chosen by price (:mod:`daedalus.host.helper_models`)."""
     injection_effort: TaskEffort = ""
     """How hard that check's model thinks. Empty is no thinking, as a short helper call wants."""
 
@@ -1762,7 +1767,7 @@ class AssistConfig(BaseModel):
     predict: bool = True
     """Whether the composer offers the operator's likely next message after an answer settles."""
     predict_preset: str = ""
-    """The model preset that guesses it; empty = a middle one of the table, as the action review uses."""
+    """The model preset that guesses it; empty = chosen by price (:mod:`daedalus.host.helper_models`)."""
     predict_effort: TaskEffort = ""
     """How hard the guess's model thinks. Empty is no thinking, as a short helper call wants."""
     predict_max_messages: int = Field(default=400, ge=10)
@@ -1771,6 +1776,13 @@ class AssistConfig(BaseModel):
     predict_usd_per_day: float = Field(default=0.2, ge=0)
     """What the guesses may cost in a day, summed from Usage under their own label. Reached, the
     composer stays empty until tomorrow; ``0`` turns the guesses off for paid models."""
+    auto_usd_per_mtok: float = Field(default=2.0, ge=0)
+    """For every background role left empty (this guess, autopilot's judge, translation, the action review,
+    the injection checks, the browser's page reading, memory's synthesis, the picture reader), the dearest a
+    metered model chosen for the operator may be, in dollars per million tokens (the dearer of input and
+    output). A model over it, or one with no known price, is never chosen silently
+    (:mod:`daedalus.host.helper_models`). Two dollars lets in the cheap helper models (DeepSeek's flash model
+    writes at $1.20) and keeps out every model priced like a strong one (Claude Opus writes at $25)."""
     meeting_max_seconds: int = Field(default=3 * 3600, ge=60)
     """The longest recording made into meeting notes. Longer than a voice note's limit, since a
     meeting is the reason the feature exists, and still bounded so one upload cannot occupy the
@@ -1790,13 +1802,13 @@ class TranslationConfig(BaseModel):
     agent_language: str = ""
     """What a session that never chose works in; empty means no translation."""
     preset: str = ""
-    """The translator's model preset; empty = the helper preset the next-message guess uses, a middle one."""
+    """The translator's model preset; empty = chosen by price (:mod:`daedalus.host.helper_models`)."""
     effort: TaskEffort = ""
     """How hard the translator thinks. Empty is no thinking, as a short helper call wants."""
     fallback_preset: str = ""
     """Where a translation still unanswered after the hedge time is asked a second time, with no thinking.
-    Empty is automatic: the same model on another provider, else the helpers' cheap preset when it is on
-    another route, else the translator's own (:func:`daedalus.host.translation.fallback_preset`)."""
+    Empty is automatic: the same model on another provider, else the cheapest safe preset on another route
+    (:mod:`daedalus.host.helper_models`), else the translator's own (:func:`daedalus.host.translation.fallback_preset`)."""
     blocking_timeout_seconds: int = Field(default=30, ge=5, le=300)
     """How long the operator's message waits for its translation before it goes to the agent as written.
     The agent waits on it, so this is short: an agent reads the operator's language anyway, and a route that
@@ -2655,13 +2667,13 @@ class BrowserConfig(BaseModel):
     the agent does, and pauses the browser and asks the operator when the page looks like it is
     talking to the agent. Off by default: it costs a model call per new site."""
     injection_monitor_preset: str = ""
-    """The model preset the monitor asks; empty = a middle one of the table (the weaker of two), which
-    is what reading one page for one word needs."""
+    """The model preset the monitor asks; empty = chosen by price (:mod:`daedalus.host.helper_models`),
+    which is what reading one page for one word needs."""
     injection_monitor_effort: TaskEffort = ""
     """How hard the monitor's model thinks. Empty is no thinking, as a short helper call wants."""
     extract_preset: str = ""
     """The model preset ``BrowserText(query=…)`` reads a page with, part by part, to hand the agent
-    only what it asked for; empty = a middle one of the table, as for the monitor. Its answer is
+    only what it asked for; empty = chosen by price, as for the monitor. Its answer is
     fenced as page content: the model read the page, so it speaks for the page, not the operator."""
     extract_effort: TaskEffort = ""
     """How hard the reading model thinks. Empty is no thinking, as a short helper call wants."""
@@ -2983,10 +2995,12 @@ class RuntimeConfig(BaseModel):
     def vision_preset(self) -> tuple[str, ModelPresetConfig] | None:
         if self.vision.preset and self.vision.preset in self.presets and self.presets[self.vision.preset].images:
             return self.vision.preset, self.presets[self.vision.preset]
-        for pid, preset in self.presets.items():
-            if preset.images:
-                return pid, preset
-        return None
+        from daedalus.host.helper_models import automatic  # Lazy: the price rule lives with the host's helpers and imports this module
+
+        # The first preset that took pictures used to be the answer, whatever it cost; the picture reader is
+        # a background helper like the others, so an empty one is chosen by the same price rule.
+        found = automatic(self, images=True)
+        return (found.preset, self.presets[found.preset]) if found is not None else None
 
     @classmethod
     def load(cls, path: Path) -> RuntimeConfig:

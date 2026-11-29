@@ -183,6 +183,7 @@ from daedalus.harness import conditions as member_conditions
 from daedalus.harness.capabilities import CAPABILITIES
 from daedalus.host import (
     attached_files,
+    background_roles,
     capabilities,
     component_install,
     git_branch,
@@ -6935,10 +6936,13 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         # And what an empty main orchestrator preset means: a mid-tier one.
         data["dispatcher"]["middle"] = app.config.middle_preset() or ""
         # What an empty translator preset means: the helpers' cheap one.
-        data["translation"]["suggested"] = translation.translator_preset(app.config)
+        data["translation"]["suggested"] = translation.translator_preset(app.config, manager.providers)
         # And what an empty fallback translator means for it: another route serving the same model, if any.
         data["translation"]["fallback_suggested"] = translation.automatic_fallback(
-            app.config, data["translation"]["suggested"], ready=manager.providers.available(), health=manager.model_health)
+            app.config, data["translation"]["suggested"], ready=manager.providers.available(), health=manager.model_health,
+            providers=manager.providers) if data["translation"]["suggested"] else ""
+        # Every background role and the model it runs on now, with why, so a model chosen for the operator is never silent.
+        data["background_roles"] = background_roles.describe(app.config, manager.providers, ready=manager.providers.available(), health=manager.model_health)
         # Which models are broken or slow, so Settings → Models and providers and every model picker can mark them.
         data["model_health"] = await manager.model_health.view(app.config)
         # What a preset left to its model does with the on-demand tool groups, so the switch can say it.

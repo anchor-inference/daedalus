@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from protocore.contracts.types import Message, MessageRole, TextBlock, ToolUseBlock
 
-from daedalus.host import prompts
+from daedalus.host import helper_models, prompts
 
 if TYPE_CHECKING:
     from daedalus.host.session_runner import SessionManager, SessionState
@@ -207,17 +207,13 @@ def session_view(metadata: dict[str, Any], config: Any) -> dict[str, Any]:
     return {"agent": agent, "operator": operator, "active": pair(metadata, config) is not None, "explicit": isinstance(metadata.get(SESSION_KEY), str), "default": default}
 
 
-def translator_preset(config: Any) -> str:
-    """The translator's preset: the one chosen, else the helpers' cheap one (the next-message guess's, or
-    a middle one of the table). Read from the configuration alone, so Settings can name it too."""
-    wanted = config.translation.preset
-    if wanted and wanted in config.presets:
-        return wanted
-    own = config.assist.predict_preset
-    return own if own in config.presets else (config.middle_preset() or "")
+def translator_preset(config: Any, providers: Any = None) -> str:
+    """The translator's preset: the one chosen, else the price rule's (:mod:`daedalus.host.helper_models`);
+    "" when nothing safe is configured, and the text then stays as written."""
+    return helper_models.helper_preset(config, providers, config.translation.preset)
 
 
-def fallback_preset(config: Any, primary: str, *, ready: Any = None, health: Any = None) -> str:
+def fallback_preset(config: Any, primary: str, *, ready: Any = None, health: Any = None, providers: Any = None) -> str:
     """Where a translation is asked a second time when ``primary`` has not answered: the operator's
     choice, else the same model on a different provider, else the helpers' cheap preset when it is on a
     different route, else ``primary`` itself.
@@ -229,10 +225,10 @@ def fallback_preset(config: Any, primary: str, *, ready: Any = None, health: Any
     chosen = config.translation.fallback_preset
     if chosen and chosen in config.presets:
         return chosen
-    return automatic_fallback(config, primary, ready=ready, health=health)
+    return automatic_fallback(config, primary, ready=ready, health=health, providers=providers)
 
 
-def automatic_fallback(config: Any, primary: str, *, ready: Any = None, health: Any = None) -> str:
+def automatic_fallback(config: Any, primary: str, *, ready: Any = None, health: Any = None, providers: Any = None) -> str:
     """What an empty ``fallback_preset`` means for ``primary``, so Settings can name it too."""
     from daedalus.host.model_health import same_model  # Lazy: kept out of the module's import cost
 
@@ -248,9 +244,11 @@ def automatic_fallback(config: Any, primary: str, *, ready: Any = None, health: 
     for pid, preset in config.presets.items():
         if pid != primary and preset.provider != first.provider and same_model(preset.model, first.model) and can(pid):
             return pid
-    helper = config.assist.predict_preset if config.assist.predict_preset in config.presets else (config.middle_preset() or "")
-    if helper and helper != primary and config.presets[helper].provider != first.provider and can(helper):
-        return helper
+    # The second route is a background call like the first: an unnamed one is chosen by price, off the
+    # primary's provider. It used to be a middle preset of the table, which could be a metered Opus.
+    found = helper_models.automatic(config, providers, avoid_provider=first.provider)
+    if found is not None and found.preset != primary and can(found.preset):
+        return found.preset
     return primary
 
 
@@ -433,11 +431,13 @@ class Translations:
             preset, effort = held["preset"], held["effort"]
             fallback = preset
         else:
-            preset = translator_preset(config)
+            providers = getattr(manager, "providers", None)
+            preset = translator_preset(config, providers)
+            if not preset:
+                raise TranslationFailed("no translating model: none is chosen in Settings and no model of the table is safe to spend on unasked")
             if health is not None:
                 preset = health.usable(config, preset, task="the translator")
-            providers = getattr(manager, "providers", None)
-            fallback = fallback_preset(config, preset, ready=providers.available() if providers is not None else None, health=health)
+            fallback = fallback_preset(config, preset, ready=providers.available() if providers is not None else None, health=health, providers=providers)
         exact = held is not None
 
         async def attempt(chosen: str, effort: str) -> str:

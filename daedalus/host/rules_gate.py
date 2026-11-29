@@ -33,7 +33,7 @@ from daedalus.browser.monitor import PROMPT as INJECTION_PROMPT
 from daedalus.browser.monitor import SAMPLE_CHARS as INJECTION_SAMPLE_CHARS
 from daedalus.browser.monitor import TIMEOUT_SECONDS as INJECTION_TIMEOUT_SECONDS
 from daedalus.host import action_rules as rules
-from daedalus.host import agent_talk, guest_turns, prompts, task_effort
+from daedalus.host import agent_talk, guest_turns, helper_models, prompts, task_effort
 from daedalus.host.engine_factory import TENANT, refusal_text
 from daedalus.host.policy import (
     ALLOW,
@@ -266,15 +266,19 @@ class RulesGate:
         return ["a small model judged that it addresses the agent"] if words and words[0].strip(".:,*").upper() == "INJECTION" else []
 
     async def _ask_model(self, prompt: str, preset: str, timeout: float, *, effort: str = "") -> tuple[str, str]:
-        """One request to the review's preset, else a middle one of the table, thinking as ``effort`` says."""
+        """One request to the review's preset, else the price rule's (:mod:`daedalus.host.helper_models`),
+        thinking as ``effort`` says. With no safe model it raises, which the review and the check already
+        take as "could not ask"."""
         config = self.manager.config
         link_service = getattr(self.manager, "link_service", None)
         if link_service is not None and (held := await link_service("service")) is not None:
             # A visitor's turn of a live link: the review and the check run on the link's service model.
             preset, effort = held["preset"], held["effort"]
         if preset not in config.presets:
-            preset = config.middle_preset() or ""
-        provider, model = self.manager.providers.rungs_for(config, preset or None)[0]
+            preset = helper_models.helper_preset(config, self.manager.providers)
+        if not preset:
+            raise RuntimeError("no model for the review: none is chosen and none of the table is safe to spend on unasked")
+        provider, model = self.manager.providers.rungs_for(config, preset)[0]
         request = LLMRequest(
             model=model,
             messages=[Message(role=MessageRole.user, content_blocks=[TextBlock(text=prompt)])],
