@@ -15,10 +15,11 @@ from typing import Any
 import pytest
 
 from daedalus.atlas import spend
-from daedalus.atlas.budget import Budget, compile_spend_since, life_spend
+from daedalus.atlas.budget import Budget, life_spend
 from daedalus.atlas.life import CLOCK_KEY, WAKES, Life, LifeState, due
 from daedalus.atlas.model import JobResult, RunContext
 from daedalus.config import AtlasConfig
+from daedalus.stores.atlas import AtlasStore
 from daedalus.stores.database import Database
 
 TZ = timezone(timedelta(hours=5))
@@ -108,7 +109,8 @@ async def test_the_budget_is_a_rolling_day_of_the_life_alone(db: Database) -> No
     assert budget.refused == "life cap"
     spent = await life_spend(db)
     assert spent["usd"] == pytest.approx(0.2) and spent["by_purpose"]["atlas.life.rollup"]["calls"] == 1
-    assert (await compile_spend_since(db, (datetime.now(UTC) - timedelta(hours=1)).isoformat()))["usd"] == pytest.approx(5.0), \
+    store = AtlasStore(db, db.path.parent / "atlas")
+    assert (await store.atlas_spend_since((datetime.now(UTC) - timedelta(hours=1)).isoformat()))["usd"] == pytest.approx(5.0), \
         "the compile cap no longer sums the life's spend"
     with pytest.raises(ValueError, match="not a background purpose"):
         await budget.allow("atlas.compile", 0.0)

@@ -50,20 +50,6 @@ async def life_spend(db: Any, *, now: datetime | None = None) -> dict[str, Any]:
             "calls": sum(int(r["calls"]) for r in rows), "unpriced": sum(int(r["unpriced"]) for r in rows), "by_purpose": by_purpose}
 
 
-async def compile_spend_since(db: Any, since: str) -> dict[str, Any]:
-    """What compiling booked since ``since``: every Atlas purpose except the background life's.
-
-    The compile cap used to sum ``atlas.%``, which once the life existed would have let a night of
-    roll-ups pause the operator's drops the next morning; the two budgets are separate on purpose."""
-    row = await db.fetchone(
-        "SELECT coalesce(sum(cost_usd), 0) usd, coalesce(sum(input_tokens + output_tokens), 0) tokens, count(*) calls,"
-        " coalesce(sum(cost_usd IS NULL), 0) unpriced FROM usage_events WHERE purpose LIKE 'atlas.%' AND purpose NOT LIKE ? AND at >= ?",
-        (f"{LIFE_PREFIX}%", since))
-    if row is None:
-        return {"usd": 0.0, "tokens": 0, "calls": 0, "unpriced": 0}
-    return {"usd": round(float(row["usd"]), 6), "tokens": int(row["tokens"]), "calls": int(row["calls"]), "unpriced": int(row["unpriced"])}
-
-
 class Budget:
     """The background life's spend gate. ``refused`` says why the last :meth:`allow` answered no, for the
     run's summary (``no model``, ``off``, ``host cap``, ``life cap``)."""
@@ -133,4 +119,4 @@ class Budget:
 
 
 __all__ = ["LIFE_PREFIX", "PURPOSES", "PURPOSE_BRIEF", "PURPOSE_EPISODE", "PURPOSE_MAP", "PURPOSE_PROFILE", "PURPOSE_ROLLUP",
-           "PURPOSE_SETTLE", "PURPOSE_SYNTHESIS", "PURPOSE_VOCABULARY", "Budget", "compile_spend_since", "life_spend"]
+           "PURPOSE_SETTLE", "PURPOSE_SYNTHESIS", "PURPOSE_VOCABULARY", "Budget", "life_spend"]

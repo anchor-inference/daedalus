@@ -400,7 +400,7 @@ class AtlasService:
         allow = held.get("allow") or {}
         day = atlas_spend.midnight_utc()[:10]
         if config.usd_per_day > 0:
-            spent = (await atlas_budget.compile_spend_since(self.store.db, atlas_spend.midnight_utc()))["usd"]
+            spent = (await self.store.atlas_spend_since(atlas_spend.midnight_utc()))["usd"]
             cap = config.usd_per_day + float(allow.get(f"day:{day}") or 0.0)
             if spent >= cap:
                 return {"reason": "daily_cap", "spent_usd": round(spent, 4), "cap_usd": round(cap, 4)}
@@ -508,7 +508,7 @@ class AtlasService:
             pause = await self.pause_reason(None)
         rate = measure["drops_per_minute"]
         config = self.config
-        today = await atlas_budget.compile_spend_since(self.store.db, atlas_spend.midnight_utc())
+        today = await self.store.atlas_spend_since(atlas_spend.midnight_utc())
         view: dict[str, Any] = {
             "compiler": choice.to_dict() if choice is not None else None,
             "vision": reader.to_dict() if reader is not None else None,

@@ -3489,11 +3489,14 @@ class AtlasStore:
         return [_drop_from_row(r) for r in rows]
 
     async def atlas_spend_since(self, since: str) -> dict[str, Any]:
-        """What Atlas's model calls booked in Usage since ``since``: money (None rows, unpriced, left out
-        and counted), tokens and calls. Read from the ledger the provider writes, so it is what Usage says."""
+        """What compiling booked in Usage since ``since`` (every Atlas purpose but the background life's, which
+        has its own rolling cap): money (None rows, unpriced, left out and counted), tokens and calls. Read from
+        the ledger the provider writes, so it is what Usage says. Summing ``atlas.%`` alone let a night of
+        roll-ups pause the operator's drops the next morning."""
         row = await self.db.fetchone(
             "SELECT coalesce(sum(cost_usd), 0) usd, coalesce(sum(input_tokens + output_tokens), 0) tokens, count(*) calls,"
-            " coalesce(sum(cost_usd IS NULL), 0) unpriced FROM usage_events WHERE purpose LIKE 'atlas.%' AND at >= ?", (since,))
+            " coalesce(sum(cost_usd IS NULL), 0) unpriced FROM usage_events WHERE purpose LIKE 'atlas.%' AND purpose NOT LIKE 'atlas.life%'"
+            " AND at >= ?", (since,))
         if row is None:
             return {"usd": 0.0, "tokens": 0, "calls": 0, "unpriced": 0}
         return {"usd": round(float(row["usd"]), 6), "tokens": int(row["tokens"]), "calls": int(row["calls"]), "unpriced": int(row["unpriced"])}
