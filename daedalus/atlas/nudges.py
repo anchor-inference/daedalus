@@ -546,6 +546,7 @@ class NudgeBook:
             if verdict.outcome in ("drop", "review"):
                 tally["dropped" if verdict.outcome == "drop" else "review"] += 1
                 continue
+            found.action["outside_title"] = title_of(found, lang, outside=True)
             await self._insert(found, verdict, title=title_of(found, lang), status="queued", now=now, run_id=run_id)
             tally["queued"] += 1
         shown_today = state.shown_today
@@ -662,16 +663,18 @@ Deliver = Callable[[Nudge, bool], Awaitable[dict[str, Any]]]
 """Shows a nudge outside Today (a notification); the flag says whether it may leave the app now."""
 
 
-def title_of(found: Found, lang: str) -> str:
+def title_of(found: Found, lang: str, *, outside: bool = False) -> str:
     """The nudge's words. A page that may not be named outside the mode is still named here: the title is
-    shown on Today, inside the mode; what a notification says is decided where it is posted."""
+    shown on Today, inside the mode; whether a notification may say it is decided where it is posted.
+    ``outside`` names a date by its page's title rather than the compiler's words about it, which may
+    quote someone else."""
     page = found.pages[0] if found.pages else {"title": "", "slug": ""}
     kind = found.candidate.kind
     if kind == "date":
         months = render("atlas.brief.months", lang).split(",")
         day = found.action.get("day", "")
         shown = f"{int(day[8:10])} {months[int(day[5:7]) - 1]}" if len(day) >= 10 else day
-        return render("atlas.nudge.date", lang, day=shown, title=found.body or page["title"])
+        return render("atlas.nudge.date", lang, day=shown, title=page["title"] if outside else found.body or page["title"])
     if kind == "synthesis":
         return render("atlas.nudge.synthesis", lang, title=found.action.get("title") or page["title"], n=len(found.pages))
     if kind == "contradiction":

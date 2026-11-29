@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
 from daedalus.atlas import nudges
-from daedalus.atlas.nudges import Candidate, NudgeState, Policy, learn, snooze, worth
+from daedalus.atlas.model import Nudge
+from daedalus.atlas.nudges import Candidate, NudgeBook, NudgeState, Policy, learn, snooze, worth
+from daedalus.config import Settings
+from daedalus.stores.atlas import AtlasStore
+from daedalus.stores.database import Database
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 DATE = Candidate("date", "date:flat-viewing:2026-12-01:7", "h1", pages=("flat-viewing",))
@@ -82,3 +87,123 @@ def test_every_scored_kind_has_a_base_and_a_reason_in_the_module_text() -> None:
     assert set(nudges.BASE) == set(nudges.KINDS)
     for kind in nudges.KINDS:
         assert f"``{kind}``" in (nudges.__doc__ or ""), f"{kind} has no stated reason to exist"
+
+
+# -- the rows: a scan over a real database --------------------------------------------------------
+
+
+class Shown:
+    """What ``deliver`` was asked to show, standing in for the host's notifications."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Nudge, bool]] = []
+
+    async def __call__(self, nudge: Nudge, outside: bool) -> dict[str, Any]:
+        self.calls.append((nudge, outside))
+        return {"notification": len(self.calls)}
+
+
+@pytest.fixture
+async def store(db: Database, settings: Settings) -> AtlasStore:
+    return AtlasStore(db, settings.atlas_dir)
+
+
+async def scan(book: NudgeBook, now: datetime, shown: Shown, **kw: Any) -> dict[str, int]:
+    return await book.scan(now, zone="UTC", quiet_hours=kw.pop("quiet_hours", ""), policy=kw.pop("policy", Policy()), lang="en", deliver=shown, **kw)
+
+
+async def clusters(store: AtlasStore, count: int, now: datetime) -> None:
+    for c in range(count):
+        await store.db.execute("INSERT INTO atlas_clusters(id, name, updated_at) VALUES (?, ?, ?)", (f"c{c}", f"Тема номер {c}", now.isoformat()))
+        for n in range(3):
+            await store.create_node(title=f"Заметка {n} про тему {c}", kind="thought", cluster_id=f"c{c}")
+
+
+async def test_five_syntheses_show_three_and_queue_the_rest_best_first(store: AtlasStore) -> None:
+    now = datetime.now(UTC)
+    await clusters(store, 5, now)
+    book, shown = NudgeBook(store.db), Shown()
+    tally = await scan(book, now, shown)
+    assert (tally["shown"], tally["queued"]) == (3, 2), tally
+    assert len(shown.calls) == 3 and all(outside for _n, outside in shown.calls)
+    assert {n.kind for n, _ in shown.calls} == {"synthesis"}
+    again = await scan(book, now, shown)
+    assert again["shown"] == 0 and len(shown.calls) == 3, "the day's budget is spent and nothing is made twice"
+    tomorrow = await scan(book, now + timedelta(days=1), shown)
+    assert tomorrow["shown"] == 2, "the next day the queued ones are shown"
+    later = await scan(book, now + timedelta(days=5), shown)
+    assert later["shown"] == 0
+
+
+async def test_a_queued_one_expires_after_three_days(store: AtlasStore) -> None:
+    now = datetime.now(UTC)
+    await clusters(store, 4, now)
+    book, shown = NudgeBook(store.db), Shown()
+    await scan(book, now, shown, policy=Policy(per_day=1))
+    tally = await scan(book, now + timedelta(days=4), shown, policy=Policy(per_day=0))
+    assert tally["expired"] == 3
+
+
+async def dated(store: AtlasStore, title: str, on: str, **kw: Any) -> str:
+    slug = (await store.create_node(title=title, kind="event", **kw))["slug"]
+    await store.db.execute("INSERT INTO atlas_dates(id, node_slug, on_date, what, yearly, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                           (f"d-{slug}", slug, on, f"{title}: встреча", datetime.now(UTC).isoformat()))
+    return slug
+
+
+async def test_never_about_this_mutes_the_page_and_a_rescan_does_not_bring_it_back(store: AtlasStore) -> None:
+    now = datetime.now(UTC)
+    slug = await dated(store, "Просмотр квартиры", (now + timedelta(days=2)).date().isoformat())
+    book, shown = NudgeBook(store.db), Shown()
+    await scan(book, now, shown)
+    (nudge, _), = shown.calls
+    assert nudge.kind == "date" and nudge.pages[0]["slug"] == slug
+    assert nudge.action["calendar"]["date"] == (now + timedelta(days=2)).date().isoformat(), "Add to calendar is offered with its day"
+    decided, learned = await book.decide(nudge.id, "never", now)
+    assert decided.status == "never" and learned == f"muted {slug}"
+    with pytest.raises(ValueError):
+        await book.decide(nudge.id, "do", now)
+    assert [m["subject"] for m in await book.mutes()] == [slug]
+    assert (await book.weights())["date"] == pytest.approx(0.6)
+    for day in range(1, 3):
+        assert (await scan(book, now + timedelta(days=day, hours=1), shown))["shown"] == 0
+    assert len(shown.calls) == 1, "the day before, the second lead is muted as well"
+    assert await book.unmute(slug)
+    assert (await scan(book, now + timedelta(days=1, hours=1), shown))["shown"] == 1, "undone, the day-before nudge comes"
+
+
+async def test_later_puts_it_off_a_day_then_three_then_lets_it_go(store: AtlasStore) -> None:
+    now = datetime.now(UTC)
+    await dated(store, "День рождения Маши", (now + timedelta(days=6)).date().isoformat())
+    book, shown = NudgeBook(store.db), Shown()
+    await scan(book, now, shown)
+    first = shown.calls[0][0]
+    assert (await book.decide(first.id, "later", now))[0].status == "later"
+    assert (await scan(book, now + timedelta(hours=12), shown))["shown"] == 0
+    assert (await scan(book, now + timedelta(days=1, minutes=1), shown))["shown"] == 1
+    assert (await book.decide(first.id, "later", now + timedelta(days=1, minutes=1)))[0].status == "later"
+    await scan(book, now + timedelta(days=4, minutes=2), shown)
+    third, learned = await book.decide(first.id, "later", now + timedelta(days=4, minutes=2))
+    assert third.status == "expired" and learned == "put off three times"
+    assert (await book.weights())["date"] == pytest.approx(0.8)
+
+
+async def test_a_person_is_nudged_only_on_a_wish_he_stated(store: AtlasStore) -> None:
+    now = datetime.now(UTC)
+    asked = (await store.create_node(title="Мама", kind="person", frontmatter={"wish": {"contact_every": 7, "what": "звонить маме"}}))["slug"]
+    inferred = (await store.create_node(title="Коллега Петя", kind="person"))["slug"]
+    old = (now - timedelta(days=20)).isoformat()
+    await store.db.execute("UPDATE atlas_nodes SET updated_at = ? WHERE slug IN (?, ?)", (old, asked, inferred))
+    book, shown = NudgeBook(store.db), Shown()
+    await scan(book, now, shown)
+    assert [(n.kind, n.pages[0]["slug"]) for n, _ in shown.calls] == [("person", asked)]
+
+
+async def test_inside_quiet_hours_it_is_shown_in_the_app_only(store: AtlasStore) -> None:
+    now = datetime(2026, 11, 29, 2, 0, tzinfo=UTC)
+    await store.create_node(title="Старое дело", kind="thought", frontmatter={"thread": {"open": True, "what": "дописать письмо"}})
+    await store.db.execute("UPDATE atlas_nodes SET updated_at = ?", ((now - timedelta(days=16)).isoformat(),))
+    book, shown = NudgeBook(store.db), Shown()
+    await scan(book, now, shown, quiet_hours="23:00-07:00")
+    ((nudge, outside),) = shown.calls
+    assert nudge.kind == "thread" and outside is False

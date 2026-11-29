@@ -1956,7 +1956,7 @@ project orchestrator's Answer), so they live in a registry of their own and this
 
 ARCHIVIST_TOOLS = [
     "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
-    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext", "RemindMe",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "AskUser", "HistorySearch", "HistoryExpand",
 ]

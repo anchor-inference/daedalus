@@ -8,8 +8,10 @@ because the in-app text and the text sent to Telegram are two different things b
 
 :func:`outside_brief` is the second one. It is built from the items and never from ``text_md``, so nothing
 the in-app text says can reach it by accident. It may carry the date and a count line, titles of ordinary
-pages, a date's ``what`` only when its page is ordinary, reminder titles only when their page is ordinary
-(otherwise "1 private reminder"), and the overnight line as counts. It never carries a page body, a quote,
+pages (a date and a reminder are named by their page's title, and only when it is ordinary; otherwise they
+are counted as private), and the overnight line as counts. A date's ``what`` and a thread's ``what`` stay
+inside: they are the compiler's words about the operator's text and may hold someone else's words, so the
+title is what is said. It never carries a page body, a quote,
 the profile, a private or sensitive title, a calendar event's or a task's title (those are not pages, and
 "ordinary" is a property only a page has), or a memory line.
 """
@@ -188,10 +190,7 @@ def outside_brief(brief: Brief, lang: str = "") -> str:
     dated: list[str] = []
     for item in sorted((i for i in items if i["section"] == "date"), key=lambda i: str(i["on"])):
         if ordinary(item.get("page")):
-            title = item["page"]["title"][:OUTSIDE_TITLE_MAX]
-            what = str(item.get("what") or "")[:OUTSIDE_TITLE_MAX]
-            shown = f"{what} ({title})" if what and what != title else title
-            dated.append(f"• {_day(item['on'], lang)} — {shown}")
+            dated.append(f"• {_day(item['on'], lang)} — {item['page']['title'][:OUTSIDE_TITLE_MAX]}")
         else:
             private_dates += 1
     events = sum(1 for i in items if i["section"] == "event")

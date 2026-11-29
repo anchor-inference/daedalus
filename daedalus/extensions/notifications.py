@@ -1661,7 +1661,9 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
             with suppress(Exception):
                 await query.message.edit_reply_markup(reply_markup=None)
 
-        front.callback_hooks[BUTTON_CALLBACK] = on_button
+        hooks = getattr(front, "callback_hooks", None)
+        if isinstance(hooks, dict):
+            hooks[BUTTON_CALLBACK] = on_button
     return tasks
 
 

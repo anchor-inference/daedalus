@@ -3,7 +3,7 @@
 The rows and the rules live in :mod:`daedalus.atlas.nudges` and :mod:`daedalus.atlas.brief`; this module is
 what they need of the host. It posts their notifications, answers a notification's buttons (in the Inbox,
 on a lock screen and in Telegram), registers the background jobs on the mode's ``Life``, fires reminders on
-the scheduler's tick, and serves Today's routes.
+the scheduler's tick, and answers Today's routes (:mod:`daedalus.extensions.api_atlas_today`).
 
 Three rules hold here and nowhere else:
 
@@ -24,17 +24,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from pydantic import BaseModel
-
 from daedalus.atlas import brief as atlas_brief
 from daedalus.atlas.model import Brief, JobResult, Nudge, RunContext
-from daedalus.atlas.nudges import NudgeBook, Policy, nudge_dict, ordinary, scan_nudges
+from daedalus.atlas.nudges import NudgeBook, nudge_dict, ordinary, scan_nudges
 from daedalus.config import NotifyCells
 from daedalus.extensions.api_atlas_chat import archivist_of
 from daedalus.extensions.atlas import atlas_service
@@ -133,8 +129,10 @@ class Assistant:
             return {"skipped": "no notifications"}
         lang = self.language()
         named = all(ordinary(page) for page in nudge.pages)
-        title = nudge.title if named else render("atlas.nudge.private", lang)
-        body = nudge.body if named else ""
+        # The body (a date's or a thread's own words) stays on Today: it is the compiler's reading of the
+        # operator's text and may quote someone else; a notification names the page and no more.
+        title = str(nudge.action.get("outside_title") or nudge.title) if named else render("atlas.nudge.private", lang)
+        body = ""
         view = await notifications.post(Draft(
             "assistant", title, body, kind=f"atlas_{nudge.kind}", link=f"/app/atlas?nudge={nudge.id}",
             actions=(Action("do", render("atlas.nudge.do", lang), "primary", quick=True), Action("later", render("atlas.nudge.later", lang), quick=True),
@@ -348,79 +346,6 @@ def assistant_of(app: Application) -> Assistant | None:
     return found if isinstance(found, Assistant) else None
 
 
-class ActBody(BaseModel):
-    choice: Literal["do", "later", "never"]
-
-
-class OfferBody(BaseModel):
-    on: bool
-
-
-def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
-    def running() -> Assistant:
-        found = assistant_of(app)
-        if found is None or atlas_service(app) is None:
-            raise HTTPException(404, "Atlas is not running on this installation")
-        return found
-
-    @api.get("/api/atlas/today")
-    async def atlas_today(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Today: the brief, the suggestions waiting for an answer, what the last background run did, the state."""
-        return await running().today()
-
-    @api.post("/api/atlas/today/brief")
-    async def atlas_brief_now(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """The brief gathered again now; nothing is posted (that is the morning's job)."""
-        assistant = running()
-        made = await assistant.regenerate()
-        return {"brief": atlas_brief.brief_dict(made, lang=assistant.language(), offer_telegram=await assistant.offer_telegram())}
-
-    @api.post("/api/atlas/today/brief/telegram")
-    async def atlas_brief_offer(body: OfferBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """The brief's one-time offer answered: on turns ``[atlas] brief_telegram`` on; either way it is not offered again."""
-        assistant = running()
-        await assistant.answer_offer(body.on)
-        return {"brief_telegram": app.config.atlas.brief_telegram, "offer_telegram": await assistant.offer_telegram()}
-
-    @api.get("/api/atlas/nudges")
-    async def atlas_nudges(status: str = Query("", max_length=16), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Suggestions of one status; with none, the ones shown and waiting for an answer."""
-        if status and status not in ("queued", "shown", "done", "later", "never", "expired"):
-            raise HTTPException(400, f"unknown status {status!r}")
-        return {"nudges": [nudge_dict(n) for n in await running().book.listing(status or None)]}
-
-    @api.post("/api/atlas/nudges/scan")
-    async def atlas_nudges_scan(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Look for suggestions now (code only, no model call), under the same rules as the background scan."""
-        assistant = running()
-        settings = assistant.settings()
-        tally = await assistant.book.scan(datetime.now(UTC), zone=settings["zone"], quiet_hours=settings["quiet_hours"],
-                                          policy=Policy(settings["per_day"], settings["repeat_days"]), lang=settings["lang"], deliver=assistant.deliver)
-        return {"tally": tally, "nudges": [nudge_dict(n) for n in await assistant.book.listing()]}
-
-    @api.post("/api/atlas/nudges/{nudge_id}/act")
-    async def atlas_nudge_act(nudge_id: str, body: ActBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Do it, Later or Never about this. 404 for no such suggestion, 409 when it was already answered."""
-        try:
-            return await running().act(nudge_id, body.choice)
-        except LookupError:
-            raise HTTPException(404, "no such suggestion") from None
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from None
-
-    @api.get("/api/atlas/nudges/mutes")
-    async def atlas_nudge_mutes(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """What "Never about this" silenced, newest first, for the mode's Settings to list with an undo."""
-        return {"mutes": await running().book.mutes()}
-
-    @api.delete("/api/atlas/nudges/mutes/{subject:path}")
-    async def atlas_nudge_unmute(subject: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        assistant = running()
-        if not await assistant.book.unmute(subject):
-            raise HTTPException(404, "no such mute")
-        return {"mutes": await assistant.book.mutes()}
-
-
 async def install(app: Application) -> list[asyncio.Task[None]]:
     assistant = Assistant(app)
     app.extensions[HOOK] = assistant
@@ -432,4 +357,4 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     return []
 
 
-__all__ = ["GRACE", "HOOK", "JOBS", "REF", "Assistant", "assistant_of", "install", "register"]
+__all__ = ["GRACE", "HOOK", "JOBS", "REF", "Assistant", "assistant_of", "install"]
