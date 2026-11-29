@@ -111,9 +111,13 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     # The lookup reached the note and said where it came from; the step says it in words.
     answered = ["\n".join(str(getattr(b, "content", "")) for m in r.messages for b in m.content_blocks) for r in host.model.seen]
     assert any("MARK-memory" in text and "[memory:" in text for text in answered), "MemoryLookup did not bring the chats' note into the turn"
+    # The turn's steps fold under one line, and two look-ups in a row under their family's sentence; opened,
+    # each says in words what it did.
     folded = talk.get_by_text(word("step", "шаг")).first
     if folded.count():
         folded.click()
+    for head in talk.locator(".group > .act.head").all():
+        head.click()
     expect(talk).to_contain_text(word("Looked in your chats' memory", "Посмотрел в памяти чатов"))
     assert tool_names(page) == [], tool_names(page)
     after = host.call(lambda app: app.db.fetchone("SELECT COUNT(*) AS n FROM atlas_nodes WHERE body_md LIKE '%MARK-memory%'"))
