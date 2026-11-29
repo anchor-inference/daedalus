@@ -648,7 +648,10 @@ def _run_moved(state: SessionState, expected_running: bool | None, *, follow_up:
     running = state.running and not (state.engine is not None and state.engine.is_terminal)
     if running == expected_running:
         return False
-    return not (expected_running and follow_up and not steer)
+    # The follow-up is let through only where a turn did end under it. In a session that has had no turn
+    # the page never drew one running, so "wait for the turn" there is a stale or mistaken send, and
+    # starting a turn the sender did not ask to start is what the check exists to prevent.
+    return not (expected_running and follow_up and not steer and state.engine is not None)
 
 
 async def _redispatched(engine: QueryEngine) -> AsyncIterator[TurnEvent]:

@@ -560,6 +560,9 @@ export function App() {
       { id: "new-chat", group: "actions", label: t("ph.newchat"), icon: "compose", right: KEYS.newChat, run: () => navigate(pathFor("agents")) },
       { id: "new-agent", group: "actions", label: t("shell.search.newagent"), icon: "plus", run: () => navigate(newAgentPath(project)) },
       { id: "mode", group: "actions", label: t(mode === "agents" ? "mode.to.orchestration" : "mode.to.agents"), icon: mode === "agents" ? "compass" : "bots", run: () => navigate(modeHome(mode === "agents" ? "orchestration" : "agents", wide)) },
+      // What the reader's present state calls for comes before the standing entries: the idle list shows
+      // only its first few actions, and lifting a lens that is on was pushed off its end by newer ones.
+      ...(project ? [{ id: "show-all-projects", group: "actions" as const, label: t("shell.search.showall"), hint: agentProjects.find((p) => p.id === project)?.name, icon: "grid" as const, run: clearProject }] : []),
       ...(mode !== "atlas" ? [{ id: "mode-atlas", group: "actions" as const, label: t("mode.to.atlas"), icon: "atlas" as const, run: () => navigate(ATLAS) }] : []),
       { id: "atlas-capture", group: "actions", label: t("atlas.capture.open"), icon: "download", right: t("atlas.capture.keys"), run: () => openQuickCapture() },
       // Atlas's destinations are places like the screens, offered from any mode.
@@ -570,7 +573,6 @@ export function App() {
       { id: "projects", group: "go", label: t("shell.projects"), hint: agentProjects.find((p) => p.id === project)?.name ?? t("shell.projects.all"), icon: "folder", run: () => { if (wide) navigate(PROJECTS_PAGE); else { navigate(pathFor("agents")); setSwitching(true); } } },
       // "Work in {name}" read like opening the project, and quietly narrowed the column instead; the
       // items now say what they do, and the one that lifts a lens is offered while one is on.
-      ...(project ? [{ id: "show-all-projects", group: "actions" as const, label: t("shell.search.showall"), hint: agentProjects.find((p) => p.id === project)?.name, icon: "grid" as const, run: clearProject }] : []),
       ...agentProjects.map((p): PaletteItem => ({ id: `p-${p.id}`, group: "actions", label: t("projects.lens", { name: p.name }), hint: projectPath(p), icon: "folder", run: () => { pickProject(p.id); navigate(pathFor("agents")); } })),
       ...projectsOpen.map((p): PaletteItem => ({ id: `open-${p.id}`, group: "projects", label: t("focus.palette", { name: p.name }), icon: "conductor", run: () => navigate(projectHome(p.id)) })),
       ...projectsOpen.map((p): PaletteItem => ({ id: `team-${p.id}`, group: "projects", label: t("shell.search.team", { name: p.name }), icon: "bots", run: () => navigate(projectPagePath(p.id, "team")) })),

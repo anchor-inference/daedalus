@@ -2170,6 +2170,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
     path = path[path.index("/api/"):] if "/api/" in path else path
     if method.upper() == "GET" and path == EVENTS:
         return 200, "text/event-stream", event_stream_hello()
+    if method.upper() == "GET" and path == "/api/settings":
+        # The sidebar reads the settings on every screen, to leave a mode that is switched off out of its
+        # menu. A harness with settings of its own answers before it asks here; the rest have none to show.
+        return 200, "application/json", "{}"
     if path.startswith("/api/atlas/") or path == "/api/atlas":
         answered = ATLAS.answer(method, path, query, body)
         if answered is not None:
