@@ -158,6 +158,9 @@ class AtlasService:
         self.memory_paused: Callable[[], bool] = lambda: False
         self._batching = asyncio.Lock()
         self._claimed: set[str] = set()
+        self._job_locks: dict[str, asyncio.Lock] = {}
+        self._jobs_of: dict[str, str] = {}
+        """The import job of each drop in a batch being formed or filed, for the job's lock."""
         self.pause: dict[str, Any] | None = None
         """Why compiling waits now (``operator``, ``no_model``, ``daily_cap``, ``import_cap``), or None while it runs."""
         self._finished: collections.deque[float] = collections.deque(maxlen=30)
@@ -265,8 +268,11 @@ class AtlasService:
             self._compiling.update(ids)
             try:
                 if batch:
-                    for ended in await self.ingest.process_batch(batch):
-                        self._count_finished(ended)
+                    # One import's days are filed one after another, oldest first, so a person met on Monday is
+                    # a candidate page on Tuesday: two days filed at once each wrote the person anew.
+                    async with self._import_lock(batch[0]):
+                        for ended in await self.ingest.process_batch(batch):
+                            self._count_finished(ended)
                     head = await self.store.get_drop(drop_id)
                     if head is not None and head["status"] == "queued":
                         # Left for the day's next batch, or put back by this one (no model could be used): the
@@ -283,9 +289,16 @@ class AtlasService:
             finally:
                 self._compiling.difference_update(ids)
                 self._claimed.difference_update(ids)
+                for found in ids:
+                    self._jobs_of.pop(found, None)
                 self._queue.task_done()
 
     # -- batch filing: an import's messages of one local day compiled together ------------------------
+
+    def _import_lock(self, drop_id: str) -> asyncio.Lock:
+        # Keyed by the import job, read from the drop's first trace entry when it was queued.
+        job = self._jobs_of.get(drop_id, "")
+        return self._job_locks.setdefault(job, asyncio.Lock())
 
     BATCH_WAIT_SECONDS = 30.0
     """How long a batch waits for more messages of its day while the import still reads and none arrives."""
@@ -327,6 +340,7 @@ class AtlasService:
             # Taken up again after a restart: exactly the batch it was in, so nothing is filed twice.
             members = [d for d in earlier["drops"] if d not in self._claimed]
             self._claimed.update(members)
+            self._jobs_of.update(dict.fromkeys(members, job))
             return members
         config = self.config
         day = self._local_day(str(drop["trace"][0].get("at") or drop["created_at"]))
@@ -355,6 +369,7 @@ class AtlasService:
             # The oldest messages of the day go first; a drop past this batch's size stays queued and is put
             # back by the worker, to lead the day's next batch.
             self._claimed.update(members)
+            self._jobs_of.update(dict.fromkeys(members, job))
             return members
 
     # -- what compiling costs, and when it waits ----------------------------------------------------

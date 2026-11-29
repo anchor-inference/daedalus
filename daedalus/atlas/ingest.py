@@ -1476,7 +1476,9 @@ class AtlasIngest:
                 pages.append({"action": "create", "title": create.title, "kind": create.kind, "summary": create.summary,
                               "items": proposal.cites.get(create.ref, [])})
             for patch in proposal.proposal.patches:
-                pages.append({"action": "patch", "slug": patch.slug, "append_md": patch.append_md[:600], "items": proposal.cites.get(patch.slug, [])})
+                title = next((c.title for c in candidates if c.slug == patch.slug), patch.slug)
+                pages.append({"action": "patch", "slug": patch.slug, "title": title, "append_md": patch.append_md[:600],
+                              "items": proposal.cites.get(patch.slug, [])})
         return {
             "messages": [{"ref": m.ref, "drop_id": m.drop_id, "at": m.at, "text": m.raw.extracted_text[:400]} for m in messages],
             "episode": {"title": proposal.title, "summary_md": proposal.summary_md,

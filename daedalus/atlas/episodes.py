@@ -69,8 +69,18 @@ def checked_quote(raw: RawItemResult, proposed: str) -> str:
     return first_words(text)
 
 
-def occurred(raw: Any) -> str:
-    return str(getattr(raw, "occurred_at", None) or raw.created_at)
+async def times(store: Any, raws: Sequence[RawItemResult]) -> dict[str, str]:
+    """When each raw item happened (a saved message's own date), falling back to when it was kept."""
+    if not raws:
+        return {}
+    found: dict[str, str] = {}
+    ids = [r.id for r in raws]
+    for start in range(0, len(ids), 500):
+        part = ids[start:start + 500]
+        rows = await store.db.fetchall(f"SELECT id, coalesce(occurred_at, created_at) at FROM atlas_raw_items WHERE id IN ({','.join('?' for _ in part)})",
+                                       tuple(part))
+        found |= {str(r["id"]): str(r["at"]) for r in rows}
+    return {r.id: found.get(r.id, r.created_at) for r in raws}
 
 
 def local_day(moment: str, tz: tzinfo | None) -> date:
@@ -173,8 +183,9 @@ async def seal(store: Any, *, level: str, start: date, end: date, raws: Sequence
     A sensitive raw item makes the episode sensitive before anything reads it, so the chronicle never
     shows outside the mode what only a sensitive page held."""
     proposed = written.quotes if written is not None else {}
+    when = await times(store, raws)
     items = []
-    for raw in sorted(raws, key=occurred):
+    for raw in sorted(raws, key=lambda r: when[r.id]):
         quote = checked_quote(raw, proposed.get(raw.id, "")) if (quote_all or raw.id in proposed) else ""
         items.append(EpisodeItem(raw_id=raw.id, quote=quote))
     title = (written.title if written is not None and written.title else "") or default_title(level, start)
@@ -187,8 +198,8 @@ async def seal(store: Any, *, level: str, start: date, end: date, raws: Sequence
     return node
 
 
-def _excerpt(raw: RawItemResult) -> dict[str, Any]:
-    return {"raw": raw.id, "at": occurred(raw), "text": even(raw.extracted_text)[:EXCERPT_CHARS]}
+def _excerpt(raw: RawItemResult, at: str) -> dict[str, Any]:
+    return {"raw": raw.id, "at": at, "text": even(raw.extracted_text)[:EXCERPT_CHARS]}
 
 
 async def write_days(ctx: RunContext, *, today: date | None = None, minimum: int = DAY_MINIMUM) -> JobResult:
@@ -199,16 +210,17 @@ async def write_days(ctx: RunContext, *, today: date | None = None, minimum: int
     day_now = today or (ctx.now.astimezone(tz) if tz is not None else ctx.now.astimezone()).date()
     before = datetime.combine(day_now, datetime.min.time(), tzinfo=tz or ctx.now.astimezone().tzinfo).astimezone(UTC).isoformat()
     raws = [r for r in await store.unsealed_raws(level="day", before=before, limit=2000) if r.extracted_text.strip()]
+    when = await times(store, raws)
     by_day: dict[date, list[RawItemResult]] = {}
     for raw in raws:
-        by_day.setdefault(local_day(occurred(raw), tz), []).append(raw)
+        by_day.setdefault(local_day(when[raw.id], tz), []).append(raw)
     days = sorted(d for d, items in by_day.items() if len(items) >= minimum)[:PER_RUN]
     if not days:
         return JobResult(status="idle", summary="no day with enough new drops", journal=[])
     ask = ctx.service.background_ask()
     written_days, journal = 0, []
     for day in days:
-        material = {"level": "day", "period": day.isoformat(), "items": [_excerpt(r) for r in by_day[day]]}
+        material = {"level": "day", "period": day.isoformat(), "items": [_excerpt(r, when[r.id]) for r in by_day[day]]}
         with ctx.budget.booked(life_budget.PURPOSE_EPISODE):
             if ask is None or not await ctx.budget.allow(life_budget.PURPOSE_EPISODE, estimate_usd(ctx.budget.model(), len(json.dumps(material)))):
                 return JobResult(status="capped" if written_days == 0 or ask is not None else "idle",
@@ -236,20 +248,23 @@ async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None 
         # Only material a child episode holds rolls up: a raw item of a day too thin for a day episode is
         # left to the week only when the week has at least one child, so a lone stray drop does not make
         # a week, a month and a quarter of its own.
+        when = await times(store, raws)
         by_period: dict[tuple[date, date], list[RawItemResult]] = {}
         for raw in raws:
-            by_period.setdefault(period_of(level, local_day(occurred(raw), tz)), []).append(raw)
+            by_period.setdefault(period_of(level, local_day(when[raw.id], tz)), []).append(raw)
         for (start, end), items in sorted(by_period.items())[:PER_RUN]:
             children = await store.episodes(period_from=start.isoformat(), period_to=end.isoformat(), level=child_level, include_sensitive=True)
             children = [c for c in children if start.isoformat() <= str(c.get("period_from") or "")[:10] <= end.isoformat()]
             if not children:
                 continue
-            held = {str(r) for c in children for r in c.get("raw_ids") or []}
+            sealed_in = {c["slug"]: await store.episode_items(c["slug"], include_sensitive=True) for c in children}
+            held = {i["raw_id"] for found in sealed_in.values() for i in found}
             loose = [r for r in items if r.id not in held]
             material = {"level": level, "period": [start.isoformat(), end.isoformat()],
-                        "parts": [{"title": c.get("title"), "summary": c.get("summary") or c.get("summary_md") or "",
-                                   "quotes": c.get("quotes") or []} for c in children],
-                        "loose_items": [_excerpt(r) for r in loose[:40]]}
+                        "parts": [{"title": c.get("title"), "summary": c.get("summary") or "",
+                                   "quotes": [{"raw": i["raw_id"], "quote": i["quote"]} for i in sealed_in[c["slug"]] if i["quote"]][:12]}
+                                  for c in children],
+                        "loose_items": [_excerpt(r, when[r.id]) for r in loose[:40]]}
             with ctx.budget.booked(life_budget.PURPOSE_ROLLUP):
                 if ask is None or not await ctx.budget.allow(life_budget.PURPOSE_ROLLUP, estimate_usd(ctx.budget.model(), len(json.dumps(material)))):
                     status = "capped" if ask is not None else "idle"

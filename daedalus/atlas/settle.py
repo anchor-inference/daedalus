@@ -258,7 +258,7 @@ async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], deci
         if other == survivor or await store.get_node(other, include_sensitive=True) is None:
             continue
         try:
-            await store.merge_nodes(other, survivor, f"settle: {decision.why or 'one thing written twice'}", actor="agent", run_id=run_id)
+            await store.merge_nodes(other, survivor, f"settle: {decision.why or 'one thing written twice'}", actor="agent")
         except AtlasError:
             continue
         merged.append(other)
@@ -314,11 +314,18 @@ async def undo_entry(store: AtlasStore, entry: Mapping[str, Any], *, actor: str 
     later: list[dict[str, Any]] = []
     for slug, version in versions.items():
         node = await store.get_node(slug, include_sensitive=True)
-        if node is not None and int(node["version"]) > version:
-            for revision in await store.list_revisions(slug, include_sensitive=True, limit=20):
-                if int(revision["version"]) > version:
-                    later.append({"slug": slug, "version": revision["version"], "actor": revision.get("actor"), "reason": revision.get("reason"),
-                                  "created_at": revision.get("created_at")})
+        if node is None or int(node["version"]) <= version:
+            continue
+        revisions = await store.list_revisions(slug, include_sensitive=True, limit=50)
+        after = next((r for r in revisions if int(r["version"]) == version + 1), None)
+        # A later change already taken back (the operator's edit, then its undo) leaves the page as the entry
+        # left it, which is what the next revision recorded as its "before": the undo may go on.
+        if after is not None and after["prev_title"] == node["title"] and after["prev_body_md"] == node["body_md"]:
+            continue
+        for revision in revisions:
+            if int(revision["version"]) > version:
+                later.append({"slug": slug, "version": revision["version"], "actor": revision.get("actor"), "reason": revision.get("reason"),
+                              "created_at": revision.get("created_at")})
     if later:
         raise UndoRefused("pages of this entry were changed since; undo those changes first", later)
     reverted: list[str] = []
