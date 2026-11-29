@@ -1322,12 +1322,15 @@ NOTIFICATION_CATEGORIES = (
     "orchestrator_report",
     "agent_notify",
     "reminder",
+    "assistant",
     "spend",
     "system",
 )
 """Every kind of thing that may want the operator. ``spend`` (a balance under its threshold, the day's
 budget gone) is its own row because it is the one installation notice the operator wants in the
-General topic, while a service that is down or a change waiting for review stays off Telegram."""
+General topic, while a service that is down or a change waiting for review stays off Telegram.
+``assistant`` is Atlas speaking first (its suggestions and the morning brief): in the app only unless
+the operator turns a channel on, because nothing he did not ask for may ping his phone by default."""
 
 
 class NotifyCells(BaseModel):
@@ -1350,6 +1353,7 @@ def _default_matrix() -> dict[str, NotifyCells]:
         "orchestrator_report": NotifyCells(telegram="on"),
         "agent_notify": NotifyCells(telegram="urgent"),
         "reminder": NotifyCells(telegram="on"),
+        "assistant": NotifyCells(push="off", desktop="off", telegram="off"),
         "spend": NotifyCells(telegram="on"),
         "system": NotifyCells(),
     }
@@ -1953,7 +1957,7 @@ project orchestrator's Answer), so they live in a registry of their own and this
 ARCHIVIST_TOOLS = [
     "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "Timeline", "WikiRead", "WikiCreate", "WikiPatch", "WikiReshape",
     "WikiMerge", "GraphLink",
-    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext", "RemindMe",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "AskUser", "HistorySearch", "HistoryExpand",
 ]

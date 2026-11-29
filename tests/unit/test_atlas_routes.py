@@ -379,6 +379,9 @@ async def test_start_reconciles_resumes_watches_a_hand_edit_and_stops(store: Atl
     ("GET", "/api/atlas/raw/abc"), ("GET", "/api/atlas/export"), ("GET", "/api/atlas/telegram/status"), ("POST", "/api/atlas/chat"),
     ("GET", "/api/atlas/vocabulary"), ("POST", "/api/atlas/nodes/some-page/reshape"), ("GET", "/api/atlas/people"),
     ("GET", "/api/atlas/timeline"),
+    ("GET", "/api/atlas/today"), ("POST", "/api/atlas/today/brief"), ("POST", "/api/atlas/today/brief/telegram"), ("GET", "/api/atlas/nudges"),
+    ("POST", "/api/atlas/nudges/scan"), ("POST", "/api/atlas/nudges/abc/act"), ("GET", "/api/atlas/nudges/mutes"),
+    ("DELETE", "/api/atlas/nudges/mutes/abc"),
 ])
 def test_no_door_reaches_an_atlas_route(method: str, path: str) -> None:
     """A live link's visitor and the side panel's door forward only what is on their lists; the mode is on neither."""

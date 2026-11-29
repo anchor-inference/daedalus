@@ -42,6 +42,7 @@ def test_the_category_lists_are_one_list() -> None:
         ("orchestrator_report", False, False, "session"),
         ("agent_notify", True, True, "off"),  # Telegram only at urgent
         ("reminder", False, False, "session"),
+        ("assistant", False, False, "off"),  # Atlas speaking first stays in the app unless he turns a channel on
         ("spend", False, False, "session"),
         ("system", True, True, "off"),
     ],
@@ -49,6 +50,17 @@ def test_the_category_lists_are_one_list() -> None:
 def test_the_default_matrix_for_an_operator_who_is_away(category: str, push: bool, desktop: bool, telegram: str) -> None:
     d = route(Candidate(category, "normal", session_id="s1"))
     assert (d.record, d.toast, d.push, d.desktop, d.telegram) == (True, True, push, desktop, telegram)
+
+
+def test_a_producers_own_cells_replace_the_matrix_row_and_every_other_rule_still_holds() -> None:
+    brief = NotifyCells(push="on", desktop="off", telegram="on")
+    d = route(Candidate("assistant", "normal", cells=brief))
+    assert (d.toast, d.push, d.telegram) == (True, False, "general"), "Telegram carried it, so nothing else buzzes"
+    quiet = NotificationsConfig(quiet_hours="11:00-13:00")
+    held = route(Candidate("assistant", "normal", cells=brief), quiet)
+    assert (held.toast, held.push, held.telegram) == (True, False, "off") and held.reasons["telegram"] == "skipped: quiet hours"
+    assert route(Candidate("assistant", "normal")).telegram == "off", "without its own cells it reads the matrix"
+    assert route(Candidate("assistant", "normal", cells=NotifyCells(push="on", desktop="off", telegram="off"))).push is True
 
 
 def test_an_urgent_cell_carries_only_urgent_notifications() -> None:

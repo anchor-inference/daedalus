@@ -22,7 +22,7 @@ import asyncio
 import base64
 import binascii
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from protocore.contracts.tools import Tool, ToolContext
@@ -35,6 +35,7 @@ from daedalus.atlas.extract import ExtractionError, form_of
 from daedalus.atlas.ingest import ProposalInvalid, apply_proposal, find_candidates, validate_for_tools
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_RELATIONS, VALID_SENSITIVITIES, MarkdownError
 from daedalus.atlas.model import LEVELS, ROLES, NodeFilter, SplitPart
+from daedalus.atlas.nudges import NudgeBook
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasError, AtlasNotFound, VocabularyRefused
 from daedalus.tools import _guarded, search_hint
@@ -854,8 +855,49 @@ async def suggest_next(context: ToolContext, actions: list[dict[str, Any]]) -> T
     return ok(context, f"{len(offered)} button(s) under your answer: " + "; ".join(f"{a['kind']}: {a['title']}" for a in offered), count=len(offered))
 
 
+@search_hint("remind me reminder at a time later напомни напоминание потом в такое-то время")
+@tool(
+    name="RemindMe",
+    description=(
+        "Remind the operator of something at a moment he asked for: text (what the reminder says), at (an ISO time with "
+        "its offset, 2026-12-01T10:00:00+05:00), page (optional: the slug it is about). It fires once, as his ordinary "
+        "reminders do, on his phone too, because he asked for it; for a sensitive page it says only that it is an Atlas "
+        "reminder. Use it only when he asked to be reminded, never for a date you found yourself."
+    ),
+)
+async def remind_me(context: ToolContext, text: str, at: str, page: str = "") -> ToolResult:
+    service = _service(context)
+    if service is None:
+        return error(context, UNAVAILABLE)
+    if not text.strip():
+        return error(context, "say what the reminder is to say")
+    try:
+        when = datetime.fromisoformat(at.strip())
+    except ValueError:
+        return error(context, f"at {at!r} is not an ISO time; write it as 2026-12-01T10:00:00+05:00")
+    if when.tzinfo is None:
+        return error(context, "the time needs its offset (2026-12-01T10:00:00+05:00), or it would fire at another hour than he meant")
+    now = datetime.now(UTC)
+    if when < now - timedelta(minutes=1):
+        return error(context, f"{when.isoformat()} has passed; ask him when he wants it")
+    node = None
+    if page.strip():
+        node = await service.read_page(page.strip(), include_sensitive=True)
+        if node is None:
+            return error(context, f"no page {page.strip()!r}; WikiSearch finds the slugs, or leave page out")
+    reminder_id = None
+    if node is not None:
+        # The page's own reminders list it, as a date's does, and the calendar's booking can name it later.
+        reminder_id = (await service.store.create_reminder(node_slug=node["slug"], trigger_kind="date", trigger_value=when.isoformat()))["id"]
+    made = await NudgeBook(service.store.db).create_reminder(
+        text, when, page={"slug": node["slug"], "title": node["title"]} if node else None, reminder_id=reminder_id, now=now,
+    )
+    about = f" about [[{node['slug']}]]" if node else ""
+    return ok(context, f"reminder at {when.isoformat()}{about}: {text.strip()!r}", reminder_id=made.id)
+
+
 ATLAS_TOOLS = [raw_store, media_analyze, web_clip, wiki_search, wiki_list, timeline, wiki_read, wiki_create, wiki_patch, wiki_reshape,
-               wiki_merge, graph_link, graph_neighbors, graph_communities, wiki_lint, bridge_calendar, bridge_delegate, suggest_next]
+               wiki_merge, graph_link, graph_neighbors, graph_communities, wiki_lint, bridge_calendar, bridge_delegate, suggest_next, remind_me]
 """The Archivist's own tools; registered only in its registry, never handed to any other session."""
 
 

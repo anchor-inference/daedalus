@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from protocore.runtime.events.envelope import TurnEvent
 from protocore.runtime.events.types import EventType
 
-from daedalus.config import NotificationsConfig
+from daedalus.config import NotificationsConfig, NotifyCells
 from daedalus.extensions.watch_egress import WatchEgressDenied, watch_notification_guard
 from daedalus.host.engine_factory import TENANT
 from daedalus.host.events import AppEvent, EventFilter
@@ -80,6 +80,7 @@ Category = Literal[
     "orchestrator_report",
     "agent_notify",
     "reminder",
+    "assistant",
     "spend",
     "system",
 ]
@@ -104,6 +105,13 @@ stored limit, written in a script of four-byte characters, would pass the bus's 
 LIST_MAX = 500
 TELEGRAM_BODY_MAX = 1_500
 """A Telegram line is a pointer to the entry, not the entry: the full text is in the app."""
+
+TELEGRAM_BUTTON_CATEGORIES = frozenset({"assistant"})
+"""Categories whose actions ride on their Telegram line as buttons, answered through :meth:`NotificationService.act`.
+The other producers that want buttons in Telegram (a question, a permission, autopilot's choice) post their
+own message there and mark Telegram handled, with buttons that know their own state."""
+BUTTON_CALLBACK = "nt"
+"""Telegram callback prefix of those buttons: ``nt:<entry id>:<action id>``."""
 
 SELF_REPORTING_ORIGINS = ("heartbeat", "schedule", "reminder", "loop")
 """Runs whose failure the scheduler, the heartbeat or the loop already post, with more to say."""
@@ -164,6 +172,9 @@ class Draft:
     """What the session controlled when this happened (``chrome``, ``computer``), for a draft posted
     after the control ended: a run's end is posted once its tabs in the operator's Chrome are closed,
     and still belongs to the Chrome it was working in."""
+    cells: NotifyCells | None = None
+    """The channels the producer's own setting names, in place of the category's matrix row
+    (:attr:`daedalus.host.notify_routing.Candidate.cells`)."""
 
 
 @dataclass(frozen=True)
@@ -326,6 +337,14 @@ def _view(row: Any, now: str) -> NotificationView:
     )
 
 
+def telegram_buttons(view: NotificationView) -> list[list[tuple[str, str]]]:
+    """The entry's own actions as one row of Telegram buttons, for the categories that carry them there."""
+    if view["category"] not in TELEGRAM_BUTTON_CATEGORIES or not view["request_ref"] or view["resolved"] is not None:
+        return []
+    row = [(str(a["label"]), f"{BUTTON_CALLBACK}:{view['id']}:{a['id']}") for a in view["actions"] if a["id"] != "open"]
+    return [row] if row else []
+
+
 def split_ref(request_ref: str) -> tuple[str, str, str]:
     """``ask:<session>:<tool call id>`` → ``("ask", session, tool call id)``."""
     kind, _, rest = request_ref.partition(":")
@@ -419,6 +438,10 @@ class NotificationService:
     def preferences(self) -> NotificationsConfig:
         return self._preferences()
 
+    def telegram_bound(self) -> bool:
+        """Whether a Telegram bot is there to send through now; a producer offering Telegram asks this first."""
+        return self._front() is not None
+
     def language(self) -> str:
         return self.presence.locale()[0] if self.presence is not None else ""
 
@@ -468,7 +491,7 @@ class NotificationService:
                 # Silent only while the last occurrence is still unseen: that is a burst. Once the operator
                 # has looked, the next one is news again (another answer in the same session, the service
                 # down once more), and it sounds like the first did.
-                merged=existing is not None and existing["seen_at"] is None, level_rose=rose, force=force,
+                merged=existing is not None and existing["seen_at"] is None, level_rose=rose, force=force, cells=draft.cells,
             )
             decision = decide(
                 candidate, prefs, presence, facts, self._available(), now_moment,
@@ -593,13 +616,23 @@ class NotificationService:
         head = f"{render('telegram.prefix', self.language())} {view['title']}"
         body = view["body"].strip()
         text = head + (f"\n\n{body[:TELEGRAM_BODY_MAX]}" if body else "")
+        rows = telegram_buttons(view)
         try:
             if route == "general":
-                await front.notify(text, markdown=False)
+                if rows:
+                    general = front._general_outbox()
+                    if general is None:
+                        return "skipped: no chat"
+                    await front.post(general, text, rows)
+                else:
+                    await front.notify(text, markdown=False)
                 return "general"
             outbox = await front.outbox_for_session(view["session_id"] or "")
             if outbox is None:
                 return "skipped: no topic"
+            if rows:
+                await front.post(outbox, text, rows)
+                return "session"
             for chunk in split_message(text):
                 await outbox.send_text(chunk, markdown=False)
             return "session"
@@ -1616,10 +1649,30 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
                 await service.mark_seen([e["id"] for e in entries])  # only after the digest went out
 
         front.command_hooks["inbox"] = cmd_inbox
+
+        async def on_button(query, data: list[str]) -> None:  # type: ignore[no-untyped-def]
+            if len(data) != 3 or not data[1].isdigit():
+                await query.answer("stale button")
+                return
+            try:
+                resolution, _view = await service.act(int(data[1]), data[2], via="telegram")
+            except ActionConflict as exc:
+                await query.answer(str(exc.resolution)[:200])
+            except (ActionRefused, LookupError) as exc:
+                await query.answer(str(exc)[:200])
+            else:
+                await query.answer(str(resolution or "")[:200])
+            with suppress(Exception):
+                await query.message.edit_reply_markup(reply_markup=None)
+
+        hooks = getattr(front, "callback_hooks", None)
+        if isinstance(hooks, dict):
+            hooks[BUTTON_CALLBACK] = on_button
     return tasks
 
 
 __all__ = [
+    "BUTTON_CALLBACK",
     "CATEGORIES",
     "NOTIFY_BODY_MAX",
     "NOTIFY_TITLE_MAX",
@@ -1652,4 +1705,5 @@ __all__ = [
     "install",
     "notify_outcome",
     "split_ref",
+    "telegram_buttons",
 ]
