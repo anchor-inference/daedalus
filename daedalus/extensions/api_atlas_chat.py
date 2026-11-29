@@ -153,7 +153,7 @@ class Archivist:
         if service is None:
             return "\n- Atlas is switched off on this installation: the wiki's tools answer that it is off. Tell the operator."
         # A new turn: the buttons offered under the last answer belong to that answer, not to the next one.
-        service.suggestions.pop(state.session.id, None)
+        await service.withdraw_offer(state.session.id)
         try:
             self._attach_telegram()
             told = dict(state.metadata.get(CONTEXT_KEY) or {})
@@ -219,7 +219,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         """What the assistant offered under its latest answer in ``session`` (``SuggestNext``); empty when nothing."""
         office()
         service = atlas_service(app)
-        found = service.suggestions.get(session) if service is not None else None
+        found = await service.offered(session) if service is not None else None
         return {"actions": list(found["actions"]) if found else [], "at": found["at"] if found else None}
 
     @api.post("/api/atlas/chat/actions/{action_id}")
@@ -228,7 +228,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         board with the pages handed over, the page created. 409 when it was already done or is no longer offered."""
         office()
         service = atlas_service(app)
-        found = service.suggestions.get(session) if service is not None else None
+        found = await service.offered(session) if service is not None else None
         action = next((a for a in (found or {}).get("actions", []) if a["id"] == action_id), None)
         if service is None or action is None:
             raise HTTPException(409, "that action is no longer offered")
@@ -254,6 +254,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         except (AtlasError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from None
         action["done"] = result
+        await service.offer(session, found)  # type: ignore[arg-type]
         return {"action": action}
 
     @api.post("/api/atlas/chat/replace")

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from daedalus.atlas.context import BUDGETS, CHARS_PER_TOKEN, FULL_OPEN, HARD_CAP_TOKENS, assistant_context, delta
+from daedalus.atlas.context import BUDGETS, FULL_OPEN, HARD_CAP_TOKENS, _cut, assistant_context, delta, tokens_of
 from daedalus.atlas.ingest import RuleCompiler
 from daedalus.atlas.model import ContextBlock
 from daedalus.config import AtlasConfig, Settings
@@ -49,7 +49,7 @@ async def test_every_section_is_there_within_its_budget(service: AtlasService) -
     block = await assistant_context(service, now=NOW)
     assert list(block.sections) == ["state", "overview", "filing", "schema", "profile", "agenda", "threads"]
     for name, body in block.sections.items():
-        assert len(body) <= BUDGETS[name] * CHARS_PER_TOKEN, name
+        assert tokens_of(body) <= BUDGETS[name], name
     assert "Главное: квартира" in block.sections["overview"]
     assert "Люди — person" in block.sections["filing"] and "Kinds in use:" in block.sections["filing"]
     assert "Мои правила" in block.sections["schema"]
@@ -66,7 +66,18 @@ async def test_a_long_section_is_cut_from_its_own_bottom_and_the_whole_stays_und
     schema = block.sections["schema"]
     assert "Правило 0:" in schema and "Правило 399" not in schema and schema.endswith("WikiRead has the rest)")
     assert "2026-12-02" in block.sections["agenda"], "a long schema does not push the agenda out"
-    assert sum(len(b) for b in block.sections.values()) <= HARD_CAP_TOKENS * CHARS_PER_TOKEN
+    assert sum(tokens_of(b) for b in block.sections.values()) <= HARD_CAP_TOKENS
+
+
+def test_a_russian_section_is_cut_to_its_budget_by_the_cores_own_count() -> None:
+    """Three characters a token let Cyrillic run past its budget (it is about two and a half): 300 tokens of
+    Russian were 900 characters, about 360 tokens. The cut now counts each script at its own ratio."""
+    russian = "\n".join(f"Строка {i}: заметка о ремонте кухни и плитке у Петровича" for i in range(200))
+    cut = _cut(russian, 300)
+    assert tokens_of(cut) <= 300 and cut.endswith("WikiRead has the rest)")
+    assert len(cut) < 300 * 3, "fewer characters of Russian than of English fit the same tokens"
+    english = "\n".join(f"Line {i}: a note about the kitchen tiles and the builder" for i in range(200))
+    assert len(_cut(english, 300)) > len(cut)
 
 
 def test_delta_tells_everything_once_then_only_what_moved() -> None:

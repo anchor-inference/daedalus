@@ -13,8 +13,10 @@ Three rules hold here and nowhere else:
   asked for that one thing.
 - **A sensitive page is never named outside the mode.** A suggestion or a reminder that names a page
   which is not ordinary (normal, none of the host's roles, not archived) posts "Atlas has a suggestion" or
-  "Atlas reminder" with no body; the words stay on Today. The brief's notification carries
-  :func:`daedalus.atlas.brief.outside_brief` and never the in-app text.
+  "Atlas reminder" with no body; the words stay on Today. The brief's notification says only that the brief
+  is ready (in the Inbox and on a push); the Telegram message, when chosen, carries
+  :func:`daedalus.atlas.brief.outside_brief` and never the in-app text. Inside quiet hours, when the brief
+  goes outside the app, its notification waits for their end instead of being lost (Today shows it at once).
 - **"Do it" never acts outside the wiki unseen.** Opening a page, asking the assistant and collecting pages
   into a hub stay inside it. A date's "Add to calendar" is put among the buttons under the conversation (the
   ``SuggestNext`` path), with its title and day, and is booked only when that button is pressed.
@@ -35,6 +37,7 @@ from daedalus.config import NotifyCells
 from daedalus.extensions.api_atlas_chat import archivist_of
 from daedalus.extensions.atlas import atlas_service
 from daedalus.extensions.notifications import Action, ActionOutcome, ActionRefused, ActionRequest, Draft
+from daedalus.host.notify_routing import in_quiet_hours
 from daedalus.host.notify_text import render
 
 if TYPE_CHECKING:
@@ -51,6 +54,8 @@ GRACE = timedelta(hours=1)
 JOBS = ("nudge_scan", "brief_prepare", "brief_publish")
 PUBLISHED_KEY = "atlas.brief.published"
 """kv: the local day the brief was last posted for, so a second publish the same day posts nothing."""
+OUTSIDE_PENDING_KEY = "atlas.brief.outside_pending"
+"""kv: the day of a brief published inside quiet hours whose notification (with its Telegram message or push) is owed."""
 
 
 def _wiki_link(slug: str) -> str:
@@ -72,6 +77,12 @@ class Assistant:
         return atlas_service(self.app)
 
     def language(self) -> str:
+        """The operator's language setting (the one the wiki writes in), so a suggestion's title and the brief
+        read in his language. Before, it was the language of whichever window reported last, and a nudge scanned
+        before any window reported came out in English on a Russian installation, never to change."""
+        chosen = str(getattr(getattr(self.app.config, "translation", None), "operator_language", "") or "").strip().lower()[:2]
+        if chosen:
+            return chosen
         notifications = self.app.notifications
         return notifications.language() if notifications is not None else ""
 
@@ -117,6 +128,10 @@ class Assistant:
             await self.fire_reminders(now)
         except Exception:  # noqa: BLE001 — tried again on the next tick
             logger.exception("atlas: reminders not fired")
+        try:
+            await self.deliver_owed_brief(now)
+        except Exception:  # noqa: BLE001 — tried again on the next tick
+            logger.exception("atlas: the brief held over quiet hours not delivered")
 
     # -- delivery
 
@@ -209,14 +224,52 @@ class Assistant:
         if not [item for item in made.items if item["section"] != "overnight"]:
             # Nothing needs him: Today says so, and nothing is posted.
             return JobResult("done", "nothing needs the operator today; not posted")
-        lang = self.language()
-        cells = NotifyCells(in_app="on", push="on" if atlas.brief_push else "off", desktop="off", telegram="on" if atlas.brief_telegram else "off")
-        await self.app.notifications.post(Draft(
-            "assistant", render("atlas.brief.ready", lang), atlas_brief.outside_brief(made, lang), kind="atlas_brief", link="/app/atlas",
-            dedupe_key=f"atlas-brief:{made.date}", source="atlas", cells=cells,
-        ))
+        if (atlas.brief_push or atlas.brief_telegram) and self._quiet(ctx.now):
+            # Quiet hours hold the phone back; before, the brief's Telegram message and push were simply lost for
+            # that day. Today shows the brief at once; its notification (Inbox, push, Telegram) is owed until the
+            # quiet hours end. Posting the Inbox row now and the push later would not work: the router takes the
+            # later post for a repeat of the open row and sounds nothing.
+            await self.app.db.kv_set(OUTSIDE_PENDING_KEY, made.date)
+            await self._publish("atlas.today", {"changed": True})
+            return JobResult("done", f"brief of {made.date} on Today; its notification after quiet hours")
+        await self._post_brief(made, push=atlas.brief_push)
+        if atlas.brief_telegram:
+            await self.app.notifications.tell_telegram(render("atlas.brief.ready", self.language()), atlas_brief.outside_brief(made, self.language()))
         await self._publish("atlas.today", {"changed": True})
         return JobResult("done", f"brief of {made.date} posted")
+
+    def _quiet(self, now: datetime) -> bool:
+        return in_quiet_hours(self.app.config.notifications.quiet_hours, self.zone(), now)
+
+    async def _post_brief(self, made: Brief, *, push: bool) -> None:
+        """The brief's notification: in the Inbox always, on a push when chosen, and saying only that the brief is
+        ready. The text is on Today; a push used to carry it, past the lock screen. Telegram is not among the
+        cells: its message carries the outside text and is sent apart (:meth:`NotificationService.tell_telegram`)."""
+        notifications = self.app.notifications
+        if notifications is None:
+            return
+        cells = NotifyCells(in_app="on", push="on" if push else "off", desktop="off", telegram="off")
+        await notifications.post(Draft(
+            "assistant", render("atlas.brief.ready", self.language()), "", kind="atlas_brief", link="/app/atlas",
+            dedupe_key=f"atlas-brief:{made.date}", source="atlas", cells=cells,
+        ))
+
+    async def deliver_owed_brief(self, now: datetime) -> bool:
+        """At the first tick after quiet hours, the brief's notification held back by them; nothing once its day
+        passed (the next brief is on its way)."""
+        owed = await self.app.db.kv_get(OUTSIDE_PENDING_KEY, "")
+        if not owed or self._quiet(now) or self.app.notifications is None:
+            return False
+        await self.app.db.execute("DELETE FROM kv WHERE key = ?", (OUTSIDE_PENDING_KEY,))
+        made = await self.latest_brief()
+        today = atlas_brief.build([], now=now, zone=self.zone(), lang="").date
+        if made is None or made.date != owed or owed != today:
+            return False
+        atlas = self.app.config.atlas
+        await self._post_brief(made, push=atlas.brief_push)
+        if atlas.brief_telegram:
+            await self.app.notifications.tell_telegram(render("atlas.brief.ready", self.language()), atlas_brief.outside_brief(made, self.language()))
+        return True
 
     async def offer_telegram(self) -> bool:
         """Whether Today offers, this once, to send the brief to Telegram: a bot is bound, it is off, never answered."""
@@ -279,11 +332,11 @@ class Assistant:
             # Offered, not booked: the button under the conversation names the day and the title, and the
             # existing route books it only when he presses it.
             session_id = await office.ensure()
-            current = service.suggestions.get(session_id) or {"actions": [], "at": datetime.now(UTC).isoformat(timespec="seconds")}
+            current = await service.offered(session_id) or {"actions": [], "at": datetime.now(UTC).isoformat(timespec="seconds")}
             offered = {"id": f"n{nudge.id[:10]}", "kind": "calendar", "title": str(calendar["title"])[:120], "date": str(calendar["date"]),
                        "page": str(calendar["page"]), "done": None}
             actions = [a for a in current["actions"] if a["id"] != offered["id"]] + [offered]
-            service.suggestions[session_id] = {"actions": actions[-3:], "at": current["at"]}
+            await service.offer(session_id, {"actions": actions[-3:], "at": current["at"]})
             result |= {"session_id": session_id, "offered": [offered]}
         return result
 

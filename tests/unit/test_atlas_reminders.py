@@ -14,6 +14,7 @@ from daedalus.atlas.nudges import NudgeBook, Policy
 from daedalus.config import NotificationsConfig, NotifyCells, RuntimeConfig, Settings
 from daedalus.extensions.atlas_assistant import REF, Assistant
 from daedalus.extensions.notifications import NotificationService
+from daedalus.host.notify_text import render
 from daedalus.stores.atlas import AtlasStore
 from daedalus.stores.database import Database
 
@@ -56,6 +57,8 @@ class FakePush:
 class Host:
     def __init__(self, db: Database, config: RuntimeConfig | None = None) -> None:
         self.config = config or RuntimeConfig()
+        # The words these tests assert are the English ones; the installation's default language is Russian.
+        self.config.translation.operator_language = "en"
         self.front = FakeFront()
         self.push = FakePush()
         self.notifications = NotificationService(db, None, front=lambda: self.front, preferences=lambda: self.config.notifications)
@@ -207,7 +210,7 @@ async def test_the_jobs_run_on_the_background_lifes_wakes(db: Database, store: A
     await planted(store)
     host = Host(db)
     tasks: list[asyncio.Task[Any]] = []
-    service = SimpleNamespace(store=store, config=AtlasConfig(), compiler=lambda: None, suggestions={},
+    service = SimpleNamespace(store=store, config=AtlasConfig(), compiler=lambda: None,
                               in_background=lambda work, name: tasks.append(asyncio.create_task(work)))
     service.life = Life(service)
     host.assistant.register_jobs(service)
@@ -220,3 +223,40 @@ async def test_the_jobs_run_on_the_background_lifes_wakes(db: Database, store: A
     assert runs["nudge_scan"] == "done" and runs["brief_prepare"] == "done" and runs["brief_publish"] == "done", runs
     assert len(await host.assistant.book.listing()) == 3, "the day's budget of three"
     assert host.outside() == []
+
+
+async def test_quiet_hours_hold_the_briefs_telegram_and_push_until_they_end_and_a_push_carries_no_text(db: Database, store: AtlasStore) -> None:
+    """Quiet hours used to drop the brief's outside delivery for the day, and its push carried the brief's text
+    past the lock screen. Now Today has it at once, its notification comes at the end of the quiet hours, and the
+    push says only that the brief is ready while Telegram carries the outside text."""
+    await planted(store)
+    host = Host(db)
+    # Noon of today, so the quiet hours end the same day whatever the clock says when the suite runs.
+    now = datetime.now(UTC).replace(hour=12, minute=0)
+    host.config.notifications.quiet_hours = "11:00-14:00"
+    host.config.atlas.brief_telegram = True
+    host.config.atlas.brief_push = True
+    await brief_stored(host, store)
+    assert (await host.assistant.publish_brief(SimpleNamespace(**{**vars(ctx()), "now": now}))).status == "done"
+    assert host.outside() == [], "nothing leaves inside quiet hours"
+    assert not await host.assistant.deliver_owed_brief(now + timedelta(minutes=30)), "still quiet"
+    assert await host.assistant.deliver_owed_brief(now + timedelta(hours=3)), "owed once the quiet hours end"
+    ((text, _),) = host.front.sent
+    assert "Просмотр квартиры" in text and "адвокат" not in text
+    (pushed,) = host.push.sent
+    assert pushed["body"] == "" and pushed["title"], "a push says the brief is ready; the text is in the app"
+    assert not await host.assistant.deliver_owed_brief(now + timedelta(hours=4)), "owed once, delivered once"
+    assert len(await entries(db, "assistant")) == 1, "one Inbox row for the brief"
+
+
+async def test_titles_follow_the_operators_language_not_the_last_window(db: Database, store: AtlasStore) -> None:
+    """A nudge scanned before any window reported came out in English on a Russian installation and stayed so."""
+    host = Host(db)
+    host.config.translation.operator_language = "ru"
+    host.notifications.language = lambda: "en"  # type: ignore[method-assign]
+    assert host.assistant.language() == "ru" and host.assistant.settings()["lang"] == "ru"
+    await planted(store)
+    await brief_stored(host, store)
+    await host.assistant.publish_brief(ctx())
+    (row,) = [r for r in await entries(db, "assistant") if r["kind"] == "atlas_brief"]
+    assert row["title"] == render("atlas.brief.ready", "ru") != render("atlas.brief.ready", "en")
