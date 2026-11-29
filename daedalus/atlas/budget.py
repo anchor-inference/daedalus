@@ -115,10 +115,11 @@ class Budget:
         if choice.billing == "metered":
             # A cap of 0 means no background calls at all, not "no cap": the operator who writes 0 for the
             # life wants it silent, and the compile caps' "0 = unlimited" would be the opposite surprise.
-            if spent["usd"] + max(0.0, estimate_usd) > config.life_usd_per_day or spent["unpriced"]:
+            cap = config.life_usd_per_day
+            if cap <= 0 or spent["usd"] + max(0.0, estimate_usd) > cap or spent["unpriced"]:
                 self.refused = "life cap"
                 return False
-        elif spent["tokens"] >= config.life_tokens_per_day:
+        elif config.life_tokens_per_day <= 0 or spent["tokens"] >= config.life_tokens_per_day:
             self.refused = "life cap"
             return False
         self.refused = ""

@@ -12,7 +12,7 @@ what it was unsure of. This pass is the coming back. It is deterministic up to t
    reason and a confidence.
 3. :func:`settle` applies it through the store. A merge only at ``merge_above`` or more: a wrong merge is
    the one mistake that silently poisons retrieval (two people of one name become one page), so in doubt
-   the pages are not merged but marked with each other under ``doubt.same_as``, which a later pass can
+   the pages are not merged but linked as ``probably_same``, which a later pass can
    upgrade to a merge or drop. Every merge is the store's merge, with its revision. What it did goes to the
    journal, each entry naming what to undo.
 """
@@ -32,6 +32,8 @@ from daedalus.stores.atlas import AtlasError, AtlasStore
 MERGE_ABOVE = 0.9
 """How sure a merge must be; below it the pages are only marked as probably the same."""
 MAX_GROUP = 6
+SAME = "probably_same"
+"""The relation a pass links two pages with when they are probably one thing but not surely."""
 
 
 @dataclass(slots=True)
@@ -190,14 +192,15 @@ def _polarity_differs(pages: Sequence[Mapping[str, Any]]) -> bool:
 
 async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embedder: Any = None, merge_above: float = MERGE_ABOVE,
                  batch: int = 10, limit: int = 50, before_call: Callable[[], Awaitable[bool]] | None = None,
-                 run_id: str | None = None) -> list[dict[str, Any]]:
+                 run_id: str | None = None, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Group, judge in batches, apply; returns the journal entries it wrote. ``before_call`` is asked before
     each model call and stops the pass when it answers False (a spend cap reached).
 
     Each page the pass took in is stamped with the version it left it at (``settled_version``), batch by
     batch, and only a page with a newer version is looked at again: with nothing new the pass makes no call,
     the same pages are not relabelled back and forth night after night, and a pass cut off by a restart
-    resumes after the last batch it finished rather than judging it twice. Every entry names what undoes it."""
+    resumes after the last batch it finished rather than judging it twice. Every entry names what undoes it.
+    ``report`` is filled with the groups found, the calls made and whether a cap stopped the pass."""
     fresh = []
     for slug in dict.fromkeys(slugs):
         node = await store.get_node(slug, include_sensitive=True)
@@ -210,12 +213,14 @@ async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embed
     entries: list[dict[str, Any]] = []
     stopped = False
     judged: set[str] = set()
+    calls = 0
     for start in range(0, len(groups), batch):
         part = groups[start:start + batch]
         if before_call is not None and not await before_call():
             stopped = True
             break
         views = [await _view(store, g) for g in part]
+        calls += 1
         decisions = {d.group: d for d in await judge.judge(views)}
         for group, view in zip(part, views, strict=True):
             decision = decisions.get(group.id)
@@ -235,6 +240,8 @@ async def settle(store: AtlasStore, judge: Judge, slugs: Sequence[str], *, embed
     if not stopped:
         # Pages no group touched were taken in too: nothing to judge is an answer, and they need no second look.
         await _stamp(store, [s for s in fresh if s not in judged], run_id)
+    if report is not None:
+        report.update(groups=len(groups), calls=calls, stopped=stopped)
     return entries
 
 
@@ -270,28 +277,22 @@ async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], deci
 
 
 async def _mark(store: AtlasStore, everyone: Sequence[str], decision: Decision, run_id: str | None) -> dict[str, Any] | None:
-    marked, versions, revisions = [], {}, {}
-    for slug in everyone:
-        node = await store.get_node(slug, include_sensitive=True)
-        if node is None:
-            continue
-        doubt = dict(node["frontmatter"].get("doubt") or {})
-        same = sorted({*doubt.get("same_as", []), *(s for s in everyone if s != slug)})
-        if same == sorted(doubt.get("same_as", [])):
-            continue
-        doubt["same_as"] = same
-        updated = await store.patch_node(slug, frontmatter={**node["frontmatter"], "settled": False, "doubt": doubt},
-                                         reason="settle: probably the same as " + ", ".join(same), actor="agent",
-                                         expected_version=node["version"], run_id=run_id)
-        marked.append(slug)
-        versions[slug] = updated["version"]
-        if (revision := await _revision_at(store, slug, updated["version"])) is not None:
-            revisions[slug] = revision
-    if not marked:
+    """Below the bar the pages are linked as probably the same (an edge of its own relation, drawn on the
+    graph), not merged: a later pass or the operator upgrades the link to a merge or removes it."""
+    live = [s for s in dict.fromkeys(everyone) if await store.get_node(s, include_sensitive=True) is not None]
+    made = []
+    for index, a in enumerate(live):
+        for b in live[index + 1:]:
+            low, high = sorted((a, b))
+            if await store.edge_exists(low, high, SAME) or await store.edge_exists(high, low, SAME):
+                continue
+            await store.link_nodes(low, high, SAME, f"settle: {decision.why or 'probably one thing'}"[:300], confidence=round(decision.confidence, 2))
+            made.append([low, high])
+    if not made:
         return None
+    marked = sorted({s for pair in made for s in pair})
     return {"actor": "agent", "action": "marked_same", "run_id": run_id, "summary": f"probably one thing: {', '.join(marked)}: {decision.why}"[:500],
-            "slugs": marked, "revision_ids": list(revisions.values()),
-            "undo": {"op": "revert", "revisions": revisions, "versions": versions, "confidence": decision.confidence}}
+            "slugs": marked, "revision_ids": [], "undo": {"op": "unlink", "edges": made, "versions": {}, "confidence": decision.confidence}}
 
 
 class UndoRefused(AtlasError):
@@ -330,11 +331,11 @@ async def undo_entry(store: AtlasStore, entry: Mapping[str, Any], *, actor: str 
             await store.unmerge(source, actor=actor)
             reverted.append(source)
         reverted.insert(0, into)
-    elif undo.get("op") == "revert":
-        for slug, revision in dict(undo.get("revisions") or {}).items():
-            if await store.get_node(slug, include_sensitive=True) is not None:
-                await store.undo_node(slug, revision)
-                reverted.append(slug)
+    elif undo.get("op") == "unlink":
+        for low, high in undo.get("edges") or []:
+            if await store.unlink_nodes(str(low), str(high), SAME):
+                reverted += [str(low), str(high)]
+        reverted = list(dict.fromkeys(reverted))
     else:
         raise AtlasError(f"journal entry {entry.get('id')} has nothing that undoes it")
     return reverted

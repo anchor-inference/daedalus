@@ -183,6 +183,9 @@ class Life:
         self.budget = budget if budget is not None else Budget.for_service(service)
         self.jobs: dict[str, Job] = {}
         self._lock = asyncio.Lock()
+        self._started = 0
+        """Runs handed to the background and not yet finished: a tick between the hand-over and the lock
+        being taken must see the run as going too."""
         self._state = state
         self._publish = publish
         self.current: dict[str, Any] | None = None
@@ -202,7 +205,7 @@ class Life:
 
     @property
     def running(self) -> bool:
-        return self._lock.locked()
+        return self._started > 0 or self._lock.locked()
 
     async def state(self, now: datetime) -> LifeState:
         if self._state is not None:
@@ -213,12 +216,17 @@ class Life:
         """Start the wakes that have come, one after another in one background task; returns them."""
         if self.running:
             return []
-        wakes = due(now, await self.state(now), self.config)
+        current = await self.state(now)
+        wakes = due(now, current, self.config)
         if not wakes:
             return []
+        if any(w.name == "material" for w in wakes) and current.last_drop_at:
+            # The drops this wake takes in are behind it now; the next one waits for newer ones.
+            await self.store.kv_set(DROPS_KEY, current.last_drop_at)
         # The clock is written before the run, not after: a run cut off by a restart must not start again
         # at once (that is how a failing night would loop), and its jobs' own watermarks resume the work.
         await self._mark(wakes, now)
+        self._started += 1
         self.service.in_background(self._run_all(wakes, now), "life")
         return wakes
 
@@ -233,6 +241,7 @@ class Life:
             raise ValueError(f"nothing is registered for the {wake} wake")
         first = await self.store.run_start(wake, jobs[0])
         await self._mark([Wake(name=wake, jobs=jobs, reason="asked")], now)
+        self._started += 1
         self.service.in_background(self._run_all([Wake(name=wake, jobs=jobs, reason="asked")], now, first=first), f"life-{wake}")
         return first
 
@@ -247,14 +256,17 @@ class Life:
         await self.store.kv_set(CLOCK_KEY, {"last": last, "day": day})
 
     async def _run_all(self, wakes: list[Wake], now: datetime, *, first: str | None = None) -> None:
-        async with self._lock:
-            for wake in wakes:
-                for name in wake.jobs:
-                    job = self.jobs.get(name)
-                    if job is None:
-                        continue
-                    run_id, first = (first, None) if first is not None else (await self.store.run_start(wake.name, name), None)
-                    await self._run_one(job, wake, run_id, now)
+        try:
+            async with self._lock:
+                for wake in wakes:
+                    for name in wake.jobs:
+                        job = self.jobs.get(name)
+                        if job is None:
+                            continue
+                        run_id, first = (first, None) if first is not None else (await self.store.run_start(wake.name, name), None)
+                        await self._run_one(job, wake, run_id, now)
+        finally:
+            self._started -= 1
 
     async def _run_one(self, job: Job, wake: Wake, run_id: str, now: datetime) -> JobResult:
         self.current = {"wake": wake.name, "job": job.name, "run_id": run_id}

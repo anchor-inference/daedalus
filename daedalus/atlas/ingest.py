@@ -38,8 +38,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from daedalus.atlas import spend
-from daedalus.atlas.episodes import checked_quote, default_title
 from daedalus.atlas.embeddings import Embedder, SearchIndexEmbedder, nearest_pages, refresh_page
+from daedalus.atlas.episodes import checked_quote, default_title
 from daedalus.atlas.extract import (
     Extracted,
     ExtractionError,
@@ -50,8 +50,8 @@ from daedalus.atlas.extract import (
     describe,
     form_of,
 )
-from daedalus.atlas.model import EpisodeItem
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
+from daedalus.atlas.model import EpisodeItem
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import (
     VALID_RAW_SOURCES,
