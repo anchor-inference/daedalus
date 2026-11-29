@@ -397,7 +397,7 @@ function HeartbeatTab({ s, toast }: { s: Settings; toast: (t: string) => void })
         </Row>
         <NumRow id="heartbeat-interval" setting="heartbeat.interval_minutes" title={t("settings.heartbeat.interval")} unit={t("settings.unit.minutes")} value={hb.interval_minutes} min={1} onSave={(v) => put({ interval_minutes: v })} />
         <Row title={t("settings.heartbeat.hours")} desc={t("settings.heartbeat.hours.sub")} htmlFor="heartbeat-hours" stack data-setting="heartbeat.active_hours">
-          <input id="heartbeat-hours" className="field settings-inline-field" defaultValue={hb.active_hours} placeholder="09:00-21:00" onBlur={(e) => e.target.value !== hb.active_hours && put({ active_hours: e.target.value })} />
+          <input id="heartbeat-hours" className="field" defaultValue={hb.active_hours} placeholder="09:00-21:00" onBlur={(e) => e.target.value !== hb.active_hours && put({ active_hours: e.target.value })} />
         </Row>
         <NumRow id="heartbeat-max" setting="heartbeat.max_runs_per_day" title={t("settings.heartbeat.max")} value={hb.max_runs_per_day} min={0} onSave={(v) => put({ max_runs_per_day: v })} />
         <Row title={t("settings.heartbeat.preset")} stack data-setting="heartbeat.preset">

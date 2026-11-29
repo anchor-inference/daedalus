@@ -1,7 +1,7 @@
 /* Settings → Environments, Browser, Browser safety. The groups are drawn by the settings cards; what is
    here is what a card holds that is not one title and one control. The two sets of groups of Environments
    sit in wrappers the deep links scroll to, so the wrappers carry the space between groups. */
-#terminal-sessions, #browser-sessions { margin-top: 20px; }
+#terminal-sessions, #browser-sessions { margin-top: var(--space-6); }
 .bs-code { display: inline-block; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--inset); box-shadow: var(--shadow-ring); font-family: var(--mono); font-size: var(--fs-13); }
 .bs-env-head { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .bs-env > * + *, .bs-chrome-conn > * + * { border-top: 1px solid var(--line); }

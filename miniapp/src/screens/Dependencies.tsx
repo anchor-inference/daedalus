@@ -153,7 +153,7 @@ export function DependenciesTab() {
           alone does not say which they are. */}
       <SetGroup
         title={t("deps.environment")}
-        note={[plural("deps.environment.available", available.length), t("deps.environment.missing", { n: String(missing.length) }), plural("deps.environment.python", view.packages.length)].join(" · ")}
+        help={[plural("deps.environment.available", available.length), t("deps.environment.missing", { n: String(missing.length) }), plural("deps.environment.python", view.packages.length)].join(" · ")}
         action={view.job?.state === "completed" && <Badge tone="live"><Icon name="check" size={13} />{t("deps.current")}</Badge>}
         className="deps-environment"
         data-setting="dependencies.environment"

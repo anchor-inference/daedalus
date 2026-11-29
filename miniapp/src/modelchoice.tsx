@@ -30,5 +30,5 @@ export function ModelChoice({ id, label, catalogue, value, onChange, defaultOpti
   // A model chosen here and deleted since stays in the configuration; the value still names it, as
   // missing, rather than showing the first option and letting the operator think it is in use.
   const shown = !value || options.some((option) => option.id === value) ? options : [{ id: value, label: `${value} · ${t("sel.missing")}`, hint: undefined }, ...options];
-  return <Select<string> id={id} className="set-value" label={label} value={value} options={shown} onChange={onChange} disabled={disabled} />;
+  return <Select<string> id={id} className="set-value model-pick" label={label} value={value} options={shown} onChange={onChange} disabled={disabled} />;
 }

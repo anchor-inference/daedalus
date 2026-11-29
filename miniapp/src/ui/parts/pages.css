@@ -56,18 +56,12 @@
    without it the heading's grey line and the first row's ran together as one paragraph. */
 /* A heading inside a card below the first starts a new group of rows. */
 .settings-col .card > .section-title:not(:first-child) { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
-.settings-num { display: inline-flex; align-items: center; gap: 8px; }
-.settings-num input.field { width: 104px; margin: 0; padding: 6px 10px; text-align: right; font-variant-numeric: tabular-nums; }
-.settings-num input.field[aria-invalid="true"] { border-color: var(--bad); }
 /* Settings → Chat: the learned style, as the host wrote it. */
 .style-profile { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-13); line-height: 1.45; color: var(--fg-2); max-height: 240px; overflow: auto; }
 .prose-stepper { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; min-width: 0; }
 .prose-stepper-value { min-width: 84px; text-align: center; font-variant-numeric: tabular-nums; color: var(--fg); }
 .prose-stepper-preview { margin: 0; max-width: 100%; color: var(--fg-2); font-family: var(--font-prose, var(--font)); line-height: var(--lh-prose); text-align: right; }
-.settings-unit { min-width: 64px; color: var(--fg-2); font-size: var(--fs-13); white-space: nowrap; }
 .settings-row-ctl input.field:not([type="number"]) { margin: 0; }
-/* A short text value in the lane numbers use, ending where their fields end (before the units' slot). */
-.settings-inline-field { width: 180px; padding: 6px 10px; margin-right: 72px !important; }
 .mpanel-rows { margin-top: 8px; border-top: 1px solid var(--line); }
 /* A model's price: three rates side by side wherever they fit, which on a phone is still one line each. */
 .model-price { border-top: 1px solid var(--line); }
@@ -111,15 +105,8 @@
   .settings-row-ctl > .dropdown > .dropdown-btn { width: 100%; max-width: none; justify-content: space-between; }
   .settings-row-ctl > .dropdown > .dropdown-btn > .dropdown-value { flex: 1; text-align: left; }
   .settings-row-ctl > input.field, .settings-row-ctl > textarea, .settings-row-ctl > .keyproxy-key { flex: 1 1 100%; width: 100%; }
-  /* A number and its unit are one box across the row, the unit inside it after the digits: fields
-     with and without a unit then share both edges. */
-  .settings-row-ctl > .settings-num { flex: 1 1 100%; gap: 0; min-height: var(--ctl-h-sm); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
-  .settings-row-ctl > .settings-num:focus-within { border-color: var(--fg-3); }
-  .settings-row-ctl > .settings-num:has(input[aria-invalid="true"]) { border-color: var(--bad); }
-  .settings-row-ctl > .settings-num input.field { flex: 1; width: auto; min-width: 0; border: 0; background: transparent; box-shadow: none; outline: none; }
-  .settings-row-ctl > .settings-num .settings-unit { min-width: 0; padding-right: 10px; }
-  .settings-row-ctl > .settings-num .settings-unit:empty { padding: 0; }
-  .settings-inline-field { width: min(100%, 260px); margin-right: 0 !important; }
+  /* A number and its unit are one box (setrows.css) across the row. */
+  .settings-row-ctl > .settings-num { flex: 1 1 100%; }
 }
 .settings-color { display: inline-flex; align-items: center; gap: 8px; }
 .settings-color input { width: 28px; height: 28px; padding: 0; border: 0; background: transparent; }

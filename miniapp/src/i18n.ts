@@ -4146,7 +4146,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "settings.atlas.confirm.sub": { en: "An import whose estimate is above this asks before it starts.", ru: "Импорт, оценка которого выше, спрашивает перед стартом." },
   "settings.atlas.auto": { en: "Choose by itself up to", ru: "Выбирать самому до" },
   "settings.atlas.auto.sub": { en: "With no compiling model chosen, a paid model is used only when it costs at most this; otherwise the drops wait for you to choose.", ru: "Если модель разбора не выбрана, платная модель берётся, только если стоит не дороже; иначе дропы ждут вашего выбора." },
-  "settings.atlas.perMtok": { en: "$ per 1M tokens", ru: "$ за 1 млн токенов" },
+  "settings.atlas.perMtok": { en: "$ / 1M tokens", ru: "$ / 1M токенов" },
   "settings.atlas.group.questions": { en: "Questions", ru: "Вопросы" },
   "settings.atlas.group.questions.note": { en: "Atlas files every drop by itself, imports included, and marks what it is unsure of to settle later. It asks only whether a future date goes into the calendar, and only within these limits.", ru: "Атлас раскладывает каждый дроп сам, и импорт тоже, и отмечает то, в чём не уверен, чтобы разобрать позже. Спрашивает только, добавить ли будущую дату в календарь, и только в этих пределах." },
   "settings.atlas.questions": { en: "Questions waiting at most", ru: "Вопросов одновременно, не больше" },
