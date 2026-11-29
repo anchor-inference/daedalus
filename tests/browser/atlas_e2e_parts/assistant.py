@@ -116,9 +116,15 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     folded = talk.get_by_text(word("step", "шаг")).first
     if folded.count():
         folded.click()
-    for head in talk.locator(".group > .act.head").all():
-        head.click()
-    expect(talk).to_contain_text(word("Looked in your chats' memory", "Посмотрел в памяти чатов"))
+    for group in talk.locator(".group").all():
+        # A group opens itself while it runs and stays open; a press on an open one would close it.
+        if group.locator(".act:not(.head)").count() == 0:
+            group.locator(".act.head").first.click()
+    said = word("Looked in your chats' memory", "Посмотрел в памяти чатов")
+    try:
+        expect(talk).to_contain_text(said)
+    except AssertionError:
+        raise AssertionError(f"no step says {said!r}; the conversation reads: {talk.inner_text()[-900:]!r}") from None
     assert tool_names(page) == [], tool_names(page)
     after = host.call(lambda app: app.db.fetchone("SELECT COUNT(*) AS n FROM atlas_nodes WHERE body_md LIKE '%MARK-memory%'"))
     assert after["n"] == 0, "the memory note was copied into the wiki unasked"
