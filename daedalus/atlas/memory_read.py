@@ -249,7 +249,7 @@ async def chat_lookup(context: ToolContext, query: str, limit: int = 5) -> ToolR
 
 def build() -> list[Tool]:
     """The assistant's reading tools, guarded like every other tool of its registry."""
-    return [_guarded(t) for t in (memory_lookup, profile, chat_lookup)]
+    return [_guarded(t()) for t in (memory_lookup, profile, chat_lookup)]
 
 
 __all__ = ["PROFILE_SECTIONS", "build", "lookup", "memory_lines", "noted", "profile_page"]

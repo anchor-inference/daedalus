@@ -86,8 +86,11 @@ def _unsure(context: ToolContext, service: Any, confidence: float, operator_conf
         bar = 0.80
     if operator_confirmed or confidence >= bar:
         return None
-    return error(context, f"not written: you are {confidence:.2f} sure, under the {bar:.2f} this wiki asks at. Ask the operator "
-                          "(AskUser) what you are unsure of, then call again with their answer and operator_confirmed=true.")
+    # The assistant does not ask: under the bar it files what it is sure of and marks the doubt on the page,
+    # or links two pages rather than merging them; the operator's own words in the conversation lift the bar.
+    return error(context, f"not written: you are {confidence:.2f} sure, under the {bar:.2f} this wiki writes at. File what you are sure "
+                          "of with the doubt marked on the page (settled: false), or link rather than merge; pass operator_confirmed=true "
+                          "only when the operator said it in this conversation.")
 
 
 def _untrusted(body: str, origin: str, source: str) -> str:
