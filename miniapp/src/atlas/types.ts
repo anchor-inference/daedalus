@@ -175,7 +175,10 @@ export type CompileView = {
 };
 
 export type CompileEstimate = {
-  messages: number;
+  /** null when Telegram would not count the chosen range. */
+  messages: number | null;
+  known?: boolean;
+  since_date?: string | null;
   compiler: AtlasModel | null;
   usd: number;
   tokens: number | null;

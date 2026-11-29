@@ -33,6 +33,10 @@ export type TgJob = {
   include_media: boolean;
   max_file_mb: number;
   since_date: string | null;
+  /** Whether `total_estimated` counts the chosen range; when not, the page says "N so far". */
+  total_known?: boolean;
+  first_message_at?: string | null;
+  last_message_at?: string | null;
   stats: Record<string, number>;
   skipped: { message_id: number; kind: string; size: number; reason: string }[];
   error: string;
@@ -95,8 +99,11 @@ export function tgErrorOf(error: unknown): TgError {
 
 /** How far an import is: a fraction for the bar (null while the size is not known), the seconds of a
  *  flood wait left at `now`, and whether it can be paused, resumed or cancelled. */
-export function importProgress(job: Pick<TgJob, "status" | "processed_count" | "total_estimated" | "flood_wait_seconds" | "flood_wait_until">, now: number): { fraction: number | null; waitLeft: number; canPause: boolean; canResume: boolean; canCancel: boolean } {
-  const fraction = job.total_estimated > 0 ? Math.min(1, job.processed_count / job.total_estimated) : job.status === "done" ? 1 : null;
+export function importProgress(job: Pick<TgJob, "status" | "processed_count" | "total_estimated" | "flood_wait_seconds" | "flood_wait_until" | "total_known">, now: number): { fraction: number | null; waitLeft: number; canPause: boolean; canResume: boolean; canCancel: boolean } {
+  // An estimate that is not a count of the chosen range draws an indeterminate bar: a three-day import once showed
+  // "12 of ~4657" from the chat's whole count, and looked as if it were about to read months.
+  const known = job.total_known !== false && job.total_estimated > 0;
+  const fraction = job.status === "done" ? 1 : known ? Math.min(1, job.processed_count / job.total_estimated) : null;
   let waitLeft = 0;
   if (job.status === "running" && job.flood_wait_seconds > 0) {
     waitLeft = job.flood_wait_until ? Math.max(0, Math.ceil((Date.parse(job.flood_wait_until) - now) / 1000)) : job.flood_wait_seconds;
@@ -108,7 +115,7 @@ export function importProgress(job: Pick<TgJob, "status" | "processed_count" | "
 export function applyProgress(job: TgJob, event: Partial<TgJob> & { job_id?: string }): TgJob {
   if (event.job_id && event.job_id !== job.id) return job;
   const next = { ...job };
-  for (const key of ["status", "processed_count", "total_estimated", "last_message_id", "flood_wait_seconds", "flood_wait_until", "stats", "error"] as const) {
+  for (const key of ["status", "processed_count", "total_estimated", "total_known", "last_message_id", "flood_wait_seconds", "flood_wait_until", "stats", "error"] as const) {
     if (event[key] !== undefined) (next as Record<string, unknown>)[key] = event[key];
   }
   return next;
@@ -119,4 +126,30 @@ export function skippedSummary(stats: Record<string, number>): { reason: string;
   return Object.entries(stats)
     .filter(([k, v]) => (k.startsWith("skipped_") || k === "failed_media") && v > 0)
     .map(([k, n]) => ({ reason: k.replace(/^skipped_/, ""), n }));
+}
+
+/** "12 of 14" while the range's count is known (and "12 of 12" once done), else "12 so far". */
+export function countWords(job: Pick<TgJob, "status" | "processed_count" | "total_estimated" | "total_known">, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  const known = job.status === "done" || (job.total_known !== false && job.total_estimated > 0);
+  if (!known) return t("atlas.tg.soFar", { n: job.processed_count });
+  return t("atlas.tg.processed", { n: job.processed_count, total: job.status === "done" ? job.processed_count : Math.max(job.total_estimated, job.processed_count) });
+}
+
+/** The day a quick choice of the import form starts from, as the date field holds it (local, YYYY-MM-DD); '' is everything. */
+export function sinceOf(choice: "3d" | "week" | "month" | "year" | "all", today: Date): string {
+  if (choice === "all") return "";
+  const back = { "3d": 2, week: 6, month: 29, year: 364 }[choice];
+  const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - back);
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+}
+
+/** The range an import covers, in words: "since 27 Nov" for the form, "27–29 Nov" for a finished job. */
+export function rangeWords(from: string | null | undefined, to: string | null | undefined, locale: string): string {
+  const fmt = (iso: string) => new Date(iso.length === 10 ? `${iso}T00:00:00` : iso).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
+  if (from && to) {
+    const a = fmt(from);
+    const b = fmt(to);
+    return a === b ? a : `${a} – ${b}`;
+  }
+  return from ? fmt(from) : "";
 }

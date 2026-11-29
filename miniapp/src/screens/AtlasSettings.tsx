@@ -33,6 +33,7 @@ const DEFAULTS: AtlasSection = {
   usd_per_day: 1, usd_per_import: 3, confirm_import_usd: 0.5, auto_usd_per_mtok: 2, questions_open: 5, question_every: 100,
   chat_preset: "", read_chats: false, brief: true, brief_time: "08:30", review_day: "sun", review_time: "18:00", nudges_per_day: 3,
   brief_telegram: false, brief_push: false, life: true, life_usd_per_day: 0.25,
+  enrich: true, enrich_public_channels: true, enrich_search_drops: true, enrich_search_imports: false,
 };
 
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`).map((id) => ({ id, label: id }));
@@ -149,6 +150,20 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         </Row>
         <Row title={t("settings.atlas.readChats")} desc={t("settings.atlas.readChats.sub")} data-setting="atlas.read_chats">
           <Switch checked={!!atlas.read_chats} label={t("settings.atlas.readChats")} onChange={(read_chats) => put({ read_chats })} />
+        </Row>
+      </SetGroup>
+      <SetGroup title={t("settings.atlas.group.enrich")} help={t("settings.atlas.group.enrich.help")} data-setting="atlas.enrich">
+        <Row title={t("settings.atlas.enrich")} desc={t("settings.atlas.enrich.sub")} data-setting="atlas.enrich">
+          <Switch checked={atlas.enrich !== false} label={t("settings.atlas.enrich")} onChange={(enrich) => put({ enrich })} />
+        </Row>
+        <Row title={t("settings.atlas.enrichChannels")} desc={t("settings.atlas.enrichChannels.sub")} data-setting="atlas.enrich_public_channels">
+          <Switch checked={atlas.enrich_public_channels !== false} label={t("settings.atlas.enrichChannels")} onChange={(enrich_public_channels) => put({ enrich_public_channels })} />
+        </Row>
+        <Row title={t("settings.atlas.enrichSearch")} desc={t("settings.atlas.enrichSearch.sub")} data-setting="atlas.enrich_search_drops">
+          <Switch checked={atlas.enrich_search_drops !== false} label={t("settings.atlas.enrichSearch")} onChange={(enrich_search_drops) => put({ enrich_search_drops })} />
+        </Row>
+        <Row title={t("settings.atlas.enrichSearchImports")} desc={t("settings.atlas.enrichSearchImports.sub")} data-setting="atlas.enrich_search_imports">
+          <Switch checked={!!atlas.enrich_search_imports} label={t("settings.atlas.enrichSearchImports")} onChange={(enrich_search_imports) => put({ enrich_search_imports })} />
         </Row>
       </SetGroup>
       <SetGroup title={t("settings.atlas.group.nudges")} help={t("settings.atlas.group.nudges.help")} data-setting="atlas.nudges">

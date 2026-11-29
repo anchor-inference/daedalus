@@ -137,7 +137,17 @@ def profile_key(url: str) -> tuple[str, str, str] | None:
     return None
 
 
-def trivial(words: str, *, form: str = "text", forwarded: bool = False) -> bool:
+_WORDLIKE = re.compile(r"(?<![\w])[^\W\d_]{3,}(?![\w])")
+
+
+def says_something(text: str) -> bool:
+    """Whether a picture's own text reads as words (a transfer's receipt, a chat on a screenshot) rather than
+    labels (a board's "SATA1 U10 R50"): four words of letters alone. A screenshot of a bank transfer with no
+    caption was left out of every page while the rule looked only at the caption."""
+    return len(_WORDLIKE.findall(text or "")) >= 4
+
+
+def trivial(words: str, *, form: str = "text", forwarded: bool = False, read: str = "") -> bool:
     """A message that says nothing a page could be about: a bare phone number, a lone @mention, an empty
     video note, a picture with not a word of the operator's. Such a message stays in its day's episode with
     its original kept; it gets a page only when a lookup or a neighbour gives it meaning. A day filed before
@@ -146,7 +156,7 @@ def trivial(words: str, *, form: str = "text", forwarded: bool = False) -> bool:
     if forwarded:
         return False
     if not text:
-        return form in ("video", "picture", "voice", "binary")
+        return form in ("video", "picture", "voice", "binary") and not says_something(read)
     if _PHONE.match(text) and sum(ch.isdigit() for ch in text) >= 7:
         return True
     return bool(_MENTION.match(text))
@@ -502,7 +512,8 @@ class Enricher:
     async def _telegram_web(self, url: str, channel: str, post: int | None) -> Found:
         """The channel's public preview page, the way anyone reads a public channel without an account. A name
         that is a person or a group has no preview (Telegram sends its plain profile instead), and is left."""
-        preview = f"https://t.me/s/{channel}" + (f"?before={post + 1}" if post else "")
+        # ``after`` starts the preview at the post itself, so the posts that follow it (a "part two") come with it.
+        preview = f"https://t.me/s/{channel}" + (f"?after={post - 1}" if post else "")
         page = await self._fetch(preview)
         if page.status >= 400 or "/s/" not in urlsplit(page.url).path:
             return Found(url, "telegram", "failed", note="no public preview of this channel (it may be a person or a private chat)")

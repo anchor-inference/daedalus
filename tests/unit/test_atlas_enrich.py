@@ -325,7 +325,7 @@ async def test_the_kinds_in_use_are_shown_with_counts(store: AtlasStore) -> None
     await store.create_node(title="Пётр", kind="person", body_md="")
     ask = Scripted(lambda p, m: {"episode": {"title": "День", "summary_md": "Записал мысль.", "quotes": []}, "episode_only": ["m1"]})
     await file_day(build(store, ask, None), store, [("Мысль про отпуск в горах следующим летом", None)])
-    assert "Kinds already in use: person 2" in ask.prompts[0]
+    assert "Kinds already in use: person (2 pages)" in ask.prompts[0]
 
 
 async def test_a_profile_link_becomes_the_key_of_a_person_page_and_the_next_link_finds_it(store: AtlasStore, site: int) -> None:
@@ -420,3 +420,35 @@ async def test_the_importer_hands_over_where_a_public_forward_came_from() -> Non
     first = [m async for m in made.iter_messages("saved", limit=5)][0]
     await importer._hand_over(made, {"id": "j"}, empty_stats() | {"skipped": []}, [first], True, 1 << 20)
     assert forwards == [("Forwarded from Стартап изнутри\n\nСерия первая", {"channel": "startup_inside", "post": 501})]
+
+
+def test_a_picture_with_words_on_it_is_not_trivial_but_a_board_label_is() -> None:
+    """A screenshot of a bank transfer with no caption was kept out of every page while the rule looked only at the
+    caption; the labels on a circuit board still are nothing a page could be about."""
+    assert not atlas_enrich.trivial("", form="picture", read="Перевод выполнен 15 000 ₽ Получатель: Петрович И. Назначение: плитка кухня")
+    assert atlas_enrich.trivial("", form="picture", read="SATA1 MR1 U10 R50 HTC6 A5A8 J39 M2_SSD SGT 2 U50")
+    assert atlas_enrich.trivial("+7 700 123 45 67") and atlas_enrich.trivial("@someone") and atlas_enrich.trivial("", form="video")
+    assert not atlas_enrich.trivial("Ремонт кухни") and not atlas_enrich.trivial("+7 700 123 45 67", forwarded=True)
+
+
+async def test_a_page_filed_before_the_lookups_is_looked_up_again_and_patched(store: AtlasStore, site: int) -> None:
+    """The operator's import made "one saved message: a portrait and a link to a profile" pages; "look these up"
+    finds the link-only pages, reads the link, and patches the page from the source in one call booked apart."""
+    old = await store.create_node(title="Ссылка на статью", kind="link", body_md="https://blog.example/sourdough")
+    await store.create_node(title="Мысль", kind="thought", body_md="Просто мысль без ссылок, длинная заметка о жизни")
+    booked: list[str | None] = []
+
+    def patch(prompt: str, _messages: Any) -> dict[str, Any]:
+        booked.append(spend.PURPOSE.get())
+        return {"summary": "статья о закваске", "sensitivity": "normal", "confidence": 0.9,
+                "patch": [{"slug": old["slug"], "append_md": "О чём: закваска за три дня (источник: <https://blog.example/sourdough>).", "reason": "прочитана ссылка"}]}
+
+    ask = Scripted(patch)
+    service = build(store, ask, Enricher(pages=fetcher(site)))
+    assert await service.link_only_pages() == [old["slug"]]
+    result = await service.enrich_page(old["slug"])
+    assert result["patched"] and result["looked_up"][0]["status"] == "read"
+    node = await store.get_node(old["slug"], include_sensitive=True)
+    assert "закваска за три дня" in node["body_md"] and any(r.endswith("source.md") for r in node["raw_refs"])
+    assert booked == [spend.PURPOSE_ENRICH]
+    assert await service.link_only_pages() == [], "a page looked up once is not offered again"

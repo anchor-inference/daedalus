@@ -282,6 +282,13 @@ class ReshapePart(BaseModel):
     sections: list[str] = Field(default_factory=list)
 
 
+class EnrichBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slugs: list[str] = Field(default_factory=list, max_length=200)
+    limit: int = Field(default=20, ge=1, le=200)
+
+
 class ReshapeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -544,6 +551,23 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                                                     title_filter=q, since=since or None, sort=sort, include_sensitive=True,
                                                     archived=bool(archived), limit=limit, offset=offset)
         return {"items": [node_row(n) for n in items], "total": total, "offset": offset, "limit": limit}
+
+    @api.post("/api/atlas/nodes/{slug}/enrich")
+    async def atlas_node_enrich(slug: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Look up again what a page filed before the lookups points at, and patch it (one compile call)."""
+        with _answering():
+            return await service().enrich_page(slug)
+
+    @api.post("/api/atlas/enrich")
+    async def atlas_enrich_many(body: EnrichBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """"Look these up" for several pages: the ones named, or the link-only pages, up to ``limit``, one after another."""
+        s = service()
+        slugs = body.slugs or await s.link_only_pages(body.limit)
+        done = []
+        for slug in slugs[: body.limit]:
+            with contextlib.suppress(AtlasNotFound, AtlasConflict):
+                done.append(await s.enrich_page(slug))
+        return {"pages": done, "asked": len(slugs[: body.limit])}
 
     @api.post("/api/atlas/nodes/{slug}/reshape")
     async def atlas_node_reshape(slug: str, body: ReshapeBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

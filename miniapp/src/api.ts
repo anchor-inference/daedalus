@@ -2511,7 +2511,8 @@ export type Settings = {
   atlas?: { enabled: boolean; concurrent_drops: number; compile_preset: string; compile_effort: string; vision_preset: string; vision_effort: string; max_file_mb: number; max_drop_mb: number; nightly: boolean; nightly_hour: number;
     usd_per_day?: number; usd_per_import?: number; confirm_import_usd?: number; auto_usd_per_mtok?: number; questions_open?: number; question_every?: number;
     chat_preset?: string; read_chats?: boolean; brief?: boolean; brief_time?: string; review_day?: string; review_time?: string; nudges_per_day?: number;
-    brief_telegram?: boolean; brief_push?: boolean; life?: boolean; life_usd_per_day?: number };
+    brief_telegram?: boolean; brief_push?: boolean; life?: boolean; life_usd_per_day?: number;
+    enrich?: boolean; enrich_public_channels?: boolean; enrich_search_drops?: boolean; enrich_search_imports?: boolean };
   memory?: { classify_preset: string; classify_effort?: string; synthesis_effort?: string; sensitive_allowed: string[]; consolidate: boolean; auto_merge: boolean; search_chats?: boolean; generate?: boolean; synthesis_preset?: string; synthesis_usd_per_day?: number; paused?: boolean };
   /** `host_memory_cap`: what every program run on the host may use together: "60%", "24G" or "none". */
   terminals?: { running_cap: number; host_memory_cap?: string };

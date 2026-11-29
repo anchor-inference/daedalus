@@ -71,6 +71,17 @@ def main() -> int:
         estimate.wait_for()
         assert "DeepSeek V4 Flash" in estimate.inner_text() and "4200" in estimate.inner_text().replace(" ", "").replace("\u00a0", ""), estimate.inner_text()
         assert "DeepSeek V4 Flash" in page.locator(".atlas-compile [data-link='compile-model']").first.inner_text()
+        # The line follows the Since field: three days back is the messages of those days, said with the range in
+        # words, never the whole chat (an import of three days once announced "12 of ~4657").
+        page.locator(".atlas-tg-quick [data-since='3d']").click()
+        page.wait_for_function("() => (document.querySelector('.atlas-tg-estimate')?.textContent || '').includes(' 6 ')", timeout=10000)
+        line = estimate.inner_text()
+        assert "4200" not in line.replace(" ", "").replace("\u00a0", "") and ("по сегодня" in line or "to today" in line), line
+        assert page.locator("input[type='date']").first.input_value(), "the quick choice fills the date field"
+        page.locator(".atlas-tg-quick [data-since='all']").click()
+        page.wait_for_function("() => (document.querySelector('.atlas-tg-estimate')?.textContent || '').replace(/\\s/g, '').includes('4200')", timeout=10000)
+        # Earlier imports say the dates they covered.
+        assert any(ch.isdigit() for ch in page.locator(".atlas-tg-past-m").first.inner_text().split("·")[-2]), page.locator(".atlas-tg-past-m").first.inner_text()
         page.locator("[data-action='tg-import']").click()
         dialog = page.locator(".confirm .dialog")
         dialog.wait_for()
@@ -89,6 +100,9 @@ def main() -> int:
         page.locator("[data-action='tg-try-day']").first.click()
         page.locator("[data-action='tg-dry-run']").first.click()
         page.wait_for_selector(".atlas-dry-result [data-action-kind='create']")
+        # What the dry run opened: the article read, the profile behind a sign-in said to be so.
+        page.wait_for_selector(".atlas-dry-looked [data-status='read']")
+        assert page.locator(".atlas-dry-looked [data-status='login']").count() == 1
         assert any(w[1].endswith("/dry-run") for w in ATLAS.writes)
         # The other sources, on the Vault tab, and the calendar's connections reached rather than redrawn.
         page.locator(".atlas-place-tabs [data-tab='vault']").click()

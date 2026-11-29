@@ -42,6 +42,7 @@ from daedalus.atlas import spend
 from daedalus.atlas.embeddings import Embedder, SearchIndexEmbedder, nearest_pages, refresh_page
 from daedalus.atlas.episodes import checked_quote, default_title
 from daedalus.atlas.extract import (
+    LASTING_REASONS,
     Extracted,
     ExtractionError,
     Extractors,
@@ -676,7 +677,7 @@ def host_ask(manager: Any) -> Ask | None:
         # The background life asks through this same call under its own purpose (``atlas.life.*``), so its
         # spend is booked apart from compiling and held by its own rolling cap; anything else is compiling.
         booked = spend.PURPOSE.get() or ""
-        purpose = booked if booked.startswith("atlas.life") else spend.PURPOSE_COMPILE
+        purpose = booked if booked.startswith("atlas.life") or booked == spend.PURPOSE_ENRICH else spend.PURPOSE_COMPILE
         try:
             provider, model = manager.providers.rungs_for(config, choice.preset)[0]
         except (KeyError, IndexError, LookupError, ValueError) as exc:
@@ -1050,8 +1051,8 @@ class AtlasIngest:
             if origin := _untrusted_origin(drop):
                 # Other people's words (a Telegram chat): fenced as data before the model reads them, the way
                 # a fetched page is, so an instruction inside a forwarded message is not taken as the operator's.
-                author = fenced(author, kind="message", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if author else ""
-                read = fenced(read, kind="message's file", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if read else ""
+                author = fenced(author, kind="message", origin=origin, source=TELEGRAM_SOURCE, quoted_by="the wiki's importer") if author else ""
+                read = fenced(read, kind="message's file", origin=origin, source=TELEGRAM_SOURCE, quoted_by="the wiki's importer") if read else ""
             words = "\n\n".join(part for part in (author, note, read) if part)
             found = await self.look_up(drop, f"{drop['author_input']}\n{note}\n{extracted.text if extracted.form == 'text' else ''}", extracted, store=True)
             sources = atlas_enrich.render(found)
@@ -1385,8 +1386,8 @@ class AtlasIngest:
                 extracted, raw_refs = await self._extract_rest(drop, extracted, raw_refs)
             author, read = drop["author_input"], extracted.text
             if origin := _untrusted_origin(drop):
-                author = fenced(author, kind="message", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if author else ""
-                read = fenced(read, kind="message's file", origin=origin, source="someone other than the operator", quoted_by="the wiki's importer") if read else ""
+                author = fenced(author, kind="message", origin=origin, source=TELEGRAM_SOURCE, quoted_by="the wiki's importer") if author else ""
+                read = fenced(read, kind="message's file", origin=origin, source=TELEGRAM_SOURCE, quoted_by="the wiki's importer") if read else ""
             words = "\n\n".join(part for part in (author, read) if part)
             own = drop["author_input"] or (raw.extracted_text if extracted.form == "text" else "")
             first = drop["trace"][0] if drop.get("trace") and isinstance(drop["trace"][0], Mapping) else {}
@@ -1396,6 +1397,10 @@ class AtlasIngest:
             if found:
                 words = f"{words}\n\n{atlas_enrich.render(found)}".strip()
                 raw_refs = list(dict.fromkeys([*raw_refs, *[f.raw_path for f in found if f.raw_path]]))
+            if not words.strip() and imported_drop(drop) and extracted.unread in LASTING_REASONS:
+                # An imported video note nothing here can watch: it belongs to the day's record, not to a page
+                # titled "Video note, <day>" with nothing on it, which is what every such message became.
+                words = f"({extracted.form}: kept in the vault, not read: {extracted.note or extracted.unread})"
             if not words.strip() and not extracted.description:
                 if keep_unread:
                     trace = list(drop["trace"])
@@ -1407,7 +1412,7 @@ class AtlasIngest:
             trace = drop.get("trace") or []
             at = str(trace[0].get("at") or drop["created_at"]) if trace and isinstance(trace[0], Mapping) else str(drop["created_at"])
             plain = str(own).split("\n", 1)[-1] if str(own).startswith("Forwarded ") else str(own)
-            alone = atlas_enrich.trivial(plain, form=extracted.form, forwarded=forwarded) and not any(f.status == "read" for f in found)
+            alone = atlas_enrich.trivial(plain, form=extracted.form, forwarded=forwarded, read=extracted.text) and not any(f.status == "read" for f in found)
             messages.append(BatchMessage(f"m{len(messages) + 1}", str(drop["id"]), raw, list(raw_refs), words, at, found, str(own), alone))
         return messages
 
@@ -1783,6 +1788,11 @@ def _kept_title(raw: RawItemResult, extracted: Extracted, words: str) -> str:
     return (first or extracted.description or file_title(raw) or f"{extracted.form} {raw.created_at[:10]}")[:80].strip() or "Untitled"
 
 
+TELEGRAM_SOURCE = "a Telegram import (his own Saved Messages are his notes, whoever first wrote a forwarded text)"
+"""Whose words an imported message is, as its fence says. It said "someone other than the operator", and a model
+filing his Saved Messages wrote "three messages came in from other people" about his own notes."""
+
+
 def _untrusted_origin(drop: Mapping[str, Any]) -> str:
     """The origin of a drop whose words are not the operator's (``tg`` for a Telegram import), else ''."""
     trace = drop.get("trace") or []
@@ -2050,13 +2060,13 @@ def written_language(proposal: BatchProposal) -> str:
 
 
 async def kinds_in_use(store: AtlasStore, limit: int = 24) -> str:
-    """The kinds pages have now, most used first, with counts ("person 12, topic 4"), then the built-in words
+    """The kinds pages have now, most used first, with counts ("person (12 pages)"), then the built-in words
     no page uses yet: the compiler prefers these to a word of its own."""
     try:
         words = await store.vocabulary("kind")
     except Exception:  # noqa: BLE001 — without the list the prompt says less, nothing breaks
         return ""
-    used = [f"{w['word']} {w['count']}" for w in words if not w.get("canonical") and int(w.get("count") or 0) > 0 and w["word"] != "episode"]
+    used = [f"{w['word']} ({w['count']} pages)" for w in words if not w.get("canonical") and int(w.get("count") or 0) > 0 and w["word"] != "episode"]
     idle = [str(w["word"]) for w in words if not w.get("canonical") and not int(w.get("count") or 0) and w.get("status") == "seed" and w["word"] != "episode"]
     return ", ".join([*used[:limit], *idle[:12]])
 

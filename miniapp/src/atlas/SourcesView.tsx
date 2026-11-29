@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { onEvent, useStreamUp } from "../events";
 import { relTime, usd } from "../format";
-import { plural, t } from "../i18n";
+import { locale, plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { atlasPath } from "../router";
 import { go, Page, PageHeader } from "../shell";
@@ -15,7 +15,7 @@ import { invalidate, prime, peek, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Banner, Button, EmptyState, RowSkeleton, Segmented, Select, Switch, confirmDialog } from "../ui/primitives";
 import { STATUS_KEY } from "./api";
-import { applyProgress, importProgress, phoneStage, skippedSummary, tgChatsKey, tgErrorKey, tgErrorOf, TG_IMPORTS_KEY, TG_STATUS_KEY, wizardStep, type TgAccount, type TgChat, type TgError, type TgJob, type TgLogin, type TgPolicy, type TgStatus } from "./telegram";
+import { applyProgress, countWords, importProgress, phoneStage, rangeWords, sinceOf, skippedSummary, tgChatsKey, tgErrorKey, tgErrorOf, TG_IMPORTS_KEY, TG_STATUS_KEY, wizardStep, type TgAccount, type TgChat, type TgError, type TgJob, type TgLogin, type TgPolicy, type TgStatus } from "./telegram";
 import type { CompileEstimate, CompileView, Page as Listing, RawItem } from "./types";
 import { CompilePanel, modelWords, money } from "./compile";
 
@@ -312,7 +312,7 @@ function JobCard({ job, onChange, toast }: { job: TgJob; onChange: (job: TgJob) 
       </div>
       <progress max={1} value={p.fraction ?? undefined} aria-label={t("atlas.tg.progress")} />
       <div className="atlas-tg-jobline num">
-        {t("atlas.tg.processed", { n: job.processed_count, total: job.total_estimated })}
+        {countWords(job, t)}
         {job.stats?.drops ? ` · ${plural("atlas.tg.drops", job.stats.drops)}` : ""}
         {job.stats?.files ? ` · ${plural("atlas.tg.files", job.stats.files)}` : ""}
       </div>
@@ -333,6 +333,7 @@ function JobCard({ job, onChange, toast }: { job: TgJob; onChange: (job: TgJob) 
 
 type DryRun = {
   job: string; day: string; days: number; of_day: number; messages: { ref: string; at: string; text: string }[];
+  looked_up?: { item: string; url: string; kind: string; status: string; title: string; note: string; continuation: number }[];
   episode: { title: string; summary_md: string; quotes: { item: string; quote: string }[] } | null;
   pages: { action: "create" | "patch"; title: string; kind?: string; summary?: string; slug?: string; items: string[] }[];
   episode_only: string[]; spend: { model: string; billing: string; calls: number; cost_usd: number | null } | null;
@@ -396,6 +397,16 @@ function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) 
               ))}
             </ul>
           </details>
+          {(result.looked_up ?? []).length > 0 && (
+            <ul className="atlas-did atlas-dry-looked" data-looked={result.looked_up!.length}>
+              {result.looked_up!.map((f, i) => (
+                <li key={i} className="atlas-did-row" data-status={f.status} data-url={f.url}>
+                  <span className="atlas-did-t">{t(`atlas.dry.looked.${f.status === "read" ? "read" : f.status === "login" ? "login" : "not"}`, { what: f.title || f.url, why: f.note })}</span>
+                  {f.continuation > 0 && <span className="atlas-did-when num">{plural("atlas.dry.continuing", f.continuation)}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
           {result.episode_only.length > 0 && <p className="atlas-day-quiet">{plural("atlas.dry.episodeOnly", result.episode_only.length)}</p>}
           {!result.spend && <p className="atlas-day-quiet">{t("atlas.dry.free")}</p>}
           {result.spend && <p className="atlas-day-quiet num">{t("atlas.dry.spend", { model: result.spend.model, usd: result.spend.cost_usd !== null ? money(result.spend.cost_usd) : "—" })}</p>}
@@ -405,12 +416,16 @@ function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) 
   );
 }
 
-function estimateWords(e: CompileEstimate): string {
+function estimateWords(e: CompileEstimate, since: string): string {
   const model = t("atlas.compile.with", { model: modelWords(e.compiler) });
-  if (e.compiler?.billing !== "metered") return `${model} · ${t("atlas.tg.costPlan")}`;
-  if (e.messages) return `${model} · ${t("atlas.tg.costAbout", { usd: money(e.usd), n: e.messages })}`;
-  return `${model} · ${t("atlas.tg.costPer", { usd: money(e.usd_per_drop) })}`;
+  const range = since ? t("atlas.tg.rangeFrom", { from: rangeWords(since, null, locale()) }) : t("atlas.tg.rangeAll");
+  if (e.messages === null) return `${range} · ${model} · ${t("atlas.tg.costPer", { usd: money(e.usd_per_drop) })}`;
+  if (e.compiler?.billing !== "metered") return `${range} · ${plural("atlas.dry.messages", e.messages)} · ${model} · ${t("atlas.tg.costPlan")}`;
+  if (e.messages) return `${range} · ${model} · ${t("atlas.tg.costAbout", { usd: money(e.usd), n: e.messages })}`;
+  return `${range} · ${model} · ${t("atlas.tg.costPer", { usd: money(e.usd_per_drop) })}`;
 }
+
+const QUICK = ["3d", "week", "month", "year", "all"] as const;
 
 function Importer({ status, toast }: { status: TgStatus; toast: (text: string) => void }) {
   const live = useStreamUp();
@@ -443,11 +458,16 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
   // What the import will cost, said before it starts: the model that compiles it and the measured (or a
   // default) cost of a drop times the messages the chat has that no earlier import read. An estimate over
   // the threshold in the mode's settings asks to be confirmed.
-  const estimate = useQuery<CompileEstimate>(current?.status === "running" || current?.status === "paused" ? null : "/api/atlas/telegram/import/estimate?chat_id=saved", { staleMs: 10000 });
+  // The estimate follows the Since field: it once showed the whole chat whatever date was chosen.
+  const estimate = useQuery<CompileEstimate>(current?.status === "running" || current?.status === "paused" ? null
+    : `/api/atlas/telegram/import/estimate?chat_id=saved${since ? `&since_date=${since}` : ""}`, { staleMs: 10000 });
   const start = async () => {
     const e = estimate.data;
+    const range = since ? t("atlas.tg.rangeFrom", { from: rangeWords(since, null, locale()) }) : t("atlas.tg.rangeAll");
+    // The confirmation (asked when the estimate passes the mode's threshold) names the range in words, as the line
+    // under the form does, so a date typed wrong is seen before thousands of messages are read.
     if (e?.confirm) {
-      const body = t("atlas.tg.costBody", { model: modelWords(e.compiler), usd: usd(e.usd), n: e.messages });
+      const body = `${t("atlas.tg.rangeConfirm", { range, n: e.messages ?? "?" })} ${t("atlas.tg.costBody", { model: modelWords(e.compiler), usd: usd(e.usd), n: e.messages ?? "?" })}`;
       if (!(await confirmDialog({ title: t("atlas.tg.costTitle"), body, action: t("atlas.tg.startImport") }))) return;
     }
     setBusy(true);
@@ -475,13 +495,20 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
           void start();
         }}>
           <label className="atlas-tg-field"><span>{t("atlas.tg.since")}</span><input className="field" type="date" value={since} onChange={(e) => setSince(e.target.value)} /></label>
+          <span className="atlas-tg-quick" role="group" aria-label={t("atlas.tg.since")}>
+            {QUICK.map((q) => {
+              const value = sinceOf(q, new Date());
+              return <Button key={q} size="sm" variant={since === value ? "primary" : "quiet"} onClick={() => setSince(value)} data-since={q}>{t(`atlas.tg.quick.${q}`)}</Button>;
+            })}
+          </span>
           <label className="atlas-tg-field"><span>{t("atlas.tg.maxMb")}</span><input className="field" inputMode="numeric" value={maxMb} onChange={(e) => setMaxMb(e.target.value.replace(/\D/g, ""))} disabled={!media} /></label>
           <span className="atlas-tg-switch"><Switch checked={media} onChange={setMedia} label={t("atlas.tg.withMedia")} /><span>{t("atlas.tg.withMedia")}</span></span>
           <Button type="submit" variant="primary" icon="download" busy={busy} data-action="tg-import">{t("atlas.tg.startImport")}</Button>
-          {estimate.data && <p className="atlas-tg-estimate" data-estimate={estimate.data.usd}>{estimateWords(estimate.data)}</p>}
+          {estimate.data && <p className="atlas-tg-estimate" data-estimate={estimate.data.usd}>{estimateWords(estimate.data, since)}</p>}
         </form>
       )}
       <ErrorLine error={error} />
+      <LookUpAgain toast={toast} />
       {past.length > 0 && (
         <>
           <div className="atlas-src-sub">{t("atlas.tg.pastJobs")}</div>
@@ -489,7 +516,7 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
             {past.slice(0, 8).map((j) => (
               <li key={j.id} data-job={j.id}>
                 <span className="atlas-tg-past-t">{j.source_kind === "tg_saved" ? t("atlas.tg.saved") : j.chat_title}</span>
-                <span className="atlas-tg-past-m num">{t(`atlas.tg.job.${j.status}`)} · {t("atlas.tg.processed", { n: j.processed_count, total: j.total_estimated })} · {relTime(j.updated_at)}</span>
+                <span className="atlas-tg-past-m num">{t(`atlas.tg.job.${j.status}`)} · {countWords(j, t)}{j.first_message_at ? ` · ${rangeWords(j.first_message_at, j.last_message_at, locale())}` : j.since_date ? ` · ${t("atlas.tg.rangeFrom", { from: rangeWords(j.since_date, null, locale()) })}` : ""} · {relTime(j.updated_at)}</span>
                 <TryDay job={j.id} toast={toast} />
               </li>
             ))}
@@ -497,6 +524,29 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
         </>
       )}
     </section>
+  );
+}
+
+/** Pages filed before links were opened ("a link to a profile"): looked up and patched from what they point at,
+ *  one compile call each, under the same caps as compiling. */
+function LookUpAgain({ toast }: { toast: (text: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post<{ pages: { slug: string; patched: boolean }[]; asked: number }>("/api/atlas/enrich", { limit: 20 });
+      toast(t("atlas.enrich.done", { n: r.pages.filter((p) => p.patched).length, of: r.asked }));
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="atlas-tg-lookup">
+      <span className="atlas-day-quiet">{t("atlas.enrich.hint")}</span>
+      <Button size="sm" icon="search" busy={busy} onClick={() => void run()} data-action="look-up-again">{t("atlas.enrich.run")}</Button>
+    </div>
   );
 }
 
