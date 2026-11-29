@@ -127,7 +127,7 @@ export function PromptChange({ onApplied }: { onApplied: (rules: string) => void
       </SetBlock>
       <Row title={t("settings.rules.assistant.model")} stack>
         <WithEffort id="prompt-change-effort" value={effort} onChange={setEffort} fallback="off" disabled={planning || busy}>
-          <Select<string> className="set-value" label={t("settings.rules.assistant.model")} value={preset} disabled={planning || busy} onChange={setPreset}
+          <Select<string> className="set-value model-pick" label={t("settings.rules.assistant.model")} value={preset} disabled={planning || busy} onChange={setPreset}
             options={(view?.models ?? []).map((model) => ({ id: model.id, label: model.label }))} />
         </WithEffort>
       </Row>

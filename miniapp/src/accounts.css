@@ -2,7 +2,7 @@
    the order calls fall over in as rows of their own (a name, who is signed in, a state, the arrows),
    and a foot that adds one. Every size is a token's. */
 .accounts > .set-help { max-width: 75ch; }
-.accounts > .set-group { margin-top: var(--space-5); }
+.accounts > .set-group { margin-top: var(--space-6); }
 .accounts > .accounts-foot { margin: var(--space-4) 0 0; }
 
 .account-row { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-4); font-size: var(--fs-14); }
