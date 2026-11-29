@@ -385,6 +385,9 @@ class PublicWebFetcher:
         try:
             for _hop in range(DOWNLOAD_REDIRECTS + 1):
                 target, headers, extensions = await _pinned(current, self.proxy)
+                # Sent on every request, not only by a client this fetcher made: a client handed in (the host's
+                # checks, the evaluation) otherwise went out as httpx's own "python-httpx", which sites refuse.
+                headers = {"user-agent": self.user_agent, **headers}
                 async with client.stream("GET", target, headers=headers, extensions=extensions) as response:
                     if response.is_redirect and response.headers.get("location"):
                         current = urljoin(current, response.headers["location"])

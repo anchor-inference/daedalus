@@ -32,6 +32,8 @@ from typing import Any
 
 PURPOSE_COMPILE = "atlas.compile"
 PURPOSE_VISION = "atlas.vision"
+PURPOSE_ENRICH = "atlas.enrich"
+"""A page filed before the lookups existed, looked up and patched again: compiling, under the same caps, booked apart."""
 CATEGORY = "atlas"
 
 LOCAL_KINDS = ("llamacpp", "vllm")
@@ -205,6 +207,7 @@ __all__ = [
     "METER",
     "PURPOSE",
     "PURPOSE_COMPILE",
+    "PURPOSE_ENRICH",
     "PURPOSE_VISION",
     "RULES",
     "Choice",

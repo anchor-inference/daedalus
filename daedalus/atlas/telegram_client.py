@@ -32,16 +32,17 @@ import asyncio
 import contextlib
 import io
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import segno
 from telethon import TelegramClient, errors, utils
 from telethon.sessions import StringSession
-from telethon.tl import functions
+from telethon.tl import functions, types
 from telethon.tl.tlobject import TLRequest
 
 from daedalus.atlas.crypto import AtlasCipher, AtlasCryptoError
@@ -52,6 +53,9 @@ logger = logging.getLogger(__name__)
 LOGIN_TIMEOUT_SECONDS = 600
 """A login abandoned half-way (a QR nobody scanned, a code never typed) is dropped after this long, so a
 forgotten tab does not keep a Telegram connection open for days."""
+
+_USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+"""A public Telegram username, the only way a channel outside the allowlist is ever named."""
 
 SEARCH_CHATS_MAX = 20
 """How many readable chats one search without a chat walks: each is its own request, and a search that
@@ -298,11 +302,33 @@ class TgMessage:
     forwarded_peer: str = ""
     """The id of the chat or person a forward came from when Telegram gave no name for it; the importer
     names it from the account's dialogs, and says only "forwarded" when it cannot. Never shown as is."""
+    forward_channel: str = ""
+    """The public username of the broadcast channel a forward came from, taken from the entity Telegram sent
+    with the message (no request); empty for a forward from a person, a group or a channel without a public
+    name, which is how the lookup of a forward's original post is kept away from anything private."""
+    forward_post: int | None = None
+    """The forwarded post's id in that channel, so its original and its continuation can be read."""
+    forward_user: str = ""
+    """The public username of the person (not a bot) a forward came from, from the entity sent with the message:
+    an exact key for that person's page. Nothing of theirs is ever read by it."""
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
         out["date"] = self.date.isoformat()
         return out
+
+
+@dataclass(frozen=True, slots=True)
+class TgChannel:
+    """A public broadcast channel as the lookup of a saved post reads it."""
+
+    id: str
+    username: str
+    title: str
+    about: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +356,10 @@ class TgSentCode:
 class ChatPolicy:
     allowlist: frozenset[str] = frozenset()
     denylist: frozenset[str] = frozenset()
+    public_channels: bool = False
+    """Whether a public broadcast channel the operator's saved posts come from may be read without being on
+    the allowlist (see :meth:`ReadOnlyTelegramBridge.public_channel`). Off unless the account's owner turned
+    it on, so a bridge built without the setting reads nothing beyond the lists."""
 
     def verdict(self, chat_id: str) -> str:
         if chat_id in self.denylist:
@@ -445,22 +475,42 @@ def _media_of(message: Any) -> TgMedia | None:
     )
 
 
-def _forwarded_from(message: Any) -> tuple[str, str]:
-    """``(name, peer id)`` of a forward's origin: the name Telegram gave, else the chat or person it resolved
-    from the entities that came with the message (no request is made for it), else the bare peer id for the
-    importer to name. A raw "peer -100…" in the text told the operator and the compiler nothing."""
+def _public_broadcast(entity: Any) -> bool:
+    """A channel anyone can read without joining: a broadcast channel (not a group) with a public username."""
+    return bool(entity is not None and getattr(entity, "broadcast", False) and not getattr(entity, "megagroup", False)
+                and getattr(entity, "username", None))
+
+
+def _forward_user(message: Any) -> str:
+    sender = getattr(getattr(message, "forward", None), "sender", None)
+    if sender is None or getattr(sender, "bot", False) or getattr(sender, "broadcast", False) or getattr(sender, "title", None):
+        return ""
+    return str(getattr(sender, "username", None) or "")
+
+
+def _forwarded_from(message: Any) -> tuple[str, str, str, int | None]:
+    """``(name, peer id, public channel, post id)`` of a forward's origin: the name Telegram gave, else the chat
+    or person it resolved from the entities that came with the message (no request is made for it), else the
+    bare peer id for the importer to name. A raw "peer -100…" in the text told the operator and the compiler
+    nothing. The public channel's username is given only when that entity is a public broadcast channel."""
     header = getattr(message, "fwd_from", None)
     if header is None:
-        return "", ""
-    name = getattr(header, "from_name", None) or getattr(header, "post_author", None)
-    if name:
-        return str(name), ""
+        return "", "", "", None
     forward = getattr(message, "forward", None)
-    for entity in (getattr(forward, "chat", None), getattr(forward, "sender", None)):
+    chat = getattr(forward, "chat", None)
+    channel = str(chat.username) if _public_broadcast(chat) else ""
+    post = getattr(header, "channel_post", None)
+    post_id = int(post) if channel and post else None
+    name = getattr(header, "from_name", None) or getattr(header, "post_author", None)
+    if name and not channel:
+        return str(name), "", "", None
+    for entity in (chat, getattr(forward, "sender", None)):
         if entity is not None and (shown := _display_name(entity)):
-            return shown, ""
+            return shown, "", channel, post_id
+    if name:
+        return str(name), "", channel, post_id
     peer = getattr(header, "from_id", None)
-    return "", (_peer_id(peer) if peer is not None else "") or "unknown"
+    return "", (_peer_id(peer) if peer is not None else "") or "unknown", channel, post_id
 
 
 def _message_of(message: Any, chat_id: str) -> TgMessage:
@@ -483,6 +533,9 @@ def _message_of(message: Any, chat_id: str) -> TgMessage:
         service=_service_of(message),
         media=_media_of(message),
         forwarded_peer=forwarded[1],
+        forward_channel=forwarded[2],
+        forward_post=forwarded[3],
+        forward_user=_forward_user(message) if getattr(message, "fwd_from", None) is not None else "",
     )
 
 
@@ -751,13 +804,97 @@ class ReadOnlyTelegramBridge:
                 found.append(_message_of(message, key))
         return found
 
-    async def count_messages(self, chat_id: str | int) -> int:
-        """How many messages the chat holds, as Telegram counts them (one request for one message)."""
+    async def count_messages(self, chat_id: str | int, *, since: datetime | None = None, after_id: int = 0) -> int | None:
+        """How many messages the chat holds, as Telegram counts them (one request for one message). With
+        ``since`` or ``after_id``, how many of them are newer than both: an import of the last three days was
+        announced as "12 of ~4657" from the chat's whole count. The range is counted by one search request
+        with no words and a lower date and id (Telegram answers the total of the match), and None comes back
+        when Telegram would not count it, so the caller says "so far" rather than a number it made up."""
         _, peer = await self.__chat(chat_id)
         entity = await self.__entity(peer)
+        if since is None and not after_id:
+            with _translated(self.__on_revoked):
+                found = await self.__client.get_messages(entity, limit=1)
+            return int(getattr(found, "total", None) or len(found or ()))
+        request = functions.messages.SearchRequest(
+            peer=entity, q="", filter=types.InputMessagesFilterEmpty(), min_date=since, max_date=None, offset_id=0, add_offset=0,
+            limit=1, max_id=0, min_id=int(after_id or 0), hash=0)
+        try:
+            with _translated(self.__on_revoked):
+                result = await self.__client(request)
+        except (FloodWait, SessionRevoked):
+            raise
+        except TelegramError:
+            return None
+        count = getattr(result, "count", None)
+        return int(count) if count is not None else len(getattr(result, "messages", None) or ())
+
+    # public channels: the one way past the allowlist, and only to what anyone can read
+
+    async def __public(self, username: str) -> tuple[Any, TgChannel]:
+        """The public broadcast channel named ``username``, or :class:`ChatNotAllowed`.
+
+        This is the privacy rule of looking up where a saved post came from, kept here rather than in a
+        caller: a channel is read past the allowlist only when the operator turned that on, when it is a
+        broadcast channel (never a group) with a public username that anyone can read without joining, and
+        when it is not on the deny list. A person, a group, a private channel have no public username to be
+        named by, so nothing of theirs is ever asked for; the refusal for a missing setting comes before any
+        request. Resolving a public name joins nothing and marks nothing read."""
+        name = username.strip().lstrip("@")
+        if not _USERNAME.match(name):
+            raise ChatNotFound(f"{username!r} is not a public channel's name")
+        policy = await self.__policy()
+        if not policy.public_channels:
+            raise ChatNotAllowed("reading the public channels saved posts come from is switched off")
         with _translated(self.__on_revoked):
-            found = await self.__client.get_messages(entity, limit=1)
-        return int(getattr(found, "total", None) or len(found or ()))
+            try:
+                entity = await self.__client.get_entity(name)
+            except (ValueError, TypeError):
+                raise ChatNotFound(f"no public channel is called {name}") from None
+        key = _peer_id(entity) or str(getattr(entity, "id", ""))
+        if key in policy.denylist:
+            raise ChatNotAllowed("this channel is on the deny list")
+        if not _public_broadcast(entity):
+            raise ChatNotAllowed("only a public broadcast channel is read this way; a person, a group or a private channel is not")
+        about = ""
+        with _translated(self.__on_revoked):
+            with contextlib.suppress(errors.RPCError):
+                full = await self.__client(functions.channels.GetFullChannelRequest(channel=entity))
+                about = str(getattr(getattr(full, "full_chat", None), "about", None) or "")
+        return entity, TgChannel(key, str(entity.username), _display_name(entity), about)
+
+    async def public_channel(self, username: str, *, latest: int = 3) -> tuple[TgChannel, list[TgMessage]]:
+        """A public channel's title and description and its ``latest`` posts, oldest first."""
+        entity, channel = await self.__public(username)
+        posts: list[TgMessage] = []
+        if latest > 0:
+            with _translated(self.__on_revoked):
+                async for message in self.__client.iter_messages(entity, limit=max(1, min(int(latest), 20))):
+                    posts.append(_message_of(message, channel.id))
+        return channel, list(reversed(posts))
+
+    async def public_post(self, username: str, post_id: int, *, after: int = 5, hours: int = 24) -> tuple[TgChannel, list[TgMessage]]:
+        """One post of a public channel and what follows it: the posts after it within ``hours``, at most
+        ``after`` of them (an album counts as its pictures). A continuation ("part two") is usually one of
+        them; the caller says which are. The post first, then the rest in order."""
+        entity, channel = await self.__public(username)
+        with _translated(self.__on_revoked):
+            original = await self.__client.get_messages(entity, ids=int(post_id))
+        if original is None:
+            raise MessageNotFound(f"no post {post_id} in this channel")
+        first = _message_of(original, channel.id)
+        found = [first]
+        if after > 0:
+            end = first.date + timedelta(hours=max(1, int(hours)))
+            with _translated(self.__on_revoked):
+                async for message in self.__client.iter_messages(entity, limit=max(1, min(int(after), 20)), reverse=True, offset_id=int(post_id)):
+                    converted = _message_of(message, channel.id)
+                    if converted.id <= first.id:
+                        continue
+                    if converted.date > end:
+                        break
+                    found.append(converted)
+        return channel, found
 
     async def download_media(self, chat_id: str | int, message_id: int, *, max_bytes: int) -> TgDownload:
         """The file of one message, refused before any byte is fetched when it is too large or meant to
@@ -979,6 +1116,9 @@ class TelegramAccount:
         self._bridge_session: str | None = None
         self._lock = asyncio.Lock()
         self._revoked: set[str] = set()
+        self.public_channels: Callable[[], bool] = lambda: False
+        """The operator's "read the public channels my saved posts come from", read live from the settings
+        by whoever builds the account; it lands in the policy the bridge reads before every lookup."""
 
     # state
 
@@ -999,7 +1139,7 @@ class TelegramAccount:
         row = await self.session_row()
         if row is None:
             return ChatPolicy()
-        return ChatPolicy(frozenset(str(c) for c in row["allowlist"]), frozenset(str(c) for c in row["denylist"]))
+        return ChatPolicy(frozenset(str(c) for c in row["allowlist"]), frozenset(str(c) for c in row["denylist"]), bool(self.public_channels()))
 
     def login_view(self) -> dict[str, Any]:
         login = self._login
@@ -1333,6 +1473,7 @@ __all__ = [
     "TelegramAccount",
     "TelegramError",
     "TelegramUnavailable",
+    "TgChannel",
     "TgDialog",
     "TgDownload",
     "TgMe",

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from daedalus.atlas import budget as atlas_budget
+from daedalus.atlas import enrich as atlas_enrich
 from daedalus.atlas import graph as atlas_graph
 from daedalus.atlas import lint as atlas_lint
 from daedalus.atlas import settle as atlas_settle
@@ -44,13 +45,17 @@ from daedalus.atlas.extract import LASTING_REASONS
 from daedalus.atlas.ingest import (
     TELEGRAM_NAMES,
     AtlasIngest,
+    Candidate,
+    CompileRequest,
     DropRefused,
     Source,
     _live_slugs,
     _named_slugs,
+    apply_proposal,
     batch_of,
     doubt_of,
     find_candidates,
+    kinds_in_use,
     mark_unsettled,
     parse_proposal,
 )
@@ -729,7 +734,8 @@ class AtlasService:
         self._enqueue(drop_id)
         return drop_id
 
-    async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
+    async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
+                              forward: Mapping[str, Any] | None = None) -> str:
         """The Telegram importer's ``submit``: the files are already in the vault. The text is other
         people's words, so the drop is marked untrusted and the pipeline fences it before a model reads it;
         the stored drop keeps the original."""
@@ -743,7 +749,7 @@ class AtlasService:
         drop = await self.store.create_drop(
             raw_id=raw_id, author_input=text.strip() if files else "", status="queued", step="queued",
             trace=[{"step": "queued", "files": [f.id for f in files[1:]], "source": source_ref, "untrusted": source_kind,
-                    "import": job or None, "at": when.isoformat()}],
+                    "import": job or None, "at": when.isoformat(), **({"forward": dict(forward)} if forward else {})}],
         )
         # A saved message happened when it was sent, not when the import read it: the chronicle files it under
         # that day, and an import of three years would otherwise be one day's episode.
@@ -1011,6 +1017,73 @@ class AtlasService:
         result = await self.ingest.dry_run_batch(drops)
         return {"job": job, "day": chosen, "days": await self.import_days(job), "of_day": sum(1 for f in found if f["day"] == chosen),
                 "dry_run": True, **result}
+
+    async def enrich_page(self, slug: str) -> dict[str, Any]:
+        """Look up again what a page filed before the lookups existed points at, and patch it with what was found.
+
+        The page's own text and the text of the raw items it cites are searched for links (a page made from a bare
+        "https://t.me/…" holds that address), the lookups run as for a hand drop, every source read is kept as a raw
+        item, and one compile call (booked ``atlas.enrich``, held by the compile caps) patches the page. Returns
+        ``{slug, looked_up, patched}``; nothing is patched when nothing could be read."""
+        node = await self.store.get_node(slug, include_sensitive=True)
+        if node is None:
+            raise AtlasNotFound(f"no page {slug!r}")
+        enricher = self.ingest.enricher
+        if enricher is None:
+            raise AtlasConflict("looking things up is switched off")
+        texts = [node["title"], node["body_md"]]
+        for ref in node.get("raw_refs") or []:
+            raw = await self.store.raw_by_ref(str(ref), include_sensitive=True)
+            if raw is not None and raw.extracted_text and raw.ocr_json.get("looked_up") is None:
+                texts.append(raw.extracted_text[:4000])
+        found = await enricher.look_up("\n".join(texts), imported=False)
+        if not any(f.status == "read" for f in found):
+            return {"slug": slug, "looked_up": [f.view() for f in found], "patched": False}
+        for item in found:
+            if item.status == "read" and item.text:
+                with contextlib.suppress(AtlasError, ValueError, OSError):
+                    raw = await self.store.register_raw(item.text.encode("utf-8"), item.origin, item.url, "text/markdown", "source.md",
+                                                        extracted_text=item.text, ocr_json={"form": "link", "looked_up": item.kind, "url": item.url,
+                                                                                            "title": item.title[:200]}, status="done")
+                    item.raw_path = raw.path
+        await self._gate_enrich()
+        own = Candidate(slug=slug, title=node["title"], kind=node["kind"], sensitivity=node["sensitivity"], aliases=node["aliases"],
+                        summary=node["summary"], excerpt=node["body_md"][:400], score=2.0, signals=["own-page"])
+        request = CompileRequest(f"{node['body_md'][:4000]}\n\n{atlas_enrich.render(found)}", "link", node["title"], [own],
+                                 self.ingest.today().isoformat(),
+                                 f"This is the page [[{slug}]], filed before its links were read. Patch that page with what the sources say "
+                                 "about the thing it is about; create no other page.", language=self.ingest.language(),
+                                 kinds=await kinds_in_use(self.store))
+        with atlas_spend.booked_as(atlas_spend.PURPOSE_ENRICH):
+            proposal = await self.ingest.compiler.compile(request)
+        proposal.creates = []
+        refs = [f.raw_path for f in found if f.raw_path]
+        for patch in proposal.patches:
+            patch.raw_refs = refs
+        applied = await apply_proposal(self.store, proposal, raw_refs=refs, reason=f"looked up again: {proposal.summary}"[:200], actor="agent",
+                                       embedder=self.ingest.embedder, remind=False)
+        return {"slug": slug, "looked_up": [f.view() for f in found], "patched": slug in applied.patched}
+
+    async def _gate_enrich(self) -> None:
+        pause = await self.pause_reason(None)
+        if pause is not None:
+            raise AtlasConflict(f"compiling is held ({pause['reason']}); looking a page up again is a compile call and waits with it")
+
+    async def link_only_pages(self, limit: int = 50) -> list[str]:
+        """Pages whose whole body is little more than an address: what a link-only message became before the
+        lookups, and what "look these up" in Sources and the settle pass go through."""
+        rows = await self.store.db.fetchall(
+            "SELECT slug, body_md FROM atlas_nodes WHERE deleted_at IS NULL AND role = '' AND archived_at IS NULL AND body_md LIKE '%http%'"
+            " AND length(body_md) < 700 ORDER BY updated_at DESC LIMIT ?", (limit * 4,))
+        out = []
+        for row in rows:
+            if atlas_enrich.links_in(row["body_md"]) and not await self.store.db.fetchone(
+                    "SELECT 1 FROM atlas_raw_items r, json_each((SELECT raw_refs_json FROM atlas_nodes WHERE slug = ?)) j"
+                    " WHERE r.path = j.value AND json_extract(r.ocr_json, '$.looked_up') IS NOT NULL", (row["slug"],)):
+                out.append(str(row["slug"]))
+            if len(out) >= limit:
+                break
+        return out
 
     # -- the wiki ---------------------------------------------------------------------------------
 
@@ -1354,7 +1427,34 @@ def build_service(app: Application) -> AtlasService:
         return here, last.isoformat() if here and last is not None else None
 
     service.presence = presence
+    if ingest.enricher is not None:
+        ingest.enricher.telegram = _telegram_bridge(app)
+        ingest.enricher.search = _web_search(app)
     return service
+
+
+def _telegram_bridge(app: Application) -> Callable[[], Awaitable[Any]]:
+    """The signed-in account's read-only bridge for the lookups, found when a lookup asks: the account may be
+    signed in long after the mode started."""
+
+    async def bridge() -> Any:
+        from daedalus.extensions.api_atlas_telegram import telegram_services  # Lazy: telethon loads on a lookup
+
+        return await telegram_services(app).account.bridge()
+
+    return bridge
+
+
+def _web_search(app: Application) -> Callable[[str], Awaitable[list[dict[str, str]]]]:
+    """One query through the host's own web search chain (the backends Settings → Web search names)."""
+
+    async def search(query: str) -> list[dict[str, str]]:
+        from daedalus.tools import websearch  # Lazy: the search backends load only when a bare name is looked up
+
+        outcome = await websearch.search(websearch.SearchQuery(text=query, limit=3), app.config.tools.web)
+        return [{"title": hit.title, "url": hit.url, "snippet": hit.snippet} for hit in outcome.hits]
+
+    return search
 
 
 class AtlasSwitch:

@@ -29,7 +29,7 @@ import re
 import struct
 import zipfile
 import zlib
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.policy import default as default_policy
 from urllib.parse import parse_qs
 
@@ -907,6 +907,9 @@ class AtlasStub:
                     return _err(409, "already undone")
                 entry["undone_at"] = iso(datetime.now(UTC))
                 return _ok({"entry": entry, "reverted": entry["slugs"]})
+        if head == "enrich" and not rest and method == "POST":
+            # As the host: the link-only pages looked up again, each patched from what its link holds.
+            return _ok({"pages": [{"slug": "llm-wiki-pattern", "looked_up": [], "patched": True}], "asked": 1})
         if head == "import" and len(rest) == 2 and rest[1] == "days" and method == "GET":
             return _ok({"job": rest[0], "days": [{"day": "2026-03-14", "messages": 23}, {"day": "2026-03-15", "messages": 9}]})
         if head == "import" and len(rest) == 2 and rest[1] == "dry-run" and method == "POST":
@@ -919,6 +922,10 @@ class AtlasStub:
                         "pages": [{"action": "patch", "title": "Ремонт кухни", "slug": "remont-kuhni", "items": ["m0", "m1"]},
                                   {"action": "create", "title": "Плитка для кухни", "kind": "decision", "summary": "Серая 30×60", "items": ["m1"]}],
                         "episode_only": ["m2"], "edges": [], "dates": [], "threads": [], "wishes": [],
+                        "looked_up": [{"item": "m3", "url": "https://example.org/llm-wiki", "kind": "web", "status": "read", "title": "LLM wiki pattern", "note": "",
+                                       "continuation": 0, "chars": 4200, "raw_path": ""},
+                                      {"item": "m2", "url": "https://www.threads.com/@someone", "kind": "social", "status": "login", "title": "",
+                                       "note": "not readable without sign-in", "continuation": 0, "chars": 0, "raw_path": ""}],
                         "spend": {"preset": "deepseek.flash", "model": "deepseek-flash", "billing": "metered", "calls": 1, "input_tokens": 9000, "output_tokens": 900, "cost_usd": 0.0038, "vision": False}})
         if head == "runs" and method == "GET":
             return _ok({"runs": [], "next_run_at": None, "running": None, "spend_24h": {"usd": 0.0, "tokens": 0, "calls": 0, "unpriced": 0, "by_purpose": {}}, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}} if self.blank else self._runs())
@@ -1147,6 +1154,11 @@ class AtlasStub:
             node["deleted_at"] = iso(datetime.now(UTC))
             self._count_clusters()
             return _ok(node)
+        if action == "enrich" and method == "POST":
+            # As the host: the page's links read; with nothing readable the page stays as it was.
+            return _ok({"slug": node["slug"], "looked_up": [{"url": "https://example.org/", "kind": "web", "status": "failed", "title": "",
+                                                            "note": "the site answered HTTP 404", "continuation": 0, "chars": 0, "raw_path": ""}],
+                        "patched": False})
         if action == "restore" and method == "POST":
             if not (node.get("frontmatter") or {}).get("archived"):
                 return _err(409, "not archived")
@@ -1466,6 +1478,11 @@ def _qr_svg(seed: int) -> str:
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size + 4} {size + 4}"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">{"".join(cells)}</g></svg>'
 
 
+def range_messages(since: date, today: date) -> int:
+    """What the stub's Saved Messages hold from ``since`` to ``today`` inclusive: two messages a day."""
+    return max(0, (today - since).days + 1) * 2
+
+
 class TelegramStub:
     """The Telegram routes (``/api/atlas/telegram/*``) over a scripted account: the code is 12345, the
     cloud password is ``hunter2`` (two-step verification is on), a QR is "scanned" three seconds after
@@ -1481,12 +1498,17 @@ class TelegramStub:
         self.login: dict = self._login("idle")
         self.qr_started: datetime | None = None
         self.policy = {"allowlist": ["-1001000000001"], "denylist": []}
+        self.today: date | None = None
+        """The day the page counts "three days back" from. The page counts in the browser's own calendar and this
+        stub ran on UTC's: past midnight in a zone east of UTC the two days differ and the count was 4, not 6. A
+        check sets it from the browser; left None it is this machine's local day."""
         self.jobs: list[dict] = []
         self.configured = True
         for i, (chat, title, kind, days, count) in enumerate([("saved", "Saved Messages", "tg_saved", 9, 1870), ("-1001000000001", "Karpathy notes (unofficial)", "tg_chat", 21, 312)]):
             at = iso(now - timedelta(days=days))
             self.jobs.append({"id": _hex(f"job:{i}"), "chat_id": chat, "chat_title": title, "source_kind": kind, "status": "done", "total_estimated": count, "processed_count": count,
                               "last_message_id": 90000 - i, "flood_wait_seconds": 0, "flood_wait_until": None, "include_media": True, "max_file_mb": 25, "since_date": None,
+                              "total_known": True, "first_message_at": iso(now - timedelta(days=days + 30)), "last_message_at": iso(now - timedelta(days=days)),
                               "stats": {"messages": count, "drops": int(count * 0.8), "files": int(count * 0.2), "albums": 11, "skipped_large": 2, "skipped_self_destructing": 0, "skipped_service": 14, "skipped_empty": 3, "failed_media": 0},
                               "skipped": [], "error": "", "created_at": at, "updated_at": at})
 
@@ -1619,10 +1641,14 @@ class TelegramStub:
         if route == "imports" and method == "GET":
             return _ok({"jobs": [self._job_view(j) for j in sorted(self.jobs, key=lambda j: j["updated_at"], reverse=True)]})
         if route == "import/estimate" and method == "GET":
-            # As the host: the messages a new import would read, and the compiling estimate for them.
+            # As the host: the messages a new import would read (from ``since_date`` when one is chosen: about two
+            # messages a day back to it, as the operator's Saved Messages run), and the compiling estimate for them.
+            since = one.get("since_date") or ""
             n = 4200
-            return _ok({"messages": n, "compiler": ATLAS_MODEL, "usd": round(0.0011 * n, 4), "tokens": 3660 * n, "measured": True, "usd_per_drop": 0.0011,
-                        "minutes": n // 6, "confirm": 0.0011 * n > 0.5, "threshold_usd": 0.5})
+            if since:
+                n = range_messages(date.fromisoformat(since), self.today or date.today())
+            return _ok({"messages": n, "known": True, "since_date": since or None, "compiler": ATLAS_MODEL, "usd": round(0.0011 * n, 4), "tokens": 3660 * n,
+                        "measured": True, "usd_per_drop": 0.0011, "minutes": n // 6, "confirm": 0.0011 * n > 0.5, "threshold_usd": 0.5})
         if route == "import" and method == "POST":
             if any(j["status"] == "running" for j in self.jobs):
                 return self._fail(409, "import_running", "An import is running")
@@ -1630,6 +1656,7 @@ class TelegramStub:
             job = {"id": _hex(f"job:{len(self.jobs)}:{now.timestamp()}"), "chat_id": "saved", "chat_title": "Saved Messages", "source_kind": "tg_saved", "status": "running",
                    "total_estimated": 4200, "processed_count": 0, "last_message_id": 91234, "flood_wait_seconds": 0, "flood_wait_until": None,
                    "include_media": bool(sent.get("include_media", True)), "max_file_mb": int(sent.get("max_file_mb", 25)), "since_date": sent.get("since_date"),
+                   "total_known": True, "first_message_at": None, "last_message_at": None,
                    "stats": {}, "skipped": [], "error": "", "created_at": iso(now), "updated_at": iso(now), "_since": now, "_base": 0, "_waited": False}
             self.jobs.append(job)
             return _ok({"job": self._job_view(job)}, 201)

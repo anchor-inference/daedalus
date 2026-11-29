@@ -64,5 +64,43 @@ def seed_encoder(state_dir: Path) -> bool:
     return True
 
 
+OFFLINE_ATLAS = {"enrich_search_drops": False}
+"""What a check's host sets in ``[atlas]`` so that filing stays on this machine: no web search for a dropped
+name (the host's search chain fell through to a public engine on the network). A link's own lookup goes to
+the fetcher :func:`keep_home` points home."""
+
+
+_HOME: dict[str, Any] = {}
+
+
+def keep_home(app: Any, transport: Any) -> list[str]:
+    """Hold a check's ``app`` to this machine where it would otherwise reach out by itself, and return the list
+    the encoder's asks are kept in. Called before ``app.start()``, by every check that starts a host, so the
+    checks cannot drift apart:
+
+    - every page fetcher the Atlas mode builds, now or later (a service started again when the mode is switched
+      off and on, a second host), sends through ``transport`` (an ``httpx`` async transport) instead of the network;
+    - with no encoder copied in (``DAEDALUS_CHECK_ENCODER`` unset), the conversation index's ask for its model is
+      kept and no download is made: the index fetched it from the project's release whenever it got round to a
+      step with rows queued, so a check failed its "no network" assertion on some runs only."""
+    import httpx  # Lazy: imported by the checks after they put the tree on the path
+
+    from daedalus.atlas import extract  # Lazy: as above
+
+    _HOME["transport"] = transport
+    if "built" not in _HOME:
+        built = _HOME["built"] = extract.PublicWebFetcher.__init__
+
+        def home_fetcher(fetcher: Any, **kwargs: Any) -> None:
+            client = kwargs.get("client") or httpx.AsyncClient(transport=_HOME["transport"], follow_redirects=False)
+            built(fetcher, **{**kwargs, "client": client})
+
+        extract.PublicWebFetcher.__init__ = home_fetcher  # type: ignore[method-assign]
+    asked: list[str] = []
+    if not (Path(app.settings.state_dir) / "models" / "embeddings" / "installed.json").exists():
+        app.search.downloads.start = lambda model_id, **_: asked.append(model_id)
+    return asked
+
+
 def assert_offline(name: str) -> None:
     assert not REFUSED, f"{name} tried to reach the network: {REFUSED[:5]}"

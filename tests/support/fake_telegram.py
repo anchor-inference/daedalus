@@ -31,6 +31,8 @@ PERMITTED: frozenset[type] = frozenset({
     functions.messages.GetMessagesRequest,
     functions.channels.GetMessagesRequest,
     functions.channels.GetChannelsRequest,
+    functions.channels.GetFullChannelRequest,
+    functions.contacts.ResolveUsernameRequest,
     functions.upload.GetFileRequest,
     functions.auth.SendCodeRequest,
     functions.auth.SignInRequest,
@@ -48,6 +50,12 @@ BOT_ID = 5550003
 GROUP_ID = -4440001
 CHANNEL_ID = -1001110001
 CHANNEL_DENIED_ID = -1001110002
+PUBLIC_CHANNEL_ID = -1001110003
+"""A public broadcast channel the operator never joined or allowed: saved posts are forwarded from it."""
+PRIVATE_CHANNEL_ID = -1001110004
+"""A channel with no public name: never read by a lookup, whatever is forwarded from it."""
+PUBLIC_GROUP_ID = -1001110005
+"""A group with a public name: a group, not a channel, so a lookup never reads it either."""
 MB = 1 << 20
 
 
@@ -65,6 +73,10 @@ class Entity:
     phone: str | None = None
     bot: bool = False
     broadcast: bool = False
+    megagroup: bool = False
+
+    def __int__(self) -> int:
+        return self.id
 
 
 @dataclass
@@ -84,6 +96,15 @@ class Media:
 class Forward:
     from_name: str | None = None
     from_id: Any = None
+    channel_post: int | None = None
+
+
+@dataclass
+class ForwardInfo:
+    """Telethon's ``message.forward``: the entities a forward came with, resolved without a request."""
+
+    chat: Any = None
+    sender: Any = None
 
 
 @dataclass
@@ -110,6 +131,7 @@ class FakeMessage:
         self.grouped_id = fields.pop("grouped_id", None)
         self.reply_to = fields.pop("reply_to", None)
         self.fwd_from = fields.pop("fwd_from", None)
+        self.forward = fields.pop("forward", None)
         self.action = fields.pop("action", None)
         self.media = fields.pop("media", None)
         self.file = fields.pop("file", None)
@@ -206,6 +228,9 @@ def _account() -> tuple[Entity, dict[int, Entity], dict[int, list[FakeMessage]]]
         GROUP_ID: Entity(GROUP_ID, title="Семья — планы на лето и всё такое"),
         CHANNEL_ID: Entity(CHANNEL_ID, title="Заметки о машинном обучении / ML notes", username="ml_notes", broadcast=True),
         CHANNEL_DENIED_ID: Entity(CHANNEL_DENIED_ID, title="Новости", username="news", broadcast=True),
+        PUBLIC_CHANNEL_ID: Entity(PUBLIC_CHANNEL_ID, title="Стартап изнутри", username="startup_inside", broadcast=True),
+        PRIVATE_CHANNEL_ID: Entity(PRIVATE_CHANNEL_ID, title="Закрытый клуб", broadcast=True),
+        PUBLIC_GROUP_ID: Entity(PUBLIC_GROUP_ID, title="Чат выпускников", username="alumni_chat", megagroup=True),
     }
     chats: dict[int, list[FakeMessage]] = {}
     saved: list[FakeMessage] = []
@@ -261,6 +286,16 @@ def _account() -> tuple[Entity, dict[int, Entity], dict[int, list[FakeMessage]]]
                                      text=f"Пост {k}: трансформеры и внимание" if k % 3 else f"Post {k}: attention is all you need",
                                      out=False) for k in range(120)]
     chats[CHANNEL_DENIED_ID] = [FakeMessage(CHANNEL_DENIED_ID, 10 + k, base, text=f"новость {k}", out=False) for k in range(10)]
+    series = base + timedelta(days=30)
+    chats[PUBLIC_CHANNEL_ID] = [
+        FakeMessage(PUBLIC_CHANNEL_ID, 500, series - timedelta(days=2), text="Старый пост про найм", out=False),
+        FakeMessage(PUBLIC_CHANNEL_ID, 501, series, text="Как мы выбили у облака $23k вместо $2k. Серия первая: заявка и отказ", out=False),
+        FakeMessage(PUBLIC_CHANNEL_ID, 502, series + timedelta(hours=3), text="Серия вторая: ручной аудит и письмо инвестора", out=False),
+        FakeMessage(PUBLIC_CHANNEL_ID, 503, series + timedelta(hours=5), text="Серия третья: что в итоге дали и на что потратили", out=False),
+        FakeMessage(PUBLIC_CHANNEL_ID, 504, series + timedelta(days=3), text="Совсем другой пост через три дня", out=False),
+    ]
+    chats[PRIVATE_CHANNEL_ID] = [FakeMessage(PRIVATE_CHANNEL_ID, 70, series, text="закрытый пост", out=False)]
+    chats[PUBLIC_GROUP_ID] = [FakeMessage(PUBLIC_GROUP_ID, 80, series, text="сообщение в группе", out=False)]
     return me, entities, chats
 
 
@@ -306,6 +341,14 @@ class FakeTelegramClient:
         self._record(type(request))
         if isinstance(request, functions.account.GetPasswordRequest):
             return type("Password", (), {"hint": "кот + год"})()
+        if isinstance(request, functions.channels.GetFullChannelRequest):
+            entity = self.entities[int(request.channel)]
+            return type("Full", (), {"full_chat": type("Chat", (), {"about": f"О канале {entity.title}"})()})()
+        if isinstance(request, functions.messages.SearchRequest):
+            # A search with no words and a lower date and id: Telegram answers how many messages match.
+            items = [m for m in self.chats[int(request.peer)] if m.id > (request.min_id or 0)
+                     and (request.min_date is None or m.date >= request.min_date)]
+            return type("MessagesSlice", (), {"count": len(items), "messages": items[:1]})()
         raise Forbidden(f"unexpected raw request {type(request).__name__}")
 
     async def connect(self) -> None:
@@ -332,6 +375,12 @@ class FakeTelegramClient:
         return int(peer)
 
     async def get_entity(self, entity: Any) -> Entity:
+        if isinstance(entity, str):
+            self._record(functions.contacts.ResolveUsernameRequest)
+            found = next((e for e in self.entities.values() if (e.username or "").lower() == entity.lower()), None)
+            if found is None:
+                raise ValueError(f'No user has "{entity}" as username')
+            return found
         self._record(functions.channels.GetChannelsRequest if int(entity) < 0 else functions.users.GetUsersRequest)
         return self.entities[int(entity)]
 

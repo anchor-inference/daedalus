@@ -49,6 +49,7 @@ from daedalus.config import (  # noqa: E402
     Settings,
 )
 from daedalus.providers import modelsdev, registry  # noqa: E402
+from tests.browser import offline  # noqa: E402
 from tests.support import fake_telegram  # noqa: E402
 from tests.unit.test_session_runner import ScriptedProvider  # noqa: E402
 
@@ -159,7 +160,7 @@ class Model(ScriptedProvider):
                 "aliases": [], "sensitivity": "normal"}
         answer: dict[str, Any] = {"summary": title, "sensitivity": "normal", "confidence": 0.95, "patch": [], "edges": [], "dates": [],
                                   "conflicts": [], "create": [page], "question": ""}
-        if "MARK-unsure" in mark or "[message from tg" in drop or "[message's file from tg" in drop:
+        if "MARK-unsure" in mark or "[message from tg" in drop or "[message's file from tg" in drop or "in the message (what the picture shows, not his words) from tg" in drop:
             # An imported message is one the scripted compiler would ask about, every time: the import must
             # still end with no question and the pages filed in doubt.
             answer |= {"confidence": 0.5, "question": "Это о работе или о личном?"}
@@ -298,7 +299,7 @@ class Host:
                                                                           "limit_source": "scripted provider contract"}})},
                 presets={"fake": ModelPresetConfig(provider="fake", model="fake-model", images=True, context_window=32000, max_output_tokens=2048)},
                 model=ModelConfig(preset="fake"),
-                atlas=AtlasConfig(compile_preset="fake", vision_preset="fake"),
+                atlas=AtlasConfig(compile_preset="fake", vision_preset="fake", **offline.OFFLINE_ATLAS),
             )
             config.save(settings.config_path)
 
@@ -321,6 +322,8 @@ class Host:
         api_atlas_telegram.TelegramAccount = partial(original, client_factory=self.telegram)  # type: ignore[misc]
         point_names_home()
         app = Application(settings)
+        # Fetchers home and no encoder download, as every check's host (``offline.keep_home``).
+        self.encoder_asked = offline.keep_home(app, HomeTransport(self.clip_port))
         self.app = app
         self.loop = asyncio.get_running_loop()
         try:

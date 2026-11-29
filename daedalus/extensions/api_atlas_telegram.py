@@ -62,11 +62,13 @@ def telegram_services(app: Application) -> AtlasTelegram:
     store = store_of(app)
     env = {"DAEDALUS_TG_API_ID": app.settings.atlas_tg_api_id, "DAEDALUS_TG_API_HASH": app.settings.atlas_tg_api_hash}
     account = TelegramAccount(store, AtlasCipher(key_path_for(app.settings.secrets_dir)), publish=publish, env=env)
+    account.public_channels = lambda: bool(app.config.atlas.enrich and app.config.atlas.enrich_public_channels)
     fallback = queued_drop_submit(store)
 
-    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "") -> str:
+    async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
+                     forward: dict[str, Any] | None = None) -> str:
         engine = getattr(app, "atlas_submit", None) or fallback
-        return str(await engine(text, files, source_kind, source_ref, when, job))
+        return str(await engine(text, files, source_kind, source_ref, when, job, forward=forward))
 
     async def session_id() -> str | None:
         row = await account.session_row()
@@ -266,18 +268,24 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         return {"job": job}
 
     @api.get("/api/atlas/telegram/import/estimate")
-    async def telegram_import_estimate(chat_id: str = "saved", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """What importing ``chat_id`` now would compile and cost: the messages it would read, and the Atlas
-        service's estimate for them (the model, the money, the minutes, whether to confirm)."""
+    async def telegram_import_estimate(chat_id: str = "saved", since_date: date | None = None, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """What importing ``chat_id`` now would compile and cost: the messages it would read (from ``since_date``
+        when one is chosen, so the line under the form follows the date as it is edited), and the Atlas
+        service's estimate for them (the model, the money, the minutes, whether to confirm). ``messages`` is
+        null when Telegram would not count the range; ``known`` says which."""
+        since = datetime(since_date.year, since_date.month, since_date.day, tzinfo=UTC) if since_date else None
         try:
-            messages = await services().importer.pending(chat_id)
+            counted = await services().importer.pending(chat_id, since)
         except TelegramError as exc:
             raise _refused(exc) from None
+        messages = counted or 0
         service = atlas_service(app)
         if service is None:
-            return {"messages": messages, "compiler": None, "usd": 0.0, "tokens": None, "measured": False, "usd_per_drop": 0.0,
+            return {"messages": counted, "known": counted is not None, "since_date": since_date.isoformat() if since_date else None,
+                    "compiler": None, "usd": 0.0, "tokens": None, "measured": False, "usd_per_drop": 0.0,
                     "minutes": None, "confirm": False, "threshold_usd": 0.0}
-        return await service.estimate(messages)
+        return {**await service.estimate(messages), "messages": counted, "known": counted is not None,
+                "since_date": since_date.isoformat() if since_date else None}
 
     @api.get("/api/atlas/telegram/import/{job_id}")
     async def telegram_import_get(job_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

@@ -870,7 +870,10 @@ class WebToolsConfig(BaseModel):
     fetch_timeout_seconds: float = Field(default=60.0, ge=1, le=600)
     proxy: str = ""
     """HTTP(S)/SOCKS proxy URL for WebFetch and the directly scraped search backends, e.g. ``socks5://127.0.0.1:1080``; empty = direct."""
-    user_agent: str = "Mozilla/5.0 (X11; Linux x86_64) Daedalus/0.1"
+    user_agent: str = "Mozilla/5.0 (compatible; Daedalus/0.1; +https://github.com/anchor-inference/daedalus)"
+    """What a fetch says it is. A browser's string with no name or address of the client is what Wikimedia's
+    policy refuses (HTTP 403): a Wikipedia link, among the commonest things saved, was never read. A client name,
+    its version and the project's public address are what the policy asks for; nothing personal goes in it."""
     fetch_max_chars: int = Field(default=40_000, ge=1_000, le=500_000)
     download_max_bytes: int = Field(default=200 << 20, ge=1 << 20, le=2 << 30)
     """The largest file WebFetch saves with ``save_to``; a larger answer is cut off and nothing is kept."""
@@ -1727,6 +1730,29 @@ class AtlasConfig(BaseModel):
     """Imported messages of one day filed in one compiling call, at most."""
     batch_chars: int = Field(default=12_000, ge=1000, le=200_000)
     """The most text one batch of imported messages may carry; a longer day is split."""
+    enrich: bool = True
+    """Look a drop's links and forwarded posts up before filing it. A saved message that is only a link said
+    nothing to the compiler, which filed "a link to a profile" instead of what the link is about."""
+    enrich_public_channels: bool = True
+    """Read the public channels the operator's saved posts come from: the forwarded post itself, the few posts
+    after it (a "part two"), the channel's description. Only a channel anyone can read without joining; the
+    deny list still wins, and nothing is joined or marked read."""
+    enrich_search_drops: bool = True
+    """One web search for a hand drop that is only a bare name (a tool, a product) with nothing to open."""
+    enrich_search_imports: bool = False
+    """The same search for imported messages. Off: an import of thousands would fire thousands of searches."""
+    enrich_fetches_per_drop: int = Field(default=4, ge=0, le=20)
+    """Pages and posts read for one message, at most."""
+    enrich_fetches_per_import: int = Field(default=300, ge=0, le=100_000)
+    """Pages and posts read for one import job in all; past it the rest is filed from its own words."""
+    enrich_kb_per_drop: int = Field(default=600, ge=16, le=20_000)
+    """The most text kept from what one message's lookups bring back, in kilobytes."""
+    enrich_seconds_per_drop: int = Field(default=30, ge=5, le=300)
+    """How long one message's lookups may take together before the rest is given up."""
+    enrich_channel_posts: int = Field(default=5, ge=0, le=20)
+    """Posts read after a forwarded post to find its continuation."""
+    enrich_channel_hours: int = Field(default=24, ge=1, le=24 * 30)
+    """How far after a forwarded post its continuation is looked for."""
 
 
 class AssistConfig(BaseModel):
