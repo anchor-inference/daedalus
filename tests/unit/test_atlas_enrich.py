@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -35,7 +36,7 @@ from tests.support.fake_telegram import ME_ID, PUBLIC_CHANNEL_ID, FakeMessage, F
 
 NAMES = {"blog.example": "93.184.216.40", "github.com": "140.82.112.3", "api.github.com": "140.82.112.5",
          "raw.githubusercontent.com": "185.199.108.133", "www.threads.com": "157.240.1.1", "t.me": "149.154.167.99",
-         "slow.example": "93.184.216.41", "gone.example": "93.184.216.42"}
+         "slow.example": "93.184.216.41", "gone.example": "93.184.216.42", "wiki.example": "93.184.216.43"}
 
 PAGES: dict[str, tuple[int, str, str]] = {
     "blog.example/sourdough": (200, "text/html; charset=utf-8",
@@ -50,19 +51,31 @@ PAGES: dict[str, tuple[int, str, str]] = {
     "raw.githubusercontent.com/someone/tool/HEAD/README.md": (200, "text/plain", "# tool\n\nCompiles notes into a wiki."),
     "www.threads.com/@someone": (200, "text/html; charset=utf-8",
                                  "<html><head><title>Threads</title></head><body><p>Log in to see more</p></body></html>"),
+    "wiki.example/wiki/Sourdough": (200, "text/html; charset=utf-8", "<html><head><title>Sourdough - Wikipedia</title></head>"
+                                    "<body><main><p>Sourdough is bread made by fermenting dough.</p></main></body></html>"),
     "gone.example/page": (404, "text/html", "<html><body>not found</body></html>"),
     "slow.example/page": (200, "text/html", "<html><head><title>Slow</title></head><body>slow</body></html>"),
 }
 
 
 class Site(BaseHTTPRequestHandler):
-    """The web on this machine: every public name above answers from here, by the name the fetcher asked for."""
+    """The web on this machine: every public name above answers from here, by the name the fetcher asked for.
+    ``wiki.example`` answers as Wikimedia does: 403 to an agent that names no client and no address."""
 
     hits: list[str] = []
+    agents: list[str] = []
 
     def do_GET(self) -> None:  # noqa: N802 - the standard library's name
         key = f"{self.headers['host'].split(':')[0]}{self.path.split('?')[0]}"
         Site.hits.append(key)
+        Site.agents.append(self.headers.get("user-agent", ""))
+        if key.startswith("wiki.example") and not re.search(r"\w+/[\d.]+.*https?://", self.headers.get("user-agent", "")):
+            data = b"Please set a user-agent and respect our robot policy"
+            self.send_response(403)
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if key.startswith("slow.example"):
             threading.Event().wait(2.0)
         status, kind, body = PAGES.get(key, (404, "text/plain", "missing"))
@@ -452,3 +465,57 @@ async def test_a_page_filed_before_the_lookups_is_looked_up_again_and_patched(st
     assert "закваска за три дня" in node["body_md"] and any(r.endswith("source.md") for r in node["raw_refs"])
     assert booked == [spend.PURPOSE_ENRICH]
     assert await service.link_only_pages() == [], "a page looked up once is not offered again"
+
+
+async def test_the_default_agent_names_the_client_and_its_address_so_wikipedia_answers(site: int) -> None:
+    """The old default, a browser's string with no client address, is refused by Wikimedia's policy; and a client
+    handed to the fetcher used to drop the configured agent for httpx's own."""
+    from daedalus.config import WebToolsConfig
+
+    old = PublicWebFetcher(user_agent="Mozilla/5.0 (X11; Linux x86_64) Daedalus/0.1", client=httpx.AsyncClient(transport=Home(site)))
+    assert (await old.fetch("https://wiki.example/wiki/Sourdough")).status == 403
+    agent = WebToolsConfig().user_agent
+    assert "https://" in agent and "Daedalus/" in agent
+    now = PublicWebFetcher(user_agent=agent, client=httpx.AsyncClient(transport=Home(site)))
+    page = await now.fetch("https://wiki.example/wiki/Sourdough")
+    assert page.status == 200 and b"fermenting" in page.body and Site.agents[-1] == agent
+
+
+async def test_a_forward_from_a_person_binds_their_username_and_a_photos_text_is_said_to_be_the_photos(store: AtlasStore) -> None:
+    """A forward from a person with a public name makes that name the key of the person page; the text read off a
+    picture reaches the compiler as what the picture shows (it was filed as "he noted: «Ciao Bella!…»")."""
+    def person(prompt: str, _messages: Any) -> dict[str, Any]:
+        return {"episode": {"title": "Мария", "summary_md": "Переслал сообщение Марии и фото.", "quotes": []}, "confidence": 0.9,
+                "create": [{"ref": "new1", "items": ["m1"], "title": "Мария Иванова", "kind": "person", "body_md": "Пишет про субботу."}],
+                "episode_only": ["m2"]}
+
+    ask = Scripted(person)
+    service = build(store, ask, Enricher(pages=None))
+    job = await store.create_import_job(session_id=None, source_kind="tg_saved", chat_id="777", chat_title="Saved Messages", status="done")
+    when = datetime(2026, 11, 27, 10, tzinfo=UTC)
+    await service.submit_telegram("Forwarded from Мария Иванова\n\nВстречаемся в субботу у фонтана", [], "tg", "tg:777:1", when, job["id"],
+                                  forward={"user": "someone"})
+    photo = await store.register_raw(b"JPEG-photo", "tg", "tg:777:2", "image/jpeg", "photo-1-2.jpg", extracted_text="Ciao Bella! for the stay milano",
+                                     ocr_json={"form": "picture", "description": "a woman with a suitcase"}, status="done")
+    await service.submit_telegram("", [photo], "tg", "tg:777:2", when + timedelta(minutes=1), job["id"])
+    await service.start()
+    try:
+        await asyncio.wait_for(service.drain(), 60)
+    finally:
+        await service.stop()
+    slug = await store.page_by_key("telegram", "username", "someone")
+    assert slug is not None and (await store.get_node(slug, include_sensitive=True))["title"] == "Мария Иванова"
+    assert "[text read off a picture in the message (what the picture shows, not his words) from tg" in ask.prompts[0]
+    assert "never the operator's note" in ask.prompts[0]
+
+
+def test_the_importer_names_the_person_a_forward_came_from_but_never_a_bot() -> None:
+    from daedalus.atlas import telegram_client as tc
+    from tests.support.fake_telegram import BOT_ID, PERSON_ID
+
+    client = FakeTelegramClient()
+    when = datetime(2024, 2, 1, tzinfo=UTC)
+    person = FakeMessage(ME_ID, 1, when, text="привет", fwd_from=Forward(from_name="Мария"), forward=ForwardInfo(sender=client.entities[PERSON_ID]))
+    bot = FakeMessage(ME_ID, 2, when, text="+3°C", fwd_from=Forward(from_name="Weather"), forward=ForwardInfo(sender=client.entities[BOT_ID]))
+    assert tc._message_of(person, str(ME_ID)).forward_user == "someone"
+    assert tc._message_of(bot, str(ME_ID)).forward_user == ""

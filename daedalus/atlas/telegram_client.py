@@ -308,6 +308,9 @@ class TgMessage:
     name, which is how the lookup of a forward's original post is kept away from anything private."""
     forward_post: int | None = None
     """The forwarded post's id in that channel, so its original and its continuation can be read."""
+    forward_user: str = ""
+    """The public username of the person (not a bot) a forward came from, from the entity sent with the message:
+    an exact key for that person's page. Nothing of theirs is ever read by it."""
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -478,6 +481,13 @@ def _public_broadcast(entity: Any) -> bool:
                 and getattr(entity, "username", None))
 
 
+def _forward_user(message: Any) -> str:
+    sender = getattr(getattr(message, "forward", None), "sender", None)
+    if sender is None or getattr(sender, "bot", False) or getattr(sender, "broadcast", False) or getattr(sender, "title", None):
+        return ""
+    return str(getattr(sender, "username", None) or "")
+
+
 def _forwarded_from(message: Any) -> tuple[str, str, str, int | None]:
     """``(name, peer id, public channel, post id)`` of a forward's origin: the name Telegram gave, else the chat
     or person it resolved from the entities that came with the message (no request is made for it), else the
@@ -525,6 +535,7 @@ def _message_of(message: Any, chat_id: str) -> TgMessage:
         forwarded_peer=forwarded[1],
         forward_channel=forwarded[2],
         forward_post=forwarded[3],
+        forward_user=_forward_user(message) if getattr(message, "fwd_from", None) is not None else "",
     )
 
 

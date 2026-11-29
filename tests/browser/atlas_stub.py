@@ -1154,6 +1154,11 @@ class AtlasStub:
             node["deleted_at"] = iso(datetime.now(UTC))
             self._count_clusters()
             return _ok(node)
+        if action == "enrich" and method == "POST":
+            # As the host: the page's links read; with nothing readable the page stays as it was.
+            return _ok({"slug": node["slug"], "looked_up": [{"url": "https://example.org/", "kind": "web", "status": "failed", "title": "",
+                                                            "note": "the site answered HTTP 404", "continuation": 0, "chars": 0, "raw_path": ""}],
+                        "patched": False})
         if action == "restore" and method == "POST":
             if not (node.get("frontmatter") or {}).get("archived"):
                 return _err(409, "not archived")

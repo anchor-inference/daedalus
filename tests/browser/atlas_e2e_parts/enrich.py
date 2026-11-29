@@ -20,6 +20,7 @@ import re
 import time
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -129,10 +130,28 @@ def run(host: Any, browser: Any, word: Any) -> None:
         text = line.inner_text()
         assert word("5 of 5", "5 из 5") in text, text
         context.close()
+        # A page filed before the lookups, holding only an address: "Look the link up" on the page itself reads it
+        # and the page is patched from the article (one call, booked as atlas.enrich).
+        def patch_from_source(text: str, _request: Any) -> str:
+            slug = re.search(r'"slug": "([^"]+)"', text.split("</drop>", 1)[-1]).group(1)  # type: ignore[union-attr]
+            return json.dumps({"summary": "статья о личной вики", "sensitivity": "normal", "confidence": 0.9,
+                               "patch": [{"slug": slug, "append_md": "О чём: Атлас: как вести личную вики.", "reason": "ссылка прочитана"}]},
+                              ensure_ascii=False)
+
+        host.model.answers["atlas.enrich"] = patch_from_source
+        old = host.api.post("/api/atlas/nodes", json={"title": "Ссылка без слов", "kind": "link", "body_md": "https://wiki.example.org/personal-wiki"}).json()
+        old = old.get("node", old)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
+        page = context.new_page()
+        open_app(page, host, f"/atlas/memory/pages/{quote(old['slug'])}")
+        page.locator("[data-action='page-look-up']").click()
+        page.wait_for_function("() => (document.querySelector('.atlas-article')?.textContent || '').includes('как вести личную вики')", timeout=20000)
+        context.close()
         dry = host.api.post(f"/api/atlas/import/{job['id']}/dry-run", json={}).json()
         looked = [(f["status"], f["url"]) for f in dry.get("looked_up", [])]
         assert ("read", "https://wiki.example.org/personal-wiki") in looked and ("read", "https://t.me/startup_inside/501") in looked, looked
         print(f"    enrich: {len(made)} pages, {len(looked)} looked up in the dry run, telegram requests {sorted(set(sent))}")
     finally:
         host.model.answers.pop("atlas.compile", None)
+        host.model.answers.pop("atlas.enrich", None)
         fetcher.client = before_client

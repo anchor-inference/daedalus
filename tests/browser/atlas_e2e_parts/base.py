@@ -159,7 +159,7 @@ class Model(ScriptedProvider):
                 "aliases": [], "sensitivity": "normal"}
         answer: dict[str, Any] = {"summary": title, "sensitivity": "normal", "confidence": 0.95, "patch": [], "edges": [], "dates": [],
                                   "conflicts": [], "create": [page], "question": ""}
-        if "MARK-unsure" in mark or "[message from tg" in drop or "[message's file from tg" in drop:
+        if "MARK-unsure" in mark or "[message from tg" in drop or "[message's file from tg" in drop or "in the message (what the picture shows, not his words) from tg" in drop:
             # An imported message is one the scripted compiler would ask about, every time: the import must
             # still end with no question and the pages filed in doubt.
             answer |= {"confidence": 0.5, "question": "Это о работе или о личном?"}
@@ -321,6 +321,14 @@ class Host:
         api_atlas_telegram.TelegramAccount = partial(original, client_factory=self.telegram)  # type: ignore[misc]
         point_names_home()
         app = Application(settings)
+        if not (settings.state_dir / "models" / "embeddings" / "installed.json").exists():
+            # With no encoder copied in (``DAEDALUS_CHECK_ENCODER`` unset), the conversation index asks for the
+            # model the first time it finds rows to index and fetches it from the project's GitHub release: the
+            # check then failed its own "no network" assertion only on the runs where the indexer got round to
+            # it. The check's host is one that has not downloaded it yet, as ``offline`` says: the ask is kept,
+            # the download is not made, and search stays by words.
+            self.encoder_asked: list[str] = []
+            app.search.downloads.start = lambda model_id, **_: self.encoder_asked.append(model_id)  # type: ignore[method-assign]
         self.app = app
         self.loop = asyncio.get_running_loop()
         try:

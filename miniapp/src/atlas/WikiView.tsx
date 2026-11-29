@@ -315,6 +315,8 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
   const [draft, setDraft] = useState({ title: "", body: "" });
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<"links" | "sources" | "history">("links");
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookedUp, setLookedUp] = useState<string | null>(null);
   useEffect(() => setEditing(false), [slug]);
   const changed = () => {
     invalidate(nodeKey(slug));
@@ -372,6 +374,21 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
       toast(t("atlas.unread.queued"));
     } catch (e) {
       toast(errorText(e));
+    }
+  };
+  // A page with an address in it can have that address read and the page filled in from it: what a link saved before
+  // the lookups became ("a link to a profile"). The page changing is the answer; a page with nothing readable says so.
+  const hasLink = /https?:\/\//.test(node.body_md);
+  const lookUp = async () => {
+    setLookingUp(true);
+    try {
+      const r = await api.post<{ patched: boolean; looked_up: { status: string }[] }>(`${nodeKey(slug)}/enrich`, {});
+      setLookedUp(r.patched ? null : t("atlas.page.lookUpNothing"));
+      if (r.patched) changed();
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setLookingUp(false);
     }
   };
   const restore = async () => {
@@ -449,10 +466,12 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
           </> : <>
             <Button size="sm" icon="pen" onClick={() => { setDraft({ title: node.title, body: node.body_md }); setEditing(true); }} data-action="page-edit">{t("common.edit")}</Button>
             <Button size="sm" icon="graph" onClick={() => navigate(atlasPath("graph", null, { focus: slug }))}>{t("atlas.page.onGraph")}</Button>
+            {hasLink && <Button size="sm" icon="search" busy={lookingUp} onClick={() => void lookUp()} data-action="page-look-up">{t("atlas.page.lookUp")}</Button>}
             {node.version > 1 && <Button size="sm" icon="undo" onClick={() => void undo(null)} data-action="page-undo">{t("atlas.page.undoLast")}</Button>}
             <IconButton icon="trash" label={t("common.delete")} onClick={() => void remove()} className="atlas-delete" />
           </>}
         </div>
+        {lookedUp && <p className="atlas-side-note" role="status" data-looked-up="nothing">{lookedUp}</p>}
         {node.summary && !editing && <p className="atlas-summary">{node.summary}</p>}
         {editing ? (
           <textarea className="atlas-editor" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} aria-label={t("atlas.page.editor")} spellCheck />

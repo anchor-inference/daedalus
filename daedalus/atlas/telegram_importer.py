@@ -542,6 +542,9 @@ class TelegramImporter:
         # Where a forward came from, when that is a public channel: the lookup before filing reads the original
         # post and its continuation by this, and by nothing else (a person or a group gives no channel here).
         forward = {"channel": first.forward_channel, "post": first.forward_post} if first.forward_channel else None
+        if first.forward_user:
+            # A person's public name: a key for their page, never something a lookup reads.
+            forward = {**(forward or {}), "user": first.forward_user}
         await self._submit(text, files, "tg", source_ref, first.date, job["id"], forward=forward)
         stats["drops"] += 1
 

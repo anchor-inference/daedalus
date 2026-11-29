@@ -827,7 +827,10 @@ class WebToolsConfig(BaseModel):
     fetch_timeout_seconds: float = Field(default=60.0, ge=1, le=600)
     proxy: str = ""
     """HTTP(S)/SOCKS proxy URL for WebFetch and the directly scraped search backends, e.g. ``socks5://127.0.0.1:1080``; empty = direct."""
-    user_agent: str = "Mozilla/5.0 (X11; Linux x86_64) Daedalus/0.1"
+    user_agent: str = "Mozilla/5.0 (compatible; Daedalus/0.1; +https://github.com/anchor-inference/daedalus)"
+    """What a fetch says it is. A browser's string with no name or address of the client is what Wikimedia's
+    policy refuses (HTTP 403): a Wikipedia link, among the commonest things saved, was never read. A client name,
+    its version and the project's public address are what the policy asks for; nothing personal goes in it."""
     fetch_max_chars: int = Field(default=40_000, ge=1_000, le=500_000)
     download_max_bytes: int = Field(default=200 << 20, ge=1 << 20, le=2 << 30)
     """The largest file WebFetch saves with ``save_to``; a larger answer is cut off and nothing is kept."""

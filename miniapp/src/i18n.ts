@@ -9534,6 +9534,8 @@ Object.assign(DICT, {
   "atlas.enrich.hint": { en: "Pages filed before links were opened can be looked up now.", ru: "Страницы, разложенные до того, как ссылки открывались, можно дополнить сейчас." },
   "atlas.enrich.run": { en: "Look these up", ru: "Открыть их ссылки" },
   "atlas.enrich.done": { en: "{n} of {of} pages filled in from their links", ru: "Дополнено из ссылок: {n} из {of}" },
+  "atlas.page.lookUp": { en: "Look the link up", ru: "Открыть ссылку" },
+  "atlas.page.lookUpNothing": { en: "Nothing could be read from its links; the page is as it was.", ru: "По ссылкам ничего не прочиталось; страница не изменилась." },
   "atlas.tg.soFar": { en: "{n} messages so far", ru: "{n} сообщений пока" },
   "atlas.tg.rangeFrom": { en: "From {from} to today", ru: "С {from} по сегодня" },
   "atlas.tg.rangeAll": { en: "The whole chat", ru: "Весь чат" },
