@@ -1,20 +1,34 @@
 # Atlas
 
-Atlas is a personal wiki that keeps itself. You drop things into it — a thought, a link, a screenshot, a
-PDF, a voice note, a whole Telegram chat — and a model files each one: it reads what was dropped, finds
-the pages it is about, writes or extends pages, links them with a sentence saying why, and asks you when
-it is not sure. The pages are plain Markdown files you can open in Obsidian. Atlas is the third mode
-of the app, beside Agents and Orchestration; Companion is unrelated and stays where it was.
+Atlas is your personal assistant: you give it everything worth remembering (a thought, a link, a screenshot, a
+PDF, a voice note, a whole Telegram chat) and ask it about any of it later. It keeps all of it in a wiki of its
+own: it files each thing itself, finds the pages it is about, writes or extends pages and links them with a
+sentence saying why. When it is unsure it files the thing anyway and marks the doubt on the page; it does not
+ask you where things go. It answers from its pages and its record of what happened, naming where each answer
+came from, and it says so when it does not know. The pages are plain Markdown files you can open in Obsidian.
+Atlas is the third mode of the app, beside Agents and Orchestration; Companion is unrelated and stays where it was.
 
-![The stream of drops](screenshots/atlas-stream.png)
+![Today](screenshots/atlas-today.png)
 
 ## Where things are
 
-- **The mode.** The mode menu at the top of the sidebar → Atlas. Its column has seven places: Stream
-  (what you dropped and what each drop did), Wiki, Kinds, Graph, Archivist, Sources and Hygiene.
+- **The mode.** The mode menu at the top of the sidebar → Atlas. Its column has six places, each by name:
+  - **Today**, the assistant: the conversation, and beside it (above it on a phone) the day: the brief, up to
+    three suggestions with *Do it*, *Later* and *Never about this*, what the assistant did by itself with an
+    undo for each, and its state (the model answering, the day's spend against its caps, the next run).
+  - **Memory**: the pages, their kinds, the graph, and the journal of what the assistant reshaped, with the few
+    loose ends left under it.
+  - **People**: everyone your notes mention, who they are to you and when they last came up.
+  - **Timeline**: the days, weeks and months of what you gave it, each an episode quoting your own words.
+  - **Sources**: Incoming (the stream of what you dropped and what each drop did), Telegram, and the vault.
+  - **Settings**, last.
+  Addresses from before (`/app/atlas/drop`, `/wiki`, `/chat`, `/lint`) land where the same thing lives now.
+- **One field asks and saves.** Today's composer asks with Enter; *Save* keeps the field (words, a link, files,
+  a voice note) as a drop for the assistant to file. A field holding only a link or only attachments saves on
+  Enter.
 - **Dropping from anywhere.** `Ctrl+Shift+Space` (or the palette's "Drop into Atlas") opens the capture
-  box over any screen. The desktop launcher has a Quick Drop window on its own key (`Alt+Shift+D` by
-  default) for text, the clipboard and a screen area.
+  box over any screen: *Save* drops what you typed, *Ask* takes it to Today and asks it. The desktop launcher
+  has a Quick Drop window on its own key (`Alt+Shift+D` by default) for text, the clipboard and a screen area.
 - **The vault.** Everything lives in one folder on the state volume, `atlas/` beside the database:
   `wiki/` holds one Markdown file per page, `raw/` the originals exactly as they were dropped,
   `index.md`, `log.md` and `schema.md` at the top. Sources → Vault shows its path on this machine.
@@ -28,7 +42,7 @@ of the app, beside Agents and Orchestration; Companion is unrelated and stays wh
 Obsidian → *Open folder as vault* → the `atlas/` folder. Edit a page there and the app follows within
 seconds: the watcher reads the file, keeps a revision of the change, and the search and the graph use
 the new text. A page's frontmatter (`kind`, `aliases`, `sensitivity`, `cluster`) is read back the same
-way. `schema.md` is yours: what you write there is read by the Archivist at the start of every turn.
+way. `schema.md` is yours: what you write there is read by the assistant, and a change reaches its next answer.
 
 On a server the folder is inside the Docker volume; sync it to your computer with whatever you already
 use for files, or open it over a network share. Two writers at once (the app and Obsidian on the same
@@ -40,19 +54,23 @@ A page marked *sensitive* (passports, health, money, passwords — the compiler 
 can set it on any page) is visible only inside the mode. Every query that serves anything outside the
 mode leaves it out in the SQL itself: an ordinary chat's `AtlasAsk` does not find it, a hand-over to an
 agent or a task refuses it by name and sends nothing, the export leaves it out unless you tick the box,
-and a live link never carries any Atlas tool or route. The Archivist's own conversation is never shared.
+and a live link never carries any Atlas tool or route. The assistant's own conversation is never shared.
 
-## The Archivist
+## The assistant
 
-Atlas → Archivist is a chat with the agent that keeps the wiki. It has its own tools and no others: it
-searches, reads, creates and extends pages, links and merges them, reads a picture or a page, puts a
-date into your calendar, hands a task to an agent or the board, and reads (never writes) your Telegram.
-It has no shell and no general file tools. It asks rather than guesses: a page it is less than 0.80
-sure of is not written until you have answered its question. An ordinary chat reaches the wiki only
-through `AtlasAsk`, read-only and without sensitive pages; write `@atlas` in a chat and the agent there
-consults the wiki with it.
+Today is a conversation with the agent that keeps the wiki. It has its own tools and no others: it searches
+and reads its pages and its timeline, creates, extends, links, reshapes and merges pages, reads a picture or a
+page, sets a reminder you ask for, and reads (never writes) your Telegram. It also reads Daedalus's long-term
+memory, what your ordinary chats learned about you, and says so when an answer comes from there ("from your
+chats' memory"); it never writes that memory and never copies it over, filing a fact it wants to keep as its own
+page instead. Reading the history of your ordinary chats is a setting that is off until you switch it on. It has
+no shell and no general file tools, and it never acts outside the wiki unasked: a calendar event, a task for a
+project or a page worth keeping is offered as a button under its answer and done when you press it. Its steps are
+shown in words ("searched memory", "linked pages"), not as the names of its tools.
 
-![The Archivist](screenshots/atlas-archivist.png)
+The header names the model that answers and its price per million tokens; it is the one place Atlas spends
+on a model you chose, and Settings → Atlas chooses it. An ordinary chat reaches the wiki only through `AtlasAsk`,
+read-only and without sensitive pages; write `@atlas` in a chat and the agent there consults the wiki with it.
 
 ## Telegram
 

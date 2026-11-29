@@ -24,7 +24,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 1366, "height": 768}, color_scheme="dark")
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/lint?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/journal?token=t&lang=ru")
         page.wait_for_selector(".atlas-lint-card[data-kind='conflict']")
         assert count(page, "conflict") == 6 and count(page, "orphan") == 8 and count(page, "duplicate") == 6 and count(page, "stale") == 5
         assert page.locator(".atlas-seren-card").count() == 2
@@ -68,7 +68,7 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = context.new_page()
         page.route("**/api/**", stub)
-        page.goto(f"{BASE}/atlas/lint?token=t&lang=ru")
+        page.goto(f"{BASE}/atlas/memory/journal?token=t&lang=ru")
         page.wait_for_selector(".atlas-lint-card")
         assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
         box = page.locator(".atlas-lint-card").first.bounding_box()

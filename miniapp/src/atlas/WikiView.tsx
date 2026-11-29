@@ -14,7 +14,7 @@ import { relTime, fullTime, absDate } from "../format";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { atlasPath, navigate } from "../router";
-import { go, PageHeader, useMedia } from "../shell";
+import { go, Page as PageBody, PageHeader, useMedia } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton, Segmented, Select, confirmDialog } from "../ui/primitives";
@@ -62,13 +62,13 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
         <Button size="sm" variant={archived ? "primary" : "quiet"} icon="archive" aria-pressed={archived} onClick={() => setArchived((a) => !a)} data-action="wiki-archived">{t("atlas.wiki.archived")}</Button>
       </div>
       {cluster && (
-        <a className="atlas-tree-lens" href={atlasPath("wiki")} onClick={(e) => go(e, atlasPath("wiki"))}>
+        <a className="atlas-tree-lens" href={atlasPath("pages")} onClick={(e) => go(e, atlasPath("pages"))}>
           <Icon name="close" size={14} /><span className="truncate">{status?.clusters.find((c) => c.id === cluster)?.name ?? cluster}</span>
         </a>
       )}
       <div className="atlas-tree-sec">{t("atlas.wiki.files")}</div>
       {FILES.map((name) => {
-        const href = atlasPath("wiki", null, { file: name });
+        const href = atlasPath("pages", null, { file: name });
         return (
           <a key={name} className={`atlas-tree-row file ${file === name ? "on" : ""}`} href={href} onClick={(e) => go(e, href)} data-file={name}>
             <Icon name={name === "schema.md" ? "sliders" : name === "log.md" ? "list" : "note"} size={14} /><span className="atlas-tree-t mono">{name}</span>
@@ -103,7 +103,7 @@ function TreeRows({ pages, slug }: { pages: NodeRow[]; slug: string | null }) {
     <div ref={host} className="atlas-tree-rows">
       <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-tree-row" estimate={46} pin={slug ? keys.indexOf(slug) : -1} render={(i) => {
         const p = pages[i];
-        const href = atlasPath("wiki", p.slug);
+        const href = atlasPath("pages", p.slug);
         return (
           <a key={p.slug} className={`atlas-tree-row ${slug === p.slug ? "on" : ""}`} href={href} onClick={(e) => go(e, href)} data-slug={p.slug} title={p.title} aria-current={slug === p.slug ? "page" : undefined}>
             <span className="atlas-tree-t">{p.title}</span>
@@ -126,9 +126,9 @@ export function usePreview(): [PreviewAt | null, (e: React.MouseEvent | React.Fo
   const timer = useRef<number | undefined>(undefined);
   const touch = useRef(false);
   const shownFor = useRef<string | null>(null);
-  const linkOf = (target: EventTarget) => (target as Element).closest?.("a[href^='/app/atlas/wiki/']") as HTMLAnchorElement | null;
+  const linkOf = (target: EventTarget) => (target as Element).closest?.("a[href^='/app/atlas/memory/pages/']") as HTMLAnchorElement | null;
   const place = (link: HTMLAnchorElement): PreviewAt => {
-    const slug = decodeURIComponent(link.getAttribute("href")!.slice("/app/atlas/wiki/".length).split("?")[0]);
+    const slug = decodeURIComponent(link.getAttribute("href")!.slice("/app/atlas/memory/pages/".length).split("?")[0]);
     const box = link.getBoundingClientRect();
     return { slug, x: Math.min(box.left, window.innerWidth - 336), y: box.bottom + 6 };
   };
@@ -255,7 +255,7 @@ function EdgeList({ title, edges, side, names }: { title: string; edges: Edge[];
       <ul className="atlas-edges">
         {edges.map((e) => {
           const other = side === "from" ? e.from_slug : e.to_slug;
-          const href = atlasPath("wiki", other);
+          const href = atlasPath("pages", other);
           return (
             <li key={e.id} className="atlas-edge" data-relation={e.relation}>
               <a href={href} onClick={(ev) => go(ev, href)} className="atlas-edge-t">{names.get(other)?.title ?? other}</a>
@@ -308,6 +308,7 @@ function History({ slug, onUndo }: { slug: string; onUndo: (revision: Revision) 
 }
 
 function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (text: string) => void }) {
+  const { index: links } = useLinks();
   const { data, error, loading, refresh } = useQuery<NodeDetail>(nodeKey(slug), { staleMs: 3000 });
   const { data: status } = useAtlasStatus();
   const [editing, setEditing] = useState(false);
@@ -345,7 +346,7 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
     try {
       await api.delete(nodeKey(slug));
       changed();
-      navigate(atlasPath("wiki"));
+      navigate(atlasPath("pages"));
     } catch (e) {
       toast(errorText(e));
     }
@@ -402,8 +403,15 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
   return (
     <div className={`atlas-pagewrap ${wide ? "wide" : ""}`}>
       <article className="atlas-article" data-slug={slug} data-sensitivity={node.sensitivity}>
+        {node.parent_slug && (
+          // Where the page was put: its parent, a link back up.
+          <nav className="atlas-crumbs" data-breadcrumb aria-label={t("atlas.page.parent")}>
+            <a href={atlasPath("pages", node.parent_slug)} onClick={(e) => go(e, atlasPath("pages", node.parent_slug!))}>{links.get(node.parent_slug)?.title ?? node.parent_slug}</a>
+            <Icon name="forward" size={12} />
+          </nav>
+        )}
         <div className="atlas-article-over">
-          <span className="atlas-kind-chip" data-kind={node.kind}>{t(`atlas.kind.${node.kind}`)}</span>
+          <span className="atlas-kind-chip" data-kind={node.kind}>{byId("atlas.kind", node.kind, node.kind)}</span>
           {cluster && <span className="atlas-cluster-chip"><span className="atlas-swatch" style={{ background: clusterColour(cluster) }} aria-hidden />{cluster.name}</span>}
           {node.sensitivity !== "normal" && <span className={`atlas-sens sens-${node.sensitivity}`}><Icon name={node.sensitivity === "sensitive" ? "lock" : "eyeoff"} size={12} />{t(`atlas.sens.${node.sensitivity}`)}</span>}
         </div>
@@ -495,7 +503,7 @@ function CreateView({ title, toast }: { title: string; toast: (text: string) => 
       invalidate("/api/atlas/nodes?");
       invalidate(LINKS_KEY);
       invalidate(STATUS_KEY);
-      navigate(atlasPath("wiki", node.slug), { replace: true });
+      navigate(atlasPath("pages", node.slug), { replace: true });
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -559,7 +567,28 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
   const { data: status } = useAtlasStatus();
   const showTree = wide || (!slug && !file && !create);
   const showPage = !!(slug || file || create);
-  const back = !wide && showPage ? atlasPath("wiki") : undefined;
+  const back = !wide && showPage ? atlasPath("pages") : undefined;
+  // An empty vault is the place's first screen, not a tree that found nothing beside a pane asking to pick.
+  if (status && status.counts.nodes === 0 && !showPage) {
+    const today = atlasPath("today");
+    const telegram = atlasPath("telegram");
+    return (
+      <>
+        <PageHeader title={t("atlas.view.wiki")} actions={<VaultActions toast={toast} />} />
+        <PageBody width="list" className="atlas-page atlas-wiki-empty">
+          <div className="atlas-hero" data-state="empty">
+            <span className="atlas-hero-mark" aria-hidden><Icon name="brain" size={28} /></span>
+            <h2 className="atlas-hero-title">{t("atlas.memory.empty")}</h2>
+            <p className="atlas-hero-body">{t("atlas.memory.emptyBody")}</p>
+            <div className="atlas-hero-starters">
+              <a className="atlas-starter" href={today} onClick={(e) => go(e, today)} data-starter="today"><span className="atlas-starter-t">{t("atlas.memory.toToday")}</span></a>
+              <a className="atlas-starter" href={telegram} onClick={(e) => go(e, telegram)} data-starter="import"><span className="atlas-starter-t">{t("atlas.today.start.import")}</span></a>
+            </div>
+          </div>
+        </PageBody>
+      </>
+    );
+  }
   return (
     <>
       <PageHeader title={t("atlas.view.wiki")} subtitle={status ? plural("atlas.wiki.count", status.counts.nodes) : undefined} back={back} actions={<VaultActions toast={toast} />} ruled />

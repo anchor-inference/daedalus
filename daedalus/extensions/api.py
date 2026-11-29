@@ -74,7 +74,9 @@ from daedalus.extensions import (
     api_agent_talk,
     api_atlas,
     api_atlas_chat,
+    api_atlas_life,
     api_atlas_telegram,
+    api_atlas_today,
     api_attempt_diagnostics,
     api_autopilot,
     api_board,
@@ -1916,8 +1918,12 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # The Atlas mode: drops, the wiki, the raw bytes, the graph and the hygiene; and its Telegram source.
             api_atlas.register(api, app, auth)
             api_atlas_telegram.register(api, app, auth)
+            # What the assistant does by itself between requests: its journal with undo, its runs, "think now".
+            api_atlas_life.register(api, app, auth)
             # The Archivist's chat: its one session, made the first time, and a fresh one on request.
             api_atlas_chat.register(api, app, auth)
+            # Atlas speaking first: Today's brief, its suggestions and their answers.
+            api_atlas_today.register(api, app, auth)
             # Canvases: a chat's and its project's boards, their history, files and public links.
             api_canvases.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.

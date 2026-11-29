@@ -136,8 +136,8 @@ def desktop(playwright, problems: list[str]) -> None:  # type: ignore[no-untyped
     page.wait_for_selector(".nmatrix tbody tr", timeout=15000)
 
     rows = page.eval_on_selector_all(".nmatrix tbody tr", "rows => rows.map(r => r.dataset.category)")
-    if len(rows) != 11:
-        problems.append(f"the matrix has {len(rows)} rows, not the eleven kinds: {rows}")
+    if len(rows) != 12:
+        problems.append(f"the matrix has {len(rows)} rows, not the twelve kinds: {rows}")
 
     before = copy.deepcopy(host.view["preferences"])
     cell = page.locator('.nmatrix tr[data-category="run_finished"] td[data-channel="push"] .ncell')

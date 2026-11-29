@@ -25,12 +25,12 @@ describe("wikilinks", () => {
   });
   it("become app links with their label, and a missing page offers to be created", () => {
     const out = resolveWikilinks("Был с [[Алекс|Алексом]] в [[Токио]], см. [[Нет такой]].", index);
-    expect(out).toContain("[Алексом](/app/atlas/wiki/alex-k)");
-    expect(out).toContain("[Токио](/app/atlas/wiki/tokyo-trip-2027)");
-    expect(out).toContain(`[Нет такой](/app/atlas/wiki?create=${encodeURIComponent("Нет такой")})`);
+    expect(out).toContain("[Алексом](/app/atlas/memory/pages/alex-k)");
+    expect(out).toContain("[Токио](/app/atlas/memory/pages/tokyo-trip-2027)");
+    expect(out).toContain(`[Нет такой](/app/atlas/memory/pages?create=${encodeURIComponent("Нет такой")})`);
   });
   it("leave code alone, as the host's parser does", () => {
-    expect(resolveWikilinks("`[[Алекс]]` и [[Алекс]]", index)).toBe("`[[Алекс]]` и [Алекс](/app/atlas/wiki/alex-k)");
+    expect(resolveWikilinks("`[[Алекс]]` и [[Алекс]]", index)).toBe("`[[Алекс]]` и [Алекс](/app/atlas/memory/pages/alex-k)");
   });
   it("are listed once per page they reach", () => {
     expect(linkedSlugs("[[Алекс]] [[alex-k]] [[Токио]] [[Нет]]", index)).toEqual(["alex-k", "tokyo-trip-2027"]);
@@ -46,6 +46,11 @@ describe("the stream", () => {
   it("puts a fresh copy where its time says, without moving the rest", () => {
     expect(mergeDrop(list, { ...drop("b", "2026-11-28T11:00:00Z"), status: "failed" }).map((d) => `${d.id}:${d.status}`)).toEqual(["c:done", "b:failed", "a:done"]);
     expect(mergeDrop(list, drop("d", "2026-11-28T13:00:00Z")).map((d) => d.id)).toEqual(["d", "c", "b", "a"]);
+  });
+  it("keeps a filed drop filed when the send's older answer arrives after the event", () => {
+    const filed = { ...drop("e", "2026-11-28T13:00:00Z"), updated_at: "2026-11-28T13:00:02Z" };
+    const late = { ...drop("e", "2026-11-28T13:00:00Z", "queued"), updated_at: "2026-11-28T13:00:00Z" };
+    expect(mergeDrop([filed, ...list], late).map((d) => `${d.id}:${d.status}`)[0]).toBe("e:done");
   });
   it("replaces the row drawn before the host answered", () => {
     const local = mergeDrop(list, drop("local-1", "2026-11-28T13:00:00Z", "queued"));

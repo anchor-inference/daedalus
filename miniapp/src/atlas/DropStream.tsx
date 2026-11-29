@@ -141,7 +141,7 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
       await api.post(`/api/sessions/${session_id}/messages`, messageBody(words, {}));
       setText("");
       invalidate("/api/atlas/chat");
-      navigate(atlasPath("chat"));
+      navigate(atlasPath("today"));
     } catch (e) {
       toast(errorText(e));
     }
@@ -228,9 +228,9 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
 
 /** What the empty stream says: what this place is, what happens to a drop, where else knowledge comes from. */
 function Hero({ composer }: { composer: ReactNode }) {
-  const sources = atlasPath("sources");
-  const wiki = atlasPath("wiki");
-  const chat = atlasPath("chat");
+  const sources = atlasPath("telegram");
+  const wiki = atlasPath("pages");
+  const chat = atlasPath("today");
   return (
     <section className="atlas-hero" data-state="empty" aria-labelledby="atlas-hero-title">
       <div className="atlas-hero-head">
@@ -268,8 +268,8 @@ function KnowsSide({ toast }: { toast: (text: string) => void }) {
   }
   if (!data) return <aside className="atlas-drops-side" aria-busy="true" />;
   const c = data.counts;
-  const chat = atlasPath("chat");
-  const rows: [string, number, string][] = [["pages", c.nodes, atlasPath("wiki")], ["links", c.edges, atlasPath("graph")], ["clusters", c.clusters, atlasPath("graph")], ["needs", c.needs_you, atlasPath("drop")], ["lint", c.lint_open, atlasPath("lint")]];
+  const chat = atlasPath("today");
+  const rows: [string, number, string][] = [["pages", c.nodes, atlasPath("pages")], ["links", c.edges, atlasPath("graph")], ["clusters", c.clusters, atlasPath("graph")], ["needs", c.needs_you, atlasPath("incoming")], ["lint", c.lint_open, atlasPath("journal")]];
   return (
     <aside className="atlas-drops-side" aria-label={t("atlas.drop.sideLabel")}>
       <a className={`atlas-side-archivist tone-${data.archivist.needs_you ? "waiting" : data.archivist.compiling ? "running" : "idle"}`} href={chat} onClick={(e) => go(e, chat)} data-link="archivist">
@@ -303,7 +303,7 @@ function KnowsSide({ toast }: { toast: (text: string) => void }) {
           <h2 className="atlas-side-h">{t("atlas.drop.sideRecent")}</h2>
           <ul className="atlas-knows-recent">
             {data.recent.slice(0, 8).map((n) => {
-              const href = atlasPath("wiki", n.slug);
+              const href = atlasPath("pages", n.slug);
               return <li key={n.slug}><a href={href} onClick={(e) => go(e, href)} className="truncate" data-slug={n.slug}>{n.title}</a></li>;
             })}
           </ul>
@@ -316,7 +316,7 @@ function KnowsSide({ toast }: { toast: (text: string) => void }) {
 const STATUS_TONE: Record<string, string> = { queued: "idle", processing: "running", done: "done", needs_clarification: "waiting", failed: "failed" };
 
 function NodeLink({ node }: { node: DropNode }) {
-  const href = atlasPath("wiki", node.slug);
+  const href = atlasPath("pages", node.slug);
   if (node.deleted) return <span className="atlas-made gone" title={t("atlas.drop.gone")}><s>{node.title}</s></span>;
   return (
     <a className="atlas-made" href={href} onClick={(e) => go(e, href)} data-slug={node.slug}>
@@ -446,7 +446,6 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
               {drop.trace.map((s, i) => (
                 <li key={i} className={`atlas-step st-${s.status}`} data-step={s.step}>
                   <span className="atlas-step-mark" aria-hidden>{s.status === "running" ? <span className="atlas-spin" /> : s.status === "failed" ? <Icon name="close" size={12} /> : <Icon name="check" size={12} />}</span>
-                  {s.tool && <code className="atlas-tool">{s.tool}</code>}
                   {/* The host writes each step's sentence in English; its step names it in the reader's language. */}
                   <span className="atlas-step-text">{s.slug ? s.text : byId("atlas.trace", s.step === "clarify" && !s.tool ? "answered" : s.step, s.text)}</span>
                 </li>

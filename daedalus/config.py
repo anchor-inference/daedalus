@@ -1322,12 +1322,15 @@ NOTIFICATION_CATEGORIES = (
     "orchestrator_report",
     "agent_notify",
     "reminder",
+    "assistant",
     "spend",
     "system",
 )
 """Every kind of thing that may want the operator. ``spend`` (a balance under its threshold, the day's
 budget gone) is its own row because it is the one installation notice the operator wants in the
-General topic, while a service that is down or a change waiting for review stays off Telegram."""
+General topic, while a service that is down or a change waiting for review stays off Telegram.
+``assistant`` is Atlas speaking first (its suggestions and the morning brief): in the app only unless
+the operator turns a channel on, because nothing he did not ask for may ping his phone by default."""
 
 
 class NotifyCells(BaseModel):
@@ -1350,6 +1353,7 @@ def _default_matrix() -> dict[str, NotifyCells]:
         "orchestrator_report": NotifyCells(telegram="on"),
         "agent_notify": NotifyCells(telegram="urgent"),
         "reminder": NotifyCells(telegram="on"),
+        "assistant": NotifyCells(push="off", desktop="off", telegram="off"),
         "spend": NotifyCells(telegram="on"),
         "system": NotifyCells(),
     }
@@ -1641,6 +1645,45 @@ class AtlasConfig(BaseModel):
     """A page not touched for this long while an active page still links to it is reported as stale."""
     serendipity_count: int = Field(default=2, ge=0, le=10)
     """How many forgotten pages the nightly pass brings back beside what was touched recently; 0 = none."""
+    life: bool = True
+    """The background work between requests: episodes, roll-ups, the map, the profile, the brief. Off, only
+    compiling and the nightly hygiene run."""
+    life_usd_per_day: float = Field(default=0.25, ge=0)
+    """What the background work may cost over a rolling 24 hours, apart from compiling's ``usd_per_day``;
+    reached, a job stops as capped and the rest waits for the next wake. 0 = no model calls at all."""
+    life_tokens_per_day: int = Field(default=400_000, ge=0)
+    """The same bound for a plan or a local model, which has no price to sum: tokens over a rolling 24 hours."""
+    material_quiet_minutes: int = Field(default=20, ge=1, le=24 * 60)
+    """New drops wake the background work only once none has arrived for this long, so a burst is read once."""
+    material_min_hours: float = Field(default=2.0, ge=0.25, le=48)
+    """The least time between two runs woken by new drops; more drops never bring one forward."""
+    brief: bool = True
+    """Prepare a morning brief on Today: dates, reminders, open threads, what was reorganised overnight."""
+    brief_time: str = Field(default="08:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    """Local time the brief is published at (earlier if the operator arrives after a night away)."""
+    review_day: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "sun"
+    """The day of the weekly review."""
+    review_time: str = Field(default="18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    """Local time of the weekly review."""
+    nudges_per_day: int = Field(default=3, ge=0, le=20)
+    """Suggestions shown in a local day, besides the brief and reminders the operator asked for."""
+    nudge_repeat_days: int = Field(default=30, ge=1, le=365)
+    """A suggestion about the same thing is not shown again for this long unless what it is about changed."""
+    brief_telegram: bool = False
+    """Send the brief to Telegram as well. It leaves the machine, so it carries only titles of ordinary pages
+    and dates, never page text, quotes, the profile or anything private or sensitive; off unless chosen."""
+    brief_push: bool = False
+    """Send a push notification when the brief is ready; off unless chosen."""
+    chat_preset: str = ""
+    """The model the Atlas conversation answers with; empty = the default preset. The operator's visible choice:
+    background jobs never use it."""
+    read_chats: bool = False
+    """Let the Atlas conversation search ordinary chats' history, beyond their memory. That history holds tool
+    output, code and pasted keys, so it stays off unless chosen, and no background pass ever reads it."""
+    batch_messages: int = Field(default=25, ge=1, le=200)
+    """Imported messages of one day filed in one compiling call, at most."""
+    batch_chars: int = Field(default=12_000, ge=1000, le=200_000)
+    """The most text one batch of imported messages may carry; a longer day is split."""
 
 
 class AssistConfig(BaseModel):
@@ -1911,17 +1954,20 @@ question (no AskUser: a main orchestrator paused on a question could not hear it
 Its own tools share names with other roles' tools (the companion's Delegate and Projects, the
 project orchestrator's Answer), so they live in a registry of their own and this list is the whole of it."""
 
-ARCHIVIST_TOOLS = [
-    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
-    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+ATLAS_TOOLS = [
+    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "WikiReshape",
+    "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+    "RemindMe", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "AskUser", "HistorySearch", "HistoryExpand",
+    "HistorySearch", "HistoryExpand",
 ]
-"""Everything the Archivist of Atlas may call: the wiki's tools, the read-only Telegram tools, and asking the
-operator and reading back its own conversation. No shell, no file tools, no web beyond WebClip, no subagents,
-no MCP, no memory, no tool search: it reads sensitive pages, and anything else on its surface would be a
-way for them to leave. Like the main orchestrator's, its tools live in a registry of their own, so a tool
-added to the host later never reaches it by default; this list is the whole of that registry."""
+"""Everything the assistant of Atlas may call: the wiki's tools, the read-only Telegram ones, reading Daedalus's
+memory (never writing it), and reading back its own conversation. No shell, no file tools, no web beyond
+WebClip, no subagents, no MCP, no memory writes, no tool search, and no AskUser: it keeps its wiki for itself
+and decides rather than asks. It reads sensitive pages, and anything else on its surface would be a way for
+them to leave. Its tools live in a registry of their own, so a tool added to the host later never reaches it
+by default; this list is the whole of that registry. ``ChatLookup`` is on the list but refused by the session's
+tool policy while ``[atlas] read_chats`` is off."""
 
 
 class WebhookConfig(BaseModel):

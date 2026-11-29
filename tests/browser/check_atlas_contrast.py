@@ -51,7 +51,7 @@ AUDIT = r"""
     return colour;
   };
   const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && +s.opacity > 0.05 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
-  const scope = document.querySelector(".atlas-page, .atlas-chat, .screen, .sheet, [role=dialog]") ? document : document;
+  const scope = document;
   const faults = [];
   const where = (el) => { const parts = []; for (let e = el; e && parts.length < 3; e = e.parentElement) parts.unshift(e.tagName.toLowerCase() + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "")); return parts.join(" > "); };
   const walker = document.createTreeWalker(scope.body, NodeFilter.SHOW_TEXT);
@@ -98,13 +98,16 @@ AUDIT = r"""
 """
 
 PRIMARY = {
-    "/atlas": ".atlas-composer",
-    "/atlas/chat": ".atlas-chat .composer",
-    "/atlas/wiki": ".atlas-tree-filter, .atlas-wiki input[type=search], .page-header input",
-    "/atlas/kinds": ".atlas-kind-card",
-    "/atlas/graph": ".atlas-graph canvas, .atlas-graph svg, .atlas-graph-canvas",
-    "/atlas/sources": ".atlas-sources .btn, .atlas-sources button",
-    "/atlas/lint": ".atlas-lint-tabs, .atlas-lint .tabs-list",
+    "/atlas": ".atlas-today .composer-field",
+    "/atlas/sources/incoming": ".atlas-composer",
+    "/atlas/memory/pages": ".atlas-tree-filter, .atlas-wiki input[type=search], .page-header input",
+    "/atlas/memory/kinds": ".atlas-kind-card",
+    "/atlas/memory/graph": ".atlas-graph canvas, .atlas-graph svg, .atlas-graph-canvas",
+    "/atlas/memory/journal": ".atlas-run, .atlas-journal [data-state='empty']",
+    "/atlas/people": ".atlas-people-search, .atlas-hero[data-state]",
+    "/atlas/timeline": ".atlas-month, .atlas-hero[data-state]",
+    "/atlas/sources/telegram": ".atlas-sources .btn, .atlas-sources button",
+    "/atlas/sources/vault": ".atlas-sources .btn, .atlas-sources button",
 }
 """Each screen's primary control: what a phone must show without the page being scrolled."""
 
@@ -124,7 +127,8 @@ PHONE = r"""
 }
 """
 
-SCREENS = ["/atlas", "/atlas/wiki", "/atlas/wiki/tokyo-trip-2027", "/atlas/kinds", "/atlas/graph", "/atlas/chat", "/atlas/sources", "/atlas/lint", "/settings/atlas"]
+SCREENS = ["/atlas", "/atlas/memory/pages", "/atlas/memory/pages/tokyo-trip-2027", "/atlas/memory/kinds", "/atlas/memory/graph", "/atlas/memory/journal", "/atlas/people",
+           "/atlas/people/alex-k", "/atlas/timeline", "/atlas/sources/incoming", "/atlas/sources/telegram", "/atlas/sources/vault", "/atlas/settings", "/settings/atlas"]
 
 
 def audit(page: Page, label: str, faults: list[str]) -> None:
@@ -150,15 +154,26 @@ def main() -> int:
                         faults += [f"{width} {scheme} {path}: {f}" for f in page.evaluate(PHONE, PRIMARY[path])]
                 ATLAS.empty = True
                 try:
-                    page.goto(f"{BASE}/atlas?token=t&lang=ru")
+                    page.goto(f"{BASE}/atlas/sources/incoming?token=t&lang=ru")
                     page.wait_for_selector(".atlas-hero")
-                    audit(page, f"{width} {scheme} /atlas (empty)", faults)
+                    audit(page, f"{width} {scheme} incoming (empty)", faults)
                     if width < 500:
-                        faults += [f"{width} {scheme} /atlas (empty): {f}" for f in page.evaluate(PHONE, ".atlas-hero .atlas-composer")]
+                        faults += [f"{width} {scheme} incoming (empty): {f}" for f in page.evaluate(PHONE, ".atlas-hero .atlas-composer")]
                 finally:
                     ATLAS.empty = False
+                # An empty vault: every place is a first screen, read as well as a full one.
+                ATLAS.blank = True
+                try:
+                    for path in ("/atlas", "/atlas/people", "/atlas/timeline", "/atlas/memory/journal"):
+                        page.goto(f"{BASE}{path}?token=t&lang=ru")
+                        page.wait_for_selector(".atlas-hero[data-state], .atlas-journal [data-state='empty']")
+                        audit(page, f"{width} {scheme} {path} (empty vault)", faults)
+                        if width < 500 and path in PRIMARY:
+                            faults += [f"{width} {scheme} {path} (empty vault): {f}" for f in page.evaluate(PHONE, PRIMARY[path])]
+                finally:
+                    ATLAS.blank = False
                 page.goto(f"{BASE}/atlas?token=t&lang=ru")
-                page.wait_for_selector(".atlas-drop")
+                page.wait_for_selector(".atlas-today .composer-field")
                 page.keyboard.press("Control+Shift+Space")
                 if page.locator(".atlas-capture, [role=dialog]").count():
                     audit(page, f"{width} {scheme} quick capture", faults)

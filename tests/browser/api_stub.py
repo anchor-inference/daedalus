@@ -74,7 +74,7 @@ ENVIRONMENTS = {"local": "container", "available": ["container"], "host_bridge":
                 "host_configured": True, "workspaces_root": "/data/workspaces", "home": "/home/you"}
 """Where a folder may live: a Docker installation without the host terminal bridge."""
 
-NOTIFICATION_CATEGORIES = ["run_finished", "question", "permission", "run_failed", "staff_turn", "staff_review", "orchestrator_report", "agent_notify", "reminder", "spend", "system"]
+NOTIFICATION_CATEGORIES = ["run_finished", "question", "permission", "run_failed", "staff_turn", "staff_review", "orchestrator_report", "agent_notify", "reminder", "assistant", "spend", "system"]
 
 
 def notification_preferences(**over: object) -> dict[str, object]:

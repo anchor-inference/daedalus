@@ -72,6 +72,16 @@ export type ComposerHandle = {
   replace: (text: string) => void;
 };
 
+/** A second action beside the send: Atlas's Save keeps the draft (words, a link, files) as a drop instead of
+ *  asking about it. `send` names the send itself there ("Ask"), since two unnamed circles would not say which is which. */
+export type ComposerSave = { label: string; send: string; onSave: (text: string, files: File[]) => Promise<void> };
+
+/** Only a link, or only attachments: what is kept rather than asked about, so Enter saves it. */
+export function savesFirst(text: string, files: number): boolean {
+  const words = text.trim();
+  return (files > 0 && !words) || /^https?:\/\/\S+$/.test(words);
+}
+
 export type ComposerProps = {
   sessionId: string;
   status: ComposerStatus;
@@ -166,6 +176,7 @@ export type ComposerProps = {
   /** Ask a side question about the chat (`/btw`, or the helpers' menu): the question, or "" to open its
    *  window on an empty field. Never a message to the chat, so never a steer while a run is on. */
   onBtw?: (question: string) => void;
+  save?: ComposerSave;
 };
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
@@ -388,8 +399,30 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       setProgress(null);
     }
   }
+  async function keep() {
+    const keeping = props.save;
+    if (!keeping || sending || (!draft.trim() && files.length === 0)) return;
+    setSending(true);
+    try {
+      await keeping.onSave(draft.trim(), files);
+      setDraftState("");
+      clearDraft(sessionId);
+      setFiles([]);
+      if (fileInput.current) fileInput.current.value = "";
+      haptic("light");
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setSending(false);
+    }
+  }
+  const keepFirst = !!props.save && status !== "running" && savesFirst(draft, files.length);
   function primary() {
     if (sideQuestion(draft)) return;
+    if (keepFirst) {
+      void keep();
+      return;
+    }
     if (action === "stop") onStop();
     else if (action === "reply") void reply();
     else void send();
@@ -463,6 +496,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       e.preventDefault();
       if (sideQuestion(draft)) return;
       if (action === "reply") void reply();
+      else if (keepFirst) void keep();
       else void send();
     } else if (intent === "model") {
       e.preventDefault();
@@ -538,7 +572,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const ctx = props.context ?? null;
   const pct = ctx && ctx.window > 0 ? Math.round((100 * ctx.tokens) / ctx.window) : null;
   const steers = props.midRun === "steer";
-  const primaryLabel = action === "stop" ? t("session.stop") : action === "reply" ? t("composer.reply") : action === "queue" ? t(steers ? "composer.steer.send" : "composer.queue") : t("session.send");
+  const primaryLabel = keepFirst ? props.save!.label : action === "stop" ? t("session.stop") : action === "reply" ? t("composer.reply") : action === "queue" ? t(steers ? "composer.steer.send" : "composer.queue") : props.save ? props.save.send : t("session.send");
   const fieldWords = steers && status === "running" ? t("session.composer.running.steer") : t(placeholderKey(status, asking));
   const place = composerContext(props.place);
 
@@ -715,6 +749,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             {/* A written pill turns the circle into Queue, and Stop must not go with it: the run is
                 still on, and the shortcut alone is not a way to stop it on a phone. */}
             {action === "queue" && <button type="button" className="iconbtn flat stop-aside" onClick={onStop} aria-label={t("session.stop")} title={t("session.stop")}><Icon name="stop" size={16} /></button>}
+            {props.save && action !== "stop" && action !== "reply" && (
+              // On a phone the word shows only while there is something to save: an empty field's Save is its
+              // icon, so the model's name beside it keeps its room.
+              <button type="button" className={`btn small composer-save ${keepFirst ? "primary" : ""} ${phone && !draft.trim() && files.length === 0 ? "icon-only" : ""}`}
+                onClick={() => void keep()} disabled={sending || (!draft.trim() && files.length === 0)}
+                data-action="composer-save" title={props.save.label} aria-label={props.save.label}>
+                <Icon name="download" size={16} />{(!phone || draft.trim() || files.length > 0) && props.save.label}
+              </button>
+            )}
             <button type="button" className={`roundbtn primary ${action}`} onClick={primary} disabled={!enabled || fileReadySession !== sessionId || (phone && offline && action !== "stop")} aria-label={primaryLabel} title={primaryLabel} data-action={action}>
               <Icon name={action === "stop" ? "stop" : action === "reply" ? "send" : "up"} />
             </button>

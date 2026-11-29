@@ -22,8 +22,8 @@ from protocore.contracts.types import MessageRole, TextBlock
 
 from daedalus.atlas.extract import Extractors, FetchedPage
 from daedalus.atlas.ingest import RuleCompiler
-from daedalus.atlas.prompts import ARCHIVIST
-from daedalus.config import ARCHIVIST_TOOLS, AtlasConfig, Settings
+from daedalus.atlas.prompts import ASSISTANT
+from daedalus.config import ATLAS_TOOLS, AtlasConfig, Settings
 from daedalus.extensions import api_atlas_chat
 from daedalus.extensions.atlas import AtlasService
 from daedalus.extensions.board import Board
@@ -41,10 +41,11 @@ from tests.unit.test_session_runner import ScriptedProvider
 from tests.unit.test_tool_surface import _manager
 
 EXPECTED_SURFACE = {
-    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
-    "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "WikiReshape",
+    "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+    "RemindMe", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "AskUser", "HistorySearch", "HistoryExpand",
+    "HistorySearch", "HistoryExpand",
 }
 """Written out rather than read from the config, so widening the allowlist is a change to this test too."""
 
@@ -94,18 +95,23 @@ async def test_the_archivists_surface_is_exactly_its_list_and_nothing_the_host_a
     manager = await _manager(settings, db)
     try:
         own = {tool.name for tool in manager.atlas_tools.list_all()}
-        assert own == EXPECTED_SURFACE == set(ARCHIVIST_TOOLS)
+        assert own == EXPECTED_SURFACE == set(ATLAS_TOOLS)
+        # It decides rather than asks, and nothing of the host's that writes memory or reaches outside is on it.
+        assert not {"AskUser", "Remember", "Forget", "Exec", "ToolSearch"} & own
         assert not manager.atlas_tools.tool_groups()
         # Every other tool of the host — shell, files, web, subagents, memory, MCP, ToolSearch — stays out.
         host = {tool.name for tool in manager.tools.list_all()}
         assert {"Exec", "Read", "Write", "WebFetch", "WebSearch", "SubAgent", "SpawnAgent", "Remember", "Recall", "ToolSearch", "McpEnable"} <= host
         assert not (host - EXPECTED_SURFACE) & own
         # The wiki's own tools are nobody else's: only the reader for ordinary chats is in the host's registry.
-        assert "AtlasAsk" in host and not (EXPECTED_SURFACE - {"AskUser", "HistorySearch", "HistoryExpand"}) & host
+        assert "AtlasAsk" in host and not (EXPECTED_SURFACE - {"HistorySearch", "HistoryExpand"}) & host
         state = await manager.create_session("archivist", metadata={"atlas": True})
         assert manager.is_atlas(state) and manager.registry_for(state) is manager.atlas_tools
         policy = manager.tool_policy_for(state)
-        assert not policy.blocked & own
+        # Reading ordinary chats is off until the operator allows it, and then it is on the surface.
+        assert policy.blocked & own == {"ChatLookup"}
+        manager.config = manager.config.model_copy(update={"atlas": manager.config.atlas.model_copy(update={"read_chats": True})})
+        assert not manager.tool_policy_for(state).blocked & own
         # The operator may still switch one off, as on the main orchestrator.
         state.metadata["tools_off"] = ["WebClip"]
         assert "WebClip" in manager.tool_policy_for(state).blocked
@@ -180,7 +186,9 @@ async def test_the_chat_routes_answer_the_archivists_session(settings: Settings,
         api = FastAPI()
         api_atlas_chat.register(api, app, lambda: {})  # type: ignore[arg-type]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://127.0.0.1") as client:
-            assert (await client.get("/api/atlas/chat")).json() == {"session_id": "", "model": "", "busy": False}
+            # Before the first opening the chip already names the model that would answer, with its price.
+            empty = (await client.get("/api/atlas/chat")).json()
+            assert empty["session_id"] == "" and not empty["busy"] and {"model", "model_name", "billing", "usd_in", "usd_out"} <= set(empty)
             made = (await client.post("/api/atlas/chat")).json()["session_id"]
             assert made and (await client.post("/api/atlas/chat")).json()["session_id"] == made
             view = (await client.get("/api/atlas/chat")).json()
@@ -234,7 +242,7 @@ async def test_wiki_tools_search_create_patch_merge_and_read_through_the_pipelin
     slug = created.metadata["slug"]
     page = await service.store.get_node(slug, include_sensitive=True)
     assert page is not None and page["raw_refs"] == [source.metadata["raw_id"]] and (service.vault_dir / "wiki").exists()
-    assert not (await _call(tools.wiki_create, context, confidence=0.9, title="x", kind="nonsense", body="", summary="")).content.startswith("created")
+    assert not (await _call(tools.wiki_create, context, confidence=0.9, title="x", kind="не вид!", body="", summary="")).content.startswith("created")
     refused = await _call(tools.wiki_patch, context, confidence=0.9, slug=slug, patch="Цена 40000 ₽", reason="  ")
     assert refused.is_error and "say why" in refused.content
     patched = await _call(tools.wiki_patch, context, confidence=0.9, slug=named["trip"], patch="Ночь в [[" + slug + "]].", reason="добавлен рёкан", raw_ref=source.metadata["raw_id"])
@@ -262,7 +270,7 @@ async def test_a_write_under_the_bar_is_refused_until_the_operator_has_said_yes(
     service, named = await _service(db, settings, pages=5)
     context = _context(monkeypatch, _fake_manager(service, db))
     unsure = await _call(tools.wiki_create, context, title="Может быть, встреча", kind="event", body="Кажется, в пятницу.", summary="?", confidence=0.6)
-    assert unsure.is_error and "AskUser" in unsure.content
+    assert unsure.is_error and "settled: false" in unsure.content
     assert await service.store.get_node("может-быть-встреча", include_sensitive=True) is None
     assert (await _call(tools.wiki_patch, context, slug=named["trip"], patch="?", reason="догадка", confidence=0.5)).is_error
     sure = await _call(tools.wiki_create, context, title="Может быть, встреча", kind="event", body="В пятницу.", summary="Встреча",
@@ -271,7 +279,7 @@ async def test_a_write_under_the_bar_is_refused_until_the_operator_has_said_yes(
     # A link is held to the same bar: a guessed edge is refused, the operator's yes lets it through.
     guess = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="contradicts",
                         why="может быть, он против поездки", confidence=0.5)
-    assert guess.is_error and "AskUser" in guess.content
+    assert guess.is_error and "link rather than merge" in guess.content
     assert await db.fetchone("SELECT 1 FROM atlas_edges") is None
     asked = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="contradicts",
                         why="он сам сказал, что против поездки", confidence=0.5, operator_confirmed=True)
@@ -311,7 +319,7 @@ async def test_a_date_goes_into_the_calendar_with_a_way_back_to_its_page(db: Dat
     assert not made.is_error, made.content
     event = await db.fetchone("SELECT title, description FROM calendar_events WHERE id = ?", (made.metadata["event_id"],))
     # The way back is a link the Calendar screen draws: a wikilink there was plain text.
-    assert event is not None and event["title"] == "Вылет в Токио" and f"(/app/atlas/wiki/{quote(named['trip'])})" in event["description"]
+    assert event is not None and event["title"] == "Вылет в Токио" and f"(/app/atlas/memory/pages/{quote(named['trip'])})" in event["description"]
     reminders = await service.store.list_reminders(node_slug=named["trip"])
     assert reminders[0]["calendar_event_id"] == made.metadata["event_id"]
     # A bare date, as a drop names one, is an all-day event (the calendar refuses a start with no offset).
@@ -376,7 +384,7 @@ async def test_a_hand_over_refuses_a_sensitive_page_by_name_and_sends_nothing(se
 
 
 async def test_a_shared_session_has_no_atlas_tool_at_all(settings: Settings, db: Database) -> None:
-    every = {"AtlasAsk", *EXPECTED_SURFACE} - {"AskUser", "HistorySearch", "HistoryExpand"}
+    every = {"AtlasAsk", *EXPECTED_SURFACE} - {"HistorySearch", "HistoryExpand"}
     assert share_tools.withheld_names(every) == every
     assert {share_tools.kind_of(name) for name in every} == {"wiki"}
     manager = await _manager(settings, db)
@@ -417,12 +425,12 @@ async def test_a_scripted_archivist_turn_writes_a_page_file_and_an_edge_with_its
         await manager.submit(session_id, "Запиши: Мария Соколова будет нашим гидом в Киото")
         await until_await(lambda: _idle(manager, session_id), "the Archivist's turn ended", timeout=60)
         first = provider.requests[0]
-        assert {tool.name for tool in first.tools or []} == EXPECTED_SURFACE
+        assert {tool.name for tool in first.tools or []} == EXPECTED_SURFACE - {"ChatLookup"}
         system = "\n".join(m.content_blocks[0].text for m in first.messages if m.role is MessageRole.system and isinstance(m.content_blocks[0], TextBlock))
-        assert ARCHIVIST.split("\n", 1)[0] in system and "Мои правила" not in system
+        assert ASSISTANT.split("\n", 1)[0] in system and "Мои правила" not in system
         opening = next(m for m in first.messages if m.role is MessageRole.user)
         context_text = "".join(b.text for b in opening.content_blocks if isinstance(b, TextBlock))
-        assert "Мои правила" in context_text and "page(s)" in context_text
+        assert "Мои правила" in context_text and "pages (" in context_text
         created = [slug for (slug,) in await db.fetchall("SELECT slug FROM atlas_nodes WHERE title = 'Мария Соколова' AND deleted_at IS NULL")]
         assert len(created) == 1, created
         page = await service.store.get_node(created[0], include_sensitive=True)
@@ -457,7 +465,7 @@ async def test_the_archivists_turn_gives_its_telegram_tools_the_one_store_of_the
         state = await manager.get_state(await office.ensure())
         assert state is not None
         notes = await office.turn_notes(state)
-        assert notes is not None and "page(s)" in notes and "schema.md" in notes
+        assert notes is not None and "pages (" in notes and "<atlas-schema>" in notes
         assert manager.atlas_telegram.store is service.store  # type: ignore[attr-defined]
         ordinary = await manager.create_session("chat")
         assert await office.turn_notes(ordinary) is None

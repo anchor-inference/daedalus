@@ -793,7 +793,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         if manager.is_atlas(state):
             # The Archivist's history holds the sensitive pages it read and its tools are the wiki's: a link
             # withholds the tools, not the history, so its conversation is never shared at all.
-            raise HTTPException(403, "the Archivist's conversation is never shared")
+            raise HTTPException(403, "Atlas's conversation is never shared")
         policy = await policy_of(session_id, body.policy)
         try:
             made = await found.create(session_id, expires_hours=body.expires_hours, label=body.label, password=body.password, policy=policy)

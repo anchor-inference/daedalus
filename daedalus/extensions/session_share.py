@@ -188,7 +188,7 @@ class SessionShares:
         if json.loads(found["metadata"] or "{}").get("atlas"):
             # The Archivist's history holds the operator's sensitive pages as it read them; withholding its
             # tools would still show a visitor every page already in the transcript.
-            raise ValueError("the Archivist's conversation is never shared by a link: it reads the wiki's sensitive pages")
+            raise ValueError("Atlas's conversation is never shared by a link: it reads the wiki's sensitive pages")
         if expires_hours is not None and not 0 < expires_hours <= EXPIRY_HOURS_MAX:
             raise ValueError(f"a link expires within {EXPIRY_HOURS_MAX} hours, or never")
         hashed = await asyncio.to_thread(hash_password, check_new_password(password)) if password is not None else None

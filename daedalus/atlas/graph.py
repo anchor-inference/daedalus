@@ -68,7 +68,8 @@ async def neighbourhood(
     ignored (a typo would otherwise return the root alone and look like a lonely page), each page
     carries how far it is, and the result is capped nearest first with ``truncated`` saying so."""
     if relations is not None:
-        unknown = [r for r in relations if r not in VALID_RELATIONS]
+        known = {w["word"] for w in await store.vocabulary("relation")}
+        unknown = [r for r in relations if r not in known]
         if unknown:
             raise AtlasError(f"Unknown relation(s): {', '.join(unknown)}")
     sub = await store.neighbors(slug, depth=depth, relations=relations, include_sensitive=include_sensitive)

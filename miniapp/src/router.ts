@@ -21,16 +21,28 @@ export const ORCHESTRATION = `${BASE}/orchestration`;
  *  home there. */
 export const ORCHESTRATION_LIST = `${BASE}/orchestration/projects`;
 
-/** Atlas mode's home: the stream of drops, where anything is thrown in. */
+/** Atlas mode's home: Today, the assistant with the day around it. */
 export const ATLAS = `${BASE}/atlas`;
 
-/** An Atlas destination, `/app/atlas/<view>/<what>`: a page by its slug under `wiki`, a drop by its id
- *  under `drop`, a kind under `kinds`. `query` carries the rest (the graph's focus, a special file). */
-export function atlasPath(view: string, what?: string | null, query?: Record<string, string | null | undefined>): string {
-  let p = `${ATLAS}/${encodeURIComponent(view)}`;
+/** Every place of the mode by its name, and the address it lives at: the six destinations, with the tabs of
+ *  Memory and Sources under theirs. */
+export const ATLAS_PLACES = {
+  today: "today", pages: "memory/pages", kinds: "memory/kinds", graph: "memory/graph", journal: "memory/journal",
+  people: "people", timeline: "timeline", incoming: "sources/incoming", telegram: "sources/telegram", vault: "sources/vault", settings: "settings",
+} as const;
+export type AtlasPlace = keyof typeof ATLAS_PLACES;
+
+/** An Atlas address, `/app/atlas/<place>/<what>`: a page by its slug under `pages`, a drop by its id under
+ *  `incoming`, a kind under `kinds`, a person under `people`. `query` carries the rest (the graph's focus). */
+export function atlasPath(place: AtlasPlace, what?: string | null, query?: Record<string, string | null | undefined>): string {
+  let p = `${ATLAS}/${ATLAS_PLACES[place]}`;
   if (what) p += `/${encodeURIComponent(what)}`;
   return withQuery(p, query);
 }
+
+/** The mode's addresses before it was the assistant, and where each lives now: a saved link or a bookmark
+ *  still lands on the same thing. */
+export const ATLAS_MOVED: Record<string, AtlasPlace> = { drop: "incoming", wiki: "pages", kinds: "kinds", graph: "graph", chat: "today", lint: "journal" };
 
 /** The desktop's page of projects: a table in the conversation's place, where a phone opens the
  *  projects sheet instead. A query on the start screen rather than a screen of its own, because it is

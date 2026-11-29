@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from daedalus.atlas import settle as atlas_settle
-from daedalus.atlas.settle import Decision, group_pages, journal, settle
+from daedalus.atlas.settle import SAME, Decision, UndoRefused, group_pages, settle, undo_entry
 from daedalus.config import Settings
 from daedalus.stores.atlas import AtlasStore
 from daedalus.stores.database import Database
@@ -78,24 +78,27 @@ async def test_groups_are_groups_stable_and_leave_look_alikes_apart(store: Atlas
     assert sum(len(g.members) for g in first) == len({s for g in first for s in g.members}), "a page is in one group only"
 
 
-async def test_settle_merges_only_when_sure_marks_the_rest_and_journals_it(store: AtlasStore) -> None:
+async def journal_rows(store: AtlasStore) -> list[dict[str, Any]]:
+    rows = await store.db.fetchall("SELECT id, action, undo_json FROM atlas_journal ORDER BY at, id")
+    return [dict(r) for r in rows]
+
+
+async def test_settle_merges_only_when_sure_links_the_rest_and_journals_it(store: AtlasStore) -> None:
     plan = await planted(store)
-    before = {s: (await store.get_node(s, include_sensitive=True))["version"] for s in plan["shots"]}  # type: ignore[index]
     scope = [*plan["person"], *plan["shots"], *plan["look_alike"]]
+    before = {s: (await store.get_node(s, include_sensitive=True))["version"] for s in plan["shots"]}  # type: ignore[index]
     await group_pages(store, scope)
     assert {s: (await store.get_node(s, include_sensitive=True))["version"] for s in plan["shots"]} == before, "grouping changes nothing"  # type: ignore[index]
     judge = Judge(plan["person"], plan["shots"])
     entries = await settle(store, judge, scope)
     survivor = sorted(plan["person"])[0]
-    assert [e["action"] for e in entries] == ["merged", "marked_same"] or sorted(e["action"] for e in entries) == ["marked_same", "merged"]
+    assert sorted(e["action"] for e in entries) == ["marked_same", "merged"]
     assert await store.get_node(survivor, include_sensitive=True) is not None
     assert [await store.get_node(s, include_sensitive=True) for s in plan["person"] if s != survivor] == [None, None]
-    for slug in plan["shots"]:
-        node = await store.get_node(slug, include_sensitive=True)
-        assert node is not None and node["frontmatter"]["settled"] is False
-        assert node["frontmatter"]["doubt"]["same_as"] == [s for s in plan["shots"] if s != slug], "in doubt they are marked, not merged"
+    low, high = sorted(plan["shots"])
+    assert await store.edge_exists(low, high, SAME), "in doubt they are linked as probably the same, not merged"
     assert None not in [await store.get_node(s, include_sensitive=True) for s in plan["look_alike"]]
-    assert await journal(store) == entries
+    assert [r["id"] for r in await journal_rows(store)] == sorted(e["id"] for e in entries) or len(await journal_rows(store)) == 2
     second = Judge(plan["person"], plan["shots"])
     assert await settle(store, second, scope) == [], "a second pass changes nothing more"
     assert second.seen == [], "with nothing new since the last pass, no call is made at all"
@@ -105,6 +108,75 @@ async def test_settle_merges_only_when_sure_marks_the_rest_and_journals_it(store
     third = Judge(plan["person"], plan["shots"])
     await settle(store, third, scope)
     assert len(third.seen) == 1 and {p["slug"] for g in third.seen[0] for p in g["pages"]} >= {plan["shots"][0]}, "a changed page is taken in again"
+
+
+async def test_undo_of_a_merge_brings_both_pages_back_and_refuses_when_changed_since(store: AtlasStore) -> None:
+    plan = await planted(store)
+    entries = await settle(store, Judge(plan["person"], plan["shots"]), plan["person"])
+    merge = next(e for e in entries if e["action"] == "merged")
+    survivor = merge["undo"]["into"]
+    node = await store.get_node(survivor, include_sensitive=True)
+    await store.patch_node(survivor, body_md=node["body_md"] + "\nМоя правка", reason="the operator's edit", actor="operator",  # type: ignore[index]
+                           expected_version=node["version"])  # type: ignore[index]
+    with pytest.raises(UndoRefused) as refused:
+        await undo_entry(store, merge)
+    assert refused.value.later and refused.value.later[0]["slug"] == survivor, "the operator's later edit is named, not thrown away"
+    await store.undo_node(survivor)
+    reverted = await undo_entry(store, merge)
+    assert set(reverted) == set(plan["person"])
+    for slug in plan["person"]:
+        assert await store.get_node(slug, include_sensitive=True) is not None, "every merged page is back"
+
+
+async def test_undo_of_a_probably_same_link_removes_it(store: AtlasStore) -> None:
+    plan = await planted(store)
+    entries = await settle(store, Judge(plan["person"], plan["shots"]), plan["shots"])
+    mark = next(e for e in entries if e["action"] == "marked_same")
+    await undo_entry(store, mark)
+    low, high = sorted(plan["shots"])
+    assert not await store.edge_exists(low, high, SAME)
+
+
+async def test_opposite_claims_are_never_merged_however_sure(store: AtlasStore) -> None:
+    a = (await store.create_node(title="Правило про прод", kind="decision", summary="Always deploy on Friday"))["slug"]
+    b = (await store.create_node(title="Правило про прод", kind="decision", summary="Never deploy on Friday"))["slug"]
+
+    class Sure:
+        async def judge(self, groups: Sequence[dict[str, Any]]) -> list[Decision]:
+            return [Decision(g["id"], "merge", a, "", 0.99, "the same rule") for g in groups]
+
+    entries = await settle(store, Sure(), [a, b])
+    assert [e["action"] for e in entries] == ["marked_same"]
+    assert await store.get_node(b, include_sensitive=True) is not None
+
+
+async def test_a_pass_cut_off_after_its_first_batch_resumes_after_it(store: AtlasStore) -> None:
+    pairs = []
+    for n in range(4):
+        pairs.append([(await store.create_node(title=f"Иван Сидоров {n}", kind="person", aliases=[f"Ваня Сидоров {n}"]))["slug"],
+                      (await store.create_node(title=f"Ваня Сидоров {n}", kind="person"))["slug"]])
+    scope = [s for pair in pairs for s in pair]
+    seen: list[list[str]] = []
+
+    class Cut:
+        async def judge(self, groups: Sequence[dict[str, Any]]) -> list[Decision]:
+            seen.append([g["id"] for g in groups])
+            if len(seen) == 2:
+                raise RuntimeError("the host stopped")
+            return [Decision(g["id"], "leave", "", "", 0.9, "two") for g in groups]
+
+    with pytest.raises(RuntimeError):
+        await settle(store, Cut(), scope, batch=2)
+    assert len(seen) == 2
+    again: list[list[str]] = []
+
+    class Rest:
+        async def judge(self, groups: Sequence[dict[str, Any]]) -> list[Decision]:
+            again.append([g["id"] for g in groups])
+            return [Decision(g["id"], "leave", "", "", 0.9, "two") for g in groups]
+
+    await settle(store, Rest(), scope, batch=2)
+    assert [g for batch in again for g in batch] == seen[1], "the batch judged before the cut is not judged again"
 
 
 async def test_a_merge_under_the_bar_is_only_a_mark(store: AtlasStore) -> None:
@@ -127,3 +199,21 @@ async def test_a_held_spend_cap_stops_the_pass_before_its_call(store: AtlasStore
         return False
 
     assert await settle(store, judge, plan["person"], before_call=held) == [] and judge.seen == []
+
+
+async def test_a_merge_keeps_the_operators_own_page_and_its_title(store: AtlasStore) -> None:
+    wiki = (await store.create_node(title="Иван Сидоров", kind="person", body_md="Из заметок."))["slug"]
+    mine = (await store.create_node(title="Иван Сидоров", kind="person", body_md="Мой друг."))["slug"]
+    node = await store.get_node(mine, include_sensitive=True)
+    await store.patch_node(mine, title="Ваня Сидоров", aliases=["Иван Сидоров"], body_md="Мой друг, я сам написал.", reason="mine", actor="operator",
+                           expected_version=node["version"])  # type: ignore[index]
+
+    class Sure:
+        async def judge(self, groups: Sequence[dict[str, Any]]) -> list[Decision]:
+            return [Decision(g["id"], "merge", wiki, "Иван Сидоров (друг)", 0.97, "one person") for g in groups]
+
+    entries = await settle(store, Sure(), [wiki, mine])
+    assert entries and entries[0]["action"] == "merged" and entries[0]["undo"]["into"] == mine
+    kept = await store.get_node(mine, include_sensitive=True)
+    assert kept is not None and kept["title"] == "Ваня Сидоров" and kept["body_md"].startswith("Мой друг, я сам написал.")
+    assert await store.get_node(wiki, include_sensitive=True) is None

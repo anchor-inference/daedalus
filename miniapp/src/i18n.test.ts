@@ -32,6 +32,8 @@ const SAME_IN_BOTH = [
   // Two of the tunnels of the public address, by their own names.
   "address.provider.ngrok",
   "address.provider.tailscale",
+  // Sources' tab for the messenger, by its own name.
+  "atlas.sources.telegram",
   // The kind under an attached file's name: a PDF is called a PDF in Russian too.
   "attach.kind.pdf",
   // A card's move in its history is the two column names and an arrow; its priority's words end in

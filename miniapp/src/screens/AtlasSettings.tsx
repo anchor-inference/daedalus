@@ -9,8 +9,13 @@
 
 import { useEffect, useState } from "react";
 import { Button, Select, Switch } from "../ui/primitives";
-import { api, type Settings } from "../api";
+import { relTime, usd } from "../format";
+import { invalidate } from "../store";
+import { errorText } from "../ui";
+import type { Runs } from "../atlas/types";
+import { api, type NotificationPreferences, type Settings } from "../api";
 import { plural, t } from "../i18n";
+import { navigate } from "../router";
 import { Page, PageHeader } from "../shell";
 import { prime } from "../store";
 import { CompilePanel } from "../atlas/compile";
@@ -26,7 +31,72 @@ const DEFAULTS: AtlasSection = {
   enabled: true, concurrent_drops: 2, compile_preset: "", compile_effort: "", vision_preset: "", vision_effort: "",
   max_file_mb: 25, max_drop_mb: 100, nightly: true, nightly_hour: 3,
   usd_per_day: 1, usd_per_import: 3, confirm_import_usd: 0.5, auto_usd_per_mtok: 2, questions_open: 5, question_every: 100,
+  chat_preset: "", read_chats: false, brief: true, brief_time: "08:30", review_day: "sun", review_time: "18:00", nudges_per_day: 3,
+  brief_telegram: false, brief_push: false, life: true, life_usd_per_day: 0.25,
 };
+
+const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`).map((id) => ({ id, label: id }));
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const MUTES_KEY = "/api/atlas/nudges/mutes";
+
+/** What the operator said "Never about this" to, each with its undo. */
+function Mutes() {
+  const { data } = useQuery<{ mutes: { subject: string; reason: string; created_at: string }[] }>(MUTES_KEY, { staleMs: 10000 });
+  const mutes = data?.mutes ?? [];
+  if (!mutes.length) return <Row title={t("settings.atlas.mutes")} desc={t("settings.atlas.mutes.none")} data-setting="atlas.mutes"><span /></Row>;
+  return (
+    <Row title={t("settings.atlas.mutes")} desc={t("settings.atlas.mutes.sub")} stack data-setting="atlas.mutes">
+      <ul className="atlas-mutes">
+        {mutes.map((m) => (
+          <li key={m.subject} className="atlas-mute">
+            <span className="atlas-mute-t">{m.subject.split(":").slice(1).join(":") || m.subject}</span>
+            <span className="atlas-did-when num">{relTime(m.created_at)}</span>
+            <Button size="sm" variant="quiet" icon="undo" onClick={() => void api.delete(`${MUTES_KEY}/${encodeURIComponent(m.subject)}`).then(() => invalidate(MUTES_KEY))}
+              data-action="mute-undo">{t("settings.atlas.mutes.undo")}</Button>
+          </li>
+        ))}
+      </ul>
+    </Row>
+  );
+}
+
+/** The background life's last runs and the button that runs the night's jobs now. */
+function LifeRuns() {
+  const { data, refresh } = useQuery<Runs>("/api/atlas/runs?limit=5", { staleMs: 10000 });
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const think = async () => {
+    setBusy(true);
+    try {
+      await api.post("/api/atlas/life/run", { wake: "night" });
+      setSaid(t("settings.atlas.think.started"));
+      window.setTimeout(() => void refresh(), 1500);
+    } catch (e) {
+      setSaid(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Row title={t("settings.atlas.think")} desc={said || t("settings.atlas.think.sub")} data-setting="atlas.think">
+        <Button size="sm" icon="bolt" busy={busy} onClick={() => void think()} data-action="atlas-think">{t("settings.atlas.think.run")}</Button>
+      </Row>
+      {data && data.runs.length > 0 && (
+        <Row title={t("settings.atlas.runs")} desc={t("settings.atlas.runs.sub", { spent: usd(data.spend_24h.usd), cap: usd(data.cap.usd) })} stack data-setting="atlas.runs">
+          <ul className="atlas-mutes">
+            {data.runs.slice(0, 5).map((run) => (
+              <li key={run.id} className="atlas-mute">
+                <span className="atlas-mute-t">{run.summary || t(`atlas.run.wake.${run.wake}`)}</span>
+                <span className="atlas-did-when num">{relTime(run.started_at)}</span>
+              </li>
+            ))}
+          </ul>
+        </Row>
+      )}
+    </>
+  );
+}
 
 export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<Settings>) => void }) {
   const atlas = { ...DEFAULTS, ...(s.atlas ?? {}) };
@@ -34,6 +104,8 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
   const put = (patch: Partial<AtlasSection>) => save({ atlas: { ...atlas, ...patch } });
   const vault = useQuery<{ path: string; pages: number; raws: number }>(atlas.enabled ? "/api/atlas/vault" : null, { staleMs: 60000 });
   const status = useQuery<AtlasStatus>(atlas.enabled ? "/api/atlas/status" : null, { staleMs: 5000 });
+  // Quiet hours are the notifications' own setting: shown here, changed there.
+  const quiet = useQuery<NotificationPreferences>("/api/notifications/preferences", { staleMs: 30000 }).data?.quiet_hours ?? "";
   const [retitling, setRetitling] = useState(false);
   const [retitled, setRetitled] = useState<number | null>(null);
   async function retitle() {
@@ -59,6 +131,47 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         <Row title={t("settings.atlas.vault")} desc={t("settings.atlas.vault.sub")} stack data-setting="atlas.vault">
           <code className="set-path">{vault.data?.path ?? (atlas.enabled ? t("common.loading") : t("settings.atlas.vault.off"))}</code>
         </Row>
+      </SetGroup>
+      <SetGroup title={t("settings.atlas.group.assistant")} help={t("settings.atlas.group.assistant.help")} data-setting="atlas.assistant">
+        <Row title={t("settings.atlas.chat")} desc={t("settings.atlas.chat.sub")} data-setting="atlas.chat_preset">
+          <ModelChoice id="atlas-chat" label={t("settings.atlas.chat")} catalogue={s} value={atlas.chat_preset ?? ""}
+            onChange={(chat_preset) => put({ chat_preset })} defaultOption={{ label: t("settings.atlas.chat.default") }} />
+        </Row>
+        <Row title={t("settings.atlas.briefTime")} desc={t("settings.atlas.briefTime.sub")} data-setting="atlas.brief_time">
+          <Select value={atlas.brief_time ?? "08:30"} label={t("settings.atlas.briefTime")} options={TIMES} onChange={(brief_time) => put({ brief_time })} />
+        </Row>
+        <Row title={t("settings.atlas.review")} desc={t("settings.atlas.review.sub")} data-setting="atlas.review_day">
+          <Select value={atlas.review_day ?? "sun"} label={t("settings.atlas.review")} options={DAYS.map((id) => ({ id, label: t(`settings.atlas.day.${id}`) }))}
+            onChange={(review_day) => put({ review_day })} />
+        </Row>
+        <Row title={t("settings.atlas.reviewTime")} data-setting="atlas.review_time">
+          <Select value={atlas.review_time ?? "18:00"} label={t("settings.atlas.reviewTime")} options={TIMES} onChange={(review_time) => put({ review_time })} />
+        </Row>
+        <Row title={t("settings.atlas.readChats")} desc={t("settings.atlas.readChats.sub")} data-setting="atlas.read_chats">
+          <Switch checked={!!atlas.read_chats} label={t("settings.atlas.readChats")} onChange={(read_chats) => put({ read_chats })} />
+        </Row>
+      </SetGroup>
+      <SetGroup title={t("settings.atlas.group.nudges")} help={t("settings.atlas.group.nudges.help")} data-setting="atlas.nudges">
+        <NumRow id="atlas-nudges" setting="atlas.nudges_per_day" title={t("settings.atlas.nudges")} desc={t("settings.atlas.nudges.sub")}
+          value={atlas.nudges_per_day ?? 3} min={0} max={20} step={1} onSave={(nudges_per_day) => put({ nudges_per_day })} />
+        <Row title={t("settings.atlas.briefTelegram")} desc={t("settings.atlas.briefTelegram.sub")} data-setting="atlas.brief_telegram">
+          <Switch checked={!!atlas.brief_telegram} label={t("settings.atlas.briefTelegram")} onChange={(brief_telegram) => put({ brief_telegram })} />
+        </Row>
+        <Row title={t("settings.atlas.briefPush")} desc={t("settings.atlas.briefPush.sub")} data-setting="atlas.brief_push">
+          <Switch checked={!!atlas.brief_push} label={t("settings.atlas.briefPush")} onChange={(brief_push) => put({ brief_push })} />
+        </Row>
+        <Row title={t("settings.atlas.quiet")} desc={quiet ? t("settings.atlas.quiet.set", { hours: quiet }) : t("settings.atlas.quiet.none")} data-setting="atlas.quiet">
+          <Button size="sm" icon="bell" onClick={() => navigate("/app/settings/notifications")} data-action="atlas-quiet">{t("settings.atlas.quiet.open")}</Button>
+        </Row>
+        {atlas.enabled && <Mutes />}
+      </SetGroup>
+      <SetGroup title={t("settings.atlas.group.life")} help={t("settings.atlas.group.life.help")} data-setting="atlas.life">
+        <Row title={t("settings.atlas.life")} desc={t("settings.atlas.life.sub")} data-setting="atlas.life_on">
+          <Switch checked={atlas.life !== false} label={t("settings.atlas.life")} onChange={(life) => put({ life })} />
+        </Row>
+        <NumRow id="atlas-life-cap" setting="atlas.life_usd_per_day" title={t("settings.atlas.lifeCap")} desc={t("settings.atlas.lifeCap.sub")} unit="$"
+          value={atlas.life_usd_per_day ?? 0.25} min={0} max={100} step={0.05} onSave={(life_usd_per_day) => put({ life_usd_per_day })} />
+        {atlas.enabled && <LifeRuns />}
       </SetGroup>
       <SetGroup title={t("settings.atlas.group.models")}>
         <Row title={t("settings.atlas.compile")} desc={t("settings.atlas.compile.sub")} stack data-setting="atlas.compile_preset">
