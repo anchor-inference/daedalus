@@ -394,9 +394,11 @@ def main() -> None:
 
         # 3b. The visitor's effort control offers exactly what the link gives the conversation's own model,
         # the pick is kept, shown, and the next turn runs on it; the operator's own effort is not touched.
-        # The second message goes as soon as the pick is made, while the first turn may still be ending: the
-        # page draws a turn over at its last words and the host writes them down after, and a message sent
-        # in that moment was once refused with a 409 the page showed only as a toast.
+        # The first turn is let end before the pick. A message sent in a turn's last moment joins that
+        # turn, which keeps the effort it began with, so the effort asserted below would depend on which
+        # side of the ending the send fell. That such a message is delivered at all, where it was once
+        # refused with a 409 the page showed only as a toast, is held by the unit tests of the queue.
+        wait_idle(api, mine)
         sends: list[Any] = []
         visit.on("response", lambda r: sends.append(r) if r.request.method == "POST" and r.url.endswith(f"/api/sessions/{mine}/messages") else None)
         visit.locator(".composer button.model-select").click()
