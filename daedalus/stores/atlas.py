@@ -4084,13 +4084,18 @@ class AtlasStore:
         more = len(rows) > limit
         return {"items": items, "next": f"{items[-1]['updated_at']}|{items[-1]['slug']}" if more and items else None}
 
-    async def _may_reshape_conn(self, conn: aiosqlite.Connection, current: Mapping[str, Any], run_id: str | None) -> None:
+    async def _may_reshape_conn(self, conn: aiosqlite.Connection, current: Mapping[str, Any], run_id: str | None, *,
+                                placing: bool = False) -> None:
         """A background pass reshapes a page only once something changed since a pass last left it (a newer
         version, or a raw citing it that arrived after), and not a fourth time in 30 days: a page reshaped
-        that often is one the passes disagree about, and only the operator or new material moves it on."""
+        that often is one the passes disagree about, and only the operator or new material moves it on.
+
+        ``placing`` (a page with no parent given its first) is exempt from the first rule: it re-decides nothing.
+        Without the exemption a day episode sealed by one pass was refused its week by the roll-up of the next,
+        and the refusal failed the whole roll-up."""
         if run_id is None:
             return
-        if current["version"] <= current["settled_version"]:
+        if current["version"] <= current["settled_version"] and not placing:
             newer = await (await conn.execute(
                 """SELECT 1 FROM json_each(?) ref JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value
                    WHERE r.created_at > (SELECT coalesce(max(created_at), '') FROM atlas_revisions WHERE node_slug = ? AND version = ?)
@@ -4124,7 +4129,7 @@ class AtlasStore:
         if current is None:
             raise AtlasNotFound(f"Atlas node not found: {slug}")
         async with self.db.transaction() as conn:
-            await self._may_reshape_conn(conn, current, run_id)
+            await self._may_reshape_conn(conn, current, run_id, placing=op == "move" and not current.get("parent_slug") and bool(parent))
         why = f"reshape:{op}: {reason.strip()}"
         if op == "rename":
             clean = (title or "").strip()
