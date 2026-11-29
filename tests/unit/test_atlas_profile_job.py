@@ -101,3 +101,39 @@ async def test_the_operators_own_lines_are_kept_as_he_wrote_them(store: AtlasSto
     after = await store.get_node(edited["slug"], include_sensitive=True)
     assert after is not None and after["body_md"].startswith(mine), "his words stay first and untouched"
     assert "Бегает по утрам" in after["body_md"] and after["body_md"].count("Екатеринбурге") == 1
+
+
+async def test_the_maps_are_written_by_code_keep_the_operators_words_and_wait_for_ten_changes(store: AtlasStore, db: Database) -> None:
+    from daedalus.atlas import mapwriter
+
+    for n in range(12):
+        await store.create_node(title=f"Заметка про ремонт {n}", kind="thought", body_md="Плитка.")
+    ask = ScriptedAsk(db)
+    first = await mapwriter.refresh(context(store, ask, Memory()))
+    assert first.status == "done" and sum(ask.calls.values()) == 0, "the maps cost no call"
+    overview = await store.db.fetchone("SELECT slug FROM atlas_nodes WHERE role = 'overview'")
+    filing = await store.db.fetchone("SELECT slug, body_md FROM atlas_nodes WHERE role = 'filing'")
+    assert overview is not None and filing is not None and "schema.md is his and wins" in filing["body_md"]
+    node = await store.get_node(overview["slug"], include_sensitive=True)
+    mine = "Мои заметки о том, где что лежит.\n\n"
+    await store.patch_node(node["slug"], body_md=mine + node["body_md"], reason="my words", actor="operator", expected_version=node["version"])  # type: ignore[index]
+    assert (await mapwriter.refresh(context(store, ask, Memory()))).status == "idle", "fewer than ten pages changed"
+    for n in range(10):
+        await store.create_node(title=f"Ещё заметка {n}", kind="thought")
+    assert (await mapwriter.refresh(context(store, ask, Memory()))).status == "done"
+    after = await store.get_node(overview["slug"], include_sensitive=True)
+    assert after is not None and after["body_md"].startswith(mine) and after["body_md"].count(mapwriter.START) == 1
+    assert "22 thought pages" in after["body_md"]
+
+
+async def test_new_words_are_reviewed_once_and_nothing_new_costs_nothing(store: AtlasStore, db: Database) -> None:
+    from daedalus.atlas import background
+
+    await store.create_node(title="Борщ бабушки", kind="recipe", body_md="Свёкла.")
+    ask = ScriptedAsk(db)
+    ctx = context(store, ask, Memory())
+    first = await background.vocabulary_review(ctx)
+    assert first.status == "done" and ask.calls["atlas.life.vocab"] == 1
+    assert [w["status"] for w in await store.vocabulary("kind") if w["word"] == "recipe"] != ["new"]
+    again = await background.vocabulary_review(ctx)
+    assert again.status == "idle" and ask.calls["atlas.life.vocab"] == 1
