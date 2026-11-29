@@ -123,3 +123,14 @@ async def test_the_index_every_reader_gets_is_the_operators(store: AtlasStore) -
     await store.create_node(title="Закваска", kind="concept")
     text = await store.read_index_md(include_sensitive=False)
     assert text.startswith("# Оглавление Атласа") and "`concept`" not in text
+
+
+def test_topics_with_nothing_else_to_tell_them_apart_are_counted_from_two() -> None:
+    nodes, groups = {}, []
+    for c in range(3):
+        members = [f"c{c}p{n}" for n in range(3)]
+        groups.append(members)
+        for n, slug in enumerate(members):
+            nodes[slug] = {"slug": slug, "title": f"Ремонт ванной: заметка {n}", "summary": "", "sensitivity": "normal"}
+    named = [c["name"] for c in graph.name_clusters(groups, graph.Graph(nodes=nodes, edges=[]), {}, lang="ru")]
+    assert named == ["Ремонт ванной", "Ремонт ванной · 2", "Ремонт ванной · 3"]

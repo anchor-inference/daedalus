@@ -244,7 +244,11 @@ def name_clusters(groups: Sequence[Sequence[str]], graph: Graph, previous: Mappi
             if name.lower() in named:
                 # Two topics of one name read as one in the sidebar: the hub's next own word tells them apart.
                 extra = [w for w in _words(_WRAPPER.sub("", _URL.sub(" ", title))) if w.lower() not in name.lower().split() and not w.isdigit()]
-                name = f"{name} {extra[0]}" if extra and f"{name} {extra[0]}".lower() not in named else f"{name} · {index + 1}"
+                base = name
+                name = f"{base} {extra[0]}" if extra else base
+                count = 2
+                while name.lower() in named:
+                    name, count = f"{base} · {count}", count + 1
             named.add(name.lower())
             summary = say(lang, "cluster.summary", n=len(visible), title=name)
         out.append({
