@@ -6,6 +6,7 @@
 // arriving re-renders one turn instead of six hundred. And the live turn is merged separately, so
 // the history is not rebuilt to show a word.
 
+import { atlasFamily } from "./atlas/tools";
 import type { WebSource } from "./rich";
 import type { MediaPresentation, MessageAttachment, MessageView, ModelFallback, RunOutcome, MessageTranslation, SubagentNotice, ToolImage, TurnAccount } from "./api";
 
@@ -576,7 +577,8 @@ export function familyOf(name: string): string {
   if (name === "Task" || name === "Agent") return "SubAgent";
   if (name === "apply_patch") return "Edit";
   if (name === "TodoWrite" || name === "todowrite" || name === "update_plan") return "plan";
-  return name;
+  // The assistant's steps count in words, never under a tool's name.
+  return atlasFamily(name) || name;
 }
 
 /**

@@ -9,6 +9,7 @@ import { onEvent, useStreamUp } from "../events";
 import { relTime, usd } from "../format";
 import { plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
+import { atlasPath } from "../router";
 import { go, Page, PageHeader } from "../shell";
 import { invalidate, prime, peek, useQuery } from "../store";
 import { errorText } from "../ui";
@@ -471,7 +472,7 @@ function OtherSources({ toast }: { toast: (text: string) => void }) {
       setIndexing(false);
     }
   };
-  const drop = "/app/atlas/drop";
+  const drop = atlasPath("incoming");
   const calendar = "/app/calendar?connections=1";
   return (
     <div className="atlas-src-grid">
@@ -499,15 +500,15 @@ function OtherSources({ toast }: { toast: (text: string) => void }) {
   );
 }
 
-export function SourcesView({ toast }: { toast: (text: string) => void }) {
-  const sum = useMemo(() => t("atlas.src.subtitle"), []);
+/** Sources' Telegram tab (the account, the chats it may read, the imports) or its Vault tab (the folder, the
+ *  files and clips kept, the calendar's connection). */
+export function SourcesView({ part, toast }: { part: "telegram" | "vault"; toast: (text: string) => void }) {
+  const sum = useMemo(() => t(part === "telegram" ? "atlas.src.subtitle" : "atlas.src.vaultSubtitle"), [part]);
   return (
     <>
-      <PageHeader title={t("atlas.view.sources")} subtitle={sum} />
-      <Page width="list" className="atlas-page atlas-sources" >
-        <TelegramCard toast={toast} />
-        <h2 className="atlas-src-group">{t("atlas.src.other")}</h2>
-        <OtherSources toast={toast} />
+      <PageHeader title={t(`atlas.sources.${part}`)} subtitle={sum} />
+      <Page width="list" className="atlas-page atlas-sources" data-atlas-view={part}>
+        {part === "telegram" ? <TelegramCard toast={toast} /> : <OtherSources toast={toast} />}
       </Page>
     </>
   );

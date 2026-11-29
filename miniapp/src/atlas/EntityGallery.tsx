@@ -61,7 +61,7 @@ function ClusterMark({ id, clusters }: { id: string | null; clusters: Cluster[] 
 }
 
 function Item({ node, layout, clusters }: { node: NodeRow; layout: "grid" | "cards" | "rows"; clusters: Cluster[] }) {
-  const href = atlasPath("wiki", node.slug);
+  const href = atlasPath("pages", node.slug);
   const lock = node.sensitivity === "sensitive" && <span className="atlas-sens-mark" aria-label={t("atlas.sens.sensitive")}><Icon name="lock" size={12} /></span>;
   if (layout === "grid") {
     const raw = node.raw_refs[0];
@@ -123,7 +123,7 @@ function KindList({ kind, toast }: { kind: Kind; toast: (text: string) => void }
       invalidate("/api/atlas/nodes?");
       invalidate(LINKS_KEY);
       invalidate(STATUS_KEY);
-      navigate(atlasPath("wiki", node.slug));
+      navigate(atlasPath("pages", node.slug));
     } catch (e) {
       toast(errorText(e));
     }

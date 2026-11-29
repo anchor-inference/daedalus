@@ -1218,11 +1218,11 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if rel.startswith("/api/atlas/") and fulfil_shared(route):
         return None
     if rel.startswith("/api/sessions/") and rel.split("/")[3] in ATLAS.chat_messages:
-        # The Archivist's session: an ordinary chat whose messages the Atlas stub keeps and answers.
+        # The assistant's session: an ordinary chat whose messages the Atlas stub keeps and answers.
         sid = rel.split("/")[3]
         tail = "/".join(rel.split("/")[4:])
         if tail == "" and request.method == "GET":
-            return respond(route, detail(S6) | {"id": sid, "title": "Архивариус", "messages": ATLAS.chat_messages[sid], "subagents": [], "services": [], "metadata": {"atlas": True}})
+            return respond(route, detail(S6) | {"id": sid, "title": "Atlas", "model": "claude-opus-5", "messages": ATLAS.chat_messages[sid], "subagents": [], "services": [], "metadata": {"atlas": True}})
         if tail == "messages" and request.method == "POST":
             posted = json.loads(request.post_data or "{}")
             return respond(route, ATLAS.chat_post(sid, str(posted.get("text", ""))))

@@ -56,7 +56,7 @@ def main() -> int:
         # A failed drop says why and is tried again.
         bad = page.locator(f".atlas-drop[data-drop='{failed['id']}']")
         bad.scroll_into_view_if_needed()
-        assert "MediaAnalyze" in bad.locator(".atlas-failed").inner_text()
+        assert "PNG" in bad.locator(".atlas-failed").inner_text()
         bad.locator("[data-action='drop-retry']").click()
         page.wait_for_function(f"() => document.querySelector(\".atlas-drop[data-drop='{failed['id']}']\")?.dataset.status !== 'failed'")
         # A deep link to a drop opens the stream with that drop in view and marked.

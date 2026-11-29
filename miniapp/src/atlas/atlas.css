@@ -79,7 +79,6 @@
 .atlas-step-text { min-width: 0; overflow-wrap: anywhere; color: var(--fg-2); }
 .atlas-step.st-running .atlas-step-text { color: var(--fg); }
 /* `--code` is the colour of code TEXT; used as a background here it put pale blue letters on white. */
-.atlas-tool { padding: 0 var(--space-1); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--fg-2); font-family: var(--mono); font-size: var(--fs-12); white-space: nowrap; }
 .atlas-spin { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: var(--radius-pill); animation: atlas-spin .8s linear infinite; }
 @keyframes atlas-spin { to { transform: rotate(360deg); } }
 .atlas-made-list { display: flex; flex-wrap: wrap; gap: var(--space-2); }
@@ -563,3 +562,152 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-compile-paused { margin: 0; padding: 0 var(--space-2); color: var(--fg); font-size: var(--fs-13); }
 .atlas-compile > .btn { margin: var(--space-1) var(--space-2) 0; }
 .atlas-set-now { padding: var(--space-2) 0; }
+
+/* Today: the conversation in the middle, the day beside it where the window is wide (a column of 360 from 1280),
+   above it as a card on a phone. The page never scrolls: the conversation scrolls inside itself, so the composer
+   stays at the bottom edge at every width, and the day column scrolls on its own. */
+.main:has(.atlas-today) { overflow: hidden; }
+.screen.atlas-today { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; }
+.screen.atlas-today.with-day { grid-template-columns: minmax(720px, 1fr) 360px; }
+.atlas-today-talk { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.atlas-today-talk > .chat, .atlas-today-talk > div:last-child { flex: 1; min-height: 0; }
+.atlas-today-day { display: flex; flex-direction: column; gap: var(--space-5); min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-5) var(--space-8); border-left: 1px solid var(--line); background: var(--bg); }
+.atlas-day-sec { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.atlas-day-h { margin: 0; color: var(--fg-2); font-size: var(--fs-13); font-weight: 600; }
+.atlas-day-quiet { margin: 0; color: var(--fg-2); font-size: var(--fs-14); line-height: var(--lh-prose); }
+.atlas-day-more { color: var(--fg-2); font-size: var(--fs-13); text-decoration: none; }
+.atlas-day-more:hover { color: var(--fg); }
+.atlas-brief { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.atlas-brief-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--space-2); align-items: start; color: var(--fg); font-size: var(--fs-14); line-height: 1.4; }
+.atlas-brief-item .ic { margin-top: 2px; color: var(--fg-2); }
+.atlas-brief-page { grid-column: 2; color: var(--atlas-ink, var(--primary)); font-size: var(--fs-13); text-decoration: none; overflow-wrap: anywhere; }
+.atlas-nudges { display: flex; flex-direction: column; gap: var(--space-2); }
+.atlas-nudge { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); min-width: 0; }
+.atlas-nudge-head { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-12); font-weight: 500; }
+.atlas-nudge-title { margin: 0; color: var(--fg); font-size: var(--fs-14); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.atlas-nudge-body { margin: 0; color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; overflow-wrap: anywhere; }
+.atlas-nudge-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.atlas-did { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.atlas-did-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-2); min-height: var(--row-h); border-bottom: 1px solid var(--line); font-size: var(--fs-14); }
+.atlas-did-row:last-child { border-bottom: 0; }
+.atlas-did-t { min-width: 0; color: var(--fg); overflow-wrap: anywhere; padding-block: var(--space-1); }
+.atlas-did-page { margin-left: var(--space-2); color: var(--atlas-ink, var(--primary)); font-size: var(--fs-13); text-decoration: none; }
+.atlas-did-when { color: var(--fg-2); font-size: var(--fs-12); white-space: nowrap; }
+.atlas-state { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; }
+.atlas-state > div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; min-height: var(--row-h-dense); }
+.atlas-state dt { color: var(--fg-2); font-size: var(--fs-13); }
+.atlas-state dd { margin: 0; min-width: 0; color: var(--fg); font-size: var(--fs-13); text-align: right; }
+.atlas-model-chip { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; height: var(--ctl-h-sm, 28px); padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--fg); font-size: var(--fs-13); text-decoration: none; white-space: nowrap; }
+.atlas-model-chip .ic { flex: none; color: var(--fg-2); }
+.atlas-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.atlas-model-price { flex: none; color: var(--fg-2); }
+.atlas-model-chip.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); color: var(--bad); }
+.atlas-chip { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--chip-h-dense); padding: 0 var(--space-2); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--fg-2); font-size: var(--fs-12); white-space: nowrap; text-decoration: none; }
+.atlas-chip.attn { background: color-mix(in srgb, var(--warn) 18%, var(--surface-2)); color: var(--fg); }
+
+/* The phone's day card, over the conversation: one line and the chips, opened in place to the whole day. */
+.atlas-daycard { margin: var(--space-2) var(--space-4) 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); min-width: 0; }
+.atlas-daycard-head { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: var(--space-2) var(--space-3); border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.atlas-daycard-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.atlas-daycard-title { font-size: var(--fs-14); font-weight: 600; }
+.atlas-daycard-line { color: var(--fg-2); font-size: var(--fs-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-daycard-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: 2px; }
+.atlas-daycard-chev { display: inline-flex; color: var(--fg-2); transition: transform var(--t-fast); }
+.atlas-daycard.open .atlas-daycard-chev { transform: rotate(180deg); }
+.atlas-daycard-body { display: flex; flex-direction: column; gap: var(--space-4); max-height: 52vh; overflow-y: auto; padding: 0 var(--space-3) var(--space-3); }
+
+/* The first screen and an empty conversation: the mark, one line, what to say, three things to do first. */
+.atlas-hero[data-state] { align-items: center; gap: var(--space-3); max-width: 640px; margin: 0 auto; padding: var(--space-7) var(--space-4); text-align: center; }
+.atlas-hero[data-state] .atlas-hero-title { font-size: var(--fs-22); }
+.atlas-hero.first .atlas-hero-title { font-size: var(--fs-28); }
+/* The first screen sits in the middle of the window, as the app's own new-chat screen does, not stuck to the top. */
+.atlas-today .atlas-hero.first { margin-top: max(var(--space-6), 14vh); }
+.atlas-hero-body { max-width: 52ch; margin: 0; color: var(--fg-2); font-size: var(--fs-14); line-height: var(--lh-prose); }
+.atlas-hero-starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-2); width: 100%; margin-top: var(--space-2); }
+.atlas-starter { display: flex; flex-direction: column; gap: 2px; min-height: var(--row-h); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); color: var(--fg); font: inherit; text-align: left; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }
+.atlas-starter:hover { background: var(--surface-2); border-color: var(--line-strong); }
+.atlas-starter:disabled { cursor: default; opacity: 0.6; }
+.atlas-starter-t { font-size: var(--fs-14); font-weight: 500; }
+.atlas-starter-m { color: var(--fg-2); font-size: var(--fs-13); line-height: 1.4; }
+
+/* The composer's Save beside its send: a named button, primary when the field holds only a link or files. */
+.composer-save { flex: none; gap: var(--space-1); }
+
+/* Memory's and Sources' tabs, under the header's row. */
+.atlas-place-tabs { padding: 0 var(--space-6); }
+.atlas-place-tabs .tabs-list { overflow-x: auto; scrollbar-width: none; }
+
+/* People and Timeline: a list, and on a wide window the chosen one beside it. */
+.atlas-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); min-width: 0; }
+.atlas-split.wide { grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); align-items: start; }
+.atlas-split-list { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.atlas-split-pane { min-width: 0; }
+.atlas-split.wide .atlas-split-pane { position: sticky; top: 0; }
+.atlas-people-search { display: flex; align-items: center; gap: var(--space-2); height: var(--ctl-h); padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--fg-2); }
+.atlas-people-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-14); outline: none; }
+.atlas-person-list { display: flex; flex-direction: column; }
+.atlas-person-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-3); min-height: 56px; padding: var(--space-2); border-radius: var(--radius-sm); color: var(--fg); text-decoration: none; }
+.atlas-person-row:hover, .atlas-person-row.on { background: var(--surface-2); }
+.atlas-person-avatar { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--primary) 16%, var(--surface-2)); color: var(--fg); font-size: var(--fs-14); font-weight: 600; }
+.atlas-person-avatar.big { width: 56px; height: 56px; font-size: var(--fs-20); flex: none; }
+.atlas-person-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.atlas-person-name { font-size: var(--fs-14); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-person-sum { color: var(--fg-2); font-size: var(--fs-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-person-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.atlas-person-when { color: var(--fg-2); font-size: var(--fs-12); white-space: nowrap; }
+.atlas-person-pane, .atlas-episode { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); min-width: 0; }
+.atlas-person-head { display: flex; align-items: flex-start; gap: var(--space-4); min-width: 0; }
+.atlas-person-title, .atlas-episode-title { margin: 0; color: var(--fg); font-size: var(--fs-18); font-weight: 500; overflow-wrap: anywhere; }
+.atlas-person-lead, .atlas-episode-lead { margin: var(--space-1) 0 0; color: var(--fg); font-size: var(--fs-14); line-height: var(--lh-prose); }
+.atlas-person-aka { margin: var(--space-1) 0 0; color: var(--fg-2); font-size: var(--fs-13); }
+.atlas-person-facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); color: var(--fg-2); font-size: var(--fs-13); }
+.atlas-person-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.atlas-person-episodes { display: flex; flex-direction: column; gap: var(--space-1); }
+.atlas-episode-row { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); column-gap: var(--space-3); align-items: baseline; min-height: var(--row-h); padding: var(--space-2); border-radius: var(--radius-sm); color: var(--fg); text-decoration: none; font-size: var(--fs-14); }
+.atlas-episode-row:hover, .atlas-episode-row.on { background: var(--surface-2); }
+.atlas-episode-period { color: var(--fg-2); font-size: var(--fs-13); white-space: nowrap; }
+.atlas-episode-sum { min-width: 0; overflow-wrap: anywhere; }
+.atlas-episode-head { display: flex; flex-direction: column; gap: var(--space-1); }
+.atlas-episode-body { display: flex; flex-direction: column; gap: var(--space-2); color: var(--fg); font-size: var(--fs-14); line-height: var(--lh-prose); }
+.atlas-episode-body p { margin: 0; }
+.atlas-quote { margin: 0; padding: var(--space-1) var(--space-3); border-left: 3px solid color-mix(in srgb, var(--primary) 50%, var(--line)); color: var(--fg); }
+.atlas-episode-people { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.atlas-episode-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-13); }
+.atlas-episode-foot a { color: var(--atlas-ink, var(--primary)); text-decoration: none; }
+.atlas-months { display: flex; flex-direction: column; gap: var(--space-2); }
+.atlas-month { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); min-width: 0; }
+.atlas-month-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name chev" "sum chev"; align-items: center; column-gap: var(--space-2); width: 100%; min-height: var(--row-h); padding: var(--space-3) var(--space-4); border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.atlas-month-head.static { cursor: default; }
+.atlas-month-name { grid-area: name; font-size: var(--fs-14); font-weight: 600; }
+.atlas-month-sum { grid-area: sum; color: var(--fg-2); font-size: var(--fs-13); line-height: 1.4; overflow-wrap: anywhere; }
+.atlas-month-chev { grid-area: chev; display: inline-flex; color: var(--fg-2); transition: transform var(--t-fast); }
+.atlas-month.open .atlas-month-chev, .atlas-run.open .atlas-month-chev { transform: rotate(180deg); }
+.atlas-weeks { display: flex; flex-direction: column; padding: 0 var(--space-2) var(--space-2); }
+.atlas-filter-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-13); }
+
+/* Journal: runs, one line each, opened to their entries; the loose ends below. */
+.atlas-journal { display: flex; flex-direction: column; gap: var(--space-3); }
+.atlas-run { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); min-width: 0; }
+.atlas-run-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--space-3); width: 100%; min-height: var(--row-h); padding: var(--space-2) var(--space-4); border: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-14); text-align: left; cursor: pointer; }
+.atlas-run-when, .atlas-run-cost { color: var(--fg-2); font-size: var(--fs-13); white-space: nowrap; }
+.atlas-run-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-run .atlas-did { padding: 0 var(--space-4) var(--space-2); }
+.atlas-findings { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-5); }
+.atlas-findings-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.atlas-findings-head .atlas-src-group { margin: 0; }
+.atlas-findings-last { flex: 1; min-width: 0; color: var(--fg-2); font-size: var(--fs-13); }
+
+@media (max-width: 1023px) {
+  .atlas-place-tabs { padding: 0 var(--space-4); }
+  .atlas-hero[data-state] { padding: var(--space-6) var(--space-4); }
+  .atlas-hero.first .atlas-hero-title { font-size: var(--fs-22); }
+  .atlas-hero-starters { grid-template-columns: minmax(0, 1fr); }
+  .atlas-person-pane, .atlas-episode { padding: var(--space-4); }
+  .atlas-run-head { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .atlas-run-when { display: none; }
+  .atlas-episode-row { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
+  /* The header holds the chip and the new conversation on one row: the chip gives up its price there, the
+     day card's state block keeps it. */
+  .pagehead .atlas-model-price { display: none; }
+}
+.atlas-run-head .atlas-month-chev { grid-area: auto; }

@@ -205,6 +205,8 @@ class AtlasStub:
         self._build_drops()
         self._build_lint()
         self._count_clusters()
+        self._mutes: list[dict] = []
+        self._episodes()
 
     # -- fixtures --------------------------------------------------------------------------------
 
@@ -448,7 +450,7 @@ class AtlasStub:
                 trace, made, step = [], [], "queued"
             elif status == "failed":
                 trace = trace[:2] + [host_step("failed", "failed", at + timedelta(seconds=2))]
-                made, step, error = [], "extract", "MediaAnalyze: the file could not be decoded (truncated PNG stream)"
+                made, step, error = [], "extract", "the file could not be decoded (truncated PNG stream)"
             elif status == "needs_clarification":
                 trace = [*trace[:-1], host_step("clarify", "running", at + timedelta(seconds=len(trace)))]
                 step = "clarify"
@@ -605,6 +607,7 @@ class AtlasStub:
     # -- the routes ------------------------------------------------------------------------------
 
     empty = False
+    blank = False
     chat_actions: dict[str, list[dict]]
     """What the Archivist offered under its latest answer, per conversation; pressed ones carry ``done``."""
 
@@ -626,6 +629,14 @@ class AtlasStub:
         # screen is checked against (check_atlas_drops sets it on the shared stub for its own part).
         if self.empty and head == "drops" and len(parts) == 1 and method == "GET":
             return _ok({"items": [], "next": None})
+        # ``blank``: an empty vault, nothing dropped, nothing filed: the mode's first screen at every place.
+        if self.blank and method == "GET" and (head in ("drops", "nodes", "search", "lint") and len(parts) == 1):
+            return _ok({"items": [], "next": None, "total": 0, "counts": {"conflict": 0, "orphan": 0, "duplicate": 0, "stale": 0}, "run": self.lint_run})
+        if self.blank and head == "status" and method == "GET":
+            view = self.status()
+            view["counts"] = {k: 0 for k in view["counts"]}
+            view.update(clusters=[], recent=[], kinds={k: 0 for k in KINDS}, archivist={"state": "idle", "compiling": 0, "needs_you": 0, "detail": ""})
+            return _ok(view)
         if head == "status" and method == "GET":
             return _ok(self.status())
         if head == "compile":
@@ -685,6 +696,12 @@ class AtlasStub:
             picks = [n for n in self.live() if n["kind"] in ("link", "concept")][:2]
             return _ok({"items": [{"node": self.row(n), "because": "4 месяца назад сохранено, а сегодня всплыло в дропе про граф", "related": self.lite(self.nodes["llm-wiki-pattern"])} for n in picks]})
         if head == "chat":
+            if self.blank and parts[1:] == []:
+                # The first evening: a conversation of its own, empty, made at the first opening.
+                if method == "POST":
+                    self.chat_messages.setdefault("a71a5a0000ff", [])
+                view = {"session_id": "a71a5a0000ff" if "a71a5a0000ff" in self.chat_messages else "", "model": "opus", "model_name": "Claude Opus 5", "billing": "metered", "usd_in": 5.0, "usd_out": 25.0, "busy": False}
+                return _ok(view)
             if parts[1:2] == ["actions"]:
                 # As the host: what the Archivist offered under its latest answer (SuggestNext), and pressing one.
                 offered = self.chat_actions.setdefault(one.get("session", ""), [
@@ -708,7 +725,11 @@ class AtlasStub:
                     self.chat_messages[self.chat_session] = self.seed_chat()
                 return _ok({"session_id": self.chat_session})
             if method == "GET":
-                return _ok({"session_id": self.chat_session, "model": "Claude Opus 5", "busy": False})
+                # As the host: the model that answers and its price per million tokens, shown in the chip.
+                return _ok({"session_id": self.chat_session, "model": "opus", "model_name": "Claude Opus 5", "billing": "metered", "usd_in": 5.0, "usd_out": 25.0, "busy": False})
+        assistant = self._assistant(method, head, parts[1:], one, body)
+        if assistant is not None:
+            return assistant
         if head == "export" and method == "GET":
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w") as archive:
@@ -722,6 +743,180 @@ class AtlasStub:
         if head == "vault" and method == "GET":
             return _ok({"path": "/data/state/atlas", "pages": len(self.live()), "raws": len(self.raws), "bytes": sum(r["size"] for r in self.raws.values())})
         return _err(404, f"no such Atlas route: {method} {path}")
+
+    # -- the assistant's day: Today, nudges, the journal and its runs, people, the timeline ------------
+
+    def _page_ref(self, slug: str) -> dict:
+        node = self.nodes[slug]
+        return {"slug": slug, "title": node["title"], "sensitivity": node["sensitivity"], "role": "", "archived": False}
+
+    def _people(self) -> list[dict]:
+        people = [n for n in self.live() if n["kind"] == "person"]
+        out = []
+        for i, n in enumerate(sorted(people, key=lambda n: n["updated_at"], reverse=True)):
+            out.append({"slug": n["slug"], "title": n["title"], "summary": n["summary"], "aliases": n["aliases"], "last_seen_at": n["updated_at"],
+                        "mentions_30d": (i * 7) % 13, "open_threads": 1 if i % 4 == 0 else 0, "wish": "раз в месяц созваниваться" if i % 5 == 1 else None})
+        return out
+
+    def _episodes(self) -> list[dict]:
+        """Three months of the operator's notes as the host seals them: a month episode over its weeks."""
+        if self._sealed is not None:
+            return self._sealed
+        people = self._people()[:6]
+        out: list[dict] = []
+        months = [("2026-09", "Сентябрь: ремонт кухни начался, Марина прислала смету, купили плитку"),
+                  ("2026-10", "Октябрь: решили про Токио весной, Алекс советовал рамэн, первые пробежки по выходным"),
+                  ("2026-11", "Ноябрь: импорт Избранного, визовые документы, кухня почти готова")]
+        for m, (month, summary) in enumerate(months):
+            start = datetime.fromisoformat(f"{month}-01T00:00:00+00:00")
+            weeks = []
+            for w in range(4):
+                week_from = start + timedelta(days=7 * w)
+                slug = f"week-{month}-{w + 1}"
+                weeks.append({"slug": slug, "title": f"Неделя {w + 1}, {month}", "level": "week", "period_from": week_from.date().isoformat(),
+                              "period_to": (week_from + timedelta(days=6)).date().isoformat(), "summary": f"{summary.split(':')[0]}, неделя {w + 1}: {['созвоны и смета', 'закупки и доставка', 'заметки и ссылки', 'итоги и планы'][w]}",
+                              "raw_count": 9 + 3 * w + m, "parent_slug": f"month-{month}", "children": [], "people": [{"slug": p["slug"], "title": p["title"]} for p in people[w:w + 2]]})
+            out.append({"slug": f"month-{month}", "title": summary.split(":")[0], "level": "month", "period_from": start.date().isoformat(),
+                        "period_to": (start + timedelta(days=29)).date().isoformat(), "summary": summary, "raw_count": sum(w["raw_count"] for w in weeks),
+                        "parent_slug": None, "children": [w["slug"] for w in weeks], "people": [{"slug": p["slug"], "title": p["title"]} for p in people[:3]]})
+            out.extend(weeks)
+        for e in out:
+            self.nodes.setdefault(e["slug"], {**next(iter(self.nodes.values())), "id": _hex(e["slug"]), "slug": e["slug"], "title": e["title"], "kind": "event", "summary": e["summary"],
+                                              "body_md": f"## {e['title']}\n\n{e['summary']}.\n\n> Марина: смету пришлю к пятнице, плитка 30×60 серая\n\n> Алекс: в Сибуе обязательно Afuri",
+                                              "aliases": [], "deleted_at": None, "sensitivity": "normal"})
+        self._sealed = out
+        return out
+
+    def _today(self) -> dict:
+        trip = "tokyo-trip-2027" if "tokyo-trip-2027" in self.nodes else next(iter(self.nodes))
+        llm = "llm-wiki-pattern" if "llm-wiki-pattern" in self.nodes else trip
+        in2 = (self.now + timedelta(days=2)).date().isoformat()
+        items = [
+            {"section": "date", "on": in2, "what": "Проверить визу и билеты в Токио", "yearly": False, "page": self._page_ref(trip)},
+            {"section": "event", "on": (self.now + timedelta(days=1)).date().isoformat(), "title": "Созвон с Мариной по кухне", "source": "calendar"},
+            {"section": "reminder", "at": iso(self.now + timedelta(hours=3)), "text": "Забрать плитку из пункта выдачи", "page": None},
+            {"section": "thread", "what": "Собрать всё про LLM-вики в одну страницу", "since": (self.now - timedelta(days=17)).date().isoformat(), "page": self._page_ref(llm)},
+            {"section": "overnight", "counts": {"filed": 12, "linked": 5, "merged": 2}},
+        ]
+        brief = {"date": self.now.date().isoformat(), "items": items, "text_md": "", "prepared_at": iso(self.now - timedelta(hours=2)), "model": "", "cost_usd": 0.0,
+                 "headline": "даты: 2 · напоминания: 1", "offer_telegram": False}
+        nudges = [n for n in self._nudges().values() if n["status"] in ("shown", "queued")][:3]
+        entries = self._journal()[:3]
+        return {"brief": brief, "nudges": nudges, "did": {"run_id": "run-night-1", "at": iso(self.now - timedelta(hours=6)), "summary": "Ночью свёл 12 страниц и связал 5",
+                                                            "entries": [{"id": e["id"], "at": e["at"], "action": e["action"], "summary": e["summary"]} for e in entries]},
+                "state": {"compiling": self.status()["archivist"]["compiling"], "unsettled": 7,
+                          "spend": {"compile_today": 0.21, "life_24h": 0.04, "caps": {"compile": 1.0, "life": 0.25}}, "next_run_at": iso(self.now + timedelta(hours=9))}}
+
+    def _nudges(self) -> dict:
+        if self._nudge_rows is None:
+            trip = "tokyo-trip-2027" if "tokyo-trip-2027" in self.nodes else next(iter(self.nodes))
+            people = self._people()
+            rows = [
+                {"id": "n1", "kind": "date", "subject_key": f"date:{trip}", "title": "Послезавтра: проверить визу и билеты в Токио", "body": "До вылета меньше трёх месяцев, а виза ещё не оформлена.",
+                 "pages": [self._page_ref(trip)], "action": {"type": "open", "link": f"/app/atlas/memory/pages/{trip}"}, "score": 1.4, "status": "shown",
+                 "due_at": iso(self.now), "created_at": iso(self.now - timedelta(hours=2)), "sensitive": False},
+                {"id": "n2", "kind": "synthesis", "subject_key": "synthesis:llm", "title": "Пять заметок про LLM-вики можно свести в одну страницу",
+                 "body": "За две недели вы сохранили пять ссылок и две мысли об одном и том же.", "pages": [], "action": {"type": "collect", "title": "LLM-вики"},
+                 "score": 1.1, "status": "shown", "due_at": iso(self.now), "created_at": iso(self.now - timedelta(hours=2)), "sensitive": False},
+            ]
+            if people:
+                rows.append({"id": "n3", "kind": "person", "subject_key": f"person:{people[1]['slug'] if len(people) > 1 else people[0]['slug']}",
+                             "title": f"Давно не общались: {people[1]['title'] if len(people) > 1 else people[0]['title']}", "body": "Вы хотели созваниваться раз в месяц, последний раз — шесть недель назад.",
+                             "pages": [], "action": {"type": "ask"}, "score": 0.9, "status": "shown", "due_at": iso(self.now), "created_at": iso(self.now - timedelta(hours=2)), "sensitive": False})
+            self._nudge_rows = {r["id"]: r for r in rows}
+        return self._nudge_rows
+
+    def _journal(self) -> list[dict]:
+        if self._journal_rows is None:
+            slugs = [n["slug"] for n in self.live()][:12]
+            what = [("merged", "Свёл две страницы про рамэн в Сибуе в одну"), ("linked", "Связал «Ремонт кухни» со сметой Марины"), ("settled", "Уточнил, к чему относится заметка про плитку"),
+                    ("sealed", "Записал эпизод недели: закупки и доставка"), ("moved", "Переложил «Виза в Японию» под «Поездка в Токио»"), ("archived", "Убрал в архив устаревший план на осень 2026")]
+            self._journal_rows = [{"id": f"j{i + 1}", "run_id": "run-night-1" if i < 4 else "run-material-1", "at": iso(self.now - timedelta(hours=5 + i)), "actor": "assistant",
+                                   "action": action, "summary": summary, "slugs": slugs[i:i + 2], "undone_at": None, "can_undo": True} for i, (action, summary) in enumerate(what)]
+        return self._journal_rows
+
+    def _runs(self) -> dict:
+        runs = [{"id": "run-night-1", "wake": "night", "job": "settle", "started_at": iso(self.now - timedelta(hours=6)), "finished_at": iso(self.now - timedelta(hours=5, minutes=52)),
+                 "status": "done", "calls": 4, "cost_usd": 0.031, "summary": "Ночной проход: свёл 12 страниц, связал 5, записал 2 эпизода"},
+                {"id": "run-material-1", "wake": "material", "job": "episodes", "started_at": iso(self.now - timedelta(hours=11)), "finished_at": iso(self.now - timedelta(hours=10, minutes=58)),
+                 "status": "done", "calls": 1, "cost_usd": 0.004, "summary": "Новое: разложил 9 заметок из Telegram"},
+                {"id": "run-weekly-1", "wake": "weekly", "job": "review", "started_at": iso(self.now - timedelta(days=3)), "finished_at": iso(self.now - timedelta(days=3)),
+                 "status": "idle", "calls": 0, "cost_usd": 0.0, "summary": ""}]
+        return {"runs": runs, "next_run_at": iso(self.now + timedelta(hours=9)), "spend_24h": 0.035, "cap": 0.25}
+
+    _sealed: list[dict] | None = None
+    _nudge_rows: dict | None = None
+    _journal_rows: list[dict] | None = None
+
+    def _assistant(self, method: str, head: str, rest: list[str], one: dict, body: object) -> tuple[int, str, str | bytes] | None:
+        """Today, nudges, the journal and runs, people and the timeline, at the shapes the host serves."""
+        sent = body if isinstance(body, dict) else {}
+        if head == "today":
+            if self.blank:
+                return _ok({"brief": None, "nudges": [], "did": None, "state": {"compiling": 0, "unsettled": 0, "spend": {"compile_today": 0.0, "life_24h": 0.0, "caps": {"compile": 1.0, "life": 0.25}}, "next_run_at": None}})
+            if not rest and method == "GET":
+                return _ok(self._today())
+            if rest == ["brief"] and method == "POST":
+                return _ok({"brief": self._today()["brief"]})
+            if rest == ["brief", "telegram"] and method == "POST":
+                return _ok({"brief_telegram": bool(sent.get("on")), "offer_telegram": False})
+        if head == "nudges":
+            rows = self._nudges()
+            if rest == ["mutes"] and method == "GET":
+                return _ok({"mutes": self._mutes})
+            if rest[:1] == ["mutes"] and len(rest) == 2 and method == "DELETE":
+                if not any(m["subject"] == rest[1] for m in self._mutes):
+                    return _err(404, "no such mute")
+                self._mutes = [m for m in self._mutes if m["subject"] != rest[1]]
+                return _ok({"mutes": self._mutes})
+            if not rest and method == "GET":
+                return _ok({"nudges": [] if self.blank else [n for n in rows.values() if n["status"] == (one.get("status") or n["status"]) and n["status"] in ((one.get("status"),) if one.get("status") else ("shown", "queued"))]})
+            if len(rest) == 2 and rest[1] == "act" and method == "POST":
+                nudge = rows.get(rest[0])
+                if nudge is None:
+                    return _err(404, "no such nudge")
+                if nudge["status"] not in ("shown", "queued"):
+                    return _err(409, "already answered")
+                choice = sent.get("choice")
+                nudge["status"] = {"do": "done", "later": "later", "never": "never"}.get(str(choice), "shown")
+                if choice == "never":
+                    self._mutes.append({"subject": nudge["subject_key"], "reason": "never", "created_at": iso(datetime.now(UTC))})
+                result = None
+                if choice == "do":
+                    kind = nudge["action"].get("type")
+                    result = {"type": "opened", "link": nudge["action"].get("link")} if kind == "open" else {"type": "asked" if kind == "ask" else "collected", "link": "/app/atlas/today", "session_id": self.chat_session}
+                return _ok({"nudge": nudge, "resolution": nudge["status"], **({"result": result} if result else {})})
+        if head == "journal":
+            rows = [] if self.blank else self._journal()
+            if not rest and method == "GET":
+                picked = [r for r in rows if not one.get("run") or r["run_id"] == one["run"]]
+                return _ok({"entries": picked, "next": None})
+            if len(rest) == 2 and rest[1] == "undo" and method == "POST":
+                entry = next((r for r in rows if r["id"] == rest[0]), None)
+                if entry is None:
+                    return _err(404, "no such entry")
+                if entry["undone_at"]:
+                    return _err(409, "already undone")
+                entry["undone_at"] = iso(datetime.now(UTC))
+                return _ok({"entry": entry, "reverted": entry["slugs"]})
+        if head == "runs" and method == "GET":
+            return _ok({"runs": [], "next_run_at": None, "spend_24h": 0.0, "cap": 0.25} if self.blank else self._runs())
+        if head == "life" and rest == ["run"] and method == "POST":
+            return _ok({"run_id": "run-now"}, 202)
+        if head == "people" and method == "GET":
+            people = [] if self.blank else self._people()
+            query = (one.get("query") or "").casefold()
+            return _ok({"people": [p for p in people if not query or query in p["title"].casefold()], "next": None})
+        if head == "timeline" and method == "GET":
+            episodes = [] if self.blank else self._episodes()
+            if one.get("person"):
+                episodes = [e for e in episodes if any(p["slug"] == one["person"] for p in e["people"])]
+            return _ok({"episodes": episodes})
+        if head == "vocabulary" and method == "GET":
+            counts = self.status()["kinds"]
+            return _ok({"kinds": [{"word": k, "label_ru": k, "label_en": k, "count": counts.get(k, 0), "canonical": None, "status": "active"} for k in KINDS],
+                        "relations": [{"word": r, "label_ru": r, "label_en": r, "inverse": None, "count": 0} for r in RELATIONS]})
+        return None
 
     def _drops(self, method: str, rest: list[str], one: dict, body: object) -> tuple[int, str, str | bytes]:
         if not rest and method == "GET":
@@ -985,7 +1180,7 @@ class AtlasStub:
             return _err(404, "no such vault file")
         if method == "PUT":
             if name != "schema.md":
-                return _err(405, f"{name} is written by the Archivist")
+                return _err(405, f"{name} is written by the assistant")
             self.schema = str((body or {}).get("body", "")) if isinstance(body, dict) else self.schema
         if name == "index.md":
             lines = ["# Atlas Index", ""]

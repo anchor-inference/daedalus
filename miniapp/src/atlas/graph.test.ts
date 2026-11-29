@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ForceSim, clusterAnchor, filterGraph, fitView, hitNode, labelsPerCluster, placeLabels, radiusOf, seedPositions, zoomAt, type GraphEdge, type SimNode } from "./graphlayout";
 import { wordDiff } from "./lintmodel";
 import { applyProgress, importProgress, phoneStage, skippedSummary, tgErrorKey, wizardStep, type TgJob, type TgLogin } from "./telegram";
-import { atlasToolDetail, ATLAS_TOOLS } from "./tools";
+import { atlasGroup, atlasStep, atlasToolDetail, ATLAS_TOOLS } from "./tools";
 import type { GraphNode } from "./types";
 
 function graph(count: number, edges: number): { nodes: GraphNode[]; edges: GraphEdge[] } {
@@ -166,16 +166,22 @@ describe("an import's progress", () => {
   });
 });
 
-describe("hygiene and the Archivist", () => {
+describe("hygiene and the assistant's steps", () => {
   it("diffs two claims by words", () => {
     const parts = wordDiff("Поездка весной 2027", "Поездка осенью 2026");
     expect(parts[0]).toEqual({ text: "Поездка ", side: "same" });
     expect(parts.filter((p) => p.side === "a").map((p) => p.text.trim()).join(" ")).toContain("весной");
     expect(parts.filter((p) => p.side === "b").map((p) => p.text.trim()).join(" ")).toContain("осенью");
   });
-  it("has twenty tools and a subject line for each call", () => {
-    expect(ATLAS_TOOLS).toHaveLength(20);
-    expect(atlasToolDetail("GraphLink", { from_slug: "a", relation: "supports", to_slug: "b" })).toBe("a · supports · b");
+  it("names every step in words and never the tool", () => {
+    expect(ATLAS_TOOLS).toContain("MemoryLookup");
+    for (const name of ATLAS_TOOLS) {
+      const step = atlasStep(name, {}, false);
+      expect(step.verb, name).not.toContain(name);
+      expect(step.family, name).toMatch(/^atlas\.(find|read|write|link|act)$/);
+    }
+    expect(atlasToolDetail("GraphLink", { from_slug: "a", relation: "supports", to_slug: "b" })).toBe("a · b");
     expect(atlasToolDetail("Exec", { command: "ls" })).toBe("");
+    expect(atlasGroup("atlas.find", 3, false)).not.toMatch(/Wiki|Search/);
   });
 });

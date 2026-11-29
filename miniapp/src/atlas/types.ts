@@ -204,9 +204,44 @@ export type LintIssue = {
   secondary_title: string | null;
 };
 
-/** The eight destinations of the mode, in the order the column lists them. */
-// The conversation with the Archivist comes second: asking an agent that remembers is what the mode
-// is for, and at the bottom of the list it read as an afterthought.
-// The mode's own settings come last, as Settings comes last in every other mode's column.
-export const VIEWS = ["drop", "chat", "wiki", "kinds", "graph", "sources", "lint", "settings"] as const;
+/** The six destinations of the mode, in the order the column lists them: the assistant first, because asking
+ *  something that remembers is what the mode is for; the mode's own settings last, as in every other mode. */
+export const VIEWS = ["today", "memory", "people", "timeline", "sources", "settings"] as const;
 export type AtlasView = (typeof VIEWS)[number];
+
+/** The tabs of Memory and of Sources, each its own address under the destination. */
+export const MEMORY_TABS = ["pages", "kinds", "graph", "journal"] as const;
+export type MemoryTab = (typeof MEMORY_TABS)[number];
+export const SOURCE_TABS = ["incoming", "telegram", "vault"] as const;
+export type SourceTab = (typeof SOURCE_TABS)[number];
+
+// What the assistant's routes answer (daedalus/extensions/api_atlas.py), field for field.
+
+/** A page as the assistant's day names it: enough to link it, and whether it may be shown outside the mode. */
+export type PageRef = { slug: string; title: string; sensitivity?: Sensitivity; role?: string; archived?: boolean };
+export type NudgeAction = { type: "open" | "ask" | "collect" | string; link?: string; page?: PageRef; pages?: PageRef[]; title?: string;
+  calendar?: { title: string; date: string; page: string } };
+export type Nudge = { id: string; kind: string; subject_key: string; title: string; body: string; pages: PageRef[];
+  action: NudgeAction; score: number; status: string; due_at: string; created_at: string; sensitive?: boolean };
+/** One line of the brief, by its section: a date, a calendar or planner event, a reminder, an open thread, the night's counts. */
+export type BriefItem = { section: "date" | "event" | "reminder" | "thread" | "overnight" | string; on?: string; at?: string; what?: string; title?: string;
+  text?: string; since?: string; yearly?: boolean; source?: string; page?: PageRef | null; counts?: Record<string, number> };
+export type Brief = { date: string; items: BriefItem[]; text_md: string; prepared_at: string; model: string; cost_usd: number | null; headline?: string;
+  offer_telegram?: boolean };
+export type JournalEntry = { id: string; run_id?: string | null; at: string; actor?: string; action: string; summary: string; slugs?: string[];
+  undone_at?: string | null; can_undo?: boolean };
+export type Today = {
+  brief: Brief | null;
+  nudges: Nudge[];
+  did: { run_id: string | null; at: string | null; summary: string; entries: JournalEntry[] } | null;
+  state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; caps: { compile: number; life: number } }; next_run_at: string | null };
+};
+export type NudgeResult = { nudge: Nudge; resolution?: string; learned?: string;
+  result?: { type: "opened" | "asked" | "collected" | string; link?: string; session_id?: string; slug?: string } };
+export type Run = { id: string; wake: string; job: string; started_at: string; finished_at: string | null; status: string; calls: number; cost_usd: number | null; summary: string };
+export type Runs = { runs: Run[]; next_run_at: string | null; spend_24h: number; cap: number };
+export type Person = { slug: string; title: string; summary: string; aliases: string[]; last_seen_at: string | null; mentions_30d: number; open_threads: number; wish: string | null };
+export type Episode = { slug: string; title: string; level: "day" | "week" | "month" | "quarter" | "arc"; period_from: string; period_to: string; summary: string;
+  raw_count: number; parent_slug: string | null; children: string[]; people: { slug: string; title: string }[] };
+/** The conversation's view: its session, the model answering and what that model costs per million tokens. */
+export type AssistantView = { session_id: string; model: string; model_name: string; billing: string; usd_in: number | null; usd_out: number | null; busy: boolean };

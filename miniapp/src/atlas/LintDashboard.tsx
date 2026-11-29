@@ -10,7 +10,7 @@ import { relTime } from "../format";
 import { plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { atlasPath, navigate } from "../router";
-import { go, Page, PageHeader } from "../shell";
+import { go } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, EmptyState, RowSkeleton, Segmented, Tabs, confirmDialog } from "../ui/primitives";
@@ -35,7 +35,7 @@ function str(payload: Record<string, unknown>, key: string): string {
 type Resolve = (issue: LintIssue, body: Record<string, unknown>) => Promise<void>;
 
 function PageLink({ slug, title }: { slug: string; title: string }) {
-  const href = atlasPath("wiki", slug);
+  const href = atlasPath("pages", slug);
   return <a className="atlas-lint-page" href={href} onClick={(e) => go(e, href)} data-slug={slug}>{title}</a>;
 }
 
@@ -45,8 +45,8 @@ function Conflict({ issue, resolve, busy }: { issue: LintIssue; resolve: Resolve
   const field = str(issue.payload, "field");
   const diff = wordDiff(a, b);
   const both = () => {
-    navigate(atlasPath("wiki", issue.primary_slug));
-    if (issue.secondary_slug) window.open(atlasPath("wiki", issue.secondary_slug), "_blank", "noopener");
+    navigate(atlasPath("pages", issue.primary_slug));
+    if (issue.secondary_slug) window.open(atlasPath("pages", issue.secondary_slug), "_blank", "noopener");
   };
   return (
     <>
@@ -154,7 +154,7 @@ function Orphan({ issue, resolve, busy, toast }: { issue: LintIssue; resolve: Re
 }
 
 function Stale({ issue, resolve, busy }: { issue: LintIssue; resolve: Resolve; busy: boolean }) {
-  const href = atlasPath("wiki", issue.primary_slug);
+  const href = atlasPath("pages", issue.primary_slug);
   return (
     <>
       <div className="atlas-lint-line"><PageLink slug={issue.primary_slug} title={issue.primary_title} /></div>
@@ -197,7 +197,7 @@ function SerendipityStrip() {
       <h2 className="atlas-seren-h"><Icon name="star" size={14} />{t("atlas.lint.serendipity")}</h2>
       <div className="atlas-seren-row">
         {data.items.map((item) => {
-          const href = atlasPath("wiki", item.node.slug);
+          const href = atlasPath("pages", item.node.slug);
           return (
             <a key={item.node.slug} className="atlas-seren-card" href={href} onClick={(e) => go(e, href)} data-slug={item.node.slug}>
               <b className="atlas-seren-title">{item.node.title}</b>
@@ -211,7 +211,8 @@ function SerendipityStrip() {
   );
 }
 
-export function LintDashboard({ toast }: { toast: (text: string) => void }) {
+/** The hygiene findings under the journal: what the passes left loose, with the check run by hand beside them. */
+export function LintFindings({ toast }: { toast: (text: string) => void }) {
   const [kind, setKind] = useState<LintKind>("conflict");
   const [busy, setBusy] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
@@ -263,29 +264,28 @@ export function LintDashboard({ toast }: { toast: (text: string) => void }) {
   const counts = data?.counts;
   const last = run?.last_finished_at ? t(run.last_trigger === "manual" ? "atlas.lint.lastManual" : "atlas.lint.lastNightly", { when: relTime(run.last_finished_at) }) : t("atlas.lint.neverRun");
   return (
-    <>
-      <PageHeader title={t("atlas.view.lint")} subtitle={last}
-        actions={<>
-          {asking > 0 && <Button size="sm" icon="check" onClick={() => void fileAll()} data-action="file-all">{t("atlas.drop.fileAll")}</Button>}
-          <Button size="sm" icon="broom" variant="primary" busy={going} onClick={() => void start()} data-action="lint-run">{going ? t("atlas.lint.running") : t("atlas.lint.run")}</Button>
-        </>} />
-      <Page width="list" className="atlas-page atlas-lint">
-        {going && (
-          <div className="atlas-lint-progress" role="status" data-state="running">
-            <span>{run && run.total ? t("atlas.lint.progress", { n: run.checked, total: run.total }) : t("atlas.lint.starting")}</span>
-            <progress max={run?.total || 1} value={run?.total ? run.checked : undefined} aria-label={t("atlas.lint.running")} />
-          </div>
-        )}
-        <SerendipityStrip />
-        <Tabs variant="page" value={kind} onChange={(v) => setKind(v as LintKind)} label={t("atlas.lint.kinds")} className="atlas-lint-tabs"
-          tabs={LINT_KINDS.map((k) => ({ id: k, label: t(`atlas.lint.tab.${k}`), count: counts ? counts[k] : undefined }))} />
-        {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.lint.error")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
-        {!data && !error && loading && <RowSkeleton />}
-        {data && items.length === 0 && <EmptyState icon="check" tone="ok" title={t(`atlas.lint.empty.${kind}`)} body={t("atlas.lint.emptyBody")} />}
-        <div className="atlas-lint-list">
-          {items.map((issue) => <Issue key={issue.id} issue={issue} resolve={resolve} busy={busy === issue.id} toast={toast} />)}
+    <section className="atlas-findings" data-part="findings">
+      <div className="atlas-findings-head">
+        <h2 className="atlas-src-group">{t("atlas.journal.findings")}</h2>
+        <span className="atlas-findings-last">{last}</span>
+        {asking > 0 && <Button size="sm" icon="check" onClick={() => void fileAll()} data-action="file-all">{t("atlas.drop.fileAll")}</Button>}
+        <Button size="sm" icon="broom" busy={going} onClick={() => void start()} data-action="lint-run">{going ? t("atlas.lint.running") : t("atlas.lint.run")}</Button>
+      </div>
+      {going && (
+        <div className="atlas-lint-progress" role="status" data-state="running">
+          <span>{run && run.total ? t("atlas.lint.progress", { n: run.checked, total: run.total }) : t("atlas.lint.starting")}</span>
+          <progress max={run?.total || 1} value={run?.total ? run.checked : undefined} aria-label={t("atlas.lint.running")} />
         </div>
-      </Page>
-    </>
+      )}
+      <SerendipityStrip />
+      <Tabs variant="page" value={kind} onChange={(v) => setKind(v as LintKind)} label={t("atlas.lint.kinds")} className="atlas-lint-tabs"
+        tabs={LINT_KINDS.map((k) => ({ id: k, label: t(`atlas.lint.tab.${k}`), count: counts ? counts[k] : undefined }))} />
+      {error && !data && <EmptyState icon="alert" tone="bad" title={t("atlas.lint.error")} body={error} action={<Button onClick={() => void refresh()}>{t("common.retry")}</Button>} />}
+      {!data && !error && loading && <RowSkeleton />}
+      {data && items.length === 0 && <p className="atlas-day-quiet">{t(`atlas.lint.empty.${kind}`)}</p>}
+      <div className="atlas-lint-list">
+        {items.map((issue) => <Issue key={issue.id} issue={issue} resolve={resolve} busy={busy === issue.id} toast={toast} />)}
+      </div>
+    </section>
   );
 }
