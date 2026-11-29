@@ -252,7 +252,19 @@ async def _stamp(store: AtlasStore, slugs: Sequence[str], run_id: str | None) ->
             await store.stamp(slug, int(node["version"]), run_id=run_id)
 
 
+async def operator_wrote(store: AtlasStore, slug: str) -> bool:
+    """Whether the operator typed or edited the page himself (in the app or in Obsidian)."""
+    row = await store.db.fetchone("SELECT 1 FROM atlas_revisions WHERE node_slug = ? AND actor IN ('operator', 'watcher') LIMIT 1", (slug,))
+    return row is not None
+
+
 async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], decision: Decision, run_id: str | None) -> dict[str, Any] | None:
+    # The operator's own page is the one that stays, under the title he gave it: a merge folds the others into
+    # his words rather than his words into a page the wiki wrote, and never renames what he named.
+    mine = [s for s in everyone if await operator_wrote(store, s)]
+    if mine and survivor not in mine:
+        survivor = mine[0]
+    keep_title = survivor in mine
     merged = []
     for other in everyone:
         if other == survivor or await store.get_node(other, include_sensitive=True) is None:
@@ -266,7 +278,7 @@ async def _merge(store: AtlasStore, survivor: str, everyone: Sequence[str], deci
     if node is None or not merged:
         return None
     frontmatter = {k: v for k, v in node["frontmatter"].items() if k not in ("settled", "doubt")}
-    title = decision.title.strip() or node["title"]
+    title = node["title"] if keep_title else decision.title.strip() or node["title"]
     node = await store.patch_node(survivor, title=title, frontmatter=frontmatter, reason="settle: merged", actor="agent",
                                   expected_version=node["version"], run_id=run_id)
     titles = ", ".join(merged)

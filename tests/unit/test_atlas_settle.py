@@ -199,3 +199,21 @@ async def test_a_held_spend_cap_stops_the_pass_before_its_call(store: AtlasStore
         return False
 
     assert await settle(store, judge, plan["person"], before_call=held) == [] and judge.seen == []
+
+
+async def test_a_merge_keeps_the_operators_own_page_and_its_title(store: AtlasStore) -> None:
+    wiki = (await store.create_node(title="Иван Сидоров", kind="person", body_md="Из заметок."))["slug"]
+    mine = (await store.create_node(title="Иван Сидоров", kind="person", body_md="Мой друг."))["slug"]
+    node = await store.get_node(mine, include_sensitive=True)
+    await store.patch_node(mine, title="Ваня Сидоров", aliases=["Иван Сидоров"], body_md="Мой друг, я сам написал.", reason="mine", actor="operator",
+                           expected_version=node["version"])  # type: ignore[index]
+
+    class Sure:
+        async def judge(self, groups: Sequence[dict[str, Any]]) -> list[Decision]:
+            return [Decision(g["id"], "merge", wiki, "Иван Сидоров (друг)", 0.97, "one person") for g in groups]
+
+    entries = await settle(store, Sure(), [wiki, mine])
+    assert entries and entries[0]["action"] == "merged" and entries[0]["undo"]["into"] == mine
+    kept = await store.get_node(mine, include_sensitive=True)
+    assert kept is not None and kept["title"] == "Ваня Сидоров" and kept["body_md"].startswith("Мой друг, я сам написал.")
+    assert await store.get_node(wiki, include_sensitive=True) is None
