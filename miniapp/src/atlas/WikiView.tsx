@@ -373,8 +373,8 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
   const restore = async () => {
     try {
       await api.post(`${nodeKey(slug)}/restore`, {});
+      // The banner going is the answer: a page restored says nothing more than that it is back.
       changed();
-      toast(t("atlas.page.restored"));
     } catch (e) {
       toast(errorText(e));
     }

@@ -8810,7 +8810,6 @@ Object.assign(DICT, {
   "atlas.wiki.archived": { en: "Archived", ru: "Архив" },
   "atlas.page.archived": { en: "This page is archived: it is not in the list, the search or the graph.", ru: "Страница в архиве: её нет в списке, поиске и графе." },
   "atlas.page.restore": { en: "Restore", ru: "Вернуть из архива" },
-  "atlas.page.restored": { en: "Restored from the archive", ru: "Возвращено из архива" },
   "atlas.drop.heroTitle": { en: "Drop anything here", ru: "Бросайте сюда что угодно" },
   "atlas.drop.heroBody": { en: "A thought, a link, a screenshot, a document or a voice note: everything is kept as it is, and becomes pages of your wiki.", ru: "Мысль, ссылку, скриншот, документ или голосовое: всё сохраняется как есть и становится страницами вашей вики." },
   "atlas.drop.heroNext": { en: "The Archivist reads each drop, files it into the wiki and links it to what you already know; when unsure, it asks.", ru: "Архивариус прочитает каждый дроп, разложит его по вики и свяжет с тем, что уже известно; если не уверен — спросит." },
