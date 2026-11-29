@@ -1162,6 +1162,9 @@ def disk_detail() -> dict[str, object]:
                 _disk_entry("src", 4 * DISK_GB, 900, tracked=True),
                 _disk_entry("inbox", DISK_GB, 40, protected=True),
             ],
+            # The caches the host found: what "Free … of caches" lists. The folder is a project's checkout.
+            "caches": [{"path": ".venv", "kind": "venv", "bytes": 368_000_000}, {"path": ".uv-cache", "kind": "cache", "bytes": 3 * DISK_GB}],
+            "checkout": True,
         }],
         "outside": [],
     }
@@ -2640,6 +2643,8 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         return 200, "application/json", json.dumps(disk_overview())
     if method.upper() == "GET" and len(parts) == 5 and parts[2] == "disk" and parts[3] in ("session", "project"):
         return 200, "application/json", json.dumps(disk_detail())
+    if method.upper() == "POST" and path == "/api/disk/caches":
+        return 200, "application/json", json.dumps({"freed_bytes": 368_000_000 + 3 * DISK_GB, "removed": [".venv", ".uv-cache"], "refused": [], "bytes": DISK_BYTES - 368_000_000 - 3 * DISK_GB})
     if method.upper() == "POST" and path == "/api/disk/cleanup":
         return 200, "application/json", json.dumps(disk_cleanup(body))
     if method.upper() == "PUT" and len(parts) == 5 and parts[2:4] == ["disk", "limit"]:

@@ -166,6 +166,29 @@ describe("DiskUsage", () => {
     });
   });
 
+  // A writing session left a .venv from uv add and an unpacked office suite in its folder; the screen showed
+  // them and nothing cleared them. The caches the host found are listed, and a checkout asks for its name.
+  it("frees exactly the caches the host found, and a checkout only once its name is typed", async () => {
+    const caches = [{ path: ".venv", kind: "venv" as const, bytes: 368_000_000 }, { path: "office/root", kind: "deb" as const, bytes: 535_000_000 }];
+    const withCaches = { ...detail, workspaces: [{ ...detail.workspaces[0], caches, checkout: true }] };
+    prime("/api/disk/session/s2", withCaches);
+    // The view is read again once the caches are cleared; answered here, or the failed read marks the app offline.
+    vi.spyOn(api, "get").mockResolvedValue(withCaches);
+    act(() => root.render(<details open><summary>x</summary><DiskUsage kind="session" id="s2" toast={() => {}} /></details>));
+    const post = vi.spyOn(api, "post").mockResolvedValue({ freed_bytes: 903_000_000, removed: [".venv", "office/root"], refused: [], bytes: GB });
+    expect(host.querySelector("[data-disk-caches-open]")?.textContent).toBe("Free 903 MB of caches…");
+    click(host.querySelector("[data-disk-caches-open]"));
+    expect([...document.body.querySelectorAll("[data-disk-cache]")].map((el) => el.getAttribute("data-disk-cache"))).toEqual([".venv", "office/root"]);
+    const confirm = document.body.querySelector<HTMLButtonElement>("[data-disk-caches-confirm-button]")!;
+    expect(confirm.disabled).toBe(true);
+    const field = document.body.querySelector<HTMLInputElement>("[data-disk-caches-confirm] input")!;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "ws1"); field.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(confirm.disabled).toBe(false);
+    await act(async () => { click(confirm); });
+    expect(post).toHaveBeenCalledWith("/api/disk/caches", { workspace: "ws1", confirm: "ws1" });
+    expect(document.body.querySelector("[data-disk-freed]")?.textContent).toBe("Freed 903 MB");
+  });
+
   it("cleans the preselected folder and reports what was freed and refused", async () => {
     mount(true);
     const post = vi.spyOn(api, "post").mockResolvedValue({ freed_bytes: 15 * GB, removed: ["_scratch"], refused: [{ path: "src", reason: "tracked" }], bytes: 8 * GB });

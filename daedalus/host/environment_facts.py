@@ -84,6 +84,10 @@ def environment_facts() -> str:
     return (
         f"- Installed for your commands: {'; '.join(parts)}." + (f" Not installed: {gone}." if gone else "")
         + f" Use what is here before installing anything{hint}, and install only what is missing"
+        # A session ran ``uv init`` and ``uv add pymupdf python-docx`` for a library the image's python3
+        # already had: three minutes of downloads and a 368 MB ``.venv`` left in its folder.
+        + (". Call the python3 that is here for these libraries; do not `uv init`, `uv add` or make a virtual"
+           " environment in the session folder for them" if libraries else "")
     )
 
 

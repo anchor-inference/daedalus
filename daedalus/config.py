@@ -2995,7 +2995,7 @@ class RuntimeConfig(BaseModel):
     def vision_preset(self) -> tuple[str, ModelPresetConfig] | None:
         if self.vision.preset and self.vision.preset in self.presets and self.presets[self.vision.preset].images:
             return self.vision.preset, self.presets[self.vision.preset]
-        from daedalus.host.helper_models import automatic  # Lazy: the price rule lives with the host's helpers and imports this module
+        from daedalus.host.helper_models import automatic  # Lazy: helper_models imports this module
 
         # The first preset that took pictures used to be the answer, whatever it cost; the picture reader is
         # a background helper like the others, so an empty one is chosen by the same price rule.

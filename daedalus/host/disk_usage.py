@@ -195,6 +195,69 @@ def find_throwaway(root: Path, patterns: Sequence[str], *, max_depth: int = SEAR
     return found
 
 
+CACHE_NAMES = {
+    ".venv": "venv", "node_modules": "node", "__pycache__": "pycache", ".cache": "cache", ".npm": "npm",
+    ".pytest_cache": "pycache", ".mypy_cache": "pycache", ".ruff_cache": "pycache", ".uv-cache": "cache", ".pip-cache": "cache",
+}
+"""Directory names that hold only what a tool makes again by itself: a virtual environment, installed node
+packages, compiled Python, and the package managers' download caches (pip and uv keep theirs under
+``.cache``). The kind is what the app calls it. Nothing else is ever offered: a session's own files, its
+build output and anything named like scratch are the operator's to judge one by one."""
+
+UNPACKED_TREE_TOPS = frozenset({"usr", "etc", "opt", "lib", "var", "bin", "sbin", "DEBIAN"})
+"""What ``dpkg-deb -x`` leaves: a root-like tree. One is taken for an unpacked package only when it sits
+beside the ``.deb`` files it came from and holds nothing but such directories."""
+
+CACHE_DEPTH = 4
+"""How deep caches are looked for: a project's ``app/web/node_modules`` is three levels down."""
+
+
+def _unpacked_package(directory: Path) -> bool:
+    try:
+        names = [entry.name for entry in os.scandir(directory)]
+        beside = [entry.name for entry in os.scandir(directory.parent)]
+    except OSError:
+        return False
+    return bool(names) and "usr" in names and set(names) <= UNPACKED_TREE_TOPS and any(name.endswith(".deb") for name in beside)
+
+
+def find_caches(root: Path, *, max_depth: int = CACHE_DEPTH) -> list[tuple[Path, str]]:
+    """The regenerable caches under ``root``, shallowest first, each with its kind (:data:`CACHE_NAMES`, or
+    ``deb`` for an unpacked package tree). A cache is not looked inside; links, other filesystems,
+    ``.git`` and the installation's own directories are not entered."""
+    try:
+        device = os.lstat(root).st_dev
+    except OSError:
+        return []
+    found: list[tuple[Path, str]] = []
+    level: list[Path] = [root]
+    for depth in range(1, max_depth + 1):
+        following: list[Path] = []
+        for directory in level:
+            try:
+                iterator = os.scandir(directory)
+            except OSError:
+                continue
+            with iterator:
+                for entry in iterator:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISDIR(info.st_mode) or info.st_dev != device or entry.name == ".git":
+                        continue
+                    if depth == 1 and entry.name in PROTECTED_NAMES:
+                        continue
+                    if entry.name in CACHE_NAMES:
+                        found.append((Path(entry.path), CACHE_NAMES[entry.name]))
+                    elif _unpacked_package(Path(entry.path)):
+                        found.append((Path(entry.path), "deb"))
+                    else:
+                        following.append(Path(entry.path))
+        level = following
+    return found
+
+
 def stale(path: Path, *, older_than: float, max_entries: int) -> tuple[bool, int]:
     """Whether nothing under ``path`` (itself included) changed after ``older_than``, and its size.
 
@@ -367,6 +430,7 @@ def human(size: float) -> str:
 
 
 __all__ = [
+    "CACHE_NAMES",
     "PROTECTED_NAMES",
     "changed",
     "DirStat",
@@ -374,6 +438,7 @@ __all__ = [
     "Refused",
     "disk_bytes",
     "enclosing_repository",
+    "find_caches",
     "find_throwaway",
     "free_space",
     "git_tracked",

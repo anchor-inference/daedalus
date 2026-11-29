@@ -13,7 +13,11 @@ export type DiskEntry = {
 export type WorkspaceDetail = {
   name: string; label: string; bytes: number; truncated: boolean; limit_bytes: number; own_limit: boolean;
   over: 0 | 1 | 2; entries: DiskEntry[];
+  /** The caches a tool makes again by itself (a .venv, node_modules, compiled Python, download caches, an
+   *  unpacked .deb tree), found by the host; `checkout` asks for the folder's name before they are cleared. */
+  caches?: DiskCache[]; checkout?: boolean;
 };
+export type DiskCache = { path: string; kind: "venv" | "node" | "pycache" | "cache" | "npm" | "deb"; bytes: number };
 export type DiskDetail = {
   default_limit_bytes: number; free_bytes: number; total_bytes: number; low_disk: boolean;
   workspaces: WorkspaceDetail[]; outside: { label: string; env: string }[];
