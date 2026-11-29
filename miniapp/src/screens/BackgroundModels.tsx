@@ -10,7 +10,8 @@ type Props = { s: Settings; save: (patch: Partial<Settings>) => void; presetLabe
 const DEFAULT_BOUND = 2;
 
 function price(role: BackgroundRole): string {
-  if (role.billing === "subscription") return t("settings.background.billing.plan");
+  // A plan is weighed at the API price published for its model: it bills no money but spends a quota.
+  if (role.billing === "subscription") return role.usd_per_mtok !== null ? t("settings.background.billing.planPriced", { v: role.usd_per_mtok.toFixed(2) }) : t("settings.background.billing.plan");
   if (role.billing === "local") return t("settings.background.billing.local");
   if (role.billing === "metered" && role.usd_per_mtok !== null) return t("settings.background.billing.metered", { v: role.usd_per_mtok.toFixed(2) });
   return "";
@@ -24,9 +25,10 @@ export function BackgroundModels({ s, save, presetLabel }: Props) {
     <SetGroup title={t("settings.background.title")} help={t("settings.background.sub")} data-card="background-models">
       {roles.map((role) => {
         const cost = role.preset ? price(role) : "";
-        const why = t(`settings.background.why.${role.chosen_by}`);
+        const before = role.before && role.before !== role.preset ? t("settings.background.before", { model: presetLabel(role.before) }) : "";
+        const why = t(`settings.background.why.${role.chosen_by}`, { v: bound.toFixed(2) });
         return (
-          <Row key={role.id} title={t(`settings.background.role.${role.id}`)} desc={cost ? `${why} · ${cost}` : why}
+          <Row key={role.id} title={t(`settings.background.role.${role.id}`)} desc={[why, cost, before].filter(Boolean).join(" · ")}
             data-background-role={role.id} data-chosen-by={role.chosen_by}>
             <span className="settings-row-value" data-preset={role.preset}>{role.preset ? presetLabel(role.preset) : t(role.chosen_by === "chat" ? "settings.background.chat" : role.chosen_by === "off" ? "common.off" : "settings.background.nothing")}</span>
           </Row>

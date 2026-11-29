@@ -1650,8 +1650,8 @@ class AtlasConfig(BaseModel):
     compile_effort: TaskEffort = ""
     """How hard the compiling model thinks. Empty is no thinking, as a short helper call wants."""
     auto_usd_per_mtok: float = Field(default=2.0, ge=0)
-    """With ``compile_preset`` empty, the dearest a metered model chosen for the operator may be, in dollars
-    per million tokens (the dearer of input and output). The choice goes to ``[translation]``'s model, then
+    """With ``compile_preset`` empty, the dearest a model chosen for the operator may be, in dollars per
+    million tokens (the dearer of input and output; a plan model at the API price published for it). The choice goes to ``[translation]``'s model, then
     ``[vision]``'s, then the cheapest; one over this, or with no known price, is never chosen silently, and
     with nothing under it the drops wait until a model is chosen (:mod:`daedalus.atlas.spend`). Two dollars
     lets in the cheap helper models (DeepSeek's flash model writes at $1.20) and keeps out every model priced
@@ -1779,8 +1779,9 @@ class AssistConfig(BaseModel):
     auto_usd_per_mtok: float = Field(default=2.0, ge=0)
     """For every background role left empty (this guess, autopilot's judge, translation, the action review,
     the injection checks, the browser's page reading, memory's synthesis, the picture reader), the dearest a
-    metered model chosen for the operator may be, in dollars per million tokens (the dearer of input and
-    output). A model over it, or one with no known price, is never chosen silently
+    model chosen for the operator may be, in dollars per million tokens (the dearer of input and output). A
+    plan model is weighed at the API price published for it, since it spends a quota; a local one at nothing.
+    A model over it, or one with no known cost, is never chosen silently
     (:mod:`daedalus.host.helper_models`). Two dollars lets in the cheap helper models (DeepSeek's flash model
     writes at $1.20) and keeps out every model priced like a strong one (Claude Opus writes at $25)."""
     meeting_max_seconds: int = Field(default=3 * 3600, ge=60)

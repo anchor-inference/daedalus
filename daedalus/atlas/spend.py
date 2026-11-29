@@ -13,10 +13,10 @@ said out loud:
 
 Steps 2 and 3 are the host's rule for every background role (:mod:`daedalus.host.helper_models`).
 
-A preset reached by 2 or 3 must be safe to spend on without being asked: a prepaid plan, a model on the
-operator's own hardware, or a metered model whose dearer price (input or output) is at most
-``[atlas] auto_usd_per_mtok`` per million tokens. A metered model with no known price is not safe, since
-nothing bounds it. With no safe preset the drops wait in the queue under "no compiling model chosen".
+A preset reached by 2 or 3 must cost at most ``[atlas] auto_usd_per_mtok`` per million tokens by the host's
+cost weight (:mod:`daedalus.host.helper_models`): a metered model by its price, a plan model by the API
+price published for it (a plan spends a quota; it is not free), the operator's own hardware at nothing. A
+model whose cost is not known is never chosen. With no safe preset the drops wait in the queue under "no compiling model chosen".
 
 Every model call Atlas makes is booked in Usage under its own purpose (``atlas.compile``, ``atlas.vision``)
 and also added to the :data:`METER` of the drop being compiled, so the drop's trace says which model

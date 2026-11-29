@@ -721,14 +721,14 @@ SETTINGS = {
                        "default": {"input": None, "output": None, "cache_hit": None, "source": None}},
     },
     # Settings → Models for tasks → Background models: what each role runs on now and why, as the host
-    # resolves an empty role by price (the review chosen by hand, the second route the same model elsewhere,
+    # resolves an empty role by cost, a plan at its API price (the review chosen by hand, the second route the same model elsewhere,
     # memory's sorting off, the summary and titles on the chat's own model).
     "background_roles": [
-        {"id": "guess", "setting": "assist.predict_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0},
+        {"id": "guess", "setting": "assist.predict_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0, "before": "claude-opus-5"},
         {"id": "autopilot", "setting": "autopilot.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "translation", "setting": "translation.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "cheapest", "billing": "metered", "usd_per_mtok": 1.0},
-        {"id": "translation_fallback", "setting": "translation.fallback_preset", "preset": "gpt-5.6-luna", "label": "GPT-5.6 Luna", "chosen_by": "cheapest", "billing": "subscription", "usd_per_mtok": 0.0},
-        {"id": "review", "setting": "action_rules.review_preset", "preset": "claude-opus-5", "label": "Claude Opus 5", "chosen_by": "setting", "billing": "subscription", "usd_per_mtok": 0.0},
+        {"id": "translation_fallback", "setting": "translation.fallback_preset", "preset": "gpt-5.6-luna", "label": "GPT-5.6 Luna", "chosen_by": "cheapest", "billing": "subscription", "usd_per_mtok": 0.4},
+        {"id": "review", "setting": "action_rules.review_preset", "preset": "claude-opus-5", "label": "Claude Opus 5", "chosen_by": "setting", "billing": "subscription", "usd_per_mtok": 25.0, "before": ""},
         {"id": "injection", "setting": "action_rules.injection_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "cheapest", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "page_reading", "setting": "browser.extract_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "cheapest", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "injection_monitor", "setting": "browser.injection_monitor_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "cheapest", "billing": "metered", "usd_per_mtok": 1.0},

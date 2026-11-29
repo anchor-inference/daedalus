@@ -2478,9 +2478,11 @@ export type BackgroundRole = {
   setting: string;
   preset: string;
   label: string;
-  chosen_by: "setting" | "translation" | "vision" | "guess" | "cheapest" | "none" | "same_model" | "same_route" | "recommended" | "chat" | "off";
+  chosen_by: "setting" | "unlisted" | "translation" | "vision" | "guess" | "cheapest" | "none" | "same_model" | "same_route" | "recommended" | "chat" | "off";
   billing: "" | "subscription" | "local" | "metered";
   usd_per_mtok: number | null;
+  /** What the role took before the cost rule, when the rule chose differently; "" when chosen in Settings. */
+  before?: string;
 };
 
 export type Settings = {
