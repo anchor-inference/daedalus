@@ -66,6 +66,10 @@ def run(host: Any, browser: Any, word: Any) -> None:
         return json.dumps({"episode": {"title": "Сохранённые ссылки и пересылки", "summary_md": "Сохранил статью, пост из канала и номер.", "quotes": []},
                            "summary": "день", "sensitivity": "normal", "confidence": 0.9, "create": create}, ensure_ascii=False)
 
+    # The run's scripted model books each call in its host's database; a part that started a second host over the
+    # same model (the assistant's blank one) leaves it pointing at that host's database, closed by now, and every
+    # compile call here then failed with "database is not open" and the day was filed one message at a time.
+    host.model.db = host.app.db
     service = host.app.extensions["atlas"]
     fetcher = service.ingest.extractors.pages
     before_client = fetcher.client
@@ -109,13 +113,6 @@ def run(host: Any, browser: Any, word: Any) -> None:
         assert mine, f"this import's day was never compiled ({len(prompts)} other compile calls)"
         prompt = mine[-1]
         lines = [line for line in prompt.splitlines() if re.match(r"^- (read|refused|failed|login):", line)]
-        if not lines:
-            enricher = service.ingest.enricher
-            atlas = host.app.config.atlas
-            trace = [d["trace"] for d in drops][:2]
-            print(f"    enrich DEBUG: enricher={enricher is not None} enrich={atlas.enrich} channels={atlas.enrich_public_channels}"
-                  f" service-is-current={service is host.app.extensions['atlas']} traces={json.dumps(trace, ensure_ascii=False)[:1500]}"
-                  f" prompt={prompt[:1500]!r}")
         assert "Серия вторая: ручной аудит" in prompt and "Серия третья" in prompt, f"the forward's continuation reached the compiler: {lines}"
         assert "Совсем другой пост" not in prompt
         sent = [r.__name__ for r in reading.requests]
