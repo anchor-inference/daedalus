@@ -29,7 +29,9 @@ def _operator(session_id: str, seq: int | None, created_at: str, index: int, ite
     if not name:
         return None
     if item.get("kept"):
-        url = f"/api/files/{quote(str(item['kept']), safe='')}/download?path={quote(name, safe='')}"
+        # Through the conversation, not the handle's own route: that names no session, so a live link's
+        # visitor got a 404 on every kept file of an orchestrated project's chat.
+        url = f"/api/sessions/{session_id}/kept/{quote(str(item['kept']), safe='')}/download?path={quote(name, safe='')}"
     else:
         url = f"/api/sessions/{session_id}/attachments/download?path={quote(str(item.get('file') or name), safe='')}"
     return {

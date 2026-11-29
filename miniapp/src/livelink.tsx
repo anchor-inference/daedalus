@@ -22,7 +22,7 @@ import { Button, Select, Segmented, Sheet } from "./ui/primitives";
 import { useMedia } from "./shell";
 import {
   amount, billingsInUse, buildPolicy, fieldSection, formatPct, formatUsd, formOf, freshForm, generatePassword, lockAll, revalue, summarize,
-  toggleAllowed, toggleIn, withOwn, type AllowedEntry, type LiveForm, type LiveOptions, type LivePolicy, type RoleForm, type RolePreset, type ShareRole, type Terminals,
+  measurable, toggleAllowed, toggleIn, withOwn, type AllowedEntry, type LiveForm, type LiveOptions, type LivePolicy, type RoleForm, type RolePreset, type ShareRole, type Terminals,
 } from "./livepolicy";
 import "./share.css";
 
@@ -354,6 +354,27 @@ function LinkPane({ sessionId, link, options, phone, toast, onCreated }: { sessi
           {errorAt("policy.terminals") && <div className="field-error">{errorAt("policy.terminals")}</div>}
         </section>
 
+        {(options.shell ?? []).length > 0 && (
+          <section className="live-sec" data-section="shell" aria-labelledby="live-sec-shell">
+            <h4 id="live-sec-shell" className="live-sec-title">{t("live.sec.shell")}</h4>
+            {options.place === "host"
+              ? <div className="live-warning live-shell-host" role="note" data-shell-host><Icon name="alert" size={14} /> <span>{t("live.shell.host")}</span></div>
+              : <p className="sub live-sec-sub">{t("live.shell.sub")}</p>}
+            <div className="access-options live-term" role="radiogroup" aria-label={t("live.sec.shell")}>
+              {(options.shell ?? []).map((item) => (
+                <label key={item} className={`access-option ${form.shell === item ? "on" : ""}`} data-shell={item}>
+                  <input type="radio" name="live-shell" checked={form.shell === item} onChange={() => setForm((was) => ({ ...was, shell: item as Terminals }))} />
+                  <span>
+                    <b>{t(`live.shell.${item}`)}</b>
+                    <span className="sub">{t(`live.shell.${item}.sub.${options.place}`)}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {errorAt("policy.shell") && <div className="field-error">{errorAt("policy.shell")}</div>}
+          </section>
+        )}
+
         <WithheldBlock items={options.withheld ?? []} />
       </div>
       <footer className="live-win-foot">
@@ -605,6 +626,7 @@ function Chips({ label, anyLabel, anyTitle, values, chosen, fixed, single, onTog
  *  the other stays reachable but says that nothing chosen is billed that way. */
 function LimitsBlock({ form, options, link, onChange, errorUsd, errorPct }: { form: LiveForm; options: LiveOptions; link: LiveLink | null; onChange: (patch: Partial<LiveForm>) => void; errorUsd?: string; errorPct?: string }) {
   const used = billingsInUse(form, options);
+  const measure = measurable(form, options);
   const order: ("usd" | "pct")[] = used.has("subscription") && !used.has("metered") ? ["pct", "usd"] : ["usd", "pct"];
   const card = (kind: "usd" | "pct") => {
     const relevant = used.has(kind === "usd" ? "metered" : "subscription");
@@ -625,6 +647,22 @@ function LimitsBlock({ form, options, link, onChange, errorUsd, errorPct }: { fo
           {kind === "pct" && <span className="live-limit-unit">%</span>}
         </div>
         <div className="sub live-limit-sub">{t(relevant ? `live.limit.${kind}.sub` : `live.limit.${kind}.unused`)}</div>
+        {relevant && (
+          // Whether this limit can count what the chosen models spend, said before the link is made: a limit
+          // that silently counted nothing was the operator's to know about, not the visitor's to find.
+          <div className={`sub live-measure ${kind === "usd" ? measure.usd : measure.pct}`} data-measure={kind === "usd" ? measure.usd : measure.pct}>
+            <Icon name={(kind === "usd" ? measure.usd === "all" : measure.pct === "readings") ? "check" : "alert"} size={13} />
+            <span>{kind === "usd"
+              ? (measure.usd === "unpriced" ? t("live.measure.usd.unpriced", { models: measure.unpriced.join(", ") }) : t("live.measure.usd.all"))
+              : t(`live.measure.pct.${measure.pct}`)}</span>
+          </div>
+        )}
+        {kind === "usd" && relevant && measure.usd === "unpriced" && (
+          <label className="live-unpriced" data-allow-unpriced>
+            <input type="checkbox" checked={form.allowUnpriced} onChange={(e) => onChange({ allowUnpriced: e.target.checked })} />
+            <span>{t("live.unpriced.allow")}<span className="sub">{t(form.allowUnpriced ? "live.unpriced.on" : "live.unpriced.off")}</span></span>
+          </label>
+        )}
         {spent !== null && (
           <div className="live-spent">
             <div className="live-spent-line sub">{limit ? t("live.spent.of", { spent: kind === "usd" ? formatUsd(spent) : formatPct(spent), limit: kind === "usd" ? formatUsd(limit) : formatPct(limit) }) : t("live.spent.only", { spent: kind === "usd" ? formatUsd(spent) : formatPct(spent) })}</div>

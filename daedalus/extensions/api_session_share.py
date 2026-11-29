@@ -103,7 +103,7 @@ TERMINAL = "terminal"
 BROWSER = "browser"
 """Names one of the session's browsers by ``gid``."""
 NOTE = "note"
-"""Names a note (``nid``) or a note's file (``fid``) of the session, or of its project's notes."""
+"""Names a note (``nid``) or a note's file (``fid``) of the session itself; a project's notes are not opened."""
 NARROW = "narrow"
 """A listing of the whole app: this door replaces its query with one that names the session."""
 OWN = "own"
@@ -148,6 +148,8 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("GET", _S + r"/media/[0-9a-f-]{36}/download", SESSION),
         ("GET", _S + "/attachments", SESSION),
         ("GET", _S + "/attachments/download", SESSION),
+        # A file orchestration keeps by handle, through the conversation whose transcript names it.
+        ("GET", _S + r"/kept/[0-9a-f]{12}/download", SESSION),
         ("GET", _S + f"/sent/{_PART}/download", SESSION),
         ("GET", _S + f"/widgets/{_ID}/storage", SESSION),
         # The workspace's files, as the Files tab and Preview read them. The agent this link drives can
@@ -190,7 +192,7 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("POST", _S + f"/widgets/{_ID}/page", SESSION),
         ("PUT", _S + f"/widgets/{_ID}/storage/.{{1,400}}", SESSION),
         ("DELETE", _S + f"/widgets/{_ID}/storage/.{{1,400}}", SESSION),
-        # The Notes tab: the session's notes, and its project's, which the tab shows beside them.
+        # The Notes tab: the session's own notes (the handler leaves the project's out for a visitor).
         ("GET", _S + "/notes", SESSION),
         ("POST", _S + "/notes", SESSION),
         ("POST", _S + "/notes/files", SESSION),
@@ -470,9 +472,10 @@ class ShareDoor:
         if rule == BROWSER:
             return await self.owner_of("browser", groups["gid"]) == sid
         if rule == NOTE:
-            # A chat's note is its own; a project's note is shown in every session of that project.
+            # The conversation's own notes only. A project's note is shown in every session of the project, and
+            # was opened here too, so a link to one chat read and rewrote the notes of all of them.
             owner = await self.owner_of("note" if groups.get("nid") else "note_file", groups.get("nid") or groups["fid"])
-            return owner is not None and (owner == sid or owner == await self.owner_of("project", sid))
+            return owner is not None and owner == sid
         return rule in (NARROW, OWN, OPEN)
 
     async def held(self, shares: SessionShares, row: dict[str, Any], scope: dict[str, Any], receive: Any, send: Any) -> None:
@@ -801,6 +804,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         # A turn already under way was given its tools before the link existed; a visitor's steer into
         # it must not find the ones a shared conversation does not have.
         share_tools.mark_shared(manager, session_id)
+        share_tools.mark_shell(manager, session_id, policy or {}, await place_of(session_id))
         return made
 
     @api.get("/api/sessions/{session_id}/live-shares/options")
@@ -812,6 +816,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             "roles": await share_roles.describe(app, session_id),
             "place": place,
             "terminals": share_policy.terminal_choices(place),
+            # The agent's own commands: on a session in a host folder they run on the operator's computer.
+            "shell": share_policy.terminal_choices(place),
             "withheld": share_tools.withheld(app, session_id),
         }
 
@@ -824,6 +830,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         if await manager.get_state(session_id) is None:
             raise HTTPException(404, "no such session")
         policy = await policy_of(session_id, body.policy)
+        if policy is not None:
+            # A tightened shell holds from the turn's next call, as a new link's does.
+            share_tools.mark_shell(manager, session_id, policy, await place_of(session_id))
         try:
             return await found.update(session_id, share_id, label=body.label, password=body.password, clear_password=body.clear_password,
                                       policy=policy, expires_hours=body.expires_hours)

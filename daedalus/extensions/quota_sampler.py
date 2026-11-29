@@ -76,4 +76,11 @@ async def sample_loop(app: Application) -> None:
 
 
 async def install(app: Application) -> list[asyncio.Task[None]]:
+    if app.manager is not None and keyproxy_origin(app):
+        # A live link's weekly limit is priced from readings taken around its visitors' turns (the host
+        # asks through this, rate-limited, since only this module knows how to reach the key proxy).
+        async def read() -> None:
+            await fetch_subscriptions(app)
+
+        app.manager.quota_reader = read
     return [asyncio.create_task(sample_loop(app), name="quota-sampler")]

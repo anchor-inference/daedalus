@@ -28,6 +28,7 @@ the refusal at once when a link is made while a turn runs, without touching the 
 
 from __future__ import annotations
 
+import json
 import logging
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -153,6 +154,34 @@ TURN_NOTE = (
 _held: weakref.WeakKeyDictionary[Any, dict[str, bool]] = weakref.WeakKeyDictionary()
 """Per session manager: whether each session counted as shared when its current turn started."""
 
+SHELL_TOOLS: frozenset[str] = frozenset({
+    "Exec", "JobKill", "JobList", "JobOutput", "JobWait", "TerminalRead", "Verify",
+    "ServiceStart", "ServiceList", "ServiceLogs", "ServiceStop",
+})
+"""The agent's own commands: what a link's ``shell`` setting takes away. They stay in :data:`STAYS`, since a
+shared conversation's shell is its own, but on a session that runs on the host that shell is the operator's
+computer, so the link decides whether the agent gets it at all. ``Verify`` runs the command it checks."""
+
+SHELLS = ("all", "container", "none")
+"""A link's ``shell``: every command tool, only while the session's commands run in its container, none."""
+
+_shell: weakref.WeakKeyDictionary[Any, dict[str, str]] = weakref.WeakKeyDictionary()
+"""Per session manager: the strictest ``shell`` of the links over each session, read with :data:`_held`."""
+
+
+def shell_of(policy: Mapping[str, Any], place: str) -> str:
+    """What a link's policy leaves the agent's commands on a session in ``place``: ``all`` or ``none``.
+
+    A link without the field keeps what links had before it existed, every command. ``container`` holds only
+    while the session's commands run in its container: a session moved to a host folder since the link was
+    made has no container, and the setting then means none, never all."""
+    value = policy.get("shell", "all")
+    if value not in SHELLS:
+        return "none"
+    if value == "container":
+        return "all" if place == "container" else "none"
+    return value
+
 
 def _snapshot(manager: Any) -> dict[str, bool]:
     found = _held.get(manager)
@@ -219,13 +248,66 @@ async def refresh(manager: Any, state: Any) -> bool:
     every session's tools away."""
     session_id = state.session.id
     held = _snapshot(manager)
+    lineage = _lineage(manager, session_id, state.metadata)
     try:
-        shared = await live_links(manager.db, _lineage(manager, session_id, state.metadata)) > 0
+        shared = await live_links(manager.db, lineage) > 0
+        shells = await _shells(manager, state, lineage) if shared else "all"
     except Exception:  # noqa: BLE001 — see above
         logger.exception("could not read the live links of session %s", session_id)
         return held.get(session_id, False)
     held[session_id] = shared
+    _shell.setdefault(manager, {})[session_id] = shells
     return shared
+
+
+async def _shells(manager: Any, state: Any, lineage: Sequence[str]) -> str:
+    """The strictest ``shell`` of the live links over the session's lineage: one link saying none is none."""
+    marks = ", ".join("?" for _ in lineage)
+    rows = await manager.db.fetchall(f"SELECT revoked_at, expires_at, policy FROM session_shares WHERE revoked_at IS NULL AND session_id IN ({marks})", tuple(lineage))
+    try:
+        place = "container" if manager.env_of(state.session.id, state.metadata, getattr(state, "project", None)) == "container" else "host"
+    except Exception:  # noqa: BLE001 — a place that cannot be told is the host's, the stricter reading
+        place = "host"
+    now = datetime.now(UTC)
+    found = "all"
+    for row in rows:
+        if live(dict(row), now) and shell_of(_policy(row["policy"]), place) == "none":
+            found = "none"
+    return found
+
+
+def _policy(stored: Any) -> dict[str, Any]:
+    """A stored policy; text that does not parse is the strictest link, as the door reads it too."""
+    try:
+        found = json.loads(stored or "{}")
+    except ValueError:
+        found = None
+    return found if isinstance(found, dict) else {"shell": "none"}
+
+
+def mark_shell(manager: Any, session_id: str, policy: Mapping[str, Any], place: str) -> None:
+    """A link was made or changed: a stricter ``shell`` holds from the next call of a turn already running."""
+    if shell_of(policy, place) != "none":
+        return
+    shells = _shell.setdefault(manager, {})
+    for other, state in getattr(manager, "_states", {}).items():
+        if session_id in _lineage(manager, other, getattr(state, "metadata", None)):
+            shells[other] = "none"
+    shells[session_id] = "none"
+
+
+def shell_withheld(manager: Any, session_id: str, metadata: Mapping[str, Any] | None = None) -> frozenset[str]:
+    """The command tools a link over the session takes away this turn: :data:`SHELL_TOOLS` or nothing.
+
+    A helper whose own turn has not started yet answers by the sessions it was made from, as :func:`held` does."""
+    shells = _shell.get(manager)
+    if not shells or not held(manager, session_id, metadata):
+        return frozenset()
+    if session_id in shells:
+        return SHELL_TOOLS if shells[session_id] == "none" else frozenset()
+    if any(shells.get(parent) == "none" for parent in _lineage(manager, session_id, metadata)[1:]):
+        return SHELL_TOOLS
+    return frozenset()
 
 
 def mark_shared(manager: Any, session_id: str) -> None:
@@ -256,6 +338,17 @@ def withheld_names(known: Iterable[str]) -> set[str]:
 
 def refusal(tool: str) -> str:
     return REFUSAL.format(tool=tool)
+
+
+SHELL_REFUSAL = (
+    "{tool} is not available: the person who shared this conversation by a link chose that the agent runs no "
+    "commands while the link lives. Tell the person you are working with that commands are off here; do not try "
+    "to get the same result another way."
+)
+
+
+def shell_refusal(tool: str) -> str:
+    return SHELL_REFUSAL.format(tool=tool)
 
 
 def kind_of(tool: str) -> str:
@@ -341,15 +434,21 @@ __all__ = [
     "KINDS",
     "REFUSAL",
     "RULE",
+    "SHELLS",
+    "SHELL_TOOLS",
     "STAYS",
     "describe",
     "held",
     "kind_of",
     "live_links",
     "mark_shared",
+    "mark_shell",
     "refresh",
     "refusal",
     "shared_windows",
+    "shell_of",
+    "shell_refusal",
+    "shell_withheld",
     "turn_note",
     "within",
     "withheld",

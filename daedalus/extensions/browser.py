@@ -324,6 +324,9 @@ async def page_model(app: Application, text: str, *, preset: str, effort: str, p
     manager = app.manager
     assert manager is not None
     config = app.config
+    if (held := await manager.link_service("service")) is not None:
+        # A visitor's turn of a live link reads pages and watches them on the link's service model.
+        preset, effort = held["preset"], held["effort"]
     if preset not in config.presets:
         preset = config.middle_preset() or ""
     provider, model = manager.providers.rungs_for(config, preset or None)[0]

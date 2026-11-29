@@ -6,6 +6,7 @@
 import type { MessageAttachment } from "./api";
 import { keptBase } from "./keptfiles";
 import { previewKind, sessionBase } from "./preview";
+import { inShare } from "./visit";
 
 export type AttachmentKind = "image" | "pdf" | "document" | "sheet" | "slides" | "archive" | "audio" | "video" | "code" | "text" | "file";
 
@@ -38,7 +39,9 @@ export function attachmentKind(item: Pick<MessageAttachment, "name" | "mime">): 
  *  type rides along, so a picture named without an extension still opens as a picture. */
 export function attachmentSource(sessionId: string, item: MessageAttachment): { base: string; path: string; mime?: string } {
   const mime = item.mime ? { mime: item.mime } : {};
-  if (item.kept) return { base: keptBase(item.kept), path: item.name, ...mime };
+  // A live link's page opens a kept file through the conversation that names it: the handle's own route
+  // names no session, the door refuses it, and the visitor saw a broken picture or a dead card.
+  if (item.kept) return { base: inShare() ? `${sessionBase(sessionId)}/kept/${item.kept}` : keptBase(item.kept), path: item.name, ...mime };
   return { base: `${sessionBase(sessionId)}/attachments`, path: item.file || item.name, ...mime };
 }
 

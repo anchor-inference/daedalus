@@ -66,6 +66,12 @@ class SlowProvider(ScriptedProvider):
     def __init__(self) -> None:
         super().__init__([])
         self.started = threading.Event()
+        self.helpers: list[tuple[str, str]] = []
+        """``(purpose, model)`` of each short helper call (a title, a summary), in order."""
+
+    async def complete_text(self, request: Any) -> Any:  # type: ignore[override]
+        self.helpers.append((str(getattr(request.observability, "call_purpose", "") or ""), str(request.model)))
+        return await super().complete_text(request)
 
     async def stream_with_tools(self, request: Any) -> AsyncIterator[ProviderDelta]:  # type: ignore[override]
         if not any(tool.name == "Write" for tool in request.tools):
@@ -119,6 +125,13 @@ class Host:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.provider = SlowProvider()
+        self.app: Application | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def publish(self, kind: str, payload: dict[str, Any], **ids: str) -> None:
+        """An event on the host's bus, from the browser's thread, as the host's own code would publish it."""
+        assert self.app is not None and self.app.manager is not None and self.loop is not None
+        asyncio.run_coroutine_threadsafe(self.app.manager.bus.publish(kind, payload, **ids), self.loop).result(timeout=10)
 
     def _run(self) -> None:
         try:
@@ -158,6 +171,7 @@ class Host:
             old = app.manager.providers.get("fake")
             self.provider.endpoint = old.endpoint  # type: ignore[misc]
             app.manager.providers._providers["fake"] = self.provider  # type: ignore[assignment]
+            self.app, self.loop = app, asyncio.get_running_loop()
             self.ready.put((f"http://127.0.0.1:{self.port}", str(app.extensions["api_token"])))
             await asyncio.to_thread(self.stop.wait)
             await old.aclose()
@@ -283,6 +297,58 @@ def attached_files(browser: Any, host: Host, base: str, token: str, api: Any) ->
     guest.close()
 
 
+def limits_held(browser: Any, host: Host, base: str, api: Any) -> None:
+    """A conversation of a project, shared with the service model set to the other preset: the visitor's
+    page reads the conversation's notes and never the project's, the title of the visitor's first message
+    is asked of the link's service model, and the visitor's stream carries the conversation's events but
+    none of its terminals' (the link has none) and none of the project's notes."""
+    folder = Path(host.scratch.name) / "firm"
+    folder.mkdir(exist_ok=True)
+    project = api("POST", "/api/projects", {"name": "Firm", "folders": [{"path": str(folder)}]})["id"]
+    chat = api("POST", "/api/sessions", {"autotitle": True, "title": "Plan the week", "project_id": project})["id"]
+    own_note = api("POST", f"/api/sessions/{chat}/notes", {"scope": "chat", "title": "Ours"})["id"]
+    project_note = api("POST", f"/api/sessions/{chat}/notes", {"scope": "project", "title": "The project's plan"})["id"]
+    roles = {role["id"]: role for role in api("GET", f"/api/sessions/{chat}/live-shares/options")["roles"]}
+    assert {"translation", "service"} <= set(roles), sorted(roles)
+    policy = {"roles": {"service": {"preset": "fake-two", "effort": "", "account": "", "allowed": []}}, "terminals": "none", "shell": "none"}
+    link = api("POST", f"/api/sessions/{chat}/live-shares", {"policy": policy})["url"]
+    token = link.split("/v/")[1].rstrip("/")
+    guest = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = guest.new_page()
+    page.goto(f"{link}?lang={LANG}")
+    expect(page.locator(".composer")).to_be_visible(timeout=15000)
+    notes = page.evaluate(f"() => fetch('/v/{token}/api/sessions/{chat}/notes').then(r => r.json())")
+    assert notes["project_scope"] is None and [n["id"] for n in notes["chat"]["notes"]] == [own_note], notes
+    statuses = page.evaluate(f"() => Promise.all(['{own_note}', '{project_note}'].map(id => fetch('/v/{token}/api/notes/' + id).then(r => r.status)))")
+    assert statuses == [200, 404], statuses
+    # The visitor's stream, opened as the page opens it, then three events of this conversation.
+    page.evaluate(f"""() => {{ window.__seen = []; const source = new EventSource('/v/{token}/api/events?session={chat}');
+        for (const kind of ['session.status', 'terminal.title', 'notes.changed']) source.addEventListener(kind, () => window.__seen.push(kind));
+        return new Promise(resolve => source.addEventListener('hello', () => resolve(true))); }}""")
+    host.publish("terminal.title", {"title": "secret-build"}, session_id=chat, terminal_id="t1")
+    host.publish("notes.changed", {"scope": "project", "scope_id": project, "change": "updated", "by": "operator"}, session_id=chat)
+    host.publish("session.status", {"status": "idle"}, session_id=chat)
+    page.wait_for_function("() => window.__seen.includes('session.status')", timeout=10000)
+    page.wait_for_timeout(300)
+    seen = page.evaluate("() => window.__seen")
+    assert seen == ["session.status"], f"the visitor's stream carried what the link hides: {seen}"
+    # The visitor's first message names the chat, on the link's service model: the title was asked of the
+    # session's own model (Fake One) before, whatever the link said.
+    host.provider.script = [{"text": "streamed"}]
+    page.locator(".composer .composer-field").fill(word("Plan the week.", "Спланируй неделю."))
+    page.locator(".composer .roundbtn.primary").click()
+    deadline = time.monotonic() + 30
+
+    def titles() -> list[str]:
+        return [model for purpose, model in host.provider.helpers if purpose == "session_title"]
+
+    while not titles() and time.monotonic() < deadline:
+        page.wait_for_timeout(100)
+    assert titles() == ["fake-model-2"], host.provider.helpers
+    wait_idle(api, chat)
+    guest.close()
+
+
 def open_attachments(page: Any) -> None:
     """The Attachments tab of the visitor's panel, through the menu a visitor has."""
     page.get_by_role("button", name=word("Session actions", "Действия с сессией")).click()
@@ -327,6 +393,13 @@ def main() -> None:
         window = own.locator("[data-live-window]")
         main_role = window.locator(".live-role[data-role='main']")
         main_role.get_by_role("radio", name=word("From a set", "Из набора")).click(timeout=15000)
+        # This host runs its conversations on the operator's own machine: the window says so where the agent's
+        # commands are set, and a new link starts with them off. The translation and service models are rows
+        # of their own, kept at their present values.
+        expect(window.locator("[data-shell-host]")).to_be_visible()
+        expect(window.locator("[data-shell='none'] input")).to_be_checked()
+        expect(window.locator(".live-role[data-role='service']")).to_have_count(1)
+        expect(window.locator(".live-role[data-role='translation']")).to_have_count(1)
         own_row = main_role.locator(".live-allowed-row[data-preset='fake']")
         expect(own_row.locator(".live-chipbtn.own")).to_have_text(word("High", "Высокое"))
         own_row.locator(".live-chipbtn", has_text=word("Low", "Низкое")).click()
@@ -345,6 +418,8 @@ def main() -> None:
         shot(own, "dialog")
         own.keyboard.press("Escape")
         share_token = link.split("/v/")[1].rstrip("/")
+        whole = api("GET", f"/api/sessions/{mine}/live-shares")["links"][0]["policy"]
+        assert whole.get("shell") == "none" and {"service", "translation"} <= set(whole["roles"]) and whole.get("allow_unpriced") is False, whole
         stored = api("GET", f"/api/sessions/{mine}/live-shares")["links"][0]["policy"]["roles"]
         kept = stored["main"]
         assert kept == {"preset": "fake", "effort": "high", "account": "", "allowed": [{"preset": "fake", "accounts": [], "efforts": ["high", "low"]},
@@ -391,6 +466,9 @@ def main() -> None:
         mark = visit.locator(".msg-visitor").last
         expect(mark).to_have_text(word("Guest · Ann", "Гость · Ann"))
         assert host.provider.requests[-1].extra.get("reasoning_effort") == "high", host.provider.requests[-1].extra
+        # No commands: the agent's shell is not on its tool list in the visitor's turn.
+        offered_tools = {tool.name for tool in host.provider.requests[-1].tools}
+        assert "Write" in offered_tools and not offered_tools & {"Exec", "JobOutput", "TerminalRead", "ServiceStart"}, sorted(offered_tools)
 
         # 3b. The visitor's effort control offers exactly what the link gives the conversation's own model,
         # the pick is kept, shown, and the next turn runs on it; the operator's own effort is not touched.
@@ -516,6 +594,9 @@ def main() -> None:
 
         # 5b. What the conversation carries — pictures, files, what the agent sent — reaches the visitor too.
         attached_files(browser, host, base, token, api)
+
+        # 5c. What the link holds beyond the models: its notes, its service model, its event stream.
+        limits_held(browser, host, base, api)
 
         # 6. Revoked: the open page loses the conversation at once.
         listed = api("GET", f"/api/sessions/{mine}/live-shares")

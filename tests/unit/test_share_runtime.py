@@ -179,8 +179,8 @@ async def test_the_admission_refuses_a_call_of_a_spent_link_and_only_that(db: Da
         return LLMRequest(model="m", messages=[], observability=LLMObservabilityContext(session_id=session_id))
 
     with pytest.raises(LLMProviderError, match="weekly limit"):
-        await admission._refuse_spent_link(request("visited"))
-    await admission._refuse_spent_link(request("the operator's"))
+        await admission._refuse_spent_link(SimpleNamespace(), request("visited"))
+    await admission._refuse_spent_link(SimpleNamespace(), request("the operator's"))
 
 
 # -- the spend -------------------------------------------------------------------------
@@ -214,8 +214,10 @@ async def test_a_subscription_call_is_charged_its_tokens_share_of_the_window(db:
     await _session(db, sid)
     await _link(db, sid, "s1", {"budget_weekly_pct": 1.0})
     plans = _plans()
-    # No readings yet: the call is not counted, which the docstring and the log say.
-    assert await share_spend.charge(db, plans, "s1", _record("plan", cost=None)) == (0.0, 0.0)
+    # No readings yet: the call is counted at the declared rate, never at nothing (150 tokens / 400 000).
+    usd, pct = await share_spend.charge(db, plans, "s1", _record("plan", cost=None))
+    assert usd == 0.0 and pct == pytest.approx(150 * share_spend.FALLBACK_POINTS_PER_TOKEN) and pct > 0
+    await db.execute("UPDATE session_shares SET spent_weekly_pct = 0 WHERE id = 's1'")
     older, newer = now - timedelta(hours=2), now - timedelta(hours=1)
     for at, used in ((older, 10.0), (newer, 12.0)):
         await db.execute("INSERT INTO quota_samples(account, window_name, sampled_at, used_percent, window_seconds, source) VALUES (?,?,?,?,?,?)",
@@ -280,7 +282,10 @@ async def test_describe_lists_the_enforced_roles_with_what_the_session_uses(sett
     sid = (await manager.create_session("shared")).session.id
     roles = await share_roles.describe(SimpleNamespace(manager=manager), sid)  # type: ignore[arg-type]
     ids = [role["id"] for role in roles]
-    assert ids[0] == "main" and "vision" in ids and set(ids) <= {"main", "subagents", "quick", "vision"}
+    assert ids[0] == "main" and "vision" in ids and set(ids) <= {"main", "subagents", "quick", "vision", "translation", "service"}
+    assert ids[-2:] == ["translation", "service"]
+    for role in roles[-2:]:
+        assert role["chooser"] == "none" and role["pickable"] is False and role["current"]["preset"] in {p["id"] for p in role["presets"]}
     main = roles[0]
     assert main["pickable"] is True and main["current"]["preset"] == DEFAULT_PRESET
     assert {p["id"] for p in main["presets"]} == {DEFAULT_PRESET, FALLBACK_PRESET, VISION_PRESET}
