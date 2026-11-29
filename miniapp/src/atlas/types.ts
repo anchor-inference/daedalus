@@ -159,5 +159,7 @@ export type LintIssue = {
 };
 
 /** The seven destinations of the mode, in the order the column lists them. */
-export const VIEWS = ["drop", "wiki", "kinds", "graph", "chat", "sources", "lint"] as const;
+// The conversation with the Archivist comes second: asking an agent that remembers is what the mode
+// is for, and at the bottom of the list it read as an afterthought.
+export const VIEWS = ["drop", "chat", "wiki", "kinds", "graph", "sources", "lint"] as const;
 export type AtlasView = (typeof VIEWS)[number];
