@@ -558,7 +558,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
    stays at the bottom edge at every width, and the day column scrolls on its own. */
 .main:has(.atlas-today) { overflow: hidden; }
 .screen.atlas-today { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; }
-.screen.atlas-today.with-day { grid-template-columns: minmax(720px, 1fr) 360px; }
+/* From 1280 the day takes 360 and the conversation keeps the rest; it is not held to a minimum that would push
+   the day past the window's edge on a laptop with the sidebar open. */
+.screen.atlas-today.with-day { grid-template-columns: minmax(0, 1fr) 360px; }
 .atlas-today-talk { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .atlas-today-talk > .chat, .atlas-today-talk > div:last-child { flex: 1; min-height: 0; }
 .atlas-today-day { display: flex; flex-direction: column; gap: var(--space-5); min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-5) var(--space-8); border-left: 1px solid var(--line); background: var(--bg); }
