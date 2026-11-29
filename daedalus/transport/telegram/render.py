@@ -40,6 +40,7 @@ _TOOL_ICONS = {
     "SendFile": "📎",
     "AttachMedia": "🖼",
     "ImageView": "🖼",
+    "DocView": "📄",
     "AskUser": "❓",
     "Remember": "🧠",
     "Recall": "🧠",

@@ -249,7 +249,7 @@ def _is_skill_file(services: Any, target: Path) -> bool:
 def _binary_refusal(target: Path, size: int) -> str:
     return (
         f"{target} is binary ({size} bytes) and would be unreadable as text. "
-        "Use ImageView if it is an image, or Exec with file/xxd/strings to look at it."
+        "Use ImageView if it is an image, DocView if it is a PDF, or Exec with file/xxd/strings to look at it."
     )
 
 
