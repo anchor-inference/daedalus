@@ -646,7 +646,9 @@ def part_archivist(page: Page, host: Host) -> None:
     page.locator(".palette-sheet .combo-input").fill(title)
     expect(page.locator(".palette-row", has_text="обычный чат").first).to_be_visible(timeout=5000)
     # A chat's row starts with its title; the mode's own "Atlas: Archivist" entry is navigation, not the chat.
-    leaked = [r for r in page.locator(".palette-row").all_inner_texts() if r.split("\n", 1)[0].strip() == title]
+    # The conversation is titled "Atlas", which is also the name of a Settings section; that row says it is one.
+    leaked = [r for r in page.locator(".palette-row").all_inner_texts()
+              if r.split("\n", 1)[0].strip() == title and r.strip().split("\n")[-1].strip() not in ("Section", "Раздел")]
     assert not leaked, f"the palette offers the Archivist's conversation: {leaked}"
     page.keyboard.press("Escape")
     open_app(page, host, "/atlas")

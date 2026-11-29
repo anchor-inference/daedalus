@@ -603,7 +603,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-daycard-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .atlas-daycard-title { font-size: var(--fs-14); font-weight: 600; }
 .atlas-daycard-line { color: var(--fg-2); font-size: var(--fs-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.atlas-daycard-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: 2px; }
+.atlas-daycard-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: 2px; min-width: 0; }
+/* A long chip (the night's work in words) is cut inside the card rather than pushing it past the screen. */
+.atlas-daycard-chips .atlas-chip { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .atlas-daycard-chev { display: inline-flex; color: var(--fg-2); transition: transform var(--t-fast); }
 .atlas-daycard.open .atlas-daycard-chev { transform: rotate(180deg); }
 .atlas-daycard-body { display: flex; flex-direction: column; gap: var(--space-4); max-height: 52vh; overflow-y: auto; padding: 0 var(--space-3) var(--space-3); }
@@ -698,9 +700,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
   .atlas-run-head { grid-template-columns: minmax(0, 1fr) auto auto; }
   .atlas-run-when { display: none; }
   .atlas-episode-row { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
-  /* The header holds the chip and the new conversation on one row: the chip gives up its price there, the
-     day card's state block keeps it. */
-  .pagehead .atlas-model-price { display: none; }
+  /* The header holds the title, the chip and the new conversation on one row: the model's name gives way
+     before its price does, since the price is what the chip is for. */
+  .pagehead .atlas-model-chip { max-width: 62vw; }
 }
 .atlas-run-head .atlas-month-chev { grid-area: auto; }
 

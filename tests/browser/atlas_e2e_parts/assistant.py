@@ -88,6 +88,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     send = page.locator(".atlas-today .composer .roundbtn.primary").bounding_box()
     assert send and send["x"] + send["width"] <= 390 - 8 and send["y"] + send["height"] <= 844, f"the send button leaves its field: {send}"
     assert page.evaluate("() => document.documentElement.scrollWidth <= 390 && document.documentElement.scrollHeight <= innerHeight + 1")
+    # The chip says what the answering model costs, on a phone too.
+    expect(page.locator(".pagehead .atlas-model-price")).to_be_visible()
     # The six places, named, in the drawer the phone opens.
     page.locator(".ph-menu:visible").first.click()
     page.wait_for_selector(".ph-drawer-root.open .atlas-nav .sb-nav-t")
@@ -130,6 +132,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     assert tool_names(page) == [], tool_names(page)
     after = host.call(lambda app: app.db.fetchone("SELECT COUNT(*) AS n FROM atlas_nodes WHERE body_md LIKE '%MARK-memory%'"))
     assert after["n"] == 0, "the memory note was copied into the wiki unasked"
+    card = page.locator(".atlas-daycard").bounding_box()
+    assert card is None or (card["x"] >= 15 and card["x"] + card["width"] <= 375), f"the day's card leaves the phone's gutters: {card}"
     shot(page, "assistant-answer")
     link.click()
     page.wait_for_selector(".atlas-article")
