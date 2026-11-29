@@ -20,10 +20,12 @@ from daedalus.host.prompts import without_host_notes
 from daedalus.memory.privacy import is_private, public_sessions_sql
 from daedalus.security.redact import redact
 
-NOT_CONVERSATION_KEYS = ("subagent_of", "unattended", "heartbeat", "staff_id", "prompt_coach_of", "btw_of", "schedule_id")
+NOT_CONVERSATION_KEYS = ("subagent_of", "unattended", "heartbeat", "staff_id", "prompt_coach_of", "btw_of", "schedule_id", "atlas")
 """Session metadata that marks a session which is not the operator's conversation. It covers every key of
 :data:`daedalus.host.session_runner.NOT_OPERATOR_FACING` (a guard test holds the two together; that module
-is too heavy to import from the search worker) plus the schedule id, which a scheduled task also carries.
+is too heavy to import from the search worker) plus the schedule id, which a scheduled task also carries,
+and the Archivist's mark: its conversations quote the operator's sensitive pages, which no chat outside
+the Atlas mode may read, so HistorySearch, ChatSearch, RecentChats and the memory pass never reach them.
 Imported sessions are the operator's own conversations held elsewhere and are kept."""
 
 

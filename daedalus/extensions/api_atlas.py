@@ -59,6 +59,7 @@ STEP_VIEW = {
     "retry": ("retry", "", "Tried again"),
     "undo": ("undo", "", "Changes of this drop undone"),
     "failed": ("failed", "", "Failed"),
+    "kept": ("kept", "RawStore", "Kept unread"),
 }
 """How the pipeline's own steps are shown in the drop's trace. The pipeline records what it did in its
 terms (``extracting``, ``compiling``); the page draws a tool chip and a sentence per step."""
@@ -112,7 +113,7 @@ def trace_view(drop: Mapping[str, Any]) -> list[dict[str, Any]]:
         shown, tool, text = STEP_VIEW.get(step, (step, "", step))
         if step == "extracting" and isinstance(entry.get("reading"), Mapping) and entry["reading"].get("form") == "link":
             tool = "WebClip"
-        if step == "failed" and entry.get("error"):
+        if step in ("failed", "kept") and entry.get("error"):
             text = str(entry["error"])
         if step == "compiling" and isinstance(entry.get("candidates"), list):
             text = f"Found {len(entry['candidates'])} related pages; writing"
@@ -188,6 +189,11 @@ async def drop_view(service: AtlasService, drop: Mapping[str, Any]) -> dict[str,
             nodes.append({"slug": slug, "title": slug, "kind": "thought", "action": action, "version": 0, "deleted": True})
     out["nodes"] = nodes
     out["created_nodes"] = slugs
+    # Why a drop was kept as a page without being read, for the card's note and its "Read again"; the app
+    # words it from ``reason`` in the operator's language, ``detail`` is the reader's own message.
+    kept = next((e for e in reversed(drop.get("trace") or []) if isinstance(e, Mapping) and e.get("step") == "kept"), None)
+    out["unread"] = ({"reason": str(kept.get("reason") or ""), "detail": str(kept.get("error") or ""), "slug": kept.get("slug")}
+                     if kept is not None and drop.get("step") == "kept" else None)
     return out
 
 
@@ -410,6 +416,13 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         elif view["clarification"] is not None:
             view["clarification"]["answered"] = answered
         return view
+
+    @api.post("/api/atlas/drops/{drop_id}/read-again")
+    async def atlas_drop_read_again(drop_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        s = service()
+        with _answering():
+            drop = await s.read_again(drop_id)
+        return await drop_view(s, drop)
 
     @api.post("/api/atlas/drops/{drop_id}/retry")
     async def atlas_drop_retry(drop_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

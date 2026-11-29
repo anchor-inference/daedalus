@@ -4762,6 +4762,10 @@ class SessionManager:
         state = await self.get_state(session_id)
         if state is None:
             return "the chat is gone"
+        if self.is_atlas(state):
+            # Before "trusted": no level of trust lets a stranger, or another agent, read what the Archivist
+            # reads. This is what a contact's link and an inbound agent talk are both made through.
+            return "it is the Archivist's conversation, which reads the operator's sensitive pages"
         if tools == "trusted":
             # Served as the operator: a loop or a schedule reading what such a guest said is what the operator chose.
             return ""

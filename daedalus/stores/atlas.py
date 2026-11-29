@@ -3146,6 +3146,11 @@ class AtlasStore:
         )
         return [str(r["id"]) for r in rows]
 
+    async def unread_drops(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """The drops kept unread (finished as a page because nothing in them could be read), oldest first."""
+        rows = await self.db.fetchall("SELECT * FROM atlas_drops WHERE status = 'done' AND step = 'kept' ORDER BY created_at ASC LIMIT ?", (limit,))
+        return [_drop_from_row(r) for r in rows]
+
     async def count_drops(self) -> dict[str, int]:
         """Drops per status."""
         rows = await self.db.fetchall("SELECT status, COUNT(*) AS n FROM atlas_drops GROUP BY status")

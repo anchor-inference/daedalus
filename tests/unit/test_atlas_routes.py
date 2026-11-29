@@ -467,3 +467,51 @@ def test_the_mode_switched_off_in_settings_is_off_at_once(service: AtlasService)
     service._config = lambda: AtlasConfig(enabled=False)
     # Every route and tool asks through this: off in the settings is off without a restart.
     assert atlas_service(app) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("order", ["off-first", "on-first"])
+async def test_switching_the_mode_in_settings_starts_and_stops_it_without_a_restart(order: str, db: Database, settings: Settings,
+                                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host started with the mode off once needed a restart before switching it on did anything; now the
+    switch follows every saved setting, in both directions, as often as it is flipped."""
+    from daedalus.extensions import atlas as atlas_extension
+
+    enabled = order == "on-first"
+    scheduler = SimpleNamespace(periodic=[])
+    app = SimpleNamespace(config=SimpleNamespace(atlas=AtlasConfig(enabled=enabled)), extensions={"scheduler": scheduler},
+                          config_listeners=[], db=db, settings=settings, manager=None)
+    built: list[AtlasService] = []
+
+    def fake_build(host: Any) -> AtlasService:
+        found = build(atlas_extension.store_of(host), Confident(), config=AtlasConfig(enabled=True))
+        found._config = lambda: host.config.atlas
+        built.append(found)
+        return found
+
+    monkeypatch.setattr(atlas_extension, "build_service", fake_build)
+    [keeper] = await atlas_extension.install(app)  # type: ignore[arg-type]
+    [follow] = app.config_listeners
+    try:
+        for _ in range(2):
+            for _flip in range(2):
+                service = atlas_extension.atlas_service(app)  # type: ignore[arg-type]
+                if enabled:
+                    assert service is not None and service is built[-1]
+                    assert service.tick in scheduler.periodic and app.atlas_submit == service.submit_telegram
+                    assert all(not w.done() for w in service._workers) and service.store.vault_dir.is_dir()
+                    drop_id = await service.submit_drop(text=f"Заметка, сделанная после включения №{len(built)}")
+                    await asyncio.wait_for(service.drain(), 5)
+                    assert (await service.store.get_drop(drop_id))["status"] == "done"
+                else:
+                    assert service is None and "atlas" not in app.extensions and scheduler.periodic == []
+                    assert all(w.done() for s in built for w in s._workers)
+                enabled = not enabled
+                app.config = SimpleNamespace(atlas=AtlasConfig(enabled=enabled))
+                await follow()
+        # Four flips: on-first ends switched on again (three starts), off-first ends switched off (two).
+        assert len(built) == (3 if order == "on-first" else 2), "each switch on builds the mode once; each switch off takes it down"
+        assert len({id(s.store) for s in built}) == 1, "one store over the vault, whoever built it"
+    finally:
+        keeper.cancel()
+        await asyncio.gather(keeper, return_exceptions=True)
+    assert atlas_extension.atlas_service(app) is None  # type: ignore[arg-type]

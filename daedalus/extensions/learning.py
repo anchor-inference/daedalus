@@ -47,6 +47,10 @@ class Learning:
             return
         try:
             state = await manager.get_state(session_id)
+            if state is not None and manager.is_atlas(state):
+                # The record keeps the ask and the headline, which the digest quotes and the memory pass
+                # reads outside the mode; an Archivist's turn is about the operator's sensitive pages.
+                return
             if state is not None and (state.guest_turn is not None or manager.touched(session_id) is not None):
                 # For a private chat's reason, and a stronger one: the digest and the memory pass read
                 # this record with the operator's trust, and these are a stranger's words, or an
