@@ -2489,7 +2489,9 @@ export type Settings = {
   providers: Record<string, ProviderConf>;
   provider_kinds?: string[];
   prompt: { rules: string; default_rules?: string };
-  vision: { preset: string; effort?: string; max_output_tokens: number };
+  /** `image_view`: how ImageView shows a picture when the agent names no mode; `keep_images`: how many of the
+   *  newest pictures tools returned still ride in each request. */
+  vision: { preset: string; effort?: string; max_output_tokens: number; image_view?: "native" | "describe"; keep_images?: number };
   /** A project orchestrator's defaults. `strongest` is what an empty `preset` means, sent by the host. */
   orchestrator?: { preset: string; effort?: string; strongest?: string };
   dispatcher?: { preset: string; effort?: string; middle?: string; stalled_minutes?: number };

@@ -60,7 +60,7 @@ READ_TOOLS = tuple(BTW_TOOLS)
 """What ``read`` means: the same read-only set a side question has. ``WebFetch`` is left out because a URL is
 a way to send something somewhere, and the searches over other chats because a link belongs to one chat."""
 
-ALL_TOOLS = (*READ_TOOLS, "Write", "Edit", "Exec", "WebSearch")
+ALL_TOOLS = (*READ_TOOLS, "Write", "AppendFile", "FinalizeFile", "Edit", "Exec", "WebSearch")
 """What ``all`` means. ``WebFetch`` stays out here too: it runs in the host's own process, outside any
 sandbox, and would reach the key proxy and the app by name. ``Exec`` runs only in the foreground."""
 
@@ -71,7 +71,7 @@ watching is the first half of sending it to them."""
 LOOK_TOOLS = ("ImageView",)
 """What a guest's turn that reads the folder may also use: a picture the guest sent is read by looking at it."""
 
-FOLDER_TOOLS = frozenset({*READ_TOOLS, *LOOK_TOOLS, "Write", "Edit"})
+FOLDER_TOOLS = frozenset({*READ_TOOLS, *LOOK_TOOLS, "Write", "AppendFile", "FinalizeFile", "Edit"})
 """The file tools, which run in the host's process and so are held to the chat's folder by the policy gate."""
 
 LEVEL_TOOLS: dict[str, tuple[str, ...]] = {"none": (TALK_TOOL,), "read": (*READ_TOOLS, *LOOK_TOOLS, TALK_TOOL), "all": (*ALL_TOOLS, *LOOK_TOOLS, TALK_TOOL)}

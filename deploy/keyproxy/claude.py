@@ -70,7 +70,29 @@ REFRESH_SKEW_SECONDS = 300
 TOOL_PREFIX = "mcp_"
 EFFORT_BUDGET = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 31999, "max": 31999}
 EFFORT_MODELS = ("claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-fable-5-1", "claude-opus-4-8", "claude-sonnet-4-6")
-MAX_OUTPUT = 32000
+OUTPUT_LIMITS = (
+    ("claude-haiku-4-5", 64_000),
+    ("claude-3-", 8_192),
+    ("claude-", 128_000),
+)
+"""The most a reply may be, per model family, as Anthropic documents it: 128k for every current Opus,
+Sonnet, Haiku and Fable, 64k for Haiku 4.5. The first prefix that matches wins.
+
+A flat 32,000 used to clamp every request here, below what the models take and below what the operator
+set: a preset raised to 64k still went out at 32k, and a large Write was cut at the 32,000th token with
+nothing saved. The caller's number is passed on as asked, and only a number above the family's limit is
+lowered to it, since the API refuses one."""
+
+DEFAULT_OUTPUT = 32_000
+"""What a request that names no ``max_tokens`` gets."""
+
+
+def output_limit(model: str) -> int:
+    """The documented reply cap for ``model``; an id this table does not know is not clamped at all."""
+    for prefix, limit in OUTPUT_LIMITS:
+        if model.startswith(prefix):
+            return limit
+    return 1_000_000
 CACHE_CONTROL = {"type": "ephemeral", "ttl": "1h"}
 """Anthropic prompt-cache marker. Prefix order is tools → system → messages; at most four per request.
 
@@ -657,7 +679,8 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
         items.append({"role": "user", "content": [{"type": "text", "text": ""}]})
 
     model = str(body.get("model") or "")
-    max_tokens = min(int(body.get("max_tokens") or 8192), MAX_OUTPUT)
+    ceiling = output_limit(model)
+    max_tokens = min(int(body.get("max_tokens") or body.get("max_completion_tokens") or DEFAULT_OUTPUT), ceiling)
     effort = str(body.get("reasoning_effort") or "")
     adaptive = not model.startswith(("claude-3-", *_BUDGET_THINKING_MODELS))
     thinking_off: dict[str, Any] = {}
@@ -667,7 +690,7 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
     if effort and not adaptive:
         budget = max(1024, EFFORT_BUDGET.get(effort, 8192))
         if max_tokens <= budget:
-            max_tokens = min(MAX_OUTPUT, budget + 1024)
+            max_tokens = min(ceiling, budget + 1024)
     first_user = next((_text_of(item.get("content")) for item in items if item.get("role") == "user"), "")
     system: list[dict[str, Any]] = [
         {"type": "text", "text": _billing_header(first_user)},
@@ -683,7 +706,11 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
             continue
         wire = _wire_tool_name(original, login)
         names[wire] = original
-        tools.append({"name": wire, "description": fn.get("description") or tool.get("description") or "", "input_schema": fn.get("parameters") or tool.get("input_schema") or {"type": "object", "properties": {}}})
+        # Eager input streaming: without it the API holds each argument back until the model has finished
+        # writing it, so a Write whose body ran into the reply cap arrived as its path alone, after minutes of
+        # silence, and the part already written was lost. Streamed eagerly, the cut body reaches the bot,
+        # which saves it and has the model carry on from there.
+        tools.append({"name": wire, "description": fn.get("description") or tool.get("description") or "", "input_schema": fn.get("parameters") or tool.get("input_schema") or {"type": "object", "properties": {}}, "eager_input_streaming": True})
     _apply_prompt_cache(system, items, tools, login=login)
     out: dict[str, Any] = {
         "model": model,

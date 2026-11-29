@@ -125,6 +125,8 @@ timeout_seconds = 600.0
 # context never carries pixels. Empty = the first image-capable preset, if there is one.
 [vision]
 preset = ""
+image_view = "native"   # ImageView shows a picture to the working model; "describe" has the model above put it in words
+keep_images = 4         # the newest pictures from tools that ride in each request; DocView shows at most this many pages a call
 
 [mcp.servers]
 

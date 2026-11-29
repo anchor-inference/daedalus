@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from protocore.contracts.llm import IProviderChain
+from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.tool_registry import IToolRegistry, ToolVisibilityPolicy, policy_admits
 from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
 from protocore.runtime.runtime_constants import default_runtime_constants
@@ -21,10 +22,12 @@ from protocore.runtime.tool_permission import (
 from daedalus.atlas import prompts as atlas_prompts
 from daedalus.config import RuntimeConfig, core_compaction_trigger
 from daedalus.host import prompts
+from daedalus.host.environment_facts import environment_facts
 from daedalus.host.hooks import DaedalusHookManager
 from daedalus.providers.openai_compat import OpenAICompatibleProvider
 from daedalus.stores.blobs import FileBlobStore
 from daedalus.stores.sqlite import SqliteEventStream
+from daedalus.tools.files import FILE_TOOL_ROLES
 from daedalus.tools.shell import chromium_gpu
 
 TENANT = "daedalus"
@@ -188,7 +191,29 @@ def runtime_constants(config: RuntimeConfig, *, context_window: int, max_output_
         tool_result_stale_max_chars=config.tools.results.stale_max_chars,
         tool_result_stale_trim_batch_chars=stale_trim_batch_chars(config, context_window),
         tool_result_stale_trim_min_share=config.tools.results.trim_min_share,
+        **truncation_hints(output_cap),
+        # The pictures tools hand the model (ImageView, a document's pages, the computer's screenshots)
+        # leave the request by the core's retention policy, oldest first and in batches, which keeps the
+        # cached prefix still between batches; the operator sets how many stay.
+        tool_result_image_keep=config.vision.keep_images,
     )
+
+
+def truncation_hints(output_cap: int) -> dict[str, Any]:
+    """The core's words for a write the reply cap cut before any of its body arrived, with the cap in them.
+
+    The core's chunk size (1,500 tokens) is sized for a small local model at a 4k cap; asked of a model
+    with 32k it turned one cut file into twenty calls. The part asked for is a quarter of the cap, at most
+    the 20,000 characters the file tools name, and the cap itself is stated, so the model knows how big
+    "too big" was rather than only that it was.
+    """
+    fields = LoopConstants.model_fields
+    budget = max(int(fields["write_chunk_token_budget"].default), min(6_000, output_cap // 4))
+    return {
+        "write_chunk_token_budget": budget,
+        "truncation_chunk_recovery_message_en": f"One reply is capped at {output_cap} output tokens. " + str(fields["truncation_chunk_recovery_message_en"].default),
+        "truncation_chunk_recovery_message_ru": f"Один ответ ограничен {output_cap} токенами вывода. " + str(fields["truncation_chunk_recovery_message_ru"].default),
+    }
 
 
 Role = Literal["agent", "companion", "coach", "btw", "orchestrator", "dispatcher", "atlas"]
@@ -213,6 +238,7 @@ def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path,
             selfdev_mode=deps.selfdev_mode,
             in_project=in_project,
             gpu=chromium_gpu(),
+            installed=environment_facts(),
         ),
     )
 
@@ -319,6 +345,7 @@ def build_engine(
         # source's session, since only the source's mark keeps the prefix the same bytes as the source's.
         tool_rules_mark_key=deps.tool_rules_key.hex(),
         tool_rules_session_id=tool_rules_session or session_id,
+        tool_roles=FILE_TOOL_ROLES,
     )
     engine = QueryEngine(
         config=engine_config,
