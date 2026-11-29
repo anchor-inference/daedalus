@@ -231,7 +231,8 @@ function StateBlock({ today, view }: { today: Today; view: AssistantView | undef
   return (
     <dl className="atlas-state">
       <div><dt>{t("atlas.state.answers")}</dt><dd><ModelChip view={view} /></dd></div>
-      <div><dt>{t("atlas.state.compile")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.compile_today), cap: usd(s.spend.caps.compile) })}</dd></div>
+      {/* The compiling cap of 0 is "no limit" (the life's 0 is "nothing at all"): it read "$0.01 of $0". */}
+      <div><dt>{t("atlas.state.compile")}</dt><dd className="num">{s.spend.caps.compile > 0 ? t("atlas.state.of", { spent: usd(s.spend.compile_today), cap: usd(s.spend.caps.compile) }) : t("atlas.state.noCap", { spent: usd(s.spend.compile_today) })}</dd></div>
       <div><dt>{t("atlas.state.life")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.life_24h), cap: usd(s.spend.caps.life) })}</dd></div>
       {s.next_run_at && <div><dt>{t("atlas.state.next")}</dt><dd className="num">{relTime(s.next_run_at)}</dd></div>}
     </dl>
@@ -321,9 +322,10 @@ function DayParts({ today, view, sessionId, toast }: { today: Today; view: Assis
 function DayCard({ today, view, sessionId, toast }: { today: Today; view: AssistantView | undefined; sessionId: string; toast: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const chips = dayChips(today);
-  const headline = today.brief?.headline || (chips.length ? "" : t("atlas.brief.quiet"));
   // One line in the flow above the conversation, the list starting under it; opened, the day pushes the list down.
-  const line = [headline, ...chips].filter(Boolean).join(" · ");
+  // The chips, in the reader's language, when there are any; the brief's own headline only when there are not:
+  // both at once said the dates twice ("dates: 2 · 2 dates").
+  const line = chips.length ? chips.join(" · ") : today.brief?.headline || t("atlas.brief.quiet");
   return (
     <div className={`atlas-daycard ${open ? "open" : ""}`} data-part="daycard">
       <button type="button" className="atlas-daycard-head" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-action="day-toggle">
@@ -338,7 +340,8 @@ function DayCard({ today, view, sessionId, toast }: { today: Today; view: Assist
 
 export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (text: string) => void }) {
   const { data: view, error, refresh } = useQuery<AssistantView>(CHAT_KEY, { staleMs: 30000 });
-  const today = useQuery<Today>(TODAY_KEY, { staleMs: 15000, pollMs: 60000 }).data;
+  const dayQuery = useQuery<Today>(TODAY_KEY, { staleMs: 15000, pollMs: 60000 });
+  const today = dayQuery.data;
   const status = useAtlasStatus().data;
   const [opening, setOpening] = useState<string | null>(null);
   const { index } = useLinks();
@@ -402,10 +405,14 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
     return <>{header}<div className="screen page-list"><div className="atlas-side-note" role="alert">{t("atlas.chat.error")} <Button size="sm" onClick={() => void refresh()}>{t("common.retry")}</Button></div></div></>;
   }
   const showDay = !first && !!today;
+  // A day that could not be read says so where it would stand: it once just vanished, the column and the
+  // phone's card gone with nothing to tell a failure from a quiet day.
+  const dayFailed = !first && !today && !!dayQuery.error;
+  const dayNote = dayFailed ? <p className="atlas-side-note atlas-day-failed" role="alert">{t("atlas.day.failed")}</p> : undefined;
   return (
     <>
       {header}
-      <div className={`screen page-full atlas-today ${showDay && wide ? "with-day" : ""}`} data-atlas-view="today" data-first={first ? "" : undefined}>
+      <div className={`screen page-full atlas-today ${(showDay || dayFailed) && wide ? "with-day" : ""}`} data-atlas-view="today" data-first={first ? "" : undefined}>
         <div className="atlas-today-talk" onMouseOver={over} onMouseLeave={out} onFocus={keys.onFocus} onBlur={keys.onBlur} onPointerDown={keys.onPointerDown} onClick={(e) => {
           const link = (e.target as Element).closest?.("a[href^='/app/atlas/']") as HTMLAnchorElement | null;
           if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -418,7 +425,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("today"))} toast={toast} embedded headless
-                banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : undefined}
+                banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
                 flow={<Offers sessionId={sessionId} toast={toast} />} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
@@ -426,6 +433,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
           {at && <PreviewCard at={at} />}
         </div>
         {showDay && wide && <aside className="atlas-today-day" aria-label={t("atlas.day.title")}><DayParts today={today!} view={view} sessionId={sessionId} toast={toast} /></aside>}
+        {dayFailed && wide && <aside className="atlas-today-day" aria-label={t("atlas.day.title")}>{dayNote}</aside>}
       </div>
     </>
   );

@@ -14,6 +14,13 @@ import { nodeKey } from "./api";
 import { period } from "./People";
 import type { AtlasNode, Episode } from "./types";
 
+/** The episode page's lines under its own header: its heading and its summary are already drawn above
+ *  them, and the pane said the title and the lead twice, a third time in the body. */
+export function bodyLines(body: string, episode: Pick<Episode, "title" | "summary">): string[] {
+  const same = (a: string, b: string) => a.replace(/^#+\s*/, "").replace(/[.\s]+$/, "").trim().toLowerCase() === b.replace(/[.\s]+$/, "").trim().toLowerCase();
+  return body.split("\n").filter((l) => l.trim()).filter((l) => !same(l, episode.title) && !(episode.summary && same(l, episode.summary))).slice(0, 40);
+}
+
 function EpisodePane({ episode }: { episode: Episode }) {
   const node = useQuery<AtlasNode>(nodeKey(episode.slug), { staleMs: 30000 }).data;
   const page = atlasPath("pages", episode.slug);
@@ -24,7 +31,7 @@ function EpisodePane({ episode }: { episode: Episode }) {
         <h2 className="atlas-episode-title">{episode.title}</h2>
       </header>
       {episode.summary && <p className="atlas-episode-lead">{episode.summary}</p>}
-      {node?.body_md && <div className="atlas-episode-body">{node.body_md.split("\n").filter((l) => l.trim()).slice(0, 40).map((line, i) => (
+      {node?.body_md && <div className="atlas-episode-body">{bodyLines(node.body_md, episode).map((line, i) => (
         line.startsWith(">") ? <blockquote key={i} className="atlas-quote">{line.replace(/^>\s?/, "")}</blockquote> : <p key={i}>{line.replace(/^#+\s*/, "")}</p>
       ))}</div>}
       {episode.people.length > 0 && (

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { ApiError, api } from "./api";
 import { asSentence } from "./format";
 
-type Entry = { data: unknown; at: number; error: string | null };
+type Entry = { data: unknown; at: number; error: string | null; status?: number };
 
 const cache = new Map<string, Entry>();
 const listeners = new Map<string, Set<() => void>>();
@@ -87,7 +87,7 @@ async function fetchInto<T>(key: string): Promise<T> {
       const prev = cache.get(key);
       if (prev?.data === undefined && transient(e)) misses.set(key, (misses.get(key) ?? 0) + 1);
       if (inflight.get(key) === p) {
-        cache.set(key, { data: prev?.data, at: prev?.at ?? 0, error: asSentence(e.message || "Request failed") });
+        cache.set(key, { data: prev?.data, at: prev?.at ?? 0, error: asSentence(e.message || "Request failed"), status: e instanceof ApiError ? e.status : undefined });
         notify(key);
       }
       throw e;
@@ -117,7 +117,9 @@ export function useOffline(): boolean {
   return useSyncExternalStore(subscribeOffline, () => offline);
 }
 
-export type Query<T> = { data: T | undefined; error: string | null; loading: boolean; updatedAt: number | null; refresh: () => Promise<void> };
+/** `errorStatus` is the host's status for a failed read, so a screen can tell "there is no such thing" (404)
+ *  from "it could not be read": a page that failed to load once said it did not exist. */
+export type Query<T> = { data: T | undefined; error: string | null; errorStatus: number | null; loading: boolean; updatedAt: number | null; refresh: () => Promise<void> };
 
 /** A list read from a query, or an empty one for anything that is not a list. A route the app reads as a
  *  list can still answer something else (a host mid-upgrade, a proxy's page, a paged object): a reader
@@ -191,5 +193,5 @@ export function useQuery<T>(key: string | null, opts: { pollMs?: number; staleMs
     const timer = window.setTimeout(() => void refresh(), retryDelay(miss, pollMs));
     return () => window.clearTimeout(timer);
   }, [key, miss, pollMs, refresh]);
-  return { data: entry?.data as T | undefined, error: entry?.error ?? null, loading: !!key && !entry, updatedAt: entry?.at || null, refresh };
+  return { data: entry?.data as T | undefined, error: entry?.error ?? null, errorStatus: entry?.status ?? null, loading: !!key && !entry, updatedAt: entry?.at || null, refresh };
 }
