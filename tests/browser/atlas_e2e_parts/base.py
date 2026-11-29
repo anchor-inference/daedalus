@@ -298,7 +298,9 @@ class Host:
                                                                           "limit_source": "scripted provider contract"}})},
                 presets={"fake": ModelPresetConfig(provider="fake", model="fake-model", images=True, context_window=32000, max_output_tokens=2048)},
                 model=ModelConfig(preset="fake"),
-                atlas=AtlasConfig(compile_preset="fake", vision_preset="fake"),
+                # No web search for a dropped name: the check's host has no search backend of its own, and the chain
+                # fell through to a public engine on the network.
+                atlas=AtlasConfig(compile_preset="fake", vision_preset="fake", enrich_search_drops=False),
             )
             config.save(settings.config_path)
 
@@ -320,6 +322,18 @@ class Host:
         api_atlas_telegram._REAL_ACCOUNT = original  # type: ignore[attr-defined]
         api_atlas_telegram.TelegramAccount = partial(original, client_factory=self.telegram)  # type: ignore[misc]
         point_names_home()
+        # Every fetcher the mode builds in this host goes home, from the start: a service started again later (the
+        # mode switched off and on, or a second host) builds one of its own, and the lookups before filing then
+        # reached the real example.org from an imported message's link.
+        from daedalus.atlas import extract
+
+        built = extract.PublicWebFetcher.__init__
+        port = self.clip_port
+
+        def home_fetcher(fetcher: Any, **kwargs: Any) -> None:
+            built(fetcher, **{**kwargs, "client": kwargs.get("client") or httpx.AsyncClient(transport=HomeTransport(port), follow_redirects=False)})
+
+        extract.PublicWebFetcher.__init__ = home_fetcher  # type: ignore[method-assign]
         app = Application(settings)
         if not (settings.state_dir / "models" / "embeddings" / "installed.json").exists():
             # With no encoder copied in (``DAEDALUS_CHECK_ENCODER`` unset), the conversation index asks for the
@@ -337,18 +351,6 @@ class Host:
             service = app.extensions.get("atlas")
             if service is not None:
                 service.ingest.extractors.pages.client = httpx.AsyncClient(transport=HomeTransport(self.clip_port), follow_redirects=False)
-            # A service started again later (the mode switched off and on) builds a fetcher of its own; the lookups
-            # before filing then reached the real example.org from an imported message's link. Every fetcher the
-            # mode builds in this host goes home.
-            from daedalus.atlas import extract
-
-            built = extract.PublicWebFetcher.__init__
-            port = self.clip_port
-
-            def home_fetcher(fetcher: Any, **kwargs: Any) -> None:
-                built(fetcher, **{**kwargs, "client": kwargs.get("client") or httpx.AsyncClient(transport=HomeTransport(port), follow_redirects=False)})
-
-            extract.PublicWebFetcher.__init__ = home_fetcher  # type: ignore[method-assign]
             self.ready.put((f"http://127.0.0.1:{self.port}", str(app.extensions["api_token"])))
             await asyncio.to_thread(self.stop.wait)
         finally:
