@@ -4,6 +4,20 @@
    from (section labels, filter chips, empty states, skeleton rows, banners, the creation pill, the page
    frame). This part loads last: a screen composes these classes with its own (`.kind-select.ph-btn`,
    `.ph-hero .runon-chip`), and a rule of the same weight in an earlier part must not outrank them. */
+/* An empty state and a list's skeleton rows are drawn at every width: the shared `EmptyState` and
+   `RowSkeleton` use them, and kept inside the phone's block they left a desktop screen with a bare icon
+   run together with its title and its sentence on one line. */
+.ph-skrow { display: flex; align-items: center; gap: var(--space-3); height: var(--list-row-h); padding: 0 var(--gutter); }
+.ph-sk { display: block; background: var(--surface-2); border-radius: 6px; position: relative; overflow: hidden; }
+.ph-sk::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg) 5%, transparent), transparent); animation: ph-sk 1.4s infinite; transform: translateX(-100%); }
+@keyframes ph-sk { to { transform: translateX(100%); } }
+.ph-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: var(--space-8) var(--space-6); text-align: center; }
+.ph-empty-ico { width: var(--space-8); height: var(--space-8); display: grid; place-items: center; margin-bottom: var(--space-2); border-radius: 12px; background: var(--surface-2); color: var(--fg-2); }
+.ph-empty-ico.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.ph-empty-ico.ok { color: var(--ok); }
+.ph-empty-t { font-size: var(--fs-15); font-weight: 500; letter-spacing: -0.01em; text-wrap: balance; color: var(--fg); }
+.ph-empty-m { max-width: 420px; font-size: var(--fs-13); line-height: 1.45; color: var(--fg-2); overflow-wrap: anywhere; text-wrap: pretty; }
+
 @media (max-width: 1023px) {
   /* A phone screen's icon button: a 20 px glyph in its 44 px target, where the shared one draws 16 in 32. */
   .ph-ib { position: relative; width: var(--row-h-touch); height: var(--row-h-touch); flex: none; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 12px; background: none; color: var(--fg); text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background var(--t-fast); }
@@ -30,10 +44,6 @@
   .ph-sec.bad { color: var(--bad); }
   .ph-link { min-width: var(--row-h-touch); min-height: var(--row-h-touch); display: inline-flex; align-items: center; justify-content: center; padding: 0 8px; border: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-14); font-weight: 500; cursor: pointer; }
   .ph-sec .ph-ib { color: var(--fg-2); }
-  .ph-skrow { display: flex; align-items: center; gap: var(--space-3); height: var(--list-row-h); padding: 0 var(--gutter); }
-  .ph-sk { display: block; background: var(--surface-2); border-radius: 6px; position: relative; overflow: hidden; }
-  .ph-sk::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg) 5%, transparent), transparent); animation: ph-sk 1.4s infinite; transform: translateX(-100%); }
-  @keyframes ph-sk { to { transform: translateX(100%); } }
   .ph-more-btn { display: block; margin: var(--space-3) auto; }
   .ph-seg { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--surface-2); }
   .ph-seg button { position: relative; flex: 1; min-width: 0; height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-14); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background var(--t-fast), color var(--t-fast); }
@@ -51,12 +61,9 @@
   .ph-chip.on.warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent); }
   .ph-chip.on.warn .ph-chip-n { color: inherit; }
   /* states */
-  .ph-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 48px 24px; text-align: center; }
-  .ph-empty-ico { width: 48px; height: 48px; display: grid; place-items: center; margin-bottom: var(--space-2); border-radius: 12px; background: var(--surface-2); color: var(--fg-2); }
-  .ph-empty-ico.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
-  .ph-empty-ico.ok { color: var(--ok); }
-  .ph-empty-t { font-size: var(--fs-15); font-weight: 500; letter-spacing: -0.01em; text-wrap: balance; color: var(--fg); }
-  .ph-empty-m { max-width: 300px; font-size: var(--fs-13); line-height: 1.45; color: var(--fg-2); overflow-wrap: anywhere; text-wrap: pretty; }
+  .ph-empty { padding: 48px 24px; }
+  .ph-empty-ico { width: 48px; height: 48px; }
+  .ph-empty-m { max-width: 300px; }
   .ph-empty .ph-btn { margin-top: var(--space-3); }
   .ph-btn { position: relative; height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 var(--space-4); border: 0; border-radius: 12px; background: var(--surface-2); color: var(--fg); font: inherit; font-size: var(--fs-14); font-weight: 500; white-space: nowrap; cursor: pointer; text-decoration: none; transition: background var(--t-fast), scale var(--t-fast); }
   .ph-btn:active:not(:disabled) { background: var(--surface-3); scale: var(--press-scale); }
