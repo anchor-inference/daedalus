@@ -531,11 +531,13 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
  *  one compile call each, under the same caps as compiling. */
 function LookUpAgain({ toast }: { toast: (text: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
   const run = async () => {
     setBusy(true);
     try {
       const r = await api.post<{ pages: { slug: string; patched: boolean }[]; asked: number }>("/api/atlas/enrich", { limit: 20 });
-      toast(t("atlas.enrich.done", { n: r.pages.filter((p) => p.patched).length, of: r.asked }));
+      // The outcome stays on the row it belongs to; a toast is for what went wrong.
+      setDone(t("atlas.enrich.done", { n: r.pages.filter((p) => p.patched).length, of: r.asked }));
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -544,7 +546,7 @@ function LookUpAgain({ toast }: { toast: (text: string) => void }) {
   };
   return (
     <div className="atlas-tg-lookup">
-      <span className="atlas-day-quiet">{t("atlas.enrich.hint")}</span>
+      <span className="atlas-day-quiet" role="status">{done ?? t("atlas.enrich.hint")}</span>
       <Button size="sm" icon="search" busy={busy} onClick={() => void run()} data-action="look-up-again">{t("atlas.enrich.run")}</Button>
     </div>
   );
