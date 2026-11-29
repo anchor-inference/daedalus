@@ -52,6 +52,7 @@ from daedalus.atlas.markdown import (
     wiki_path_for,
     write_node_file,
 )
+from daedalus.atlas.model import EpisodeItem, JobResult, Level, NodeFilter, ReshapeOp, SplitPart
 from daedalus.host.filesystem import write_atomically, write_untranslated
 from daedalus.slugs import is_page_slug
 from daedalus.stores.database import Database
@@ -89,6 +90,17 @@ ARCHIVED_SQL = "coalesce(json_extract({t}frontmatter_json, '$.archived'), 0) NOT
 """Whether a page was archived from the hygiene screen. An archived page leaves the default listings, the
 search and the graph; it stays readable by its address and in the listing's "archived" filter."""
 
+OUTSIDE_SQL = "{t}sensitivity != 'sensitive' AND {t}role NOT IN ('profile', 'overview', 'filing') AND {t}archived_at IS NULL"
+"""What a reader outside the mode may see of a page, with ``{t}`` the table's alias and its dot (or empty):
+never a sensitive page, never the profile (it is about the operator) or the two maps (they summarise
+everything, sensitive pages included), never an archived page. Every query of this module that runs with
+``include_sensitive=False`` carries it, which a test checks by reading the source."""
+
+
+def outside(alias: str = "") -> str:
+    """:data:`OUTSIDE_SQL` for the table called ``alias`` in the query."""
+    return OUTSIDE_SQL.format(t=f"{alias}." if alias else "")
+
 
 _SENSITIVE_RAW_SQL = """
     (
@@ -124,6 +136,18 @@ class AtlasError(ValueError):
 
 class AtlasNotFound(AtlasError):
     status = 404
+
+
+class QuoteNotFound(AtlasError):
+    """An episode quoted words its raw item does not hold: a quote is the operator's exact words or nothing."""
+
+
+class AlreadySealed(AtlasError):
+    """A raw item is already sealed into an episode at that level; reopening one means archiving it with a reason."""
+
+
+class VocabularyRefused(AtlasError):
+    """A kind or relation that is not a well-formed word, or a new one past the vocabulary's caps."""
 
 
 class AtlasConflict(AtlasError):
@@ -2261,6 +2285,7 @@ class AtlasStore:
         limit: int = 12,
         candidates: int = 50,
         rrf_k: int = 60,
+        f: NodeFilter | None = None,
     ) -> list[dict[str, Any]]:
         """Full-text, alias and vector rankings merged by reciprocal rank fusion.
 
@@ -3568,3 +3593,76 @@ class AtlasStore:
                 (limit,),
             )
         return [_import_job_from_row(r) for r in rows]
+
+    # The wiki as memory: vocabulary, hierarchy, episodes, keys, dates, the journal of the background work.
+
+    async def normalise_word(self, axis: str, word: str, *, actor: str, label_ru: str = "", label_en: str = "",
+                             description: str = "") -> str:
+        raise NotImplementedError
+
+    async def vocabulary(self, axis: str | None = None) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def put_word(self, axis: str, word: str, *, canonical: str | None = None, label_ru: str, label_en: str,
+                       description: str = "", inverse: str | None = None, actor: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def list_nodes_filtered(self, f: NodeFilter, *, limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def reshape_node(self, slug: str, op: ReshapeOp, *, actor: str, reason: str, run_id: str | None = None,
+                           expected_version: int | None = None, title: str | None = None, parent: str | None = None,
+                           kind: str | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def split_node(self, slug: str, parts: Sequence[SplitPart], *, actor: str, reason: str,
+                         run_id: str | None = None) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def archive_node(self, slug: str, *, reason: str, actor: str, run_id: str | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def restore_node(self, slug: str, *, actor: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def unmerge(self, source_slug: str, *, actor: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def seal_episode(self, *, title: str, level: Level, period_from: str, period_to: str, summary_md: str,
+                           items: Sequence[EpisodeItem], parent_slug: str | None = None, actor: str,
+                           run_id: str | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def episodes(self, *, period_from: str, period_to: str, level: Level | None = None, person: str | None = None,
+                       include_sensitive: bool) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def unsealed_raws(self, *, level: Level, before: str, job: str | None = None, limit: int = 200) -> list[RawItemResult]:
+        raise NotImplementedError
+
+    async def put_key(self, provider: str, namespace: str, ext_id: str, slug: str) -> None:
+        raise NotImplementedError
+
+    async def page_by_key(self, provider: str, namespace: str, ext_id: str) -> str | None:
+        raise NotImplementedError
+
+    async def put_date(self, node_slug: str, on: str, what: str, *, raw_id: str | None = None, yearly: bool = False) -> None:
+        raise NotImplementedError
+
+    async def dates_between(self, start: str, end: str, *, include_sensitive: bool) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def stamp(self, slug: str, version: int, *, run_id: str | None) -> None:
+        raise NotImplementedError
+
+    async def journal_add(self, entry: Mapping[str, Any]) -> str:
+        raise NotImplementedError
+
+    async def journal(self, *, cursor: str | None = None, run_id: str | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def run_start(self, wake: str, job: str) -> str:
+        raise NotImplementedError
+
+    async def run_finish(self, run_id: str, result: JobResult, usage: Mapping[str, Any]) -> None:
+        raise NotImplementedError
