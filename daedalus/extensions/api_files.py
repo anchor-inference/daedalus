@@ -69,11 +69,14 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.get("/api/sessions/{session_id}/kept/{file_id}/download")
     async def session_kept_download(session_id: str, file_id: str, path: str = "", _: dict[str, Any] = Depends(auth)) -> FileResponse:
         """A kept file through the conversation that names it: what a live link's visitor opens, since a
-        handle's own route names no session and so is not the link's to open. A file the conversation's
-        transcript never names is answered as missing, whoever asks."""
+        handle's own route names no session and so is not the link's to open. A file no message of the
+        conversation carries as an attachment is answered as missing, whoever asks."""
         if not _BARE.match(file_id):
             raise HTTPException(404, "no such file")
-        named = await app.db.fetchone("SELECT 1 FROM transcript WHERE session_id = ? AND message LIKE ? LIMIT 1", (session_id, f"%att:{file_id}%"))
+        # Named by the host's own record of a message's attachments, not by its words: a handle typed into a
+        # message (a visitor's included) is text, whose quotes the stored JSON escapes, so it never matches.
+        named = await app.db.fetchone("SELECT 1 FROM transcript WHERE session_id = ? AND (message LIKE ? OR message LIKE ?) LIMIT 1",
+                                      (session_id, f'%"kept":"{file_id}"%', f'%"kept": "{file_id}"%'))
         if named is None:
             raise HTTPException(404, "no such file in this conversation")
         return await file_download(file_id, path)

@@ -327,13 +327,17 @@ async def test_the_note_tools_of_a_shared_conversation_keep_to_its_own_notes(set
 
 
 async def test_a_kept_file_opens_through_the_conversation_that_names_it(rig: Rig) -> None:  # noqa: F811
-    from daedalus.host import session_attachments
+    from daedalus.host import attached_files, session_attachments
 
     mine = await rig.session()
     other = await rig.session("other")
     stored = await rig.manager.files.add(b"%PDF-1.4 spec", name="spec.pdf", mime="application/pdf", origin="operator", scope="main", actor="operator")
-    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text=f"read it\n\nAttached files (kept by handle):\n- att:{stored.id} spec.pdf (application/pdf, 13 bytes)")])
+    listed = f"read it\n\nAttached files (kept by handle):\n- att:{stored.id} spec.pdf (application/pdf, 13 bytes)"
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text=listed)],
+                      metadata={attached_files.METADATA_KEY: [attached_files.kept_entry(stored.id, "spec.pdf", "application/pdf", 13)]})
     await rig.manager.sessions.append_transcript(mine, [message])
+    # A message that only types the handle, the list's words and the entry's own JSON included, proves nothing.
+    typed = Message(role=MessageRole.user, content_blocks=[TextBlock(text=f'{listed} {{"kept":"{stored.id}"}} {{"kept": "{stored.id}"}}')])
     assert session_attachments._operator(mine, 1, "t", 0, {"name": "spec.pdf", "kept": stored.id})["url"].startswith(f"/api/sessions/{mine}/kept/{stored.id}/download")
     app, door = rig.clients()
     async with app, door:
@@ -346,6 +350,7 @@ async def test_a_kept_file_opens_through_the_conversation_that_names_it(rig: Rig
         v2 = f"/v/{token_of(await rig.shares.create(other))}"
         assert (await door.get(f"{v2}/api/sessions/{mine}/kept/{stored.id}/download")).status_code == 404
         quiet = await rig.session("quiet")
+        await rig.manager.sessions.append_transcript(quiet, [typed])
         v3 = f"/v/{token_of(await rig.shares.create(quiet))}"
         assert (await door.get(f"{v3}/api/sessions/{quiet}/kept/{stored.id}/download")).status_code == 404
 
