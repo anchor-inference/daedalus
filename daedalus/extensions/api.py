@@ -5737,7 +5737,10 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     @api.post("/api/sessions/{session_id}/compact")
     async def compact_session(session_id: str, body: CompactBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         try:
-            summary = await manager.compact(session_id, body.instructions)
+            # A compaction a live link's visitor asks for is their work: on the link's service model, counted
+            # against the link, and refused once it is spent. Outside a turn, nothing else would say so.
+            with share_turns.charging(str(_.get("share") or "")) if _.get("via") == "share" else nullcontext():
+                summary = await manager.compact(session_id, body.instructions)
         except KeyError as exc:
             if setting_of(exc) is not None:
                 raise refusal(409, exc) from exc

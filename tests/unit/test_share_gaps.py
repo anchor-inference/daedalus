@@ -444,3 +444,20 @@ async def test_a_visitor_is_given_no_guess_of_the_operator_s_next_message(rig: R
         v = f"/v/{token_of(await rig.shares.create(mine))}"
         assert (await door.get(f"{v}/api/sessions/{mine}/suggestion")).json() == {"text": "", "skipped": "visitor"}
         assert (await app.get(f"/api/sessions/{mine}/suggestion", headers=OWNER)).json().get("skipped") != "visitor"
+
+
+async def test_a_compaction_a_visitor_asks_for_is_the_link_s(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    mine = await rig.session()
+    seen: list[str] = []
+
+    async def compact(session_id: str, instructions: str = "", **_: Any) -> str:
+        seen.append(rig.manager.link_for_call(None))
+        return "summary"
+
+    monkeypatch.setattr(rig.manager, "compact", compact)
+    app, door = rig.clients()
+    async with app, door:
+        link = await rig.shares.create(mine)
+        assert (await door.post(f"/v/{token_of(link)}/api/sessions/{mine}/compact", json={})).status_code == 200
+        assert (await app.post(f"/api/sessions/{mine}/compact", headers=OWNER, json={})).status_code == 200
+    assert seen == [link["id"], ""]
