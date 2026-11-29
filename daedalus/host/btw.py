@@ -97,7 +97,7 @@ async def open_btw(manager: SessionManager, parent_id: str, question: str) -> di
         raise BtwRefused("a side question is asked about a chat, not about a window beside one")
     if parent.session.metadata.get(prompt_coach.ATLAS_KEY):
         # A side question is lent its chat's history, and the Archivist's quotes sensitive pages.
-        raise BtwRefused("the Archivist's conversation lends its history to nobody; ask the Archivist itself")
+        raise BtwRefused("Atlas's conversation lends its history to nobody; ask Atlas itself")
     if parent.project is None:
         raise BtwRefused("this session has no project to read")
     text = question.strip()

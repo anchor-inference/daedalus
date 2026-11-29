@@ -1,14 +1,14 @@
-"""The Archivist's conversation: one long-lived session of the Atlas role, made the first time it is opened.
+"""The assistant's conversation: one long-lived session of the Atlas role, made the first time it is opened.
 
-The Archivist is an ordinary Daedalus session in every way the app can see — the session routes, the
+The assistant is an ordinary Daedalus session in every way the app can see — the session routes, the
 stream, attachments, stop, retry, the model chip — and a role in every way the host decides: its metadata
-carries ``atlas``, which gives it the Archivist's prompt and its own registry of tools
+carries ``atlas``, which gives it the assistant's prompt and its own registry of tools
 (``SessionManager.atlas_tools``), keeps it out of the Agents and Orchestration lists, and refuses it a live
 link. It is also ``private``: it reads sensitive pages, so its transcript is never learned from, indexed or
 found from another chat.
 
 The office works like the main orchestrator's: a kv entry names the session that holds it, set by a
-compare-and-set so two windows opening Atlas at once make one Archivist. "A new conversation" makes another
+compare-and-set so two windows opening Atlas at once make one assistant. "A new conversation" makes another
 and moves the office to it; the old one keeps its history and its role.
 """
 
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, HTTPException, Query
 
 from daedalus.atlas.prompts import turn_state
+from daedalus.atlas.spend import price_of
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import atlas_service
 from daedalus.memory.privacy import PRIVATE_KEY
@@ -37,15 +38,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SESSION_KEY = "atlas.archivist.session"
-"""kv: the id of the session that holds the Archivist's office."""
+"""kv: the id of the session that holds the assistant's office."""
 PROJECT_KIND = "atlas"
 PROJECT_DIR = "atlas-archivist"
-TITLE = "Archivist"
+TITLE = "Atlas"
 ROLE_KEY = "atlas"
 
 
 class Archivist:
-    """The installation's Archivist office."""
+    """The installation's assistant office."""
 
     def __init__(self, app: Application) -> None:
         self.app = app
@@ -61,7 +62,7 @@ class Archivist:
         return self._id
 
     async def ensure(self) -> str:
-        """The Archivist's session, made the first time anyone opens it and found again afterwards."""
+        """The assistant's session, made the first time anyone opens it and found again afterwards."""
         async with self._lock:
             current = await self.session_id()
             if current and await self.manager.get_state(current) is not None:
@@ -74,7 +75,7 @@ class Archivist:
             return made
 
     async def replace(self) -> str:
-        """A new conversation with the Archivist; the old one stays, with its history and its role."""
+        """A new conversation with the assistant; the old one stays, with its history and its role."""
         async with self._lock:
             old = await self.session_id()
             made = await self._new_session()
@@ -106,20 +107,41 @@ class Archivist:
         # Never mirrored to Telegram: the conversation holds sensitive pages, and a chat there is not the mode.
         metadata: dict[str, Any] = {ROLE_KEY: True, PRIVATE_KEY: True, "telegram_detached": True}
         state = await manager.create_session(TITLE, metadata=metadata, project_id=project.id)
+        chosen = manager.config.atlas.chat_preset
+        if chosen and chosen in manager.config.presets:
+            # The operator's choice for the assistant, made in Atlas's settings, is the session's own from its
+            # first turn; the chip and the composer's picker then show it and change it like any chat's.
+            await manager.set_model(state.session.id, preset=chosen)
         return state.session.id
 
     async def view(self) -> dict[str, Any]:
         session_id = await self.session_id()
         state = await self.manager.get_state(session_id) if session_id else None
-        if state is None:
-            return {"session_id": "", "model": "", "busy": False}
-        live = await self.manager.live.load(session_id)
-        chosen = self.manager.config.default_preset(live.get("preset") or None)
+        live = await self.manager.live.load(session_id) if state is not None else {}
+        config = self.manager.config
+        chosen = config.default_preset(live.get("preset") or config.atlas.chat_preset or None)
         model = chosen[0] if chosen is not None else ""
-        return {"session_id": session_id, "model": model, "busy": self.manager.is_running(session_id)}
+        return {"session_id": session_id if state is not None else "", "model": model, **self.price(model), "busy": bool(state) and self.manager.is_running(session_id)}
+
+    def price(self, preset_id: str) -> dict[str, Any]:
+        """What the answering model costs, for the chip that names it: the conversation is the one place Atlas
+        spends on a model the operator picked himself, so the price is always in sight, never looked up."""
+        preset = self.manager.config.presets.get(preset_id) if preset_id else None
+        if preset is None:
+            return {"model_name": "", "billing": "", "usd_in": None, "usd_out": None}
+        billing, _dearer, _kind = price_of(self.manager, preset_id)
+        usd_in = usd_out = None
+        if billing == "metered":
+            try:
+                found = self.manager.providers.get(preset.provider).endpoint.pricing_for(preset.model)
+            except Exception:  # noqa: BLE001 — a provider with no live adapter has no price to show
+                found = None
+            if found is not None:
+                usd_in, usd_out = found.input, found.output
+        return {"model_name": preset.display(preset_id), "billing": billing, "usd_in": usd_in, "usd_out": usd_out}
 
     async def turn_notes(self, state: SessionState) -> str | None:
-        """The manager's turn-notes hook: the vault's counts and the operator's ``schema.md``, every Archivist turn."""
+        """The manager's turn-notes hook: the vault's counts and the operator's ``schema.md``, every turn of the assistant."""
         if not state.metadata.get(ROLE_KEY):
             return None
         service = atlas_service(self.app)
@@ -131,11 +153,11 @@ class Archivist:
             self._attach_telegram()
             return "\n" + await turn_state(service)
         except Exception:  # noqa: BLE001 — a turn starts without the counts rather than not at all
-            logger.warning("could not prepare the Archivist's turn", exc_info=True)
+            logger.warning("could not prepare the assistant's turn", exc_info=True)
             return None
 
     def _attach_telegram(self) -> None:
-        # Looked up at the Archivist's first turn and not at install: built before the Atlas service had
+        # Looked up at the assistant's first turn and not at install: built before the Atlas service had
         # started, the Telegram holder would open a second store over the vault, and the store's lock is
         # what keeps an imported message's page from interleaving with an edit.
         if getattr(self.manager, "atlas_telegram", None) is not None:
@@ -164,17 +186,17 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     @api.get("/api/atlas/chat")
     async def get_archivist(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """The Archivist's session (empty until first opened), its model and whether it is answering now."""
+        """The assistant's session (empty until first opened), its model with the model's price, and whether it is answering now."""
         return await office().view()
 
     @api.post("/api/atlas/chat")
     async def open_archivist(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """The Archivist's session, made the first time the operator opens Atlas's chat."""
+        """The assistant's session, made the first time the operator opens Atlas."""
         return {"session_id": await office().ensure()}
 
     @api.get("/api/atlas/chat/actions")
     async def archivist_actions(session: str = Query(..., max_length=64), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """What the Archivist offered under its latest answer in ``session`` (``SuggestNext``); empty when nothing."""
+        """What the assistant offered under its latest answer in ``session`` (``SuggestNext``); empty when nothing."""
         office()
         service = atlas_service(app)
         found = service.suggestions.get(session) if service is not None else None
@@ -207,7 +229,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                 task = await add(title=action["title"], notes=handover_text(action.get("body") or action["title"], pages), project_id=action["project_id"], operator=True)
                 result = {"task_id": task["id"], "project_id": action["project_id"]}
             else:
-                node = await service.create_page(title=action["title"], kind="thought", body_md=action.get("body") or "", reason="saved from an Archivist answer")
+                node = await service.create_page(title=action["title"], kind="thought", body_md=action.get("body") or "", reason="saved from an answer of the assistant")
                 result = {"slug": node["slug"]}
         except (AtlasError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from None
@@ -216,7 +238,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     @api.post("/api/atlas/chat/replace")
     async def replace_archivist(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """A fresh conversation with the Archivist; the old one keeps its history."""
+        """A fresh conversation with the assistant; the old one keeps its history."""
         return {"session_id": await office().replace()}
 
 
