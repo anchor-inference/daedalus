@@ -207,3 +207,16 @@ async def test_inside_quiet_hours_it_is_shown_in_the_app_only(store: AtlasStore)
     await scan(book, now, shown, quiet_hours="23:00-07:00")
     ((nudge, outside),) = shown.calls
     assert nudge.kind == "thread" and outside is False
+
+
+async def test_a_hand_drops_date_reminder_is_a_date_and_a_remindme_one_is_not(store: AtlasStore) -> None:
+    now = datetime.now(UTC)
+    day = (now + timedelta(days=2)).date().isoformat()
+    dropped = (await store.create_node(title="Визит к стоматологу", kind="event"))["slug"]
+    await store.create_reminder(node_slug=dropped, trigger_kind="date", trigger_value=day)
+    asked = (await store.create_node(title="Паспорт", kind="thought"))["slug"]
+    row = await store.create_reminder(node_slug=asked, trigger_kind="date", trigger_value=f"{day}T10:00:00+00:00")
+    book, shown = NudgeBook(store.db), Shown()
+    await book.create_reminder("забрать паспорт", now + timedelta(days=2), page={"slug": asked, "title": "Паспорт"}, reminder_id=row["id"], now=now)
+    await scan(book, now, shown)
+    assert [n.pages[0]["slug"] for n, _ in shown.calls] == [dropped]

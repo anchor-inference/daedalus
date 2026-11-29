@@ -285,6 +285,26 @@ def _when(text: str | None) -> datetime | None:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
+async def dated_rows(db: Any) -> list[Any]:
+    """Every date the wiki knows, with its page: ``atlas_dates``, and a hand drop's date that the pipeline wrote
+    only as a date reminder of its page. A reminder made by ``RemindMe`` is not a date: it fires on its own.
+    One row per page and day, the one with words preferred."""
+    rows = await db.fetchall(
+        "SELECT d.on_date, d.what, d.yearly, n.slug, n.title, n.kind, n.sensitivity, n.role, n.archived_at FROM atlas_dates d"
+        " JOIN atlas_nodes n ON n.slug = d.node_slug WHERE n.deleted_at IS NULL AND n.archived_at IS NULL"
+        " UNION ALL SELECT substr(r.trigger_value, 1, 10), '', 0, n.slug, n.title, n.kind, n.sensitivity, n.role, n.archived_at"
+        " FROM atlas_reminders r JOIN atlas_nodes n ON n.slug = r.node_slug WHERE r.trigger_kind = 'date' AND r.status IN ('active', 'pending')"
+        " AND n.deleted_at IS NULL AND n.archived_at IS NULL AND r.id NOT IN (SELECT json_extract(action_json, '$.reminder_id') FROM atlas_nudges"
+        " WHERE kind = 'remind' AND json_extract(action_json, '$.reminder_id') IS NOT NULL)",
+    )
+    seen: dict[tuple[str, str], Any] = {}
+    for row in rows:
+        key = (str(row["slug"]), str(row["on_date"])[:10])
+        if key not in seen or (not seen[key]["what"] and row["what"]):
+            seen[key] = row
+    return sorted(seen.values(), key=lambda r: str(r["on_date"]))
+
+
 class NudgeBook:
     """``atlas_nudges``, ``atlas_nudge_mutes`` and the learned weights: the scan, the queue and the answers.
 
@@ -369,11 +389,7 @@ class NudgeBook:
     async def _dates(self, now: datetime, zone: str) -> list[Found]:
         today = now.astimezone(zone_of(zone)).date()
         found: list[Found] = []
-        rows = await self.db.fetchall(
-            "SELECT d.on_date, d.what, d.yearly, n.slug, n.title, n.kind, n.sensitivity, n.role, n.archived_at FROM atlas_dates d"
-            " JOIN atlas_nodes n ON n.slug = d.node_slug WHERE n.deleted_at IS NULL AND n.archived_at IS NULL",
-        )
-        for row in rows:
+        for row in await dated_rows(self.db):
             on = next_on(str(row["on_date"]), bool(row["yearly"]), today)
             if on is None:
                 continue

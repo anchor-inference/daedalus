@@ -196,3 +196,27 @@ async def test_turned_on_a_suggestion_carries_three_buttons_and_a_sensitive_one_
     assert resolution == "Not about this again" and view["resolved"] == resolution
     assert len(await host.assistant.book.mutes()) == 1
     assert slugs["ordinary"]
+
+
+async def test_the_jobs_run_on_the_background_lifes_wakes(db: Database, store: AtlasStore) -> None:
+    import asyncio
+
+    from daedalus.atlas.life import Life
+    from daedalus.config import AtlasConfig
+
+    await planted(store)
+    host = Host(db)
+    tasks: list[asyncio.Task[Any]] = []
+    service = SimpleNamespace(store=store, config=AtlasConfig(), compiler=lambda: None, suggestions={},
+                              in_background=lambda work, name: tasks.append(asyncio.create_task(work)))
+    service.life = Life(service)
+    host.assistant.register_jobs(service)
+    assert {"nudge_scan", "brief_prepare", "brief_publish"} <= set(service.life.jobs)
+    host.app.extensions["atlas"] = service
+    for wake in ("dates", "night", "morning"):
+        await service.life.run_now(wake)
+        await asyncio.gather(*tasks)
+    runs = {r["job"]: r["status"] for r in await db.fetchall("SELECT job, status FROM atlas_runs")}
+    assert runs["nudge_scan"] == "done" and runs["brief_prepare"] == "done" and runs["brief_publish"] == "done", runs
+    assert len(await host.assistant.book.listing()) == 3, "the day's budget of three"
+    assert host.outside() == []

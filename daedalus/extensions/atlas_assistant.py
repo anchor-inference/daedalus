@@ -328,6 +328,8 @@ class Assistant:
         compile_today = (await service.store.atlas_spend_since(datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()))["usd"]
         atlas = self.app.config.atlas
         next_run = getattr(service.life, "next_run_at", None)
+        if callable(next_run):
+            next_run = await next_run()
         return {
             "brief": atlas_brief.brief_dict(made, lang=lang, offer_telegram=await self.offer_telegram()) if made is not None else None,
             "nudges": nudges,
@@ -336,7 +338,7 @@ class Assistant:
                 "compiling": service.compiling(), "unsettled": int(unsettled["n"]) if unsettled else 0,
                 "spend": {"compile_today": compile_today, "life_24h": float(life["usd"]) if life else 0.0,
                           "caps": {"compile": atlas.usd_per_day, "life": atlas.life_usd_per_day}},
-                "next_run_at": next_run() if callable(next_run) else next_run,
+                "next_run_at": next_run,
             },
         }
 

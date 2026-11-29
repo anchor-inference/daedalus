@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from daedalus.atlas.model import Brief
-from daedalus.atlas.nudges import next_on, ordinary, zone_of
+from daedalus.atlas.nudges import dated_rows, next_on, ordinary, zone_of
 from daedalus.host.notify_text import render
 from daedalus.stores.calendar import CalendarStore
 from daedalus.stores.planner import PlannerStore
@@ -65,10 +65,7 @@ async def gather(service: Any, *, now: datetime, zone: str) -> list[dict[str, An
     last = today + timedelta(days=WEEK_DAYS - 1)
     db = service.store.db
     items: list[dict[str, Any]] = []
-    for row in await db.fetchall(
-        "SELECT d.on_date, d.what, d.yearly, n.slug, n.title, n.sensitivity, n.role, n.archived_at FROM atlas_dates d"
-        " JOIN atlas_nodes n ON n.slug = d.node_slug WHERE n.deleted_at IS NULL ORDER BY d.on_date",
-    ):
+    for row in await dated_rows(db):
         on = next_on(str(row["on_date"]), bool(row["yearly"]), today)
         if on is None or not today <= on <= last:
             continue
