@@ -565,7 +565,7 @@ def part_archivist(page: Page, host: Host) -> None:
         {"tool": "WikiSearch", "args": {"query": "личная вики"}},
         {"tool": "WikiCreate", "args": {"title": "Архив переписки с Kenji", "kind": "project", "body": "Что обсуждали с Kenji.", "summary": "Переписка с Kenji", "confidence": 0.9}},
         {"tool": "GraphLink", "args": {"from_slug": "архив-переписки-с-kenji", "to_slug": target["slug"], "relation": "part_of",
-                                       "why": "Переписка ведётся в той же вики"}},
+                                       "why": "Переписка ведётся в той же вики", "confidence": 0.9}},
         {"text": "Готово: завёл страницу [[Архив переписки с Kenji]] и связал её с [[" + target["slug"] + "]]."},
     ]
     open_app(page, host, "/atlas/chat")

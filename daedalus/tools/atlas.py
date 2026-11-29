@@ -455,14 +455,19 @@ WHY_REQUIRED = (
     description=(
         "Link two pages with a typed, directed edge: relation is supports, contradicts, mentions, inspired_by, part_of, "
         "recommended_by, derived_from, uses or supersedes; why is required, one sentence on why they are linked. raw_id names "
-        "the source that shows it. The same pair and relation again updates the edge."
+        "the source that shows it. The same pair and relation again updates the edge. confidence: how sure you are the link is "
+        "right (0 to 1); under 0.8 it is refused until you have asked the operator and pass operator_confirmed=true."
     ),
 )
-async def graph_link(context: ToolContext, from_slug: str, to_slug: str, relation: str, why: str = "", confidence: float = 0.9,
-                     raw_id: str | None = None) -> ToolResult:
+async def graph_link(context: ToolContext, from_slug: str, to_slug: str, relation: str, confidence: float, why: str = "",
+                     raw_id: str | None = None, operator_confirmed: bool = False) -> ToolResult:
     service = _service(context)
     if service is None:
         return error(context, UNAVAILABLE)
+    # Held to the bar the page writes are: a guessed "contradicts" or "supersedes" changes what the hygiene
+    # screen asks and what the graph shows as true, as surely as a guessed patch does.
+    if (unsure := _unsure(context, service, float(confidence), operator_confirmed)) is not None:
+        return unsure
     if not (why or "").strip():
         return error(context, WHY_REQUIRED)
     if relation not in VALID_RELATIONS:

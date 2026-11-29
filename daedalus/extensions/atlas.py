@@ -591,9 +591,20 @@ class AtlasService:
                 edge = await self.store.link_nodes(kept, dropped, "supersedes", why or "The operator kept this page's claim over the other's.")
                 changed.append({"slug": edge["from_slug"], "action": "linked", "version": 0})
         elif action == "keep_both":
+            # A mark in the frontmatter alone was invisible on the page: both claims stand, so each page says
+            # in its own text that it is disputed and links to the other, where the operator reads it.
             others = [s for s in (primary, secondary) if s]
             for slug in others:
-                await stamp(slug, disputed=[o for o in others if o != slug] or True)
+                other = next((o for o in others if o != slug), None)
+                node = await self.store.get_node(slug, include_sensitive=True)
+                if node is None:
+                    continue
+                claim = str(payload.get("incoming") if slug == primary else payload.get("existing") or "").strip()
+                note = "> Disputed" + (f" with [[{other}]]" if other else "") + (f": {claim}" if claim else "") + " (kept both from the hygiene screen)"
+                body = f"{node['body_md'].rstrip()}\n\n{note}\n" if note not in node["body_md"] else node["body_md"]
+                updated = await self.store.patch_node(slug, body_md=body, frontmatter={**node["frontmatter"], "disputed": [other] if other else True},
+                                                      reason=reason, actor="operator", expected_version=node["version"])
+                changed.append({"slug": slug, "action": "updated", "version": updated["version"]})
         elif action == "merge":
             if not secondary:
                 raise AtlasError("this issue names one page; there is nothing to merge")
@@ -630,6 +641,17 @@ class AtlasService:
             resolved = await self.store.resolve_lint_issue(issue_id, status=closing)
         await self.store._announce("atlas.lint.ready", await atlas_lint.open_counts(self.store))
         return {"issue": resolved, "changed": changed}
+
+    async def restore_page(self, slug: str) -> dict[str, Any]:
+        """Take an archived page out of the archive (an ordinary revision, so Undo archives it again)."""
+        node = await self.store.get_node(slug, include_sensitive=True)
+        if node is None:
+            raise AtlasNotFound(f"Atlas node not found: {slug}")
+        if not node["frontmatter"].get("archived"):
+            raise AtlasConflict(f"{slug} is not archived")
+        frontmatter = {k: v for k, v in node["frontmatter"].items() if k != "archived"}
+        return await self.store.patch_node(slug, frontmatter=frontmatter, reason="restored from the archive", actor="operator",
+                                           expected_version=node["version"])
 
     async def serendipity(self, *, include_sensitive: bool, count: int = 2) -> list[dict[str, Any]]:
         """Forgotten pages worth seeing again, each with why."""
@@ -710,6 +732,9 @@ def store_of(app: Application) -> AtlasStore:
     One per application because its vault lock is what keeps two writers from interleaving a page file
     and its row: the Telegram holder is built at the start even with the mode off, and once the mode was
     switched on in Settings it would otherwise write through a second store beside the service's."""
+    running = app.extensions.get(HOOK)
+    if isinstance(running, AtlasService):
+        return running.store
     found = app.extensions.get(STORE_KEY)
     if not isinstance(found, AtlasStore):
         async def publish(event_type: str, payload: dict[str, Any]) -> None:

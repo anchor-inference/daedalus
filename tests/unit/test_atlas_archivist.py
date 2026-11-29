@@ -252,7 +252,7 @@ async def test_wiki_tools_search_create_patch_merge_and_read_through_the_pipelin
     twin = await service.store.create_node(title="Yoshida-sanso ryokan", kind="concept", summary="duplicate")
     merged = await _call(tools.wiki_merge, context, confidence=0.9, source_slug=twin["slug"], target_slug=slug, reason="одна и та же гостиница")
     assert not merged.is_error and await service.store.get_node(twin["slug"], include_sensitive=True) is None
-    linked = await _call(tools.graph_link, context, from_slug=slug, to_slug=named["trip"], relation="part_of", why="ночь в рёкане — часть поездки")
+    linked = await _call(tools.graph_link, context, from_slug=slug, to_slug=named["trip"], relation="part_of", why="ночь в рёкане — часть поездки", confidence=0.9)
     assert not linked.is_error
     read = await _call(tools.wiki_read, context, slug=slug)
     assert "ночь в рёкане — часть поездки" in read.content and "Ryokan Yoshida-sanso" in read.content and "wiki page from page" in read.content
@@ -268,15 +268,23 @@ async def test_a_write_under_the_bar_is_refused_until_the_operator_has_said_yes(
     sure = await _call(tools.wiki_create, context, title="Может быть, встреча", kind="event", body="В пятницу.", summary="Встреча",
                        confidence=0.6, operator_confirmed=True)
     assert not sure.is_error, sure.content
+    # A link is held to the same bar: a guessed edge is refused, the operator's yes lets it through.
+    guess = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="contradicts",
+                        why="может быть, он против поездки", confidence=0.5)
+    assert guess.is_error and "AskUser" in guess.content
+    assert await db.fetchone("SELECT 1 FROM atlas_edges") is None
+    asked = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="contradicts",
+                        why="он сам сказал, что против поездки", confidence=0.5, operator_confirmed=True)
+    assert not asked.is_error, asked.content
 
 
 async def test_a_link_without_a_why_is_refused_with_the_reason(db: Database, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     service, named = await _service(db, settings, pages=5)
     context = _context(monkeypatch, _fake_manager(service, db))
     for why in ("", "   "):
-        result = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="mentions", why=why)
+        result = await _call(tools.graph_link, context, from_slug=named["petrov"], to_slug=named["trip"], relation="mentions", why=why, confidence=0.9)
         assert result.is_error and result.content == tools.WHY_REQUIRED
-    missing = await tools.graph_link().invoke(context, {"from_slug": named["petrov"], "to_slug": named["trip"], "relation": "mentions"})
+    missing = await tools.graph_link().invoke(context, {"from_slug": named["petrov"], "to_slug": named["trip"], "relation": "mentions", "confidence": 0.9})
     assert missing.is_error and "needs its why" in missing.content
     assert await db.fetchone("SELECT 1 FROM atlas_edges") is None
 
@@ -402,7 +410,7 @@ async def test_a_scripted_archivist_turn_writes_a_page_file_and_an_edge_with_its
             {"tool": "WikiSearch", "args": {"query": "Мария Соколова"}},
             {"tool": "WikiCreate", "args": {"title": "Мария Соколова", "kind": "person", "body": "Гид в Киото, знакомая [[" + named["petrov"] + "]].",
                                             "summary": "Гид в Киото", "confidence": 0.9}},
-            {"tool": "GraphLink", "args": {"from_slug": "мария-соколова", "to_slug": named["trip"], "relation": "part_of", "why": "Мария ведёт нас по Киото в поездке"}},
+            {"tool": "GraphLink", "args": {"from_slug": "мария-соколова", "to_slug": named["trip"], "relation": "part_of", "why": "Мария ведёт нас по Киото в поездке", "confidence": 0.9}},
             {"text": "Записал [[мария-соколова]] и связал с поездкой."},
         ])
         manager.providers.rungs_for = lambda config, preset=None: [(provider, "scripted-model")]  # type: ignore[method-assign]

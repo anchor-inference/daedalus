@@ -409,10 +409,12 @@ async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undo
     await client.post(f"/api/atlas/nodes/{old['slug']}/undo", json={"revision_id": None})
     assert "осенью 2026" in (await store.get_node(old["slug"]))["body_md"]  # type: ignore[index]
 
-    # Keep both: each page is marked disputed with the other.
+    # Keep both: each page is marked disputed with the other, and says so in its own text with a link to it.
     both = await issue(service, "conflict", old["slug"], new["slug"], source="edge")
     assert len((await resolve(both, action="keep_both")).json()["changed"]) == 2
     assert (await store.get_node(new["slug"]))["frontmatter"]["disputed"] == [old["slug"]]  # type: ignore[index]
+    assert f"> Disputed with [[{old['slug']}]]" in (await store.get_node(new["slug"]))["body_md"]  # type: ignore[index]
+    assert f"> Disputed with [[{new['slug']}]]" in (await store.get_node(old["slug"]))["body_md"]  # type: ignore[index]
 
     # Still true and archive stamp the stale page; link and delete act on an orphan; merge folds a twin.
     stale = await issue(service, "stale", new["slug"], None, reason="date passed")
@@ -421,6 +423,17 @@ async def test_every_hygiene_decision_changes_the_pages_it_names_and_can_be_undo
     gone = await issue(service, "stale", new["slug"], None, reason="old")
     await resolve(gone, action="archive")
     assert (await store.get_node(new["slug"]))["frontmatter"]["archived"] is True  # type: ignore[index]
+    # Archived is out of the listing, the search and the graph, in the "archived" filter, and restorable.
+    listed = {n["slug"] for n in (await client.get("/api/atlas/nodes")).json()["items"]}
+    assert new["slug"] not in listed and old["slug"] in listed
+    assert [n["slug"] for n in (await client.get("/api/atlas/nodes", params={"archived": 1})).json()["items"]] == [new["slug"]]
+    assert new["slug"] not in {n["slug"] for n in await service.search(new["title"], include_sensitive=True)}
+    assert new["slug"] not in {n["slug"] for n in (await store.graph_view(include_sensitive=True))["nodes"]}
+    assert (await client.get(f"/api/atlas/nodes/{new['slug']}")).status_code == 200, "still reachable by its address"
+    assert (await client.post(f"/api/atlas/nodes/{new['slug']}/restore")).status_code == 200
+    assert new["slug"] in {n["slug"] for n in (await client.get("/api/atlas/nodes")).json()["items"]}
+    assert (await client.post(f"/api/atlas/nodes/{new['slug']}/restore")).status_code == 409
+    await resolve(await issue(service, "stale", new["slug"], None, reason="old again"), action="archive")
     lonely = await store.create_node(title="Рамэн Afuri в Сибуе", body_md="Посоветовал Алекс.")
     orphan = await issue(service, "orphan", lonely["slug"], None, reason="no edges")
     linked = (await resolve(orphan, action="link", target=new["slug"], relation="part_of", why="место из поездки")).json()
