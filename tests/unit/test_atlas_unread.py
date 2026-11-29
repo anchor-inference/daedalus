@@ -249,4 +249,3 @@ async def test_read_again_that_still_cannot_read_keeps_one_page(service: AtlasSe
     await asyncio.sleep(0.1)
     again = await settle(client, drop["id"], "kept")
     assert again["unread"]["slug"] == drop["unread"]["slug"] and (await service.store.counts(include_sensitive=True))["nodes"] == 1
-
