@@ -104,3 +104,22 @@ def test_a_nudge_carries_its_count_as_a_field_not_in_its_title() -> None:
     nudge = Nudge(id="n1", kind="synthesis", subject_key="s", title=title, body="", pages=pages, action={}, score=0.9, status="shown",
                   due_at="", created_at="")
     assert nudge_dict(nudge)["count"] == 3
+
+
+def test_two_topics_of_one_name_are_told_apart() -> None:
+    nodes = {}
+    groups = []
+    for c, word in enumerate(("плитка", "сантехника")):
+        members = [f"c{c}p{n}" for n in range(3)]
+        groups.append(members)
+        for n, slug in enumerate(members):
+            nodes[slug] = {"slug": slug, "title": f"Ремонт ванной: {word} {n}", "summary": "", "sensitivity": "normal"}
+    named = graph.name_clusters(groups, graph.Graph(nodes=nodes, edges=[]), {}, lang="ru")
+    assert {c["name"] for c in named} == {"Ремонт ванной", "Ремонт ванной сантехника"}
+
+
+async def test_the_index_every_reader_gets_is_the_operators(store: AtlasStore) -> None:
+    store.language = lambda: "ru"
+    await store.create_node(title="Закваска", kind="concept")
+    text = await store.read_index_md(include_sensitive=False)
+    assert text.startswith("# Оглавление Атласа") and "`concept`" not in text

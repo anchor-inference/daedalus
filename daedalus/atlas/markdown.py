@@ -405,7 +405,7 @@ def render_index_md(
             aliases = node.get("aliases") or []
             badge = f", {sensitivity_word(sensitivity, lang)}" if sensitivity != "normal" else ""
             alias_note = f" — {say(lang, 'index.aliases')}: {', '.join(str(a) for a in aliases)}" if aliases else ""
-            lines.append(f"- [[{slug}|{title}]] ({kind_label(kind, labels, lang)}{badge}){alias_note}")
+            lines.append(f"- [[{slug}|{title}]] ({kind_label(kind, labels, lang).lower()}{badge}){alias_note}")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 

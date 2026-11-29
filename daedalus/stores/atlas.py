@@ -749,10 +749,7 @@ class AtlasStore:
         self._index_written_at = time.monotonic()
         self.ensure_ready()
         index_path = self.vault_dir / "index.md"
-        words = await (await conn.execute("SELECT word, label_ru, label_en FROM atlas_vocabulary WHERE axis = 'kind'")).fetchall()
-        labels = {str(w["word"]): {"label_ru": str(w["label_ru"] or ""), "label_en": str(w["label_en"] or "")} for w in words}
-        rendered = render_index_md(await self._index_rows_conn(conn, include_sensitive=True), await self._clusters_conn(conn),
-                                   lang=self.language(), labels=labels)
+        rendered = await self._render_index_conn(conn, include_sensitive=True)
         try:
             if index_path.read_text(encoding="utf-8") == rendered:
                 return
@@ -761,6 +758,14 @@ class AtlasStore:
         if journal is not None:
             journal.remember(index_path)
         write_untranslated(index_path, rendered)
+
+    async def _render_index_conn(self, conn: aiosqlite.Connection, *, include_sensitive: bool) -> str:
+        """``index.md`` in the operator's language with the vocabulary's labels: the one way it is rendered, for the
+        file and for every reader (the Memory screen read a second, English rendering)."""
+        words = await (await conn.execute("SELECT word, label_ru, label_en FROM atlas_vocabulary WHERE axis = 'kind'")).fetchall()
+        labels = {str(w["word"]): {"label_ru": str(w["label_ru"] or ""), "label_en": str(w["label_en"] or "")} for w in words}
+        return render_index_md(await self._index_rows_conn(conn, include_sensitive=include_sensitive), await self._clusters_conn(conn),
+                               lang=self.language(), labels=labels)
 
     async def _index_rows_conn(self, conn: aiosqlite.Connection, *, include_sensitive: bool) -> list[dict[str, Any]]:
         # Only the columns the index shows. Reading every body to list titles made each page write
@@ -3212,9 +3217,7 @@ class AtlasStore:
         Obsidian. Anything else reads it through here.
         """
         async with self.db.transaction() as conn:
-            nodes = await self._index_rows_conn(conn, include_sensitive=include_sensitive)
-            clusters = await self._clusters_conn(conn)
-        return render_index_md(nodes, clusters)
+            return await self._render_index_conn(conn, include_sensitive=include_sensitive)
 
     async def read_log_md(self, *, include_sensitive: bool = False) -> str:
         """The vault's ``log.md`` without the lines that name a sensitive page, unless asked for them."""

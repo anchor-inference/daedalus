@@ -1490,6 +1490,8 @@ def store_of(app: Application) -> AtlasStore:
                 await app.manager.bus.publish(event_type, payload)
 
         found = app.extensions[STORE_KEY] = AtlasStore(app.db, app.settings.atlas_dir, publish=publish)
+        # The vault is written in the operator's language from the store's first write, before any service exists.
+        found.language = lambda: str(getattr(getattr(app.config, "translation", None), "operator_language", "") or "")
     return found
 
 
