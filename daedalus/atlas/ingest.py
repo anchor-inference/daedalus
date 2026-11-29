@@ -62,6 +62,7 @@ from daedalus.stores.atlas import (
     AtlasNotFound,
     AtlasStore,
     RawItemResult,
+    VocabularyRefused,
     raw_name,
     without_stored_id,
 )
@@ -461,9 +462,9 @@ def parse_proposal(answer: str | Mapping[str, Any], existing: Sequence[str]) -> 
         title = str(item.get("title") or "").strip()
         if not title:
             raise ProposalInvalid(f"create {ref} has no title")
-        kind = str(item.get("kind") or "")
-        if kind not in VALID_KINDS:
-            raise ProposalInvalid(f"create {ref}: kind must be one of {', '.join(VALID_KINDS)}, not {kind!r}")
+        kind = str(item.get("kind") or "").strip()
+        if not kind:
+            raise ProposalInvalid(f"create {ref} has no kind; the usual ones are {', '.join(VALID_KINDS)}")
         page_sensitivity = item.get("sensitivity")
         if page_sensitivity is not None and page_sensitivity not in VALID_SENSITIVITIES:
             raise ProposalInvalid(f"create {ref}: unknown sensitivity {page_sensitivity!r}")
@@ -481,8 +482,8 @@ def parse_proposal(answer: str | Mapping[str, Any], existing: Sequence[str]) -> 
                 raise ProposalInvalid(f"edge names {end!r}, which is neither an existing page nor a page this proposal creates")
         if source == target:
             raise ProposalInvalid(f"edge from {source} to itself")
-        if relation not in VALID_RELATIONS:
-            raise ProposalInvalid(f"edge {source} -> {target}: relation must be one of {', '.join(VALID_RELATIONS)}, not {relation!r}")
+        if not relation.strip():
+            raise ProposalInvalid(f"edge {source} -> {target} has no relation; the usual ones are {', '.join(VALID_RELATIONS)}")
         why = str(item.get("why") or "").strip()
         if not why:
             raise ProposalInvalid(f"edge {source} -> {target} has no 'why'; every edge says why it exists")
@@ -715,6 +716,16 @@ def _stricter(a: str, b: str | None) -> str:
     return a if SENSITIVITY_RANK[a] >= SENSITIVITY_RANK[b] else b
 
 
+async def _word(store: AtlasStore, axis: str, word: str, actor: str) -> str:
+    """The vocabulary's word for what the model wrote. A word it cannot take (ill-formed, or past the caps) files
+    the page as a thought or the link as a mention rather than failing the drop: the material is what matters,
+    and the nightly vocabulary review sees the plain word."""
+    try:
+        return await store.normalise_word(axis, word, actor=actor)
+    except VocabularyRefused:
+        return "thought" if axis == "kind" else "mentions"
+
+
 async def apply_proposal(
     store: AtlasStore,
     proposal: Proposal,
@@ -743,8 +754,9 @@ async def apply_proposal(
     try:
         for create in proposal.creates:
             node = await store.create_node(
-                title=create.title, kind=create.kind, body_md=create.body_md, summary=create.summary, aliases=create.aliases,
-                raw_refs=list(create.raw_refs if create.raw_refs is not None else raw_refs), sensitivity=_stricter(proposal.sensitivity, create.sensitivity),
+                title=create.title, kind=await _word(store, "kind", create.kind, actor), body_md=create.body_md, summary=create.summary,
+                aliases=create.aliases, raw_refs=list(create.raw_refs if create.raw_refs is not None else raw_refs),
+                sensitivity=_stricter(proposal.sensitivity, create.sensitivity),
                 confidence=proposal.confidence, actor=actor, reason=why_default, raw_id=raw_id,
             )
             slugs[create.ref] = node["slug"]
@@ -768,11 +780,12 @@ async def apply_proposal(
             applied.patched.append(patch.slug)
         for edge in proposal.edges:
             source, target = slugs.get(edge.source, edge.source), slugs.get(edge.target, edge.target)
-            existed = await store.edge_exists(source, target, edge.relation)
-            made = await store.link_nodes(source, target, edge.relation, edge.why, confidence=edge.confidence, raw_id=raw_id)
+            relation = await _word(store, "relation", edge.relation, actor)
+            existed = await store.edge_exists(source, target, relation)
+            made = await store.link_nodes(source, target, relation, edge.why, confidence=edge.confidence, raw_id=raw_id)
             applied.edges.append(made["id"])
             if not existed:
-                edge_keys.append((source, target, edge.relation))
+                edge_keys.append((source, target, relation))
         for conflict in proposal.conflicts:
             page = slugs.get(conflict.page, conflict.page)
             other = next((slugs[c.ref] for c in proposal.creates), None) or next((p.slug for p in proposal.patches if p.slug != page), None)

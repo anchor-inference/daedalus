@@ -4641,9 +4641,8 @@ UPDATE atlas_nodes SET
     occurred_to = (SELECT max(r.occurred_at) FROM json_each(atlas_nodes.raw_refs_json) ref
                    JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value);
 
--- What a reshape changed beside the text (kind, role, parent, settled, archive), so its undo can put it back.
+-- The background run that wrote a revision, so a run's whole work can be listed and undone.
 ALTER TABLE atlas_revisions ADD COLUMN run_id TEXT;
-ALTER TABLE atlas_revisions ADD COLUMN prev_state_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(prev_state_json));
 CREATE INDEX atlas_revisions_by_run ON atlas_revisions(run_id) WHERE run_id IS NOT NULL;
 
 CREATE TABLE atlas_vocabulary (

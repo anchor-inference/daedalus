@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from daedalus.atlas.ingest import DropRefused
 from daedalus.atlas.markdown import WIKILINK_RE, MarkdownError, ensure_vault_layout
+from daedalus.atlas.model import NodeFilter, SplitPart
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import CLARIFY_LABELS, AtlasService, DropFile, atlas_service
 from daedalus.host.filesystem import write_untranslated
@@ -271,6 +272,28 @@ class NodePatch(BaseModel):
     frontmatter: dict[str, Any] | None = None
 
 
+class ReshapePart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=300)
+    kind: str = ""
+    summary: str = ""
+    body_md: str = ""
+    sections: list[str] = Field(default_factory=list)
+
+
+class ReshapeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["rename", "move", "set_kind", "split", "archive", "restore"]
+    reason: str = Field(min_length=1, max_length=2000)
+    title: str | None = None
+    parent: str | None = None
+    kind: str | None = None
+    parts: list[ReshapePart] = Field(default_factory=list)
+    expected_version: int | None = None
+
+
 class UndoBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -491,16 +514,69 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     # -- nodes
 
+    @api.get("/api/atlas/vocabulary")
+    async def atlas_vocabulary(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The kinds and relations in use, most used first; a synonym is listed with the word it stands for."""
+        words = await service().store.vocabulary()
+        return {
+            "kinds": [{k: w[k] for k in ("word", "label_ru", "label_en", "count", "canonical", "status")} for w in words if w["axis"] == "kind"],
+            "relations": [{k: w[k] for k in ("word", "label_ru", "label_en", "inverse", "count", "canonical", "status")}
+                          for w in words if w["axis"] == "relation"],
+        }
+
     @api.get("/api/atlas/nodes")
     async def atlas_nodes(kind: list[str] | None = Query(None), cluster: str | None = None, sensitivity: str | None = None,
                           q: str = "", sort: Literal["updated", "title"] = "updated", since: str | None = None,
                           limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0), archived: int = 0,
+                          role: Literal["", "episode", "overview", "filing", "profile"] | None = None, settled: int | None = None,
+                          parent: str | None = None, period_from: str | None = None, period_to: str | None = None,
+                          person: str | None = None, cursor: str | None = None,
                           _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
+        if any(v is not None for v in (role, settled, parent, period_from, period_to, person, cursor)):
+            # The memory's own filters list newest first by cursor; the older listing keeps its offset and sort.
+            f = NodeFilter(kinds=kind or None, role=role, parent=parent or None, settled=None if settled is None else bool(settled),
+                           archived=bool(archived), period_from=period_from or None, period_to=period_to or None,
+                           person=person or None, include_sensitive=True)
+            page = await s.store.list_nodes_filtered(f, limit=limit, cursor=cursor or None)
+            return {"items": [node_row(n) for n in page["items"]], "next": page["next"], "limit": limit}
         items, total = await s.store.list_node_page(kinds=kind or None, cluster_id=cluster or None, sensitivity=sensitivity or None,
                                                     title_filter=q, since=since or None, sort=sort, include_sensitive=True,
                                                     archived=bool(archived), limit=limit, offset=offset)
         return {"items": [node_row(n) for n in items], "total": total, "offset": offset, "limit": limit}
+
+    @api.post("/api/atlas/nodes/{slug}/reshape")
+    async def atlas_node_reshape(slug: str, body: ReshapeBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Rename, move under a parent, re-label, split, archive with a reason or restore; 409 when the page
+        changed since ``expected_version``."""
+        s = service()
+        with _answering():
+            if body.op == "split":
+                made = await s.store.split_node(slug, [SplitPart(title=p.title, kind=p.kind, body_md=p.body_md, summary=p.summary,
+                                                                 sections=p.sections) for p in body.parts],
+                                                actor="operator", reason=body.reason)
+                node = await s.store.get_node(slug, include_sensitive=True)
+                return {"node": node, "created": made}
+            node = await s.store.reshape_node(slug, body.op, actor="operator", reason=body.reason, expected_version=body.expected_version,
+                                              title=body.title, parent=body.parent, kind=body.kind)
+        return {"node": node}
+
+    @api.get("/api/atlas/people")
+    async def atlas_people(query: str = "", cursor: str | None = None, limit: int = Query(50, ge=1, le=200),
+                           _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The person pages, the most recently mentioned first, each with a one-line summary and counts."""
+        offset = int(cursor) if cursor and cursor.isdigit() else 0
+        people = await service().store.people(query, include_sensitive=True)
+        page = people[offset:offset + limit]
+        return {"people": page, "next": str(offset + limit) if offset + limit < len(people) else None}
+
+    @api.get("/api/atlas/timeline")
+    async def atlas_timeline(from_: str = Query("0001-01-01", alias="from"), to: str = "9999-12-31",
+                             level: Literal["day", "week", "month", "quarter", "arc"] | None = None, person: str | None = None,
+                             _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The episodes overlapping the window, earliest first."""
+        found = await service().store.episodes(period_from=from_, period_to=to, level=level, person=person or None, include_sensitive=True)
+        return {"episodes": [{k: v for k, v in e.items() if k != "sensitivity"} for e in found]}
 
     @api.post("/api/atlas/nodes/{slug}/restore")
     async def atlas_node_restore(slug: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

@@ -1951,7 +1951,8 @@ Its own tools share names with other roles' tools (the companion's Delegate and 
 project orchestrator's Answer), so they live in a registry of their own and this list is the whole of it."""
 
 ARCHIVIST_TOOLS = [
-    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "GraphLink",
+    "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "Timeline", "WikiRead", "WikiCreate", "WikiPatch", "WikiReshape",
+    "WikiMerge", "GraphLink",
     "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "AskUser", "HistorySearch", "HistoryExpand",
