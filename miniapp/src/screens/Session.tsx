@@ -3481,6 +3481,8 @@ function describe(item: ToolItem, workspace?: string): { verb: string; family: s
       return { verb: verb("Widget", r), family: "Widget", detail: str("title"), icon: "sliders" };
     case "ImageView":
       return { verb: verb("ImageView", r), family: "ImageView", detail: `${base(str("path"))}${str("task") ? " · " + str("task").slice(0, 60) : ""}`, icon: "image" };
+    case "DocView":
+      return { verb: verb("DocView", r), family: "DocView", detail: `${base(str("path"))}${str("pages") ? " · " + t("tool.DocView.pages", { pages: str("pages") }) : ""}`, icon: "file" };
     case "AttachMedia":
       return { verb: verb("AttachMedia", r), family: "media", detail: `${Array.isArray(a.items) ? a.items.length : 1}`, icon: "image" };
     case "AskUser":
@@ -3759,7 +3761,7 @@ function ThoughtBlock({ text }: { text: string }) {
 const WRITERS_COUNTED = ["Write", "Edit", "MultiEdit"];
 
 /** The tools whose detail is a file the panel can open. */
-const FILE_TOOLS = ["Read", "Write", "Edit", "ImageView", "SendFile"];
+const FILE_TOOLS = ["Read", "Write", "Edit", "ImageView", "DocView", "SendFile"];
 
 /** The steps that name one subagent, and so offer to open it beside the leader. */
 const SUBAGENT_STEPS = ["SubAgent", "SubAgentSend"];
@@ -3952,7 +3954,10 @@ function ToolRow({ item, nested }: { item: ToolItem; nested?: boolean }) {
           <Chevron open={expanded} />
         </span>
       </div>
-      {item.name === "ImageView" && !item.running && <ToolAttachment item={item} />}
+      {/* A picture shown to the model comes back with the result and is drawn from there, as the model
+          saw it (cropped, scaled); the file itself is drawn only for one a vision model described. */}
+      {item.name === "ImageView" && !item.running && !item.images?.length && <ToolAttachment item={item} />}
+      {item.name === "DocView" && !item.running && <ToolAttachment item={item} />}
       {!!item.images?.length && !item.running && <ToolImages item={item} />}
       {expanded && (quick ? <QuickAgentSteps item={item} /> : <ToolCard item={item} />)}
     </div>
@@ -4094,7 +4099,8 @@ function workspaceRelative(path: string, workspace: string): string | null {
   return null;
 }
 
-/** The image an ImageView looked at: shown under the step, opened in the centred viewer. */
+/** The file an ImageView or a DocView opened: a picture under the step, a document as a tile with the
+ *  pages read; either opens in the centred viewer. */
 function ToolAttachment({ item }: { item: ToolItem }) {
   const { id, workspace, folders, preview } = useContext(SessionContext);
   const src = id ? toolSource(item, id, workspace, folders) : null;
@@ -4107,10 +4113,12 @@ function ToolAttachment({ item }: { item: ToolItem }) {
       </div>
     );
   }
+  // A document read by pages names the pages beside its name, so the tile says what was read of it.
+  const pages = typeof item.args.pages === "string" && item.args.pages ? item.args.pages : "";
   return (
     <div className="tool-attachment">
-      <button type="button" className="file-chip" onClick={() => preview(src)} title={t(canPreview(name) ? "preview.open" : "preview.download")}>
-        <span aria-hidden>{fileGlyph(name)}</span> {name}
+      <button type="button" className="file-chip" data-doc-pages={pages || undefined} onClick={() => preview(src)} title={t(canPreview(name) ? "preview.open" : "preview.download")}>
+        <span aria-hidden>{fileGlyph(name)}</span> {name}{pages && <span className="faint"> · {t("tool.DocView.pages", { pages })}</span>}
       </button>
     </div>
   );

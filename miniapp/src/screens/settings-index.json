@@ -591,6 +591,18 @@
       "synonyms": ["vision tokens", "image description length", "max output tokens", "токены зрения", "длина описания картинки"]
     },
     {
+      "section": "tasks", "anchor": "vision.image_view", "config": "vision.image_view",
+      "title": { "en": "Pictures the agent opens", "ru": "Картинки, которые открывает агент" },
+      "about": { "en": "Show a picture to the working model itself, or have the vision model describe it in words.", "ru": "Показывать картинку самой рабочей модели или давать модели зрения описать её словами." },
+      "synonyms": ["native images", "ImageView", "show image", "describe image", "нативные картинки", "показывать картинку", "описывать картинку"]
+    },
+    {
+      "section": "tasks", "anchor": "vision.keep_images", "config": "vision.keep_images",
+      "title": { "en": "Pictures kept in view", "ru": "Картинок в поле зрения" },
+      "about": { "en": "How many of the newest pictures from tools ride in every request; DocView shows at most this many pages a call.", "ru": "Сколько последних картинок от инструментов идёт в каждом запросе; DocView показывает не больше стольких страниц за вызов." },
+      "synonyms": ["screenshots in context", "PDF pages", "image budget", "скриншоты в контексте", "страницы PDF", "бюджет картинок"]
+    },
+    {
       "section": "tasks", "anchor": "model.fallback_to_session", "config": "model.fallback_to_session",
       "title": { "en": "Fall back to the session's model", "ru": "Подменять моделью сессии" },
       "about": { "en": "When the summary or vision model is missing or fails, the session's own model does the work instead of failing.", "ru": "Если модели выжимки или зрения нет или она не отвечает, работу делает модель сессии, а не ошибка." },
