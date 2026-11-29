@@ -846,7 +846,7 @@ class AtlasStub:
                  "status": "done", "calls": 1, "cost_usd": 0.004, "summary": "Новое: разложил 9 заметок из Telegram"},
                 {"id": "run-weekly-1", "wake": "weekly", "job": "review", "started_at": iso(self.now - timedelta(days=3)), "finished_at": iso(self.now - timedelta(days=3)),
                  "status": "idle", "calls": 0, "cost_usd": 0.0, "summary": ""}]
-        return {"runs": runs, "next_run_at": iso(self.now + timedelta(hours=9)), "spend_24h": 0.035, "cap": 0.25}
+        return {"runs": runs, "next_run_at": iso(self.now + timedelta(hours=9)), "running": None, "spend_24h": 0.035, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}}
 
     _sealed: list[dict] | None = None
     _nudge_rows: dict | None = None
@@ -903,8 +903,21 @@ class AtlasStub:
                     return _err(409, "already undone")
                 entry["undone_at"] = iso(datetime.now(UTC))
                 return _ok({"entry": entry, "reverted": entry["slugs"]})
+        if head == "import" and len(rest) == 2 and rest[1] == "days" and method == "GET":
+            return _ok({"job": rest[0], "days": [{"day": "2026-03-14", "messages": 23}, {"day": "2026-03-15", "messages": 9}]})
+        if head == "import" and len(rest) == 2 and rest[1] == "dry-run" and method == "POST":
+            # As the host: one day filed as a batch would be, written nowhere.
+            day = str(sent.get("day") or "2026-03-14")
+            messages = [{"ref": f"m{i}", "drop_id": f"d{i}", "at": f"{day}T0{i}:10:00+00:00", "text": text} for i, text in enumerate(
+                ["Марина прислала смету на кухню", "Плитка 30×60 серая, Леруа", "Позвонить Алексу про Токио", "Ссылка: LLM wiki pattern"])]
+            return _ok({"job": rest[0], "day": day, "days": 2, "of_day": 23, "dry_run": True, "messages": messages,
+                        "episode": {"title": f"День {day}", "summary_md": "Кухня и планы на Токио", "quotes": [{"item": "m0", "quote": "смету на кухню"}]},
+                        "pages": [{"action": "patch", "title": "Ремонт кухни", "slug": "remont-kuhni", "items": ["m0", "m1"]},
+                                  {"action": "create", "title": "Плитка для кухни", "kind": "decision", "summary": "Серая 30×60", "items": ["m1"]}],
+                        "episode_only": ["m2"], "edges": [], "dates": [], "threads": [], "wishes": [],
+                        "spend": {"preset": "deepseek.flash", "model": "deepseek-flash", "billing": "metered", "calls": 1, "input_tokens": 9000, "output_tokens": 900, "cost_usd": 0.0038, "vision": False}})
         if head == "runs" and method == "GET":
-            return _ok({"runs": [], "next_run_at": None, "spend_24h": 0.0, "cap": 0.25} if self.blank else self._runs())
+            return _ok({"runs": [], "next_run_at": None, "running": None, "spend_24h": 0.0, "cap": {"usd": 0.25, "tokens": 400_000, "on": True}} if self.blank else self._runs())
         if head == "life" and rest == ["run"] and method == "POST":
             return _ok({"run_id": "run-now"}, 202)
         if head == "people" and method == "GET":

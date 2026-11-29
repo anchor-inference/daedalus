@@ -13,7 +13,7 @@ import { atlasPath } from "../router";
 import { go, Page, PageHeader } from "../shell";
 import { invalidate, prime, peek, useQuery } from "../store";
 import { errorText } from "../ui";
-import { Banner, Button, EmptyState, RowSkeleton, Segmented, Switch, confirmDialog } from "../ui/primitives";
+import { Banner, Button, EmptyState, RowSkeleton, Segmented, Select, Switch, confirmDialog } from "../ui/primitives";
 import { STATUS_KEY } from "./api";
 import { applyProgress, importProgress, phoneStage, skippedSummary, tgChatsKey, tgErrorKey, tgErrorOf, TG_IMPORTS_KEY, TG_STATUS_KEY, wizardStep, type TgAccount, type TgChat, type TgError, type TgJob, type TgLogin, type TgPolicy, type TgStatus } from "./telegram";
 import type { CompileEstimate, CompileView, Page as Listing, RawItem } from "./types";
@@ -326,6 +326,63 @@ function JobCard({ job, onChange, toast }: { job: TgJob; onChange: (job: TgJob) 
           {p.canCancel && <Button size="sm" variant="quiet" onClick={() => void act("cancel")} data-action="tg-cancel-import">{t("atlas.tg.cancelImport")}</Button>}
         </div>
       )}
+      <TryDay job={job.id} toast={toast} />
+    </div>
+  );
+}
+
+type DryRun = {
+  job: string; day: string; days: number; of_day: number; messages: { ref: string; at: string; text: string }[];
+  episode: { title: string; summary_md: string; quotes: { item: string; quote: string }[] } | null;
+  pages: { action: "create" | "patch"; title: string; kind?: string; summary?: string; slug?: string; items: string[] }[];
+  episode_only: string[]; spend: { model: string; billing: string; calls: number; cost_usd: number | null } | null;
+};
+
+/** One day of an import filed as a batch would be, written nowhere: what the assistant would make of it, and what
+ *  that one call cost, so a large import is tried on a day before it is let loose on years. */
+function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const days = useQuery<{ days: { day: string; messages: number }[] }>(open ? `/api/atlas/import/${encodeURIComponent(job)}/days` : null, { staleMs: 60000 }).data?.days ?? [];
+  const [day, setDay] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DryRun | null>(null);
+  const run = async () => {
+    setBusy(true);
+    try {
+      setResult(await api.post<DryRun>(`/api/atlas/import/${encodeURIComponent(job)}/dry-run`, day ? { day } : {}));
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!open) return <Button size="sm" icon="eye" onClick={() => setOpen(true)} data-action="tg-try-day">{t("atlas.dry.open")}</Button>;
+  return (
+    <div className="atlas-dry" data-dry={job}>
+      <div className="atlas-dry-head">
+        {days.length > 0 && (
+          <Select value={day || days[0].day} label={t("atlas.dry.day")} onChange={setDay}
+            options={days.map((d) => ({ id: d.day, label: `${d.day} · ${plural("atlas.dry.messages", d.messages)}` }))} />
+        )}
+        <Button size="sm" variant="primary" busy={busy} onClick={() => void run()} data-action="tg-dry-run">{t("atlas.dry.run")}</Button>
+      </div>
+      <p className="atlas-day-quiet">{t("atlas.dry.note")}</p>
+      {result && (
+        <div className="atlas-dry-result" data-day={result.day}>
+          <div className="atlas-src-sub">{t("atlas.dry.summary", { day: result.day, n: result.messages.length })}</div>
+          {result.episode && <p className="atlas-dry-episode"><b>{result.episode.title}</b> · {result.episode.summary_md}</p>}
+          <ul className="atlas-did">
+            {result.pages.map((page, i) => (
+              <li key={i} className="atlas-did-row" data-action-kind={page.action}>
+                <span className="atlas-did-t">{t(page.action === "create" ? "atlas.dry.create" : "atlas.dry.patch", { title: page.title })}</span>
+                <span className="atlas-did-when num">{plural("atlas.dry.messages", page.items.length)}</span>
+              </li>
+            ))}
+          </ul>
+          {result.episode_only.length > 0 && <p className="atlas-day-quiet">{plural("atlas.dry.episodeOnly", result.episode_only.length)}</p>}
+          {result.spend && <p className="atlas-day-quiet num">{t("atlas.dry.spend", { model: result.spend.model, usd: result.spend.cost_usd !== null ? money(result.spend.cost_usd) : "—" })}</p>}
+        </div>
+      )}
     </div>
   );
 }
@@ -415,6 +472,7 @@ function Importer({ status, toast }: { status: TgStatus; toast: (text: string) =
               <li key={j.id} data-job={j.id}>
                 <span className="atlas-tg-past-t">{j.source_kind === "tg_saved" ? t("atlas.tg.saved") : j.chat_title}</span>
                 <span className="atlas-tg-past-m num">{t(`atlas.tg.job.${j.status}`)} · {t("atlas.tg.processed", { n: j.processed_count, total: j.total_estimated })} · {relTime(j.updated_at)}</span>
+                <TryDay job={j.id} toast={toast} />
               </li>
             ))}
           </ul>

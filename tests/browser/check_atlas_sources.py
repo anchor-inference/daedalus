@@ -85,6 +85,11 @@ def main() -> int:
         page.locator("[data-action='tg-resume']").click()
         page.wait_for_selector(".atlas-tg-job[data-status='running']")
         assert page.locator(".atlas-tg-past li").count() >= 2
+        # A day of an import tried as a batch: what would be filed and what the one call cost, nothing written.
+        page.locator("[data-action='tg-try-day']").first.click()
+        page.locator("[data-action='tg-dry-run']").first.click()
+        page.wait_for_selector(".atlas-dry-result [data-action-kind='create']")
+        assert any(w[1].endswith("/dry-run") for w in ATLAS.writes)
         # The other sources, on the Vault tab, and the calendar's connections reached rather than redrawn.
         page.locator(".atlas-place-tabs [data-tab='vault']").click()
         page.wait_for_selector(".atlas-src-card[data-source='vault'] .atlas-src-path")

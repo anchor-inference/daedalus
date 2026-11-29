@@ -708,3 +708,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-mute:last-child { border-bottom: 0; }
 .atlas-mute-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
 .atlas-set-pair { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* A day of an import tried as a batch, under its job. */
+.atlas-dry { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); padding: var(--space-3); border: 1px dashed var(--line-strong); border-radius: var(--radius-md); min-width: 0; }
+.atlas-dry-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.atlas-dry-result { display: flex; flex-direction: column; gap: var(--space-2); }
+.atlas-dry-episode { margin: 0; color: var(--fg); font-size: var(--fs-14); line-height: 1.45; overflow-wrap: anywhere; }
