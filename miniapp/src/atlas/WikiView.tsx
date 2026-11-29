@@ -39,8 +39,10 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
   const [filter, setFilter] = useState("");
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [limit, setLimit] = useState(500);
+  // Archived pages are out of the tree, the search and the graph; this shows them, and only them.
+  const [archived, setArchived] = useState(false);
   const { data: status } = useAtlasStatus();
-  const key = nodesKey({ sort: "title", limit, cluster });
+  const key = nodesKey({ sort: "title", limit, cluster, archived });
   const { data, error, loading, refresh } = useQuery<Page<NodeRow>>(key, { staleMs: 10000 });
   const words = foldTitle(filter);
   const pages = (data?.items ?? []).filter((p) => !words || foldTitle(p.title).includes(words) || p.aliases.some((a) => foldTitle(a).includes(words)));
@@ -57,6 +59,7 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
       <div className="atlas-tree-tools">
         <input className="field atlas-tree-filter" type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("atlas.wiki.filter")} aria-label={t("atlas.wiki.filter")} />
         <Segmented value={by} onChange={setBy} label={t("atlas.wiki.group")} options={[{ id: "cluster", label: t("atlas.wiki.byCluster") }, { id: "kind", label: t("atlas.wiki.byKind") }]} />
+        <Button size="sm" variant={archived ? "primary" : "quiet"} icon="archive" aria-pressed={archived} onClick={() => setArchived((a) => !a)} data-action="wiki-archived">{t("atlas.wiki.archived")}</Button>
       </div>
       {cluster && (
         <a className="atlas-tree-lens" href={atlasPath("wiki")} onClick={(e) => go(e, atlasPath("wiki"))}>

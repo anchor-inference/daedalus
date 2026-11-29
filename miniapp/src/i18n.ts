@@ -8807,6 +8807,7 @@ Object.assign(DICT, {
   "atlas.unread.again": { en: "Read again", ru: "Прочитать ещё раз" },
   "atlas.unread.queued": { en: "Reading it again", ru: "Читаю ещё раз" },
   "atlas.trace.kept": { en: "Kept unread", ru: "Сохранено без прочтения" },
+  "atlas.wiki.archived": { en: "Archived", ru: "Архив" },
   "atlas.page.archived": { en: "This page is archived: it is not in the list, the search or the graph.", ru: "Страница в архиве: её нет в списке, поиске и графе." },
   "atlas.page.restore": { en: "Restore", ru: "Вернуть из архива" },
   "atlas.page.restored": { en: "Restored from the archive", ru: "Возвращено из архива" },

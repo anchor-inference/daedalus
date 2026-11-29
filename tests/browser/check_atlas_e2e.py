@@ -742,6 +742,12 @@ def part_hygiene(page: Page, host: Host) -> None:
     expect(page.locator(".atlas-article [data-archived]")).to_contain_text(word("archived", "в архиве"))
     assert citing_slug not in {n["slug"] for n in ok(host.api.get("/api/atlas/nodes", params={"limit": 1000}))["items"]}
     assert citing_slug not in {n["slug"] for n in ok(host.api.get("/api/atlas/graph"))["nodes"]}
+    open_app(page, host, "/atlas/wiki")
+    page.wait_for_selector(".atlas-tree-row")
+    expect(page.locator(f".atlas-tree-row[data-slug='{citing_slug}']")).to_have_count(0)
+    page.locator("[data-action='wiki-archived']").click()
+    page.locator(f".atlas-tree-row[data-slug='{citing_slug}']").first.click()
+    page.wait_for_selector(".atlas-article [data-archived]")
     page.locator("[data-action='page-restore']").click()
     expect(page.locator(".atlas-article [data-archived]")).to_have_count(0, timeout=15000)
     assert citing_slug in {n["slug"] for n in ok(host.api.get("/api/atlas/nodes", params={"limit": 1000}))["items"]}

@@ -803,7 +803,9 @@ class AtlasStub:
 
     def _nodes(self, method: str, rest: list[str], q: dict, one: dict, body: object) -> tuple[int, str, str | bytes]:
         if not rest and method == "GET":
-            items = self.live()
+            # As the host: an archived page is listed only when the archived pages are asked for.
+            wanted = one.get("archived") == "1"
+            items = [n for n in self.live() if bool((n.get("frontmatter") or {}).get("archived")) == wanted]
             if q.get("kind"):
                 items = [n for n in items if n["kind"] in q["kind"]]
             if one.get("cluster"):
