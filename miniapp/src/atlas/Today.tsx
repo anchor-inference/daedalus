@@ -171,7 +171,6 @@ function NudgeCard({ nudge, sessionId, toast }: { nudge: Nudge; sessionId: strin
       const result = done.result;
       if (choice === "do" && result?.link) navigate(result.link);
       else if (choice === "do" && result?.type === "asked" && sessionId) invalidate(`/api/sessions/${sessionId}`);
-      else if (choice !== "do") toast(t(choice === "later" ? "atlas.nudge.later.done" : "atlas.nudge.never.done"));
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -203,7 +202,6 @@ function DidList({ entries, toast }: { entries: JournalEntry[]; toast: (text: st
       setUndone((was) => new Set([...was, entry.id]));
       invalidate(TODAY_KEY);
       invalidateAll();
-      toast(t("atlas.did.undone"));
     } catch (e) {
       toast(errorText(e));
     }
@@ -358,8 +356,8 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
     send: t("atlas.today.ask"),
     onSave: async (text: string, files: File[]) => {
       await postDrop(text, files, `today-${Date.now()}`);
+      // Saved shows where it went: the field empties and the drop is in Incoming; no line says so.
       invalidateAll();
-      toast(t("atlas.today.saved"));
     },
   };
   const day = new Date().toLocaleDateString(lang() === "ru" ? "ru-RU" : "en-GB", { weekday: "long", day: "numeric", month: "long" });

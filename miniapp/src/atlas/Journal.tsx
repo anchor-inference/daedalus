@@ -27,7 +27,6 @@ function Entry({ entry, toast }: { entry: JournalEntry; toast: (text: string) =>
       await api.post(`/api/atlas/journal/${encodeURIComponent(entry.id)}/undo`, {});
       invalidate(JOURNAL_KEY);
       invalidateAll();
-      toast(t("atlas.did.undone"));
     } catch (e) {
       toast(errorText(e));
     } finally {
