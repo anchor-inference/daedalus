@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from daedalus.atlas.context import assistant_context, delta
 from daedalus.atlas.crypto import (
     KEY_FILE,
     AtlasCipher,
@@ -24,4 +25,6 @@ __all__ = [
     "seal_text",
     "unseal_bytes",
     "unseal_text",
+    "assistant_context",
+    "delta",
 ]
