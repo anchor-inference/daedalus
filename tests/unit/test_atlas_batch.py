@@ -8,8 +8,9 @@ mechanics, not how well a real model files a real day."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -316,3 +317,49 @@ async def test_a_standing_wish_goes_to_the_profile_and_an_open_thread_to_its_pag
     person = await store.db.fetchone("SELECT slug FROM atlas_nodes WHERE title = 'Макс Петров'")
     node = await store.get_node(person["slug"], include_sensitive=True)  # type: ignore[index]
     assert node is not None and node["frontmatter"]["thread"]["what"] == "договориться о плитке" and node["frontmatter"]["thread"]["open"] is True
+
+
+async def test_a_hand_drop_marks_its_thread_and_wish_where_the_suggestions_read_them_and_files_its_reminder(store: AtlasStore, db: Database) -> None:
+    """The suggestions read ``thread.open`` and ``wish.contact_every`` from a page's header and fire ``remind`` rows of
+    their table; a drop saying so must end with exactly those."""
+    friday = (datetime.now(UTC) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
+
+    async def ask(messages: list[dict[str, str]]) -> str:
+        return json.dumps({"summary": "мама", "sensitivity": "normal", "confidence": 0.95,
+                           "create": [{"ref": "mum", "title": "Мама", "kind": "person", "body_md": "Мама."},
+                                      {"ref": "visa", "title": "Виза в Японию", "kind": "project", "body_md": "Узнать про визу."}],
+                           "threads": [{"page": "visa", "what": "узнать, нужна ли виза", "open": True}],
+                           "wishes": [{"page": "mum", "what": "звонить маме каждую неделю", "contact_every": 7}],
+                           "reminders": [{"what": "позвонить маме", "at": friday, "page": "mum"}]}, ensure_ascii=False)
+
+    ingest = AtlasIngest(store, extractors=Extractors(), compiler=ModelCompiler(ask), today=lambda: date(2026, 11, 29))
+    service = AtlasService(store, ingest, config=lambda: AtlasConfig(usd_per_day=0, usd_per_import=0), watch=False, concurrency=1)
+    await service.start()
+    try:
+        await service.submit_drop(text="Напомни в пятницу позвонить маме. Звонить ей каждую неделю. Узнать про визу в Японию")
+        await asyncio.wait_for(service.drain(), 30)
+    finally:
+        await service.stop()
+    rows = {r["title"]: r for r in await store.db.fetchall(
+        "SELECT title, json_extract(frontmatter_json, '$.thread.open') open, json_extract(frontmatter_json, '$.thread.what') what,"
+        " json_extract(frontmatter_json, '$.wish.contact_every') every FROM atlas_nodes WHERE role = ''")}
+    assert rows["Виза в Японию"]["open"] == 1 and rows["Виза в Японию"]["what"] == "узнать, нужна ли виза"
+    assert rows["Мама"]["every"] == 7
+    reminders = await store.db.fetchall("SELECT kind, title, status, due_at, pages_json FROM atlas_nudges")
+    assert [(r["kind"], r["title"], r["status"]) for r in reminders] == [("remind", "позвонить маме", "queued")]
+    assert "Мама" in reminders[0]["pages_json"] and reminders[0]["due_at"] > datetime.now(UTC).isoformat()
+    wishes = await store.db.fetchone("SELECT body_md FROM atlas_nodes WHERE role = 'profile' AND kind = 'wishes'")
+    assert wishes is not None and "(every 7 days)" in wishes["body_md"]
+
+
+async def test_an_imported_remind_me_files_no_reminder(store: AtlasStore, db: Database) -> None:
+    from daedalus.atlas.ingest import Proposal, note_marks
+
+    page = await store.create_node(title="Мама", kind="person")
+    proposal = Proposal(summary="", sensitivity="normal", confidence=0.9,
+                        reminders=[{"what": "позвонить", "at": (datetime.now(UTC) + timedelta(days=1)).isoformat(), "page": page["slug"]}])
+    await note_marks(store, proposal, {}, source="batch:x", today=date(2026, 11, 29), remind=False)
+    assert not await store.db.fetchall("SELECT 1 FROM atlas_nudges")
+    past = Proposal(summary="", sensitivity="normal", confidence=0.9, reminders=[{"what": "позвонить", "at": "2024-01-05T10:00", "page": ""}])
+    await note_marks(store, past, {}, source="drop:y", today=date(2026, 11, 29), remind=True)
+    assert not await store.db.fetchall("SELECT 1 FROM atlas_nudges"), "a moment gone is not filed"
