@@ -4121,7 +4121,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "settings.atlas.group.life.help": { en: "Filing, linking and summing up between your requests, within a daily cap.", ru: "Раскладка, связи и итоги между вашими запросами, в пределах дневного лимита." },
   "settings.atlas.group.assistant": { en: "Assistant", ru: "Ассистент" },
   "settings.atlas.chat": { en: "The model that answers", ru: "Модель, которая отвечает" },
-  "settings.atlas.chat.sub": { en: "Used only for the conversation in Today, never for background work; its price is shown beside the conversation.", ru: "Только для разговора в «Сегодня», никогда для фоновой работы; её цена видна рядом с разговором." },
+  "settings.atlas.chat.sub": { en: "Used only for the conversation in Today, never for background work; its price per million tokens is shown where it is chosen.", ru: "Только для разговора в «Сегодня», никогда для фоновой работы; её цена за миллион токенов видна там, где её выбирают." },
   "settings.atlas.chat.default": { en: "The default model", ru: "Модель по умолчанию" },
   "settings.atlas.briefTime": { en: "The day's brief at", ru: "Сводка дня в" },
   "settings.atlas.briefTime.sub": { en: "When the morning brief is ready in Today.", ru: "Когда утренняя сводка готова в «Сегодня»." },
