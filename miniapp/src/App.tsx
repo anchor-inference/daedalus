@@ -566,7 +566,7 @@ export function App() {
       ...(mode !== "atlas" ? [{ id: "mode-atlas", group: "actions" as const, label: t("mode.to.atlas"), icon: "atlas" as const, run: () => navigate(ATLAS) }] : []),
       { id: "atlas-capture", group: "actions", label: t("atlas.capture.open"), icon: "download", right: t("atlas.capture.keys"), run: () => openQuickCapture() },
       // Atlas's destinations are places like the screens, offered from any mode.
-      ...(["drop", "wiki", "kinds", "graph", "chat", "sources", "lint"] as const).map((v): PaletteItem => ({ id: `atlas-${v}`, group: "go", label: t("atlas.palette.go", { place: t(`atlas.view.${v}`) }), icon: "atlas", run: () => navigate(atlasPath(v)) })),
+      ...(["drop", "chat", "wiki", "kinds", "graph", "sources", "lint"] as const).map((v): PaletteItem => ({ id: `atlas-${v}`, group: "go", label: t("atlas.palette.go", { place: t(`atlas.view.${v}`) }), icon: "atlas", run: () => navigate(atlasPath(v)) })),
       { id: "main", group: "go", label: t("main.title"), icon: "compass", run: () => navigate(ORCHESTRATION) },
       { id: "new-project", group: "actions", label: t(mode === "orchestration" ? "np.orch.title" : "np.title"), icon: "plus", run: () => openNewProject() },
       { id: "import-session", group: "actions", label: t("imp.palette"), hint: t("imp.entry.hint"), icon: "download", run: () => openImport() },

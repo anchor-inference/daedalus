@@ -343,10 +343,10 @@ h1.atlas-article-title { margin: 0 0 var(--space-2); font-size: var(--fs-22); li
 .atlas-chat-empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-6) 0; }
 .atlas-chat-examples, .atlas-chat-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
 .atlas-chat-actions { justify-content: flex-start; padding: var(--space-2) 0; }
-@media (min-width: 1024px) {
-  .main:has(.atlas-chat) { overflow: hidden; }
-  .screen.atlas-chat { flex: 1; min-height: 0; overflow: hidden; }
-}
+/* At every width the chat fills the screen and scrolls inside itself, so the composer stays at the
+   bottom edge: left to grow with its content on a phone, it ended below the fold. */
+.main:has(.atlas-chat) { overflow: hidden; }
+.screen.atlas-chat { flex: 1; min-height: 0; overflow: hidden; }
 
 /* Sources */
 .atlas-sources { display: flex; flex-direction: column; gap: var(--space-4); }
