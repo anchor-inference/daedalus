@@ -1132,7 +1132,9 @@ def environment_section(
     selfdev_mode: str = "off",
     in_project: bool = False,
     gpu: bool = False,
+    installed: str = "",
 ) -> str:
+    """``installed`` is :func:`daedalus.host.environment_facts.environment_facts`'s line, empty to leave it out."""
     # The session's and the project's names are not here: either can be renamed at any time, and a
     # rename that changed these bytes cost the provider's cache of the whole history after them. They
     # travel in the turn context instead (see ``titles_note``).
@@ -1194,6 +1196,8 @@ def environment_section(
             "draws WebGL on it by itself. The renderer string (WEBGL_debug_renderer_info) names the card; SwiftShader or llvmpipe "
             "there means it fell back to the CPU, which is a fault to find (the webapp-testing skill says how), not a missing GPU"
         )
+    if installed:
+        lines.append(installed)
     if sandboxed:
         lines.append("- Exec and Verify run in a sandbox: the filesystem is read-only outside the workspace, /tmp is private, and background processes end with the command")
     if extra_notes:

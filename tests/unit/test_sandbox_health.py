@@ -188,7 +188,8 @@ def test_the_shared_caches_link_the_installed_browsers_and_stay_out_of_a_guests_
     assert env["UV_CACHE_DIR"] == str(base / "uv") and env["npm_config_cache"] == str(base / "npm") and env["PLAYWRIGHT_BROWSERS_PATH"] == str(browsers)
     monkeypatch.setattr(shell, "is_guest_turn", lambda session_id: True)
     guest = shell.shell_environment("s1")
-    assert not {"UV_CACHE_DIR", "npm_config_cache", "PLAYWRIGHT_BROWSERS_PATH"} & set(guest), "a guest writes no cache the operator reads"
+    assert env["MPLCONFIGDIR"] == str(base / "matplotlib")
+    assert not {"UV_CACHE_DIR", "npm_config_cache", "PLAYWRIGHT_BROWSERS_PATH", "MPLCONFIGDIR"} & set(guest), "a guest writes no cache the operator reads"
 
 
 async def test_a_guests_sandbox_binds_no_shared_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

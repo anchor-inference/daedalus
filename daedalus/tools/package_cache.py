@@ -1,4 +1,4 @@
-"""The package caches every operator session shares: uv's, npm's and Playwright's browsers.
+"""The package caches every operator session shares: uv's, npm's, matplotlib's and Playwright's browsers.
 
 One folder outside every workspace (:func:`daedalus.config.package_cache_root`: ``/srv/cache`` in the
 container, a volume that is not the state volume, whose backups would carry gigabytes of wheels), made by the host and handed to commands through the environment
@@ -35,7 +35,10 @@ _prepared: Path | None = None
 
 
 def folders(base: Path) -> dict[str, Path]:
-    return {"UV_CACHE_DIR": base / "uv", "npm_config_cache": base / "npm", "PLAYWRIGHT_BROWSERS_PATH": base / "ms-playwright"}
+    # matplotlib's too: with a read-only home it built its font cache again in a temporary folder on every
+    # import and said so in every plotting command's output, which a model then spent a step reading.
+    return {"UV_CACHE_DIR": base / "uv", "npm_config_cache": base / "npm", "PLAYWRIGHT_BROWSERS_PATH": base / "ms-playwright",
+            "MPLCONFIGDIR": base / "matplotlib"}
 
 
 def prepare(base: Path | None = None, *, installed: str | None = None) -> Path | None:

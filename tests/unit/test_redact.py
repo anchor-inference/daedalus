@@ -36,6 +36,8 @@ def test_secret_shapes_are_masked() -> None:
         '{"password": "hunter2hunter2"}': f'{{"password": "{MASK}"}}',
         "X-Api-Key: 8f3c1d2e9a0b7c6d5e4f3a2b": f"X-Api-Key: {MASK}",
         'curl -H "Authorization: token 8f3c1d2e9a0b7c6d5e4f"': f'curl -H "Authorization: token {MASK}"',
+        "Authorization: Basic dXNlcm5hbWVwYXNzd29yZA==": f"Authorization: Basic {MASK}",
+        "requests.get(url, headers={'x': 'Bearer abc123def456ghi789'})": f"requests.get(url, headers={{'x': 'Bearer {MASK}'}})",
         "glpat-ABCDEFGHIJKLMNOPQRST": MASK,
         "api_key: 8f3c1d2e9a0b7c6d5e4f": f"api_key: {MASK}",
     }
@@ -60,6 +62,10 @@ def test_ordinary_text_and_source_code_are_untouched() -> None:
         'api_key = os.environ["OPENAI_API_KEY"]',
         "https://github.com/x/y/commit/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
         "data:image/png;base64,eyJhbGciOiJIUzI1NiJ9AAAA",
+        # ``ls`` of LibreOffice's share folder: a folder named basic, the next one classification.
+        "Scripts\nautocorr\nautotext\nbasic\nclassification\nconfig\ndtd\n",
+        "the basic configuration of this build is documented below",
+        "Bearer authentication sends a token in a header",
     ):
         assert r.redact(text) == text, text
 

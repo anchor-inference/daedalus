@@ -68,8 +68,12 @@ _SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slack", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
     ("google", re.compile(r"\bAIza[A-Za-z0-9_-]{30,}\b")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
-    # ``Authorization: Bearer x`` / ``token x`` / ``Basic x`` and bare ``Bearer x``.
-    ("auth_header", re.compile(r"(?i)\b((?:authorization\s*:\s*)?(?:bearer|basic)\s+|authorization\s*:\s*token\s+)([A-Za-z0-9._~+/=-]{12,})")),
+    # ``Authorization: Bearer x`` / ``token x`` / ``Basic x`` and bare ``Bearer x``. A header never spans a
+    # line, so no line break between the scheme and the value; and a bare scheme word, with no
+    # ``Authorization:`` before it, takes only a value with a digit in it, as every real token has. Both
+    # were loose once: ``ls`` of LibreOffice's ``share`` folder printed ``basic`` and then
+    # ``classification`` on the next line, and the folder's name was masked as a credential.
+    ("auth_header", re.compile(r"(?i)\b(authorization[ \t]*:[ \t]*(?:bearer|basic|token)[ \t]+|(?:bearer|basic)[ \t]+(?=[A-Za-z0-9._~+/=-]*\d))([A-Za-z0-9._~+/=-]{12,})")),
     # ``X-Api-Key: value`` style headers.
     ("api_header", re.compile(r"(?i)\b((?:x-)?(?:api[-_]?key|auth[-_]?token|access[-_]?token|private[-_]?token)\s*:\s*)([A-Za-z0-9._~+/=-]{12,})")),
     # ``API_KEY=…`` / ``export DB_PASSWORD='…'`` (upper-snake env style) and ``"api_key": "…"``

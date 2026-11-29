@@ -138,3 +138,19 @@ async def test_anything_else_under_its_own_name_still_has_to_be_public(tmp_path:
         result = await web_fetch().invoke(session(tmp_path), {"url": "https://agent.example/../api/sessions"})
         assert not mock.calls
     assert result.is_error and "public internet" in result.content
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("raised", "said"),
+    [(httpx.ReadTimeout(""), "did not answer within 60 s"), (httpx.ConnectError(""), "could not connect"), (httpx.RemoteProtocolError(""), "closed the connection")],
+)
+async def test_a_failure_with_an_empty_message_still_says_what_happened_and_what_to_do(
+    tmp_path: Path, resolver: list[str], raised: Exception, said: str,
+) -> None:
+    """httpx raises its timeouts with an empty message: the result once read "fetch failed: " and stopped there."""
+    respx.get("https://93.184.216.34:443/slow").mock(side_effect=raised)
+    result = await web_fetch().invoke(session(tmp_path), {"url": "https://pages.example/slow"})
+    assert result.is_error
+    assert result.content.startswith(f"fetch failed: {type(raised).__name__}")
+    assert said in result.content and "pages.example" in result.content
