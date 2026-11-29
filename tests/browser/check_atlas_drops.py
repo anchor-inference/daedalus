@@ -101,7 +101,7 @@ def main() -> int:
             with page.expect_file_chooser() as chooser:
                 page.locator(".atlas-drop-hint[data-hint='picture']").click()
             assert "image" in (chooser.value.element.get_attribute("accept") or "")
-            assert page.locator(".atlas-hero-links a").count() == 2
+            assert [a.get_attribute("data-link") for a in page.locator(".atlas-hero-links a").all()] == ["telegram", "vault", "archivist"]
             phone = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
             small = phone.new_page()
             small.route("**/api/**", stub)
