@@ -557,3 +557,104 @@ async def test_a_visitor_never_reaches_a_service_browser(rig: Rig) -> None:
                              ("GET", "/api/browsers/v-gcal-x/recording"), ("GET", "/api/browsers/v-gcal-x/actions")):
             answer = await door.request(method, f"{v}{path}", json={})
             assert answer.status_code == 404, (method, path, answer.status_code)
+
+
+@pytest.mark.parametrize(("where", "sent"), [("history", "idle"), ("status", "idle"), ("callbacks", "queued"), ("drain", "queued")])
+async def test_a_visitor_message_sent_as_the_turn_ends_reaches_the_model_as_the_visitor_s(rig: Rig, monkeypatch: pytest.MonkeyPatch, where: str, sent: str) -> None:
+    """Through the door, the same moments the operator's own test holds: the page's last-second message was
+    refused with a 409 and never reached the model. The turn before is the operator's; the one the visitor's
+    words open is the visitor's."""
+    from tests.unit.test_queue_at_turn_end import SENDS, HeldProvider, hold_at, reaches_the_model
+
+    provider = HeldProvider()
+    provider.release.set()
+    rig.manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
+    mine = await rig.session()
+    link = await rig.shares.create(mine)
+    v = f"/v/{token_of(link)}"
+    held, go = hold_at(rig.manager, provider, where, monkeypatch)
+    own, door = rig.clients()
+    async with own, door:
+        first = await own.post(f"/api/sessions/{mine}/messages", headers=OWNER, json={"text": "the first message", "expected_running": False, "client_message_id": "m-first"})
+        assert first.status_code == 200, first.text
+        await asyncio.wait_for(held.wait(), 10)
+        sending = asyncio.ensure_future(door.post(f"{v}/api/sessions/{mine}/messages", json={"text": "the second message", "client_message_id": "m-second", **SENDS[sent]}))
+        await asyncio.sleep(0.2)
+        go.set()
+        second = await asyncio.wait_for(sending, 10)
+        assert second.status_code == 200, second.text
+        await reaches_the_model(provider, "the second message")
+    state = await rig.manager.get_state(mine)
+    assert state is not None and state.share_id == link["id"], "the visitor's message opened a turn that is not the visitor's"
+
+
+async def test_the_visitor_s_reading_names_the_model_they_picked_and_the_operator_s_their_own(rig: Rig) -> None:
+    """The pick is kept beside the link, so the session's reading named the operator's model on the
+    visitor's chip, picker and panel while the visitor's turns ran on theirs."""
+    from tests.support.models import DEFAULT_PRESET, FALLBACK_PRESET
+
+    mine = await rig.session()
+    rule = {"preset": DEFAULT_PRESET, "effort": "", "account": "", "allowed": [{"preset": FALLBACK_PRESET, "accounts": [], "efforts": []}]}
+    link = await rig.shares.create(mine, policy={"roles": {"main": rule}})
+    v = f"/v/{token_of(link)}"
+    presets = rig.manager.config.presets
+    own, door = rig.clients()
+    async with own, door:
+        before = (await door.get(f"{v}/api/sessions/{mine}")).json()
+        assert before["model"] == presets[DEFAULT_PRESET].display(DEFAULT_PRESET)
+        picked = await door.post(f"{v}/api/sessions/{mine}/model", json={"preset": FALLBACK_PRESET})
+        assert picked.status_code == 200 and picked.json()["share_pick"]["preset"] == FALLBACK_PRESET, picked.text
+        # Any reading of the link says the pick, a reload's and another browser's alike: it is the host's.
+        for _ in range(2):
+            seen = (await door.get(f"{v}/api/sessions/{mine}")).json()
+            assert (seen["model"], seen["provider"]) == (presets[FALLBACK_PRESET].display(FALLBACK_PRESET), presets[FALLBACK_PRESET].provider), seen
+        assert (await door.get(f"{v}/api/share")).json()["pick"]["preset"] == FALLBACK_PRESET
+        theirs = (await own.get(f"/api/sessions/{mine}", headers=OWNER)).json()
+        assert (theirs["model"], theirs["provider"]) == (presets[DEFAULT_PRESET].display(DEFAULT_PRESET), presets[DEFAULT_PRESET].provider), theirs
+        # An effort alone is judged on the model the visitor is on now: the other model's entry gives any,
+        # where the value's (no efforts listed beside its own "") would have refused it.
+        effort = await door.post(f"{v}/api/sessions/{mine}/model", json={"thinking": True, "reasoning_effort": "high"})
+        assert effort.status_code == 200 and effort.json()["share_pick"] == {"preset": FALLBACK_PRESET, "effort": "high", "account": ""}, effort.text
+        assert (await door.get(f"{v}/api/sessions/{mine}")).json()["reasoning_effort"] == "high"
+
+
+async def test_the_visitor_is_shown_the_helper_models_the_link_gives_the_agent(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a visitor's turn the agent is offered the link's set; the route reported the session's own list."""
+    from tests.support.models import DEFAULT_PRESET, FALLBACK_PRESET, VISION_PRESET
+
+    monkeypatch.setattr(rig.manager.providers, "available", lambda: ["deepseek", "openrouter"])
+    mine = await rig.session()
+    helpers = {"preset": FALLBACK_PRESET, "effort": "", "account": "", "allowed": [{"preset": VISION_PRESET, "accounts": [], "efforts": []}]}
+    quick = {"preset": VISION_PRESET, "effort": "", "account": "", "allowed": []}
+    link = await rig.shares.create(mine, policy={"roles": {"subagents": helpers, "quick": quick}})
+    v = f"/v/{token_of(link)}"
+    own, door = rig.clients()
+    async with own, door:
+        seen = (await door.get(f"{v}/api/sessions/{mine}/subagent-models")).json()
+        assert (seen["mode"], seen["allowed"], seen["session_preset"], seen["inherited"]) == ("chosen", [FALLBACK_PRESET, VISION_PRESET], FALLBACK_PRESET, False), seen
+        assert [option["id"] for option in seen["options"]] == [FALLBACK_PRESET, VISION_PRESET]
+        assert (await door.get(f"{v}/api/sessions/{mine}/quick-models")).json()["allowed"] == [VISION_PRESET]
+        theirs = (await own.get(f"/api/sessions/{mine}/subagent-models", headers=OWNER)).json()
+        assert theirs["inherited"] and DEFAULT_PRESET in theirs["allowed"], theirs
+        assert (await own.get(f"/api/sessions/{mine}/quick-models", headers=OWNER)).json()["inherited"]
+    # The runtime offers the agent the same set in a visitor's turn: the page and the agent agree.
+    state = await rig.manager.get_state(mine)
+    assert state is not None
+    state.share_id, state.link_rules = link["id"], {"subagents": helpers, "quick": quick}
+    assert list(rig.manager.subagent_allowance(state.metadata, {}, session_id=mine).presets) == seen["allowed"]
+
+
+def test_a_helper_model_takes_one_account_and_the_conversation_several() -> None:
+    """The agent does not choose among accounts, so a helper's entry naming two promised a choice no one made."""
+    from daedalus.extensions.share_policy import PolicyError, validate
+
+    two = [{"id": "one", "name": "One"}, {"id": "two", "name": "Two"}]
+    presets = [{"id": "a", "efforts": [], "accounts": two}, {"id": "b", "efforts": [], "accounts": []}]
+    roles_here = [{"id": "main", "chooser": "visitor", "presets": presets}, {"id": "subagents", "chooser": "agent", "presets": presets}]
+    entry = {"preset": "b", "allowed": [{"preset": "a", "accounts": ["one", "two"], "efforts": []}]}
+    assert validate({"roles": {"main": entry}}, roles_here, "host")["roles"]["main"]["allowed"][0]["accounts"] == ["one", "two"]
+    with pytest.raises(PolicyError) as caught:
+        validate({"roles": {"subagents": entry}}, roles_here, "host")
+    assert caught.value.field == "policy.roles.subagents.allowed[0].accounts"
+    one = {"preset": "b", "allowed": [{"preset": "a", "accounts": ["two"], "efforts": []}]}
+    assert validate({"roles": {"subagents": one}}, roles_here, "host")["roles"]["subagents"]["allowed"][0]["accounts"] == ["two"]

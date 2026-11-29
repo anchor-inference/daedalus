@@ -2533,8 +2533,29 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             raise HTTPException(409, "this installation does not offer your Chrome (Settings → Browser → Your Chrome)")
         return found
 
-    async def session_model_label(state: Any) -> str:
+    async def visitor_choice(state: Any, who: dict[str, Any] | None) -> dict[str, str] | None:
+        """What a live link's visitor's turns run on, when ``who`` is that visitor and the link sets the
+        conversation's model; None for everyone else.
+
+        The visitor's pick is kept beside the link and never on the session, so the session's own reading
+        names the operator's model. Read that way, the visitor's chip, the picker's ticked row and the panel
+        all named the operator's model after the visitor had chosen another, while their turns ran on theirs."""
+        if who is None or who.get("via") != "share":
+            return None
+        share = str(who.get("share") or "")
+        rule = share_turns.rule_of(await share_turns.policy_of(manager.db, share), "main")
+        return share_turns.choice(rule, share_turns.pick_of(state.metadata, share)) if rule is not None else None
+
+    async def seen_overrides(state: Any, who: dict[str, Any] | None, *, tasks: bool = False) -> dict[str, Any]:
+        """The session's live overrides as the asker's next turn runs on them (``tasks``: the task's Settings over them first)."""
         overrides = await manager.live.load(state.session.id)
+        if tasks:
+            overrides = manager.task_overrides(state, overrides)
+        chosen = await visitor_choice(state, who)
+        return share_turns.applied(overrides, chosen, app.config.presets) if chosen is not None else overrides
+
+    async def session_model_label(state: Any, who: dict[str, Any] | None = None) -> str:
+        overrides = await seen_overrides(state, who)
         if overrides.get("preset") and overrides["preset"] in app.config.presets:
             return app.config.presets[overrides["preset"]].display(overrides["preset"])
         if overrides.get("provider") and overrides.get("model_name"):
@@ -2542,15 +2563,17 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         default = app.config.default_preset()
         return default[1].display(default[0]) if default else NO_MODEL_LABEL
 
-    async def session_thinking(state: Any) -> dict[str, Any]:
+    async def session_thinking(state: Any, who: dict[str, Any] | None = None) -> dict[str, Any]:
         """The thinking switch and effort this session will use on the next call.
 
         A live override wins; otherwise the preset the session is on (or the global default).
-        The composer draws these so a pick stays on this session and nowhere else.
+        The composer draws these so a pick stays on this session and nowhere else. A live link's visitor
+        is told what their own next turn uses (:func:`visitor_choice`), the account they picked included.
         """
         # What the next run thinks with, the task's Settings over the session's own choice included: the
         # main orchestrator's chip read the session alone and named an effort its runs did not use.
-        overrides = manager.task_overrides(state, await manager.live.load(state.session.id))
+        overrides = await seen_overrides(state, who, tasks=True)
+        chosen = await visitor_choice(state, who)
         if overrides.get("preset") and overrides["preset"] in app.config.presets:
             preset = app.config.presets[overrides["preset"]]
         else:
@@ -2562,7 +2585,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         # ``account_default`` is the account that "the model's own" is today.
         upstream = manager.account_upstream(overrides)
         account = {
-            "account": manager.subscription_accounts.chosen(state.session.id, upstream) if upstream else "",
+            "account": (chosen["account"] if chosen is not None else manager.subscription_accounts.chosen(state.session.id, upstream)) if upstream else "",
             "account_upstream": upstream,
             "account_default": manager.account_default(overrides, upstream) if upstream else "",
         }
@@ -2591,9 +2614,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "window": window,
         }
 
-    async def session_provider(state: Any) -> str:
+    async def session_provider(state: Any, who: dict[str, Any] | None = None) -> str:
         """The provider id the session's next call goes to (for the usage card beside the chat)."""
-        overrides = await manager.live.load(state.session.id)
+        overrides = await seen_overrides(state, who)
         if overrides.get("preset") and overrides["preset"] in app.config.presets:
             return app.config.presets[overrides["preset"]].provider
         if overrides.get("provider"):
@@ -2750,9 +2773,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # The terminal a remote conversation's tools run on, its folder there, whether it is
             # connected, its guard and a turn waiting for it; null for every other session.
             "remote": (await api_remote.remote_views(app, [session_id])).get(session_id),
-            "model": await session_model_label(state),
-            "provider": await session_provider(state),
-            **(await session_thinking(state)),
+            "model": await session_model_label(state, _),
+            "provider": await session_provider(state, _),
+            **(await session_thinking(state, _)),
             # The vision model this session looks with, its own or the global one's, for its Details.
             **manager.vision_view(session_id),
             # What is really answering, when that is not what the session was set to. The header
@@ -2813,10 +2836,33 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             return {"subagents": []}
         return {"subagents": await app.extensions["subagents"].views(session_id, describe=subagent_settings)}
 
-    async def _subagent_models_view(session_id: str) -> dict[str, Any]:
+    async def link_set(state: Any, who: dict[str, Any] | None, role: str) -> tuple[str, list[str]] | None:
+        """The value and the set a live link gives the agent for a helper ``role``, the presets that can run
+        now, when ``who`` is that link's visitor and the link sets the role; None for everyone else.
+
+        During a visitor's turn the agent is offered this set and not the session's list, so this is what
+        the visitor's page has to show: it showed the session's own list while the agent worked from the link's."""
+        if who is None or who.get("via") != "share":
+            return None
+        rule = share_turns.rule_of(await share_turns.policy_of(manager.db, str(who.get("share") or "")), role)
+        if rule is None:
+            return None
+        available = set(manager.providers.available())
+        ready = [pid for pid in share_turns.members(rule) if pid in app.config.presets and app.config.presets[pid].provider in available and app.config.presets[pid].model]
+        return str(rule.get("preset") or ""), ready
+
+    async def _subagent_models_view(session_id: str, who: dict[str, Any] | None = None) -> dict[str, Any]:
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
+        if (linked := await link_set(state, who, "subagents")) is not None:
+            # A helper that names no model runs on the link's value, so the value stands where the leader's own model does.
+            value, members = linked
+            return {
+                "mode": "chosen", "presets": members, "inherited": False, "allowed": members,
+                "default": {"mode": "chosen", "presets": members}, "session_preset": value, "from_parent": False,
+                "options": [{"id": pid, "label": app.config.presets[pid].display(pid)} for pid in members],
+            }
         mode, chosen, inherited = subagent_models.choice(state.metadata, app.config.subagents.models)
         overrides = await manager.live.load(session_id)
         allowed = manager.subagent_allowance(state.metadata, overrides)
@@ -2832,8 +2878,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
 
     @api.get("/api/sessions/{session_id}/subagent-models")
     async def session_subagent_models(session_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Which presets this session's helpers may run on, and where that choice comes from."""
-        return await _subagent_models_view(session_id)
+        """Which presets this session's helpers may run on, and where that choice comes from; for a live
+        link's visitor, the set the link gives the agent in their turns."""
+        return await _subagent_models_view(session_id, _)
 
     @api.put("/api/sessions/{session_id}/subagent-models")
     async def set_session_subagent_models(session_id: str, body: SubagentModelsBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -2846,10 +2893,14 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             raise HTTPException(404, "no such session") from None
         return await _subagent_models_view(session_id)
 
-    async def _quick_models_view(session_id: str) -> dict[str, Any]:
+    async def _quick_models_view(session_id: str, who: dict[str, Any] | None = None) -> dict[str, Any]:
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
+        if (linked := await link_set(state, who, "quick")) is not None:
+            members = linked[1]
+            return {"presets": members, "inherited": False, "allowed": members, "default": members,
+                    "options": [{"id": pid, "label": app.config.presets[pid].display(pid)} for pid in members]}
         presets, inherited = quick_agent.chosen(state.metadata, app.config.subagents.quick_models)
         available = set(manager.providers.available())
         return {
@@ -2860,8 +2911,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
 
     @api.get("/api/sessions/{session_id}/quick-models")
     async def session_quick_models(session_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Which presets this session's quick agents may run on, the first being their default."""
-        return await _quick_models_view(session_id)
+        """Which presets this session's quick agents may run on, the first being their default; for a live
+        link's visitor, the set the link gives the agent in their turns."""
+        return await _quick_models_view(session_id, _)
 
     @api.put("/api/sessions/{session_id}/quick-models")
     async def set_session_quick_models(session_id: str, body: QuickModelsBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
