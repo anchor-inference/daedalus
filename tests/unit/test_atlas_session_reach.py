@@ -101,7 +101,7 @@ async def test_no_guest_contact_or_agent_talk_reaches_the_archivist() -> None:
 
 async def test_a_side_question_is_not_lent_the_archivists_history() -> None:
     manager = Manager(State(ARCHIVIST))
-    with pytest.raises(btw.BtwRefused, match="Archivist"):
+    with pytest.raises(btw.BtwRefused, match="Atlas"):
         await btw.open_btw(manager, "arch", "what did it say about the passport?")  # type: ignore[arg-type]
 
 

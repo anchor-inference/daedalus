@@ -7,6 +7,7 @@ on any of its screens."""
 from __future__ import annotations
 
 import tempfile
+from urllib.parse import quote
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from protocore.contracts.memory import MemoryScope
 
 from daedalus.atlas.model import EpisodeItem
 from daedalus.config import ATLAS_TOOLS
+from tests.browser import offline
 from tests.browser.atlas_e2e_parts.base import CURRENT, Host, open_app, page_by_title, send_drop, settled_card, shot
 
 PHONE = {"viewport": {"width": 390, "height": 844}, "color_scheme": "dark", "is_mobile": True, "has_touch": True}
@@ -41,6 +43,8 @@ def tool_names(page: Page) -> list[str]:
 def first_screen(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     """A host over an empty vault, on a phone: who the assistant is, three starters, the composer, no empty panel."""
     with tempfile.TemporaryDirectory(prefix="atlas-e2e-empty-") as scratch:
+        # The machine's encoder, as the first host has it: without it the host would fetch one, and the check is offline.
+        offline.seed_encoder(Path(scratch) / "state")
         blank = Host(Path(scratch), host.model, host.clip_port, host.telegram)
         CURRENT[:] = [blank]
         try:
@@ -93,10 +97,16 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     open_app(page, host, "/atlas")
     field = page.locator(".atlas-today .composer-field")
     field.fill(word("What do you know about my wiki and my tea?", "Что ты знаешь о моей вики и о чае?"))
-    field.press("Enter")
+    # On a phone Enter is a new line; the round button sends, and it says it asks.
+    ask = page.locator(".atlas-today .composer .roundbtn.primary")
+    assert ask.get_attribute("aria-label") == word("Ask", "Спросить"), ask.get_attribute("aria-label")
+    ask.click()
     talk = page.locator(".atlas-today-talk")
-    expect(talk).to_contain_text(word("Из памяти чатов", "Из памяти чатов"), timeout=40000)
-    link = talk.locator(f"a[href*='/app/atlas/memory/pages/{cited['slug']}']").first
+    try:
+        expect(talk).to_contain_text("Из памяти чатов", timeout=40000)
+    except AssertionError:
+        raise AssertionError(f"no answer from the assistant; the conversation reads: {talk.inner_text()[-800:]!r}") from None
+    link = talk.locator(f"a[href='/app/atlas/memory/pages/{quote(cited['slug'], safe='')}']").first
     expect(link).to_be_visible()
     # The lookup reached the note and said where it came from; the step says it in words.
     answered = ["\n".join(str(getattr(b, "content", "")) for m in r.messages for b in m.content_blocks) for r in host.model.seen]
@@ -127,10 +137,10 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     host.call(lambda app: app.extensions["atlas"].store.reshape_node(person["slug"], "set_kind", actor="operator", reason="a person", kind="person"))
     raws = host.call(lambda app: app.db.fetchall("SELECT id, extracted_text, created_at FROM atlas_raw_items WHERE extracted_text LIKE '%MARK-person%'"))
     raw = raws[0]
-    quote = " ".join(str(raw["extracted_text"]).split()[:4])
+    excerpt = " ".join(str(raw["extracted_text"]).split()[:4])
     day = str(raw["created_at"])[:10]
     host.call(lambda app: app.extensions["atlas"].store.seal_episode(title="Кухня и Марина", level="week", period_from=day, period_to=day,
-                                                                       summary_md="Неделя, когда Марина взялась за кухню.", items=[EpisodeItem(raw_id=raw["id"], quote=quote)],
+                                                                       summary_md="Неделя, когда Марина взялась за кухню.", items=[EpisodeItem(raw_id=raw["id"], quote=excerpt)],
                                                                        actor="operator"))
     open_app(page, host, "/atlas/people")
     expect(page.locator(".atlas-person-row", has_text="MARK-person")).to_be_visible(timeout=15000)
