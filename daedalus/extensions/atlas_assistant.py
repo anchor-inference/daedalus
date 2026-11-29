@@ -176,8 +176,9 @@ class Assistant:
     async def latest_brief(self) -> Brief | None:
         return atlas_brief.brief_from(await self.app.db.kv_get(atlas_brief.KV_KEY, None))
 
-    async def regenerate(self, now: datetime | None = None) -> Brief:
-        service = self.service()
+    async def regenerate(self, now: datetime | None = None, *, service: Any = None) -> Brief:
+        """Gather the brief again and keep it; ``service`` is the one a background run was handed, if any."""
+        service = service or self.service()
         if service is None:
             raise LookupError("Atlas is not running")
         now = now or datetime.now(UTC)
@@ -190,7 +191,7 @@ class Assistant:
     async def prepare_brief(self, ctx: RunContext) -> JobResult:
         if not self.app.config.atlas.brief:
             return JobResult("idle")
-        made = await self.regenerate(ctx.now)
+        made = await self.regenerate(ctx.now, service=ctx.service)
         return JobResult("done", f"brief of {made.date}: {len(made.items)} items")
 
     async def publish_brief(self, ctx: RunContext) -> JobResult:
@@ -203,7 +204,7 @@ class Assistant:
             return JobResult("idle")
         made = await self.latest_brief()
         if made is None or made.date != day:
-            made = await self.regenerate(ctx.now)
+            made = await self.regenerate(ctx.now, service=ctx.service)
         await self.app.db.kv_set(PUBLISHED_KEY, day)
         if not [item for item in made.items if item["section"] != "overnight"]:
             # Nothing needs him: Today says so, and nothing is posted.
