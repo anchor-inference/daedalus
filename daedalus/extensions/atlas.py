@@ -1344,6 +1344,18 @@ def build_service(app: Application) -> AtlasService:
     service.memory = lambda: getattr(manager, "memory_entries", None)
     service.memory_paused = lambda: bool(manager.config.memory.paused)
     service.host_budget_exceeded = lambda: bool(manager.budget_exceeded())
+    seen: dict[str, datetime | None] = {"last": None}
+
+    def presence() -> tuple[bool, str | None]:
+        # Presence keeps no history, so the time the operator was last seen is kept here, tick by tick: on the
+        # tick he is back, it is how long he was away (a restart forgets it, and the brief then waits for its time).
+        here = bool(getattr(manager, "presence", None) is not None and manager.presence.present())
+        now, last = datetime.now(UTC), seen["last"]
+        if here:
+            seen["last"] = now
+        return here, last.isoformat() if here and last is not None else None
+
+    service.presence = presence
     return service
 
 

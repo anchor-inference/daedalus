@@ -336,6 +336,8 @@ async def read_state(service: Any, now: datetime) -> LifeState:
     seen: Mapping[str, str] = dict(await store.kv_get(IMPORTS_KEY) or {})
     jobs = await store.list_import_jobs(status="done", limit=50)
     pending = [str(j["id"]) for j in jobs if seen.get(str(j["id"])) != "done"]
+    busy = await store.db.fetchone(
+        "SELECT 1 FROM atlas_drops WHERE status IN ('queued', 'processing') AND json_extract(trace_json, '$[0].import') IS NOT NULL LIMIT 1")
     presence = getattr(service, "presence", None)
     present, away = False, None
     if presence is not None:
@@ -347,7 +349,7 @@ async def read_state(service: Any, now: datetime) -> LifeState:
         last=dict(clock.get("last") or {}), day=dict(clock.get("day") or {}),
         hand_drops=int(row["n"]) if row is not None else 0, last_drop_at=str(row["last"]) if row is not None and row["last"] else None,
         imports_done=pending, imports_new=any(j not in seen for j in pending),
-        import_compiling=bool(getattr(service, "import_compiling", False)),
+        import_compiling=busy is not None,
         backoff={k: str(v.get("until")) for k, v in dict(await store.kv_get(BACKOFF_KEY) or {}).items() if isinstance(v, Mapping)},
         present=present, away_since=away, tz=getattr(service, "timezone", None),
     )

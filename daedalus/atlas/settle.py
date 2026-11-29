@@ -288,6 +288,12 @@ async def _mark(store: AtlasStore, everyone: Sequence[str], decision: Decision, 
                 continue
             await store.link_nodes(low, high, SAME, f"settle: {decision.why or 'probably one thing'}"[:300], confidence=round(decision.confidence, 2))
             made.append([low, high])
+    # Each stays unsettled until a later pass merges them or drops the link.
+    for slug in live:
+        node = await store.get_node(slug, include_sensitive=True)
+        if node is not None and node["settled"]:
+            await store.patch_node(slug, frontmatter={**node["frontmatter"], "settled": False}, reason="settle: probably the same as another page",
+                                   actor="agent", expected_version=node["version"], run_id=run_id)
     if not made:
         return None
     marked = sorted({s for pair in made for s in pair})
