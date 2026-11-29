@@ -296,3 +296,27 @@ async def test_the_estimate_uses_the_measured_cost_of_a_drop(store: AtlasStore, 
         assert measured["confirm"] and measured["compiler"]["preset"] == "deepseek.flash"
     finally:
         await s.stop()
+
+
+async def test_drops_left_waiting_on_a_question_are_filed_at_start(store: AtlasStore, db: Database) -> None:
+    """The first real import left 61 drops asking; the next start files each as proposed, its question kept on the page."""
+    note = await store.register_raw("Координаты базы -201 64 -1934".encode(), "tg", "tg:1:9", "text/plain", "message.txt", ocr_json={"form": "text"},
+                                    extracted_text="Координаты базы -201 64 -1934")
+    proposal = {"summary": "координаты", "sensitivity": "normal", "confidence": 0.6, "question": "Из какой это игры?",
+                "create": [{"ref": "n", "title": "Координаты базы", "kind": "thought", "body_md": "-201 64 -1934"}]}
+    waiting = await store.create_drop(raw_id=note.id, status="needs_clarification", step="clarify",
+                                      trace=[{"step": "queued", "files": [], "source": "tg:1:9", "untrusted": "tg", "at": "2025-05-01T00:00:00+00:00"}],
+                                      clarification={"reasons": ["low_confidence"], "question": "Из какой это игры?", "proposal": proposal, "raw_refs": [note.path]})
+    by_hand = await store.create_drop(raw_id=note.id, status="needs_clarification", step="clarify",
+                                      trace=[{"step": "queued", "files": [], "source": "app", "at": "2025-05-01T00:00:00+00:00"}],
+                                      clarification={"reasons": ["low_confidence"], "question": "?", "proposal": proposal, "raw_refs": [note.path]})
+    s = service(store, Metered(db))
+    await s.start()
+    try:
+        filed = await store.get_drop(waiting["id"])
+        assert filed is not None and filed["status"] == "done" and filed["clarification"] is None
+        page = await store.get_node(filed["created_nodes"][0], include_sensitive=True)
+        assert page is not None and page["frontmatter"]["settled"] is False and page["frontmatter"]["doubt"]["question"] == "Из какой это игры?"
+        assert (await store.get_drop(by_hand["id"]))["status"] == "done", "a question held back by hand is converted by the same rule"  # type: ignore[index]
+    finally:
+        await s.stop()

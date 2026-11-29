@@ -173,9 +173,9 @@ class AtlasService:
             self._stop_watch.clear()
             self._watcher = asyncio.create_task(self._watch(), name="atlas-vault-watch")
         try:
-            converted = await self.file_waiting(imported_only=True)
+            converted = await self.file_waiting(blocking_only=True)
             if converted:
-                logger.info("atlas: %d imported drops that waited on a question were filed unverified", converted)
+                logger.info("atlas: %d drops that waited on a question were filed in doubt", converted)
         except Exception:  # noqa: BLE001 — they stay waiting, and "file all without asking" still offers the way out
             logger.warning("atlas: imported questions not converted at start", exc_info=True)
         await self.resume_drops()
@@ -479,14 +479,18 @@ class AtlasService:
             changed.append({"slug": row["slug"], "before": title, "title": updated["title"], "version": updated["version"]})
         return changed
 
-    async def file_waiting(self, *, imported_only: bool = False) -> int:
+    async def file_waiting(self, *, blocking_only: bool = False) -> int:
         """File every drop that waits on a question as its proposal stands, without asking, each page marked
-        filed in doubt (``settled: false``) with the question kept on it. For the drops an import left asking (once, at start) and
-        for the operator's "file all without asking"."""
-        drops = await self.store.waiting_import_questions() if imported_only else await self.store.list_drops(status="needs_clarification", limit=100_000)
+        filed in doubt (``settled: false``) with the question kept on it. At start for every drop a question
+        held back (``blocking_only``; nothing is held back now, so this is once), and for the operator's "file
+        all without asking", which also settles the few calendar questions under the budget."""
+        drops = await self.store.list_drops(status="needs_clarification", limit=100_000)
         filed = 0
         for drop in drops:
             waiting = drop.get("clarification") or {}
+            if blocking_only and waiting.get("filed"):
+                # Filed already, asking only about the calendar under the question budget: that one may wait.
+                continue
             source = waiting.get("proposal") or {}
             try:
                 proposal = parse_proposal(source, await _live_slugs(self.store, _named_slugs(source)))

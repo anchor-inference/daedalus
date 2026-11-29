@@ -3225,13 +3225,6 @@ class AtlasStore:
         await self.db.execute("INSERT INTO kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                               (key, json.dumps(value, ensure_ascii=False)))
 
-    async def waiting_import_questions(self) -> list[dict[str, Any]]:
-        """Drops from an import still waiting on a question: an import never asks now, and these are converted."""
-        rows = await self.db.fetchall(
-            "SELECT * FROM atlas_drops WHERE status = 'needs_clarification' AND (json_extract(trace_json, '$[0].untrusted') IS NOT NULL"
-            " OR json_extract(trace_json, '$[0].import') IS NOT NULL) ORDER BY created_at ASC")
-        return [_drop_from_row(r) for r in rows]
-
     async def count_drops(self) -> dict[str, int]:
         """Drops per status."""
         rows = await self.db.fetchall("SELECT status, COUNT(*) AS n FROM atlas_drops GROUP BY status")
