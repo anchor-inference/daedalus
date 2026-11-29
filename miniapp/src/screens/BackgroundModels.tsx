@@ -28,7 +28,7 @@ export function BackgroundModels({ s, save, presetLabel }: Props) {
         return (
           <Row key={role.id} title={t(`settings.background.role.${role.id}`)} desc={cost ? `${why} · ${cost}` : why}
             data-background-role={role.id} data-chosen-by={role.chosen_by}>
-            <span className="settings-row-value" data-preset={role.preset}>{role.preset ? presetLabel(role.preset) : t("settings.background.nothing")}</span>
+            <span className="settings-row-value" data-preset={role.preset}>{role.preset ? presetLabel(role.preset) : t(role.chosen_by === "chat" ? "settings.background.chat" : role.chosen_by === "off" ? "common.off" : "settings.background.nothing")}</span>
           </Row>
         );
       })}

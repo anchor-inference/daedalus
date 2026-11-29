@@ -5554,6 +5554,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
     ru: "За миллион токенов, по большей из цен входа и выхода. Два доллара пропускают дешёвые вспомогательные модели и не пускают ни одну модель с ценой сильной.",
   },
   "settings.background.nothing": { en: "No model", ru: "Нет модели" },
+  "settings.background.chat": { en: "The chat's model", ru: "Модель чата" },
   "settings.background.billing.plan": { en: "on a plan", ru: "по подписке" },
   "settings.background.billing.local": { en: "your hardware", ru: "ваше железо" },
   "settings.background.billing.metered": { en: "${v} per million tokens", ru: "${v} за миллион токенов" },
