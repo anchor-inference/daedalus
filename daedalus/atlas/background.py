@@ -41,10 +41,18 @@ async def rollup(ctx: RunContext) -> JobResult:
 
 
 async def settle(ctx: RunContext) -> JobResult:
-    """The pages filed in doubt, judged again: only those changed since their stamp."""
+    """Addresses nobody read looked up first (link-only pages and pages filed in doubt, within the pass's own cap),
+    then the pages filed in doubt judged again: only those changed since their stamp. Before, only the Sources
+    button looked pages up, so a link-only page stayed a bare address until the operator found that button."""
+    looked = await ctx.service.enrich_in_background(ctx.budget)
     report: dict[str, Any] = {}
     entries = await ctx.service.settle(run_id=ctx.run_id, budget=ctx.budget, report=report)
-    return _settled(entries, report, ctx)
+    cut: dict[str, Any] = {}
+    splits = await ctx.service.split_oversized(run_id=ctx.run_id, budget=ctx.budget, report=cut)
+    report = {**report, "calls": int(report.get("calls") or 0) + looked["calls"] + int(cut.get("calls") or 0),
+              "stopped": bool(report.get("stopped") or looked["stopped"] or cut.get("stopped"))}
+    prefix = (f"{looked['patched']} looked up; " if looked["looked"] else "") + (f"{len(splits)} split; " if splits else "")
+    return _settled([*entries, *splits], report, ctx, prefix)
 
 
 def _settled(entries: list[dict[str, Any]], report: Mapping[str, Any], ctx: RunContext, prefix: str = "") -> JobResult:
@@ -53,7 +61,8 @@ def _settled(entries: list[dict[str, Any]], report: Mapping[str, Any], ctx: RunC
     if not report.get("calls"):
         return JobResult(status="idle", summary=f"{prefix}nothing changed since the last pass")
     merged = sum(1 for e in entries if e.get("action") == "merged")
-    return JobResult(status="done", summary=f"{prefix}{merged} merged, {len(entries) - merged} linked as probably the same")
+    linked = sum(1 for e in entries if e.get("action") == "marked_same")
+    return JobResult(status="done", summary=f"{prefix}{merged} merged, {linked} linked as probably the same")
 
 
 async def consolidate(ctx: RunContext) -> JobResult:

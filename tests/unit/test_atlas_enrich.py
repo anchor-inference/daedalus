@@ -382,7 +382,7 @@ async def test_an_import_from_a_date_counts_its_range_and_ends_with_what_it_read
     in_range = sum(1 for m in saved if m.date >= since)
     submitted: list[dict[str, Any] | None] = []
 
-    async def submit(text: str, files: list[Any], kind: str, ref: str, when: datetime, job: str = "", forward: Any = None) -> str:
+    async def submit(text: str, files: list[Any], kind: str, ref: str, when: datetime, job: str = "", forward: Any = None, author: Any = None) -> str:
         submitted.append(forward)
         return "d"
 
@@ -414,7 +414,7 @@ async def test_the_importer_hands_over_where_a_public_forward_came_from() -> Non
                                        forward=ForwardInfo(chat=client.entities[PUBLIC_CHANNEL_ID]))]
     forwards: list[Any] = []
 
-    async def submit(text: str, files: list[Any], kind: str, ref: str, at: datetime, job: str = "", forward: Any = None) -> str:
+    async def submit(text: str, files: list[Any], kind: str, ref: str, at: datetime, job: str = "", forward: Any = None, author: Any = None) -> str:
         forwards.append((text, forward))
         return "d"
 
@@ -546,3 +546,47 @@ def test_a_batch_answer_patching_a_page_that_does_not_exist_is_filed_without_tha
     assert parsed.proposal is not None and [c.title for c in parsed.proposal.creates] == ["CRDT"]
     assert not parsed.proposal.patches and not parsed.proposal.edges and not parsed.proposal.dates
     assert "m2" in parsed.episode_only
+
+
+class Gate:
+    """The background budget as the settle pass sees it: ``allow`` answers ``open`` and counts the asks."""
+
+    def __init__(self, open_: bool = True) -> None:
+        self.open = open_
+        self.asked = 0
+        self.refused = ""
+
+    async def allow(self, purpose: str, estimate_usd: float) -> bool:
+        assert purpose.startswith("atlas.life"), "a background lookup is held by the life's cap, not the compile cap alone"
+        self.asked += 1
+        return self.open
+
+    def booked(self, purpose: str) -> Any:
+        return spend.booked_as(purpose)
+
+
+async def test_the_settle_pass_looks_up_link_only_pages_by_itself_and_spends_nothing_twice(store: AtlasStore, site: int) -> None:
+    """Only the Sources button looked pages up: a link-only page stayed a bare address until the operator found it.
+    The pass now looks them up within its own budget; an address that reads nothing costs no call, and is not
+    fetched again the next night while the page is unchanged."""
+    readable = await store.create_node(title="Ссылка на статью", kind="link", body_md="https://blog.example/sourdough")
+    dead = await store.create_node(title="Мёртвая ссылка", kind="link", body_md="https://blog.example/gone-for-good")
+    booked: list[str | None] = []
+
+    def patch(prompt: str, _messages: Any) -> dict[str, Any]:
+        booked.append(spend.PURPOSE.get())
+        return {"summary": "статья", "sensitivity": "normal", "confidence": 0.9,
+                "patch": [{"slug": readable["slug"], "append_md": "О чём: закваска за три дня.", "reason": "прочитана ссылка"}]}
+
+    service = build(store, Scripted(patch), Enricher(pages=fetcher(site)))
+    closed = Gate(open_=False)
+    assert (await service.enrich_in_background(closed))["stopped"] and booked == [], "a held budget makes no call"
+    first = await service.enrich_in_background(Gate())
+    assert first == {"looked": 2, "patched": 1, "calls": 1, "stopped": False}
+    assert booked == ["atlas.life.settle"], "booked as the background's work, under the life's cap"
+    assert "закваска за три дня" in (await store.get_node(readable["slug"], include_sensitive=True))["body_md"]
+    again = Gate()
+    assert await service.enrich_in_background(again) == {"looked": 0, "patched": 0, "calls": 0, "stopped": False}
+    assert again.asked == 0 and booked == ["atlas.life.settle"], "nothing new: no fetch, no ask, no call"
+    await store.patch_node(dead["slug"], body_md="https://blog.example/gone-for-good\n\nДругая ссылка рядом", reason="edit", actor="operator")
+    assert (await service.enrich_in_background(Gate()))["looked"] == 1, "a page that changed is looked at again"

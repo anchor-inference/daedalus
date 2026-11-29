@@ -6,6 +6,7 @@ share a first name)."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -217,3 +218,65 @@ async def test_a_merge_keeps_the_operators_own_page_and_its_title(store: AtlasSt
     kept = await store.get_node(mine, include_sensitive=True)
     assert kept is not None and kept["title"] == "Ваня Сидоров" and kept["body_md"].startswith("Мой друг, я сам написал.")
     assert await store.get_node(wiki, include_sensitive=True) is None
+
+
+def overgrown() -> str:
+    sections = {"Ремонт кухни": "Плитка серая, Петрович, бюджет сорок тысяч. ", "Поездка в Казань": "Кремль, Кул-Шариф, поезд в пятницу. ",
+                "Зал": "Присед 80×5, жим 60×5, тяга 100×5. "}
+    return "Заметки, которые копились месяцами.\n\n" + "\n\n".join(f"## {h}\n\n{text * 120}" for h, text in sections.items())
+
+
+class Splitter:
+    def __init__(self, confidence: float = 0.95) -> None:
+        self.confidence = confidence
+        self.calls = 0
+
+    async def __call__(self, messages: list[dict[str, str]]) -> str:
+        assert messages[0]["content"] == atlas_settle.SPLIT_PROMPT
+        self.calls += 1
+        return json.dumps({"split": True, "confidence": self.confidence, "why": "три разные темы",
+                           "parts": [{"title": "Ремонт кухни", "kind": "project", "summary": "Ремонт", "sections": ["Ремонт кухни"]},
+                                     {"title": "Поездка в Казань", "kind": "event", "summary": "Казань", "sections": ["Поездка в Казань"]},
+                                     {"title": "Тренировки", "kind": "thought", "summary": "Зал", "sections": ["Зал", "Нет такого раздела"]}]},
+                          ensure_ascii=False)
+
+
+async def test_a_page_that_grew_into_several_things_is_split_journalled_and_undone_as_one(store: AtlasStore) -> None:
+    hub = await store.create_node(title="Всё подряд", kind="thought", body_md=overgrown(), actor="agent")
+    ask = Splitter()
+    entries = await atlas_settle.split_oversized(store, ask, run_id=None)
+    assert ask.calls == 1 and len(entries) == 1 and entries[0]["action"] == "split"
+    parts = entries[0]["undo"]["parts"]
+    assert len(parts) == 3
+    for slug in parts:
+        node = await store.get_node(slug, include_sensitive=True)
+        assert node is not None and node["parent_slug"] == hub["slug"] and len(node["body_md"]) > 1000
+    cut = await store.get_node(hub["slug"], include_sensitive=True)
+    assert "## Parts" in cut["body_md"] and len(cut["body_md"]) < 1000
+    assert await atlas_settle.split_oversized(store, ask) == [] and ask.calls == 1, "nothing new: the hub is not asked about again"
+    reverted = await undo_entry(store, entries[0])
+    assert reverted[0] == hub["slug"]
+    back = await store.get_node(hub["slug"], include_sensitive=True)
+    assert back["body_md"] == overgrown(), "the hub reads as it did before the split"
+    for slug in parts:
+        assert (await store.get_node(slug, include_sensitive=True))["archived_at"], "every part is archived by the same undo"
+
+
+async def test_a_split_is_made_only_when_sure_and_never_of_the_operators_own_page(store: AtlasStore) -> None:
+    unsure = await store.create_node(title="Разное", kind="thought", body_md=overgrown(), actor="agent")
+    ask = Splitter(confidence=0.6)
+    assert await atlas_settle.split_oversized(store, ask) == [] and ask.calls == 1
+    assert (await store.get_node(unsure["slug"], include_sensitive=True))["body_md"] == overgrown()
+    mine = await store.create_node(title="Мой дневник", kind="thought", body_md=overgrown(), actor="operator")
+    sure = Splitter()
+    assert await atlas_settle.split_oversized(store, sure) == [] and sure.calls == 0, "what he wrote is never reshaped by the wiki"
+    assert (await store.get_node(mine["slug"], include_sensitive=True))["body_md"] == overgrown()
+
+
+async def test_undoing_a_split_refuses_when_a_part_changed_since(store: AtlasStore) -> None:
+    await store.create_node(title="Всё подряд", kind="thought", body_md=overgrown(), actor="agent")
+    entry = (await atlas_settle.split_oversized(store, Splitter()))[0]
+    part = entry["undo"]["parts"][0]
+    await store.patch_node(part, body_md="Переписано вручную", reason="edit", actor="operator")
+    with pytest.raises(UndoRefused):
+        await undo_entry(store, entry)

@@ -75,6 +75,12 @@ HOOK = "atlas"
 STORE_KEY = "atlas_store"
 
 AUDIO_PREFIX = "audio/"
+ENRICH_PER_PASS = 10
+"""Pages one settle pass looks up by itself; the Sources button asks for more at once when the operator wants it."""
+OFFERED_KEY = "atlas.offered."
+"""kv ``atlas.offered.<session id>``: the buttons under the assistant's latest answer in that conversation."""
+ENRICH_TRIED_KEY = "atlas.enrich.tried"
+"""kv: slug to the page's version when its lookups last read nothing, so an unreadable address is not fetched nightly."""
 _LONE_URL = re.compile(r"^https?://\S+$", re.IGNORECASE)
 
 CLARIFY_LABELS = {
@@ -143,10 +149,6 @@ class AtlasService:
         self._stop_watch = asyncio.Event()
         self._background: set[asyncio.Task[Any]] = set()
         self.last_nightly: dict[str, Any] | None = None
-        self.suggestions: dict[str, dict[str, Any]] = {}
-        """What the Archivist offered under its latest answer, per conversation (``SuggestNext``); cleared when
-        its next turn starts, so a button always belongs to the answer above it. Kept in memory: a restart
-        loses the buttons of the last answer, not anything they would have done."""
         self._chooser = chooser
         self._vision = vision
         self._wake = asyncio.Event()
@@ -619,6 +621,22 @@ class AtlasService:
             return await atlas_settle.settle(self.store, atlas_settle.ModelJudge(ask), slugs, embedder=self.ingest.embedder, limit=limit,
                                              before_call=may_call, run_id=run_id, report=report)
 
+    async def split_oversized(self, *, run_id: str | None = None, budget: Any = None, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Pages that grew into several things cut into parts when the judge is sure; each call asked of the
+        background budget first and booked as settling (see :func:`daedalus.atlas.settle.split_oversized`)."""
+        ask = self.background_ask()
+        if ask is None:
+            if report is not None:
+                report.update(calls=0, stopped=False)
+            return []
+        gate = budget if budget is not None else self.life.budget
+
+        async def may_call() -> bool:
+            return await gate.allow(atlas_budget.PURPOSE_SETTLE, 0.003)
+
+        with gate.booked(atlas_budget.PURPOSE_SETTLE):
+            return await atlas_settle.split_oversized(self.store, ask, before_call=may_call, run_id=run_id, report=report)
+
     async def undo_journal(self, entry_id: str) -> dict[str, Any]:
         """Undo one journal entry; 409 (``UndoRefused`` with the revisions in the way) when its pages changed since."""
         row = await self.store.db.fetchone("SELECT * FROM atlas_journal WHERE id = ?", (entry_id,))
@@ -735,7 +753,7 @@ class AtlasService:
         return drop_id
 
     async def submit_telegram(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
-                              forward: Mapping[str, Any] | None = None) -> str:
+                              forward: Mapping[str, Any] | None = None, author: Mapping[str, Any] | None = None) -> str:
         """The Telegram importer's ``submit``: the files are already in the vault. The text is other
         people's words, so the drop is marked untrusted and the pipeline fences it before a model reads it;
         the stored drop keeps the original."""
@@ -756,6 +774,8 @@ class AtlasService:
         ids = [raw_id, *[f.id for f in files[1:]]]
         await self.store.db.execute(f"UPDATE atlas_raw_items SET occurred_at = ? WHERE occurred_at IS NULL AND id IN ({','.join('?' for _ in ids)})",
                                     (when.isoformat(), *ids))
+        if author:
+            await self.store.set_raw_author(ids, author)
         self._enqueue(str(drop["id"]))
         return str(drop["id"])
 
@@ -1018,7 +1038,80 @@ class AtlasService:
         return {"job": job, "day": chosen, "days": await self.import_days(job), "of_day": sum(1 for f in found if f["day"] == chosen),
                 "dry_run": True, **result}
 
-    async def enrich_page(self, slug: str) -> dict[str, Any]:
+    async def offered(self, session_id: str) -> dict[str, Any] | None:
+        """What the assistant offered under its latest answer in a conversation (``SuggestNext``):
+        ``{actions, at}``, or None. Kept in the database with the conversation: the buttons were in memory and a
+        restart took them from under the answer they belonged to."""
+        found = await self.store.kv_get(OFFERED_KEY + session_id)
+        return dict(found) if isinstance(found, Mapping) else None
+
+    async def offer(self, session_id: str, offered: Mapping[str, Any]) -> None:
+        await self.store.kv_set(OFFERED_KEY + session_id, dict(offered))
+
+    async def withdraw_offer(self, session_id: str) -> None:
+        """A new turn starts with no buttons: they belong to the answer above them, not to the next one."""
+        await self.store.db.execute("DELETE FROM kv WHERE key = ?", (OFFERED_KEY + session_id,))
+
+    async def enrich_in_background(self, budget: Any, *, limit: int = ENRICH_PER_PASS) -> dict[str, Any]:
+        """The settle pass's own lookups: link-only pages, and pages filed in doubt that hold an address nobody read,
+        looked up and patched as the Sources button does, at most ``limit`` pages a pass (each within the
+        per-message lookup caps) and every compile call asked of the background budget first and booked as
+        settling. A page whose lookups read nothing is remembered at its version, so the next night neither
+        fetches it nor calls the model again until the page changes: nothing new, nothing spent.
+        Returns ``{looked, patched, calls, stopped}``."""
+        report = {"looked": 0, "patched": 0, "calls": 0, "stopped": False}
+        if self.ingest.enricher is None or not self.config.enrich:
+            return report
+        tried: dict[str, int] = dict(await self.store.kv_get(ENRICH_TRIED_KEY) or {})
+        candidates = list(dict.fromkeys([*await self.link_only_pages(limit * 3), *await self._unsettled_with_links(limit * 3)]))
+        for slug in candidates:
+            if report["looked"] >= limit:
+                break
+            node = await self.store.get_node(slug, include_sensitive=True)
+            if node is None or tried.get(slug) == node["version"]:
+                continue
+            if not await budget.allow(atlas_budget.PURPOSE_SETTLE, 0.003):
+                report["stopped"] = True
+                break
+            try:
+                with budget.booked(atlas_budget.PURPOSE_SETTLE):
+                    result = await self.enrich_page(slug, purpose=atlas_budget.PURPOSE_SETTLE)
+            except AtlasConflict:
+                # Compiling is held (a cap or a pause): the lookups wait with it, as the button's would.
+                report["stopped"] = True
+                break
+            except AtlasError:
+                continue
+            report["looked"] += 1
+            report["calls"] += int(result.get("called", False))
+            if result["patched"]:
+                report["patched"] += 1
+                tried.pop(slug, None)
+            else:
+                after = await self.store.get_node(slug, include_sensitive=True)
+                tried[slug] = (after or node)["version"]
+        # Remembered only for live pages, so the record cannot grow past the wiki.
+        live = {r["slug"] for r in await self.store.db.fetchall("SELECT slug FROM atlas_nodes WHERE deleted_at IS NULL")}
+        await self.store.kv_set(ENRICH_TRIED_KEY, {k: v for k, v in tried.items() if k in live})
+        return report
+
+    async def _unsettled_with_links(self, limit: int) -> list[str]:
+        out = []
+        for slug in await self.unsettled_pages(limit=limit * 4):
+            node = await self.store.get_node(slug, include_sensitive=True)
+            if node is not None and atlas_enrich.links_in(node["body_md"]) and not await self._looked_up(slug):
+                out.append(slug)
+            if len(out) >= limit:
+                break
+        return out
+
+    async def _looked_up(self, slug: str) -> bool:
+        """Whether a page already cites a source read for it (a raw item with ``looked_up``)."""
+        return await self.store.db.fetchone(
+            "SELECT 1 FROM atlas_raw_items r, json_each((SELECT raw_refs_json FROM atlas_nodes WHERE slug = ?)) j"
+            " WHERE r.path = j.value AND json_extract(r.ocr_json, '$.looked_up') IS NOT NULL", (slug,)) is not None
+
+    async def enrich_page(self, slug: str, *, purpose: str = atlas_spend.PURPOSE_ENRICH) -> dict[str, Any]:
         """Look up again what a page filed before the lookups existed points at, and patch it with what was found.
 
         The page's own text and the text of the raw items it cites are searched for links (a page made from a bare
@@ -1038,7 +1131,7 @@ class AtlasService:
                 texts.append(raw.extracted_text[:4000])
         found = await enricher.look_up("\n".join(texts), imported=False)
         if not any(f.status == "read" for f in found):
-            return {"slug": slug, "looked_up": [f.view() for f in found], "patched": False}
+            return {"slug": slug, "looked_up": [f.view() for f in found], "patched": False, "called": False}
         for item in found:
             if item.status == "read" and item.text:
                 with contextlib.suppress(AtlasError, ValueError, OSError):
@@ -1054,7 +1147,7 @@ class AtlasService:
                                  f"This is the page [[{slug}]], filed before its links were read. Patch that page with what the sources say "
                                  "about the thing it is about; create no other page.", language=self.ingest.language(),
                                  kinds=await kinds_in_use(self.store))
-        with atlas_spend.booked_as(atlas_spend.PURPOSE_ENRICH):
+        with atlas_spend.booked_as(purpose):
             proposal = await self.ingest.compiler.compile(request)
         proposal.creates = []
         refs = [f.raw_path for f in found if f.raw_path]
@@ -1062,7 +1155,7 @@ class AtlasService:
             patch.raw_refs = refs
         applied = await apply_proposal(self.store, proposal, raw_refs=refs, reason=f"looked up again: {proposal.summary}"[:200], actor="agent",
                                        embedder=self.ingest.embedder, remind=False)
-        return {"slug": slug, "looked_up": [f.view() for f in found], "patched": slug in applied.patched}
+        return {"slug": slug, "looked_up": [f.view() for f in found], "patched": slug in applied.patched, "called": True}
 
     async def _gate_enrich(self) -> None:
         pause = await self.pause_reason(None)
@@ -1077,9 +1170,7 @@ class AtlasService:
             " AND length(body_md) < 700 ORDER BY updated_at DESC LIMIT ?", (limit * 4,))
         out = []
         for row in rows:
-            if atlas_enrich.links_in(row["body_md"]) and not await self.store.db.fetchone(
-                    "SELECT 1 FROM atlas_raw_items r, json_each((SELECT raw_refs_json FROM atlas_nodes WHERE slug = ?)) j"
-                    " WHERE r.path = j.value AND json_extract(r.ocr_json, '$.looked_up') IS NOT NULL", (row["slug"],)):
+            if atlas_enrich.links_in(row["body_md"]) and not await self._looked_up(str(row["slug"])):
                 out.append(str(row["slug"]))
             if len(out) >= limit:
                 break
