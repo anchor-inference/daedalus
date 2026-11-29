@@ -243,6 +243,20 @@ def _revision_from_row(row: aiosqlite.Row) -> dict[str, Any]:
     }
 
 
+_STORED_ID = re.compile(r"^[0-9a-f]{24}-")
+
+
+def raw_name(path: str) -> str:
+    """A raw item's own file name: its vault path's last part without the id the store puts in front,
+    which keeps two files of one name apart in ``raw/`` and means nothing to a reader."""
+    return _STORED_ID.sub("", path.rsplit("/", 1)[-1])
+
+
+def without_stored_id(title: str) -> str:
+    """A title with a stored file's id taken off its front, as a model copying the file name wrote it."""
+    return _STORED_ID.sub("", title.strip())
+
+
 def _drop_from_row(row: aiosqlite.Row) -> dict[str, Any]:
     return {
         "id": str(row["id"]),

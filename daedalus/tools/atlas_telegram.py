@@ -61,6 +61,8 @@ def _line(message: TgMessage) -> str:
         parts.append(f"album {message.grouped_id}")
     if message.forwarded_from:
         parts.append(f"forwarded from {message.forwarded_from}")
+    elif message.forwarded_peer:
+        parts.append("forwarded")
     if message.reply_to_id:
         parts.append(f"reply to #{message.reply_to_id}")
     head = " · ".join(parts)

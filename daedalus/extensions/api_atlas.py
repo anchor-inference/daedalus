@@ -32,7 +32,7 @@ from daedalus.atlas.markdown import WIKILINK_RE, MarkdownError, ensure_vault_lay
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import CLARIFY_LABELS, AtlasService, DropFile, atlas_service
 from daedalus.host.filesystem import write_untranslated
-from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, RawItemResult
+from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, RawItemResult, raw_name
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -95,8 +95,7 @@ def lite(node: Mapping[str, Any]) -> dict[str, Any]:
 def raw_view(raw: RawItemResult, *, full: bool = False) -> dict[str, Any]:
     """A raw item with the two fields the app reads beside the store's: the original name and its URL."""
     out = raw.to_dict()
-    name = Path(raw.path).name
-    out["name"] = name.split("-", 1)[1] if "-" in name else name
+    out["name"] = raw_name(raw.path)
     out["url"] = f"/api/atlas/raw/{raw.id}"
     if not full:
         out["extracted_text"] = raw.extracted_text[:400]
@@ -360,6 +359,11 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.get("/api/atlas/compile/estimate")
     async def atlas_compile_estimate(messages: int = Query(0, ge=0, le=10_000_000), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         return await service().estimate(messages)
+
+    @api.post("/api/atlas/nodes/retitle")
+    async def atlas_nodes_retitle(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Re-read titles: every page titled by a stored file's path gets the name of what the file is."""
+        return {"changed": await service().retitle()}
 
     @api.post("/api/atlas/drops/file-all")
     async def atlas_drops_file_all(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

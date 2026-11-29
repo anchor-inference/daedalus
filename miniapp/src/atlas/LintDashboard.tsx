@@ -14,7 +14,7 @@ import { go, Page, PageHeader } from "../shell";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Button, EmptyState, RowSkeleton, Segmented, Tabs, confirmDialog } from "../ui/primitives";
-import { STATUS_KEY, nodeKey } from "./api";
+import { STATUS_KEY, invalidateAll, nodeKey, useAtlasStatus } from "./api";
 import { wordDiff } from "./lintmodel";
 import type { LintIssue, NodeDetail, NodeRow, NodeLite } from "./types";
 
@@ -248,12 +248,27 @@ export function LintDashboard({ toast }: { toast: (text: string) => void }) {
     }
   };
   const going = running || !!run?.running;
+  // The few drops still waiting on a question (only a future date for the calendar asks now) can be filed
+  // from here too, with no answer: the date stays on its page and no event is made.
+  const asking = useAtlasStatus().data?.counts.needs_you ?? 0;
+  const fileAll = async () => {
+    try {
+      const done = await api.post<{ filed: number }>("/api/atlas/drops/file-all", {});
+      toast(plural("atlas.drop.filedAll", done.filed));
+      invalidateAll();
+    } catch (e) {
+      toast(errorText(e));
+    }
+  };
   const counts = data?.counts;
   const last = run?.last_finished_at ? t(run.last_trigger === "manual" ? "atlas.lint.lastManual" : "atlas.lint.lastNightly", { when: relTime(run.last_finished_at) }) : t("atlas.lint.neverRun");
   return (
     <>
       <PageHeader title={t("atlas.view.lint")} subtitle={last}
-        actions={<Button size="sm" icon="broom" variant="primary" busy={going} onClick={() => void start()} data-action="lint-run">{going ? t("atlas.lint.running") : t("atlas.lint.run")}</Button>} />
+        actions={<>
+          {asking > 0 && <Button size="sm" icon="check" onClick={() => void fileAll()} data-action="file-all">{t("atlas.drop.fileAll")}</Button>}
+          <Button size="sm" icon="broom" variant="primary" busy={going} onClick={() => void start()} data-action="lint-run">{going ? t("atlas.lint.running") : t("atlas.lint.run")}</Button>
+        </>} />
       <Page width="list" className="atlas-page atlas-lint">
         {going && (
           <div className="atlas-lint-progress" role="status" data-state="running">

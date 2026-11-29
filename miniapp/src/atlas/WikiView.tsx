@@ -361,6 +361,9 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
   };
   const unread = node.frontmatter?.unread as Unread | undefined;
   const archived = !!node.frontmatter?.archived;
+  // Filed in doubt: the wiki decided by itself and keeps why it is unsure, for its settle pass; the page
+  // says so quietly, with the question it chose not to ask.
+  const doubt = node.frontmatter?.settled === false ? (node.frontmatter?.doubt as { question?: string } | undefined) ?? {} : null;
   const readAgain = async () => {
     if (!unread?.drop) return;
     try {
@@ -409,6 +412,12 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
             <Icon name="alert" size={16} />
             <span className="atlas-unread-text">{byId("atlas.unread", unread.reason, t("atlas.unread.other"))}</span>
             {unread.drop && <Button size="sm" icon="reload" onClick={() => void readAgain()} data-action="page-read-again">{t("atlas.unread.again")}</Button>}
+          </div>
+        )}
+        {doubt && (
+          <div className="atlas-unread atlas-unsettled" role="status" data-unsettled>
+            <Icon name="question" size={16} />
+            <span className="atlas-unread-text">{doubt.question ? t("atlas.page.unsettledAsk", { question: doubt.question }) : t("atlas.page.unsettled")}</span>
           </div>
         )}
         {archived && (

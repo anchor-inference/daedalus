@@ -47,10 +47,12 @@ class Extracted:
 UNREAD_REASONS = (
     "no_transcriber", "transcription_failed", "no_vision", "vision_failed", "bad_picture", "pdf_no_text", "pdf_password",
     "pdf_unreadable", "link_unreachable", "link_not_page", "unknown_type", "document_unreadable", "no_model", "model_failed",
+    "video_not_read",
 )
 """Why a drop was kept unread. The ones in :data:`LASTING_REASONS` do not change by trying again; the
 others may, once a transcriber or a model is set up or a site answers, and the nightly pass retries them."""
-LASTING_REASONS = frozenset({"bad_picture", "pdf_no_text", "pdf_password", "pdf_unreadable", "unknown_type", "document_unreadable", "link_not_page"})
+LASTING_REASONS = frozenset({"bad_picture", "pdf_no_text", "pdf_password", "pdf_unreadable", "unknown_type", "document_unreadable", "link_not_page",
+                             "video_not_read"})
 
 
 class ExtractionError(Exception):
@@ -524,6 +526,8 @@ def form_of(mime: str, name: str) -> str:
         return "voice"
     if mime == "application/pdf" or lowered.endswith(".pdf"):
         return "pdf"
+    if mime.startswith("video/") or lowered.endswith((".mp4", ".mov", ".webm", ".mkv")):
+        return "video"
     if mime in ("text/plain", "text/markdown") and not name:
         return "text"
     return "document"
@@ -561,6 +565,10 @@ class Extractors:
             return Extracted(text, "pdf", meta.get("title") or f"PDF, {meta['pages']} pages", meta, note, unread)
         if form == "link":
             raise ExtractionError("a link is read by fetch_page, not extract")
+        if form == "video":
+            # A Telegram video note is a round .mp4, and nothing here watches a video: it is kept as it is and
+            # said so, rather than read as a document and reported as "an unknown kind of file".
+            return Extracted("", "video", "", {"mime": mime, "name": name}, "a video is kept as it is; nothing here watches videos", "video_not_read")
         text, note = await asyncio.to_thread(document_text, data, mime, name)
         unread = "" if text else "document_unreadable" if note.startswith("the Word document") else "unknown_type"
         return Extracted(text, "document" if text else "binary", name, {"mime": mime}, note, unread)

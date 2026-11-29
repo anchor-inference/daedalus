@@ -8,9 +8,9 @@
 // settings itself the way the general screen does.
 
 import { useEffect, useState } from "react";
-import { Select, Switch } from "../ui/primitives";
+import { Button, Select, Switch } from "../ui/primitives";
 import { api, type Settings } from "../api";
-import { t } from "../i18n";
+import { plural, t } from "../i18n";
 import { Page, PageHeader } from "../shell";
 import { prime } from "../store";
 import { CompilePanel } from "../atlas/compile";
@@ -34,6 +34,17 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
   const put = (patch: Partial<AtlasSection>) => save({ atlas: { ...atlas, ...patch } });
   const vault = useQuery<{ path: string; pages: number; raws: number }>(atlas.enabled ? "/api/atlas/vault" : null, { staleMs: 60000 });
   const status = useQuery<AtlasStatus>(atlas.enabled ? "/api/atlas/status" : null, { staleMs: 5000 });
+  const [retitling, setRetitling] = useState(false);
+  const [retitled, setRetitled] = useState<number | null>(null);
+  async function retitle() {
+    setRetitling(true);
+    try {
+      const done = await api.post<{ changed: unknown[] }>("/api/atlas/nodes/retitle", {});
+      setRetitled(done.changed.length);
+    } finally {
+      setRetitling(false);
+    }
+  }
   return (
     <>
       {status.data?.compile && (
@@ -81,6 +92,13 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         <NumRow id="atlas-question-every" setting="atlas.question_every" title={t("settings.atlas.questionEvery")} desc={t("settings.atlas.questionEvery.sub")}
           value={atlas.question_every ?? 100} min={1} max={100000} step={1} onSave={(question_every) => put({ question_every })} />
       </SetGroup>
+      {atlas.enabled && (
+        <SetGroup title={t("settings.atlas.group.upkeep")}>
+          <Row title={t("settings.atlas.retitle")} desc={retitled === null ? t("settings.atlas.retitle.sub") : plural("settings.atlas.retitle.done", retitled)} data-setting="atlas.retitle">
+            <Button size="sm" icon="reload" disabled={retitling} onClick={() => void retitle()} data-action="atlas-retitle">{t("settings.atlas.retitle.run")}</Button>
+          </Row>
+        </SetGroup>
+      )}
       <SetGroup title={t("settings.atlas.group.limits")}>
         <NumRow id="atlas-file" setting="atlas.max_file_mb" title={t("settings.atlas.maxFile")} desc={t("settings.atlas.maxFile.sub")} unit={t("settings.atlas.mb")}
           value={atlas.max_file_mb} min={1} max={2048} step={1} onSave={(max_file_mb) => put({ max_file_mb })} />

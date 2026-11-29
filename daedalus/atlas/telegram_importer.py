@@ -143,6 +143,8 @@ class TelegramImporter:
         self._sleep = sleep
         self.batch_size = max(2, min(int(batch_size), 100))
         self._retry_delays = tuple(retry_delays)
+        self._titles: dict[str, str] | None = None
+        """The account's dialogs by id, read once when a forward has no name of its own."""
         self._session_id = session_id
         self._task: asyncio.Task[None] | None = None
         self._job_id: str | None = None
@@ -467,8 +469,9 @@ class TelegramImporter:
             return
         first = real[0]
         texts: list[str] = []
-        if first.forwarded_from:
-            texts.append(f"Forwarded from {first.forwarded_from}")
+        if first.forwarded_from or first.forwarded_peer:
+            origin = first.forwarded_from or await self._chat_title(bridge, first.forwarded_peer)
+            texts.append(f"Forwarded from {origin}" if origin else "Forwarded message")
         texts += [m.text for m in real if m.text.strip()]
         files: list[RawItemResult] = []
         for message in real:
@@ -515,6 +518,22 @@ class TelegramImporter:
         source_ref = f"tg:{first.chat_id}:{first.id}" + (f"-{real[-1].id}" if len(real) > 1 else "")
         await self._submit(text, files, "tg", source_ref, first.date, job["id"])
         stats["drops"] += 1
+
+    async def _chat_title(self, bridge: ReadOnlyTelegramBridge, peer: str) -> str:
+        """A forward's origin by its title, from the account's own list of dialogs (a listing reads no
+        message, so it stays within the read-only bridge); '' when the account has no such dialog."""
+        if not peer or peer == "unknown":
+            return ""
+        titles = self._titles
+        if titles is None:
+            titles = {}
+            try:
+                async for dialog in bridge.iter_dialogs(limit=5000):
+                    titles[str(dialog.id)] = dialog.title
+            except TelegramError:
+                logger.info("atlas telegram: dialogs not listed; forwards are named without their origin")
+            self._titles = titles
+        return titles.get(peer, "")
 
     @staticmethod
     def _skip(stats: dict[str, Any], message: TgMessage, reason: str) -> None:

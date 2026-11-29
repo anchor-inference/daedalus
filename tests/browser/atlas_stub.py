@@ -25,6 +25,7 @@ import hashlib
 import io
 import json
 import random
+import re
 import struct
 import zipfile
 import zlib
@@ -643,6 +644,15 @@ class AtlasStub:
                             "usd_per_drop": 0.0011, "minutes": n // 6, "confirm": 0.0011 * n > 0.5, "threshold_usd": 0.5})
         if head == "drops":
             return self._drops(method, parts[1:], one, body)
+        if head == "nodes" and parts[1:] == ["retitle"] and method == "POST":
+            # As the host: pages titled by a stored file's path renamed to what the file is.
+            changed = []
+            for node in self.live():
+                if re.match(r"^[0-9a-f]{24}-", node["title"]):
+                    before = node["title"]
+                    node["title"] = before.split("-", 1)[1]
+                    changed.append({"slug": node["slug"], "before": before, "title": node["title"], "version": node["version"]})
+            return _ok({"changed": changed})
         if head == "nodes":
             return self._nodes(method, parts[1:], q, one, body)
         if head == "search" and method == "GET":

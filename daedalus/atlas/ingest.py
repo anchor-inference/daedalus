@@ -50,7 +50,16 @@ from daedalus.atlas.extract import (
 )
 from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIONS, VALID_SENSITIVITIES, validate_slug
 from daedalus.security.untrusted import fenced
-from daedalus.stores.atlas import VALID_RAW_SOURCES, AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
+from daedalus.stores.atlas import (
+    VALID_RAW_SOURCES,
+    AtlasConflict,
+    AtlasError,
+    AtlasNotFound,
+    AtlasStore,
+    RawItemResult,
+    raw_name,
+    without_stored_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -533,6 +542,8 @@ transcript, a web page, a document. Decide how the wiki changes, and answer with
 Rules:
 - Prefer patching an existing candidate page over creating a near-duplicate; create a page only for something new.
 - A person, a project, an event, a decision get their own page of that kind; a passing thought is a "thought".
+- Title a page by what it is about: a document by its own title or one line saying what it is, a picture by what it shows.
+  Never by a file name ("received_file.xls", "IMG_2041.jpg") unless nothing else is known.
 - Patches add; they never restate the whole page. Write in the language of the drop.
 - Every edge says why it exists in one sentence a person would accept.
 - sensitivity "sensitive" for documents, health, money, passwords, identity papers; "private" for personal matters; else "normal".
@@ -632,7 +643,7 @@ def host_ask(manager: Any) -> Ask | None:
 
 
 _DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b|\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
-_FORM_KIND = {"picture": "image", "link": "link", "pdf": "file", "document": "file", "binary": "file", "voice": "thought", "text": "thought"}
+_FORM_KIND = {"picture": "image", "link": "link", "pdf": "file", "document": "file", "binary": "file", "voice": "thought", "text": "thought", "video": "file"}
 
 
 def found_dates(text: str) -> list[str]:
@@ -994,6 +1005,8 @@ class AtlasIngest:
                 logger.info("atlas drop %s kept uncompiled: %s", drop_id, exc)
                 reason = "no_model" if isinstance(exc, CompilerUnavailable) else "model_failed"
                 return await self._keep(drop_id, trace, raw, extracted, raw_refs, words, reason, f"{type(exc).__name__}: {exc}"[:500], kept)
+            for create in proposal.creates:
+                create.title = without_stored_id(create.title) or create.title
             # Nothing stops on a question: the drop is filed at the confidence it has, and a doubt is kept on
             # its pages for the settle pass (raw sources never change and every page write is a revision, so
             # a filing mistake is cheap to redo, while a question blocks and costs the operator's attention).
@@ -1048,7 +1061,8 @@ class AtlasIngest:
             return Extracted(body, "link", title, meta | {"clip": clip.path}), [raw.path, clip.path]
         if raw.ocr_json.get("form") == "text":
             return Extracted(data.decode("utf-8", errors="replace"), "text"), [raw.path]
-        name = Path(raw.path).name
+        # The file's own name, not the stored one: the model titled pages "d02188…-received_file.xls" from it.
+        name = raw_name(raw.path)
         try:
             extracted = await self.extractors.extract(data, mime=raw.mime, name=name, path=path)
         except ExtractionError as exc:
@@ -1232,12 +1246,30 @@ def _kept_slug(trace: Sequence[Any]) -> str | None:
     return None
 
 
+TELEGRAM_NAMES = (
+    (re.compile(r"^video_note[-_]\d", re.IGNORECASE), "Video note"),
+    (re.compile(r"^(voice|audio)[-_]\d{5,}", re.IGNORECASE), "Voice note"),
+    (re.compile(r"^(photo|image)[-_]\d{5,}", re.IGNORECASE), "Photo"),
+    (re.compile(r"^video[-_]\d{5,}", re.IGNORECASE), "Video"),
+)
+"""The names Telegram gives files that had none: a page titled "video_note-305390735-330553.mp4" says
+less than "Video note, 2025-05-08"."""
+
+
+def file_title(raw: RawItemResult, when: str = "") -> str:
+    """What a file is called when nothing better is known: its own name, or for a name Telegram made up,
+    the kind of thing it is and the day it came."""
+    name = raw_name(raw.path)
+    for pattern, kind in TELEGRAM_NAMES:
+        if pattern.match(name):
+            return f"{kind}, {(when or raw.created_at)[:10]}"
+    return name
+
+
 def _kept_title(raw: RawItemResult, extracted: Extracted, words: str) -> str:
     """A kept page's title: the operator's first line, else the link or what the reader saw, else the file's name."""
     first = next((line.strip(" #>-*") for line in words.splitlines() if line.strip(" #>-*")), "")
-    name = Path(raw.path).name
-    name = name.split("-", 1)[1] if "-" in name else name
-    return (first or extracted.description or name or f"{extracted.form} {raw.created_at[:10]}")[:80].strip() or "Untitled"
+    return (first or extracted.description or file_title(raw) or f"{extracted.form} {raw.created_at[:10]}")[:80].strip() or "Untitled"
 
 
 def _untrusted_origin(drop: Mapping[str, Any]) -> str:
@@ -1335,6 +1367,8 @@ __all__ = [
     "find_candidates",
     "found_dates",
     "host_ask",
+    "TELEGRAM_NAMES",
+    "file_title",
     "imported_drop",
     "doubt_of",
     "mark_unsettled",

@@ -38,6 +38,7 @@ from daedalus.atlas.crypto import AtlasCipher, key_path_for
 from daedalus.atlas.embeddings import refresh_page, refresh_stale
 from daedalus.atlas.extract import LASTING_REASONS
 from daedalus.atlas.ingest import (
+    TELEGRAM_NAMES,
     AtlasIngest,
     DropRefused,
     Source,
@@ -49,7 +50,7 @@ from daedalus.atlas.ingest import (
     parse_proposal,
 )
 from daedalus.atlas.markdown import reconcile_vault, watch_vault
-from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult
+from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
 
 if TYPE_CHECKING:
@@ -410,6 +411,36 @@ class AtlasService:
                 "tokens": tokens, "measured": measure["measured"], "usd_per_drop": measure["usd_per_drop"],
                 "minutes": int(messages / rate) if rate else None,
                 "confirm": bool(paid and usd > self.config.confirm_import_usd), "threshold_usd": self.config.confirm_import_usd}
+
+    async def retitle(self) -> list[dict[str, Any]]:
+        """Give every page titled by a stored file's path (``d02188…-received_file.xls``) the name of what the
+        file is, and take a raw "Forwarded from peer -100…" out of its text. Each change is an ordinary
+        revision, so Undo on the page takes it back; a title that is already a name is left alone. Run by
+        the operator rather than guessed in a migration: it changes words a person may have kept on purpose."""
+        changed: list[dict[str, Any]] = []
+        rows, _total = await self.store.list_node_page(include_sensitive=True, limit=100_000)
+        for row in rows:
+            title = str(row["title"])
+            better = without_stored_id(title)
+            if better != title:
+                for pattern, kind in _TELEGRAM_FILE_NAMES:
+                    if pattern.match(better):
+                        better = f"{kind}, {str(row['created_at'])[:10]}"
+                        break
+            node = await self.store.get_node(row["slug"], include_sensitive=True)
+            if node is None:
+                continue
+            body = _PEER_FORWARD.sub("Forwarded message", node["body_md"])
+            if better == title and body == node["body_md"]:
+                continue
+            fields: dict[str, Any] = {}
+            if better != title:
+                fields |= {"title": better, "aliases": list(dict.fromkeys([*node["aliases"], title]))[:20]}
+            if body != node["body_md"]:
+                fields["body_md"] = body
+            updated = await self.store.patch_node(row["slug"], expected_version=node["version"], actor="operator", reason="titles read again", **fields)
+            changed.append({"slug": row["slug"], "before": title, "title": updated["title"], "version": updated["version"]})
+        return changed
 
     async def file_waiting(self, *, imported_only: bool = False) -> int:
         """File every drop that waits on a question as its proposal stands, without asking, each page marked
@@ -938,6 +969,12 @@ class AtlasService:
         task = asyncio.create_task(guarded(), name=f"atlas-{name}")
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+
+
+_PEER_FORWARD = re.compile(r"Forwarded from peer -?\d+")
+"""What the importer wrote before it named a forward's origin: an id the operator cannot read."""
+
+_TELEGRAM_FILE_NAMES = TELEGRAM_NAMES
 
 
 def _import_of(drop: Mapping[str, Any]) -> str:
