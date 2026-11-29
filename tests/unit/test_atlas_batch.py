@@ -10,14 +10,19 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from daedalus.atlas import ingest as atlas_ingest
+from daedalus.atlas import spend
 from daedalus.atlas.extract import Extractors
 from daedalus.atlas.ingest import AtlasIngest, ModelCompiler, batch_of, parse_batch
 from daedalus.config import AtlasConfig, Settings
+from daedalus.extensions import api_atlas, api_atlas_life
 from daedalus.extensions.atlas import AtlasService
 from daedalus.stores.atlas import AtlasStore
 from daedalus.stores.database import Database
@@ -54,7 +59,8 @@ def messages() -> list[tuple[datetime, str]]:
 def build(store: AtlasStore, ask: ScriptedAsk, **config: Any) -> AtlasService:
     ingest = AtlasIngest(store, extractors=Extractors(), compiler=ModelCompiler(ask), today=lambda: date(2026, 11, 29))
     atlas = AtlasConfig(usd_per_day=0, usd_per_import=0, **config)
-    service = AtlasService(store, ingest, config=lambda: atlas, watch=False, concurrency=2)
+    choice = spend.Choice("fake", "Fake", "fake-model", "fake", "metered", 0.5, "setting")
+    service = AtlasService(store, ingest, config=lambda: atlas, watch=False, concurrency=2, chooser=lambda: choice)
     service.timezone = UTC
     return service
 
@@ -254,3 +260,41 @@ async def test_hand_drops_are_still_filed_one_by_one(store: AtlasStore, db: Data
         await service.stop()
     assert ask.calls["atlas.compile"] == 2
     assert not await store.db.fetchall("SELECT 1 FROM atlas_episode_items")
+
+
+async def test_the_life_routes_journal_undo_runs_think_now_and_the_dry_run(filed: tuple[AtlasService, ScriptedAsk, str], store: AtlasStore,
+                                                                           db: Database, settings: Settings) -> None:
+    service, ask, job = filed
+    api = FastAPI()
+    app = SimpleNamespace(extensions={"atlas": service}, db=db, settings=settings)
+    api_atlas.register(api, app, lambda: {})  # type: ignore[arg-type]
+    api_atlas_life.register(api, app, lambda: {})  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://127.0.0.1") as client:
+        days = (await client.get(f"/api/atlas/import/{job}/days")).json()["days"]
+        assert [d["messages"] for d in days] == [10] * 6
+        dry = await client.post(f"/api/atlas/import/{job}/dry-run", json={})
+        assert dry.status_code == 200 and dry.json()["day"] == "2026-10-06" and dry.json()["dry_run"] is True
+        twins = [(await store.create_node(title="Пётр Ковалёв", kind="person", body_md=b, frontmatter={"settled": False}))["slug"]
+                 for b in ("Звонил про договор.", "Прислал счёт.")]
+        started = await client.post("/api/atlas/life/run", json={"wake": "night"})
+        assert started.status_code == 202 and started.json()["run_id"]
+        for _ in range(200):
+            runs = (await client.get("/api/atlas/runs")).json()
+            if runs["running"] is None and not service.life.running and runs["runs"] and all(r["status"] != "running" for r in runs["runs"]):
+                break
+            await asyncio.sleep(0.05)
+        assert {r["job"]: r["status"] for r in runs["runs"]}["settle"] == "done"
+        assert runs["cap"]["usd"] == 0.25 and runs["spend_24h"]["by_purpose"]["atlas.life.settle"]["calls"] == 1
+        entries = (await client.get("/api/atlas/journal")).json()["entries"]
+        merge = next(e for e in entries if e["action"] == "merged")
+        assert set(twins) <= set(merge["slugs"]) and merge["can_undo"]
+        undone = await client.post(f"/api/atlas/journal/{merge['id']}/undo")
+        assert undone.status_code == 200 and set(twins) <= set(undone.json()["reverted"])
+        assert (await client.post(f"/api/atlas/journal/{merge['id']}/undo")).status_code == 409
+        assert (await client.post("/api/atlas/life/run", json={"wake": "dates"})).status_code == 422
+        drop = next(d for d in await store.list_drops(limit=200) if d["trace"][0].get("import") == job)
+        trace = (await client.get(f"/api/atlas/drops/{drop['id']}")).json()["trace"]
+        assert any("Filed with 9 others in [[" in step["text"] for step in trace)
+        back = (await client.post(f"/api/atlas/drops/{drop['id']}/undo")).json()
+        assert back["batch"] and len(back["batch"]["drops"]) == 10
+    assert ask.calls["atlas.compile"] == 7
