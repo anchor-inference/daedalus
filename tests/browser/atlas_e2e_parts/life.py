@@ -186,7 +186,8 @@ def _run(host: Any, wrapped: Wrapped) -> None:
     wait(lambda: quiet(host), "the import's wake to end", 180)
     state = host.call(lambda app: _job_state(app, job), timeout=60)
     assert state["levels"].get("day") == 6, state["levels"]
-    assert state["levels"].get("week") == 3 and state["levels"].get("month") == 1, f"three weeks and one month: {state['levels']}"
+    runs = [(r["wake"], r["job"], r["status"], r["summary"][:120]) for r in ok(host.api.get("/api/atlas/runs?limit=40"))["runs"]]
+    assert state["levels"].get("week") == 3 and state["levels"].get("month") == 1, f"three weeks and one month: {state['levels']}; runs {runs}"
     assert any(q["level"] in ("week", "month") for q in state["quotes"]), "the roll-ups quote"
     for quote in state["quotes"]:
         assert " ".join(quote["quote"].split()) in " ".join(quote["extracted_text"].split()), f"not the message's own words: {quote['quote']!r}"

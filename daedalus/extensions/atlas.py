@@ -743,6 +743,11 @@ class AtlasService:
             trace=[{"step": "queued", "files": [f.id for f in files[1:]], "source": source_ref, "untrusted": source_kind,
                     "import": job or None, "at": when.isoformat()}],
         )
+        # A saved message happened when it was sent, not when the import read it: the chronicle files it under
+        # that day, and an import of three years would otherwise be one day's episode.
+        ids = [raw_id, *[f.id for f in files[1:]]]
+        await self.store.db.execute(f"UPDATE atlas_raw_items SET occurred_at = ? WHERE occurred_at IS NULL AND id IN ({','.join('?' for _ in ids)})",
+                                    (when.isoformat(), *ids))
         self._enqueue(str(drop["id"]))
         return str(drop["id"])
 
