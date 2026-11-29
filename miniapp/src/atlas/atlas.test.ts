@@ -47,6 +47,11 @@ describe("the stream", () => {
     expect(mergeDrop(list, { ...drop("b", "2026-11-28T11:00:00Z"), status: "failed" }).map((d) => `${d.id}:${d.status}`)).toEqual(["c:done", "b:failed", "a:done"]);
     expect(mergeDrop(list, drop("d", "2026-11-28T13:00:00Z")).map((d) => d.id)).toEqual(["d", "c", "b", "a"]);
   });
+  it("keeps a filed drop filed when the send's older answer arrives after the event", () => {
+    const filed = { ...drop("e", "2026-11-28T13:00:00Z"), updated_at: "2026-11-28T13:00:02Z" };
+    const late = { ...drop("e", "2026-11-28T13:00:00Z", "queued"), updated_at: "2026-11-28T13:00:00Z" };
+    expect(mergeDrop([filed, ...list], late).map((d) => `${d.id}:${d.status}`)[0]).toBe("e:done");
+  });
   it("replaces the row drawn before the host answered", () => {
     const local = mergeDrop(list, drop("local-1", "2026-11-28T13:00:00Z", "queued"));
     expect(mergeDrop(local, drop("real", "2026-11-28T13:00:01Z", "queued"), "local-1").map((d) => d.id)).toEqual(["real", "c", "b", "a"]);

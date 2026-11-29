@@ -106,6 +106,11 @@ export function dropMoving(status: DropStatus): boolean {
 /** Merges a fresh copy of one drop into a page of the stream, newest first, without moving the rest.
  *  An optimistic row (its id is the client's) is replaced by the host's copy that echoes it. */
 export function mergeDrop(list: Drop[], drop: Drop, replaces?: string): Drop[] {
+  // An older copy never replaces a newer one. The send's own answer (the drop as it was queued) can arrive
+  // after the event of its filing has already been read: written over that, a filed drop stayed "queued"
+  // with no further event to correct it, which a real-host check caught on a two-file drop.
+  const held = list.find((d) => d.id === drop.id);
+  if (held && held.updated_at && drop.updated_at && held.updated_at > drop.updated_at) return list;
   const without = list.filter((d) => d.id !== drop.id && d.id !== replaces);
   const at = without.findIndex((d) => d.created_at < drop.created_at);
   if (at < 0) return [...without, drop];
