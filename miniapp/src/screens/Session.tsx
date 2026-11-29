@@ -2127,8 +2127,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
               {/* An imported chat begins with where it came from, above whatever older pages load. */}
               {detail?.imported && <ImportBanner sessionId={id} origin={detail.imported} toast={toast} onPulled={() => void load(true)} />}
               {/* A chat with nothing in it says so where the conversation will be: a blank page above the
-                  composer read as one that had not loaded. */}
-              {detail && !detail.imported && turns.length === 0 && !busy && !sendingMessages.length && (
+                  composer read as one that had not loaded.  A host screen that brings its own opening words for an
+                  empty conversation (the Archivist's) is left to say them: two empty states stacked pushed
+                  the composer off a phone's screen. */}
+              {detail && !detail.imported && turns.length === 0 && !busy && !sendingMessages.length && !(embedded && flow) && (
                 <div className="chat-empty" role="status">
                   <Icon name="chat" size={20} />
                   <b>{t("session.empty")}</b>
