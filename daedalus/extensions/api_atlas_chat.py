@@ -22,8 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 
-from daedalus.atlas.spend import price_of
 from daedalus.atlas.context import FULL_OPEN, assistant_context, delta
+from daedalus.atlas.spend import price_of
 from daedalus.extensions.api_atlas_telegram import telegram_services
 from daedalus.extensions.atlas import atlas_service
 from daedalus.memory.privacy import PRIVATE_KEY

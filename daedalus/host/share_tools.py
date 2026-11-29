@@ -109,7 +109,7 @@ GOES: dict[str, str] = {
     # The ordinary chats' reader of the wiki, and the Archivist's own registry (whose conversation is never
     # shared at all; classified anyway, so a tool moved between registries is still decided).
     **dict.fromkeys(("AtlasAsk", "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "Timeline", "WikiRead", "WikiCreate", "WikiPatch", "WikiReshape", "WikiMerge",
-                     "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
+                     "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext", "RemindMe",
                      "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages"), "wiki"),
     # The assistant's reads by period and episode and beyond the wiki (the chats' memory, the profile, the chats),
     # its reshaping and its reminders.
