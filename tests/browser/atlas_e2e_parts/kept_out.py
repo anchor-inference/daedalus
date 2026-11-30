@@ -131,6 +131,9 @@ def _expired(host: Host, browser: Browser, word: Callable[[str, str], str]) -> N
     assert _live(host, planted["pages"]) == planted["pages"], "an expired proposal removed something"
     shot(page, "kept-out-expired")
     context.close()
+    # Out of the conversation's way for the parts after this one: a week on, the line is gone too.
+    host.call(lambda app: app.db.execute("UPDATE atlas_removals SET expires_at = ? WHERE id = ?",
+                                         ((datetime.now(UTC) - timedelta(days=8)).isoformat(), made["id"])))
 
 
 def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:

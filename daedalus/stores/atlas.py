@@ -1810,6 +1810,8 @@ class AtlasStore:
         if decided:
             sealed = [str(r["raw_id"]) for r in await self.db.fetchall("SELECT raw_id FROM atlas_episode_items WHERE episode_slug = ?", (slug,))]
             await self.dismiss_for(current, sealed=sealed)
+            if current.get("role") == "episode":
+                await self.above_lose(str((current.get("frontmatter") or {}).get("level") or ""), sealed)
 
         await self._announce(
             "atlas.node.changed",

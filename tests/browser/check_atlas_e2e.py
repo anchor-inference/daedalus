@@ -131,13 +131,15 @@ def main(then: Callable[[Host, Any], None] | None = None) -> int:
                 module.run(host, browser, word)
                 print(f"  {name}: ok ({time.monotonic() - started:.1f} s)")
                 if then is None and hasattr(module, "before_restart"):
-                    carried.append((name, module, module.before_restart(host)))
+                    carried.append((name, module, None))
             if then is not None:
                 then(host, browser)
                 context.close()
                 browser.close()
                 clip.shutdown()
                 return 0
+            # Last, so what a part leaves for the next host does not stand in the way of the parts after it.
+            carried = [(name, module, module.before_restart(host)) for name, module, _ in carried]
             restart = not ONLY or "restart" in ONLY
             if restart:
                 if ONLY and "telegram" not in ONLY:

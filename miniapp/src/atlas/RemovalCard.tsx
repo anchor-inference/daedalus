@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { absDate, bytes, relTimeLong } from "../format";
+import { absDate, bytes, clock } from "../format";
 import { DICT, plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { invalidate, useQuery } from "../store";
@@ -168,7 +168,7 @@ export function RemovalCard({ removal, toast, phone, bare, onAnswered }: { remov
       {removal.expires_at && (
         <div className="atlas-removal-expires" data-part="removal-expires">
           <Icon name="clock" size={14} />
-          <span>{t("atlas.remove.expires", { rel: relTimeLong(removal.expires_at), date: absDate(removal.expires_at) })}</span>
+          <span>{t("atlas.remove.expires", { date: absDate(removal.expires_at), time: clock(removal.expires_at) })}</span>
         </div>
       )}
       <div className="approval-actions atlas-removal-actions">

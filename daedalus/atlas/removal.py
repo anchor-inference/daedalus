@@ -350,7 +350,7 @@ async def sources_page(store: Any, *, text: str = "", group: str = "", state: st
         narrow_params.append(state)
     total = await store.db.fetchone(f"SELECT count(*) AS n FROM atlas_raw_items r WHERE {narrowed}", narrow_params)
     rows = await store.db.fetchall(
-        f"""SELECT r.id, r.source_kind, r.source_ref, r.path, r.mime, r.size, coalesce(r.occurred_at, r.created_at) AS at,
+        f"""SELECT r.id, r.source_kind, r.source_ref, r.path, r.mime, r.size, coalesce(r.occurred_at, r.created_at) AS at, substr(r.extracted_text, 1, 240) AS lead,
                    {GROUP_SQL} AS g, {STATE_SQL} AS state
             FROM atlas_raw_items r WHERE {narrowed} ORDER BY at DESC, r.id DESC LIMIT ? OFFSET ?""",
         [*narrow_params, max(1, min(limit, 500)), max(0, offset)])
@@ -363,7 +363,10 @@ async def sources_page(store: Any, *, text: str = "", group: str = "", state: st
                     JOIN json_each(n.raw_refs_json) ref ON ref.value = r.id OR ref.value = r.path
                     WHERE r.id IN ({marks}) ORDER BY n.role != '', n.updated_at DESC""", ids):
             cited.setdefault(str(row["id"]), []).append({"slug": str(row["slug"]), "title": str(row["title"])})
-    items = [{"id": str(r["id"]), "group": str(r["g"]), "name": raw_name(str(r["path"])), "mime": str(r["mime"] or ""), "size": int(r["size"] or 0),
+    # A message or a clip is named by its first words: "message.txt" a thousand times says nothing.
+    items = [{"id": str(r["id"]), "group": str(r["g"]),
+              "name": (" ".join(str(r["lead"] or "").split())[:140] if str(r["g"]) in ("message", "link") and str(r["lead"] or "").strip() else "")
+              or raw_name(str(r["path"])), "mime": str(r["mime"] or ""), "size": int(r["size"] or 0),
               "at": str(r["at"] or ""), "origin": origin_of(str(r["source_kind"]), str(r["source_ref"] or "")), "state": str(r["state"]),
               "pages": cited.get(str(r["id"]), [])[:3], "pages_total": len(cited.get(str(r["id"]), []))} for r in rows]
     return {"items": items, "total": int(total["n"]) if total else 0, "offset": max(0, offset), "groups": totals,

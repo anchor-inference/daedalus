@@ -157,6 +157,14 @@ def remove_picked(page: Page) -> None:
     page.locator(".atlas-removal-sheet [data-action='removal-list']").click()
 
 
+def pick_sources(page: Page) -> None:
+    page.locator("[data-action='sources-pick']").click()
+    for index in range(3):
+        page.locator(".atlas-srclist-row.picking").nth(index).locator("input").click()
+    page.locator("[data-action='sources-remove']").click()
+    page.locator(".atlas-removal-sheet [data-removal]").wait_for()
+
+
 def stub_states() -> list[State]:
     import check_atlas_rich
     from api_stub import ATLAS
@@ -293,6 +301,8 @@ def stub_states() -> list[State]:
         State("tg-failed", "/atlas/sources/telegram", "telegram", before=importing("failed", 870)),
         State("tg-try-day", "/atlas/sources/telegram", "telegram", before=signed_in, act=try_day),
         State("vault", "/atlas/sources/vault", "vault", main=True),
+        State("sources-all", "/atlas/sources/all", "sources-all", main=True, wait=".atlas-srclist-row"),
+        State("sources-all-remove", "/atlas/sources/all", "sources-all", wait=".atlas-srclist-row", act=pick_sources),
         State("settings", "/atlas/settings", "settings", main=True),
         State("app-settings", "/settings/atlas", "settings"),
         State("capture", "/atlas", "capture", act=capture),
@@ -360,6 +370,7 @@ def host_states(host: Any) -> list[State]:
         State("incoming", "/atlas/sources/incoming", "incoming", main=True),
         State("telegram", "/atlas/sources/telegram", "telegram", main=True),
         State("vault", "/atlas/sources/vault", "vault"),
+        State("sources-all", "/atlas/sources/all", "sources-all"),
         State("settings", "/atlas/settings", "settings"),
         # The host's own refusal for a page that is not there: the page words it, never "Atlas node not found: <slug>".
         State("page-missing", "/atlas/memory/pages/no-such-page", "page"),
