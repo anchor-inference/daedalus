@@ -287,13 +287,21 @@ async def wiki_search(context: ToolContext, query: str, kinds: list[str] | None 
                     import_job=import_job, settled=settled)
     except AtlasError as exc:
         return _refused(context, exc)
+    loose = ""
     if cluster:
         found = await search(service, query, include_sensitive=True, kinds=kinds or None, cluster=cluster, limit=max(1, min(int(limit), 50)))
     else:
         found = await service.search(query, include_sensitive=True, limit=max(1, min(int(limit), 50)), f=f)
+        narrowed = role is not None or period_from or period_to or person or episode or import_job or settled is not None
+        if not found and query.strip() and not narrowed:
+            # The ranked search wants every word of the query in one page; a query of alternatives ("films series
+            # anime") found nothing nine times out of twenty-seven in a real conversation. The candidate search
+            # takes any word, any alias and the meaning; a filter it cannot apply keeps the strict answer.
+            found = await search(service, query, include_sensitive=True, kinds=kinds or None, limit=max(1, min(int(limit), 50)))
+            loose = " (no page holds every word; these match some of them or the meaning)"
     if not found:
         return ok(context, f"no page matches {query!r}", count=0)
-    return ok(context, f"{len(found)} page(s):\n" + "\n".join(_line(node) + _when(node) for node in found), count=len(found))
+    return ok(context, f"{len(found)} page(s){loose}:\n" + "\n".join(_line(node) + _when(node) for node in found), count=len(found))
 
 
 WIKI_LIST_BY = ("period", "import", "person", "kind", "role", "recent", "unsettled", "children")
@@ -949,7 +957,11 @@ TOOLS = [atlas_ask]
 
 
 def build_archivist() -> list[Tool]:
-    """The Archivist's own tools and the read-only Telegram ones, guarded like every discovered tool."""
-    return [_guarded(t() if isinstance(t, type) else t) for t in (*ATLAS_TOOLS, *ATLAS_TELEGRAM_TOOLS)]
+    """The Archivist's own tools, its helpers and queries, and the read-only Telegram ones, guarded like every discovered tool."""
+    # Imported here: both modules build on this one's search and hand-over.
+    from daedalus.tools.atlas_helpers import ATLAS_HELPER_TOOLS
+    from daedalus.tools.atlas_query import ATLAS_QUERY_TOOLS
+
+    return [_guarded(t() if isinstance(t, type) else t) for t in (*ATLAS_TOOLS, *ATLAS_HELPER_TOOLS, *ATLAS_QUERY_TOOLS, *ATLAS_TELEGRAM_TOOLS)]
 
 __all__ = ["ATLAS_TOOLS", "HOOK", "TOOLS", "WHY_REQUIRED", "build_archivist", "handed_pages", "handover_text", "search", "service_of"]

@@ -775,3 +775,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
   .atlas-legend-head { min-width: var(--ctl-h); justify-content: center; }
   .atlas-made { align-items: center; }
 }
+
+/* The assistant's helpers under its conversation: ordinary subagent cards, with where each one works marked
+   plainly, since one on the operator's machine is a different thing to trust and to stop. */
+.atlas-helpers { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0; min-width: 0; }
+.subagent-place { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 2px 7px 2px 6px; border-radius: var(--radius-xs); font-size: var(--fs-12); font-weight: 500; white-space: nowrap; color: var(--fg-2); background: color-mix(in srgb, var(--fg-2) 12%, transparent); }
+.subagent-place[data-where="host"] { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }

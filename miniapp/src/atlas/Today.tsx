@@ -21,6 +21,7 @@ import { Button } from "../ui/primitives";
 import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
 import { invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
+import { Helpers } from "./Helpers";
 import { PreviewCard, usePreview } from "./WikiView";
 import type { AssistantView, Brief, BriefItem, JournalEntry, Nudge, NudgeResult, Today, WeekReview } from "./types";
 
@@ -267,6 +268,7 @@ function StateBlock({ today, view }: { today: Today; view: AssistantView | undef
       {/* The compiling cap of 0 is "no limit" (the life's 0 is "nothing at all"): it read "$0.01 of $0". */}
       <div><dt>{t("atlas.state.compile")}</dt><dd className="num">{s.spend.caps.compile > 0 ? t("atlas.state.of", { spent: usd(s.spend.compile_today), cap: usd(s.spend.caps.compile) }) : t("atlas.state.noCap", { spent: usd(s.spend.compile_today) })}</dd></div>
       <div><dt>{t("atlas.state.life")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.life_24h), cap: usd(s.spend.caps.life) })}</dd></div>
+      {s.spend.helpers_24h !== undefined && <div><dt>{t("atlas.state.helpers")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.helpers_24h), cap: usd(s.spend.caps.helpers ?? 0) })}</dd></div>}
       {s.next_run_at && <div><dt>{t("atlas.state.next")}</dt><dd className="num">{relTime(s.next_run_at)}</dd></div>}
     </dl>
   );
@@ -465,7 +467,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("today"))} toast={toast} embedded headless
                 banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
-                flow={<Offers sessionId={sessionId} toast={toast} />} placeholder={t("atlas.today.composer")} composerSave={save}
+                flow={<><Offers sessionId={sessionId} toast={toast} /><Helpers sessionId={sessionId} toast={toast} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
           )}

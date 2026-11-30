@@ -250,7 +250,7 @@ export type Today = {
   review?: WeekReview | null;
   nudges: Nudge[];
   did: { run_id: string | null; at: string | null; summary: string; entries: JournalEntry[] } | null;
-  state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; caps: { compile: number; life: number } }; next_run_at: string | null };
+  state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; helpers_24h?: number; caps: { compile: number; life: number; helpers?: number } }; next_run_at: string | null };
 };
 export type NudgeResult = { nudge: Nudge; resolution?: string; learned?: string;
   result?: { type: "opened" | "asked" | "collected" | string; link?: string; session_id?: string; slug?: string } };

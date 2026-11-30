@@ -33,6 +33,7 @@ const DEFAULTS: AtlasSection = {
   usd_per_day: 1, usd_per_import: 3, confirm_import_usd: 0.5, auto_usd_per_mtok: 2, questions_open: 5, question_every: 100,
   chat_preset: "", read_chats: false, brief: true, brief_time: "08:30", review_day: "sun", review_time: "18:00", nudges_per_day: 3,
   brief_telegram: false, brief_push: false, life: true, life_usd_per_day: 0.25,
+  helpers: true, helpers_where: "container", helpers_host_unasked: false, helpers_usd_per_day: 1,
   enrich: true, enrich_public_channels: true, enrich_search_drops: true, enrich_search_imports: false,
   enrich_fetches_per_drop: 4, enrich_fetches_per_import: 300, enrich_kb_per_drop: 600, enrich_seconds_per_drop: 30,
   enrich_channel_posts: 5, enrich_channel_hours: 24,
@@ -201,6 +202,21 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
         <NumRow id="atlas-life-cap" setting="atlas.life_usd_per_day" title={t("settings.atlas.lifeCap")} desc={t("settings.atlas.lifeCap.sub")} unit="$"
           value={atlas.life_usd_per_day ?? 0.25} min={0} max={100} step={0.05} onSave={(life_usd_per_day) => put({ life_usd_per_day })} />
         {atlas.enabled && <LifeRuns />}
+      </SetGroup>
+      <SetGroup title={t("settings.atlas.group.helpers")} help={t("settings.atlas.group.helpers.help")} data-setting="atlas.helpers">
+        <Row title={t("settings.atlas.helpers")} desc={t("settings.atlas.helpers.sub")} data-setting="atlas.helpers_on">
+          <Switch checked={atlas.helpers !== false} label={t("settings.atlas.helpers")} onChange={(helpers) => put({ helpers })} />
+        </Row>
+        <Row title={t("settings.atlas.helpersWhere")} desc={t("settings.atlas.helpersWhere.sub")} data-setting="atlas.helpers_where">
+          <Select value={atlas.helpers_where ?? "container"} label={t("settings.atlas.helpersWhere")} disabled={atlas.helpers === false}
+            options={[{ id: "container", label: t("subagents.place.container") }, { id: "host", label: t("subagents.place.host") }]}
+            onChange={(where) => put({ helpers_where: where === "host" ? "host" : "container" })} />
+        </Row>
+        <Row title={t("settings.atlas.helpersUnasked")} desc={t("settings.atlas.helpersUnasked.sub")} data-setting="atlas.helpers_host_unasked">
+          <Switch checked={!!atlas.helpers_host_unasked} disabled={atlas.helpers === false} label={t("settings.atlas.helpersUnasked")} onChange={(helpers_host_unasked) => put({ helpers_host_unasked })} />
+        </Row>
+        <NumRow id="atlas-helpers-cap" setting="atlas.helpers_usd_per_day" title={t("settings.atlas.helpersCap")} desc={t("settings.atlas.helpersCap.sub")} unit="$"
+          value={atlas.helpers_usd_per_day ?? 1} min={0} max={100} step={0.1} onSave={(helpers_usd_per_day) => put({ helpers_usd_per_day })} />
       </SetGroup>
       <SetGroup title={t("settings.atlas.group.models")}>
         <Row title={t("settings.atlas.compile")} desc={t("settings.atlas.compile.sub")} stack data-setting="atlas.compile_preset">

@@ -1376,6 +1376,8 @@ export type SessionToolGroup = {
 export type SubagentNotice = { state: "parked" | "held"; cause: string; name: string; session_id: string; detail?: string; budget?: boolean; held?: boolean };
 
 export type SubagentView = {
+  /** Where its commands run: the sandbox or the operator's machine. */
+  where?: "container" | "host";
   session_id: string;
   name: string | null;
   running: boolean;
@@ -2529,6 +2531,7 @@ export type Settings = {
     usd_per_day?: number; usd_per_import?: number; confirm_import_usd?: number; auto_usd_per_mtok?: number; questions_open?: number; question_every?: number;
     chat_preset?: string; read_chats?: boolean; brief?: boolean; brief_time?: string; review_day?: string; review_time?: string; nudges_per_day?: number;
     brief_telegram?: boolean; brief_push?: boolean; life?: boolean; life_usd_per_day?: number;
+    helpers?: boolean; helpers_where?: "container" | "host"; helpers_host_unasked?: boolean; helpers_usd_per_day?: number;
     enrich?: boolean; enrich_public_channels?: boolean; enrich_search_drops?: boolean; enrich_search_imports?: boolean;
     enrich_fetches_per_drop?: number; enrich_fetches_per_import?: number; enrich_kb_per_drop?: number; enrich_seconds_per_drop?: number;
     enrich_channel_posts?: number; enrich_channel_hours?: number };

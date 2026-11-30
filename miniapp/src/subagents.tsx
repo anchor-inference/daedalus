@@ -331,7 +331,12 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
 
 /** One helper as a card: who and how it stands, what it does now, its task, what it runs on and has
  *  spent, and how its last run ended. The head opens its conversation in the tab; the task unfolds in place. */
-function SubagentCard({ child, now, onOpen, onOpenFull, onStop }: { child: SubagentView; now: number; onOpen: () => void; onOpenFull: () => void; onStop: () => void }) {
+export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = false }: {
+  child: SubagentView; now: number; onOpen: () => void; onOpenFull: () => void; onStop: () => void;
+  /** Mark where its commands run. Atlas's helpers may run on the operator's machine, and that is a different
+   *  thing to trust and to stop; an ordinary chat's helpers all work beside it, so the mark would be noise there. */
+  place?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const phase = subagentPhase(child);
   const active = subagentActive(phase);
@@ -356,6 +361,7 @@ function SubagentCard({ child, now, onOpen, onOpenFull, onStop }: { child: Subag
     <article className="subagent-card" data-subagent={child.session_id} data-phase={phase}>
       <button type="button" className="subagent-card-head" onClick={onOpen} title={t("subagents.open.transcript")}>
         <span className="subagent-name truncate">{name}</span>
+        {place && child.where && <span className="subagent-place" data-where={child.where} title={t(`subagents.place.${child.where}.title`)}><Icon name={child.where === "host" ? "monitor" : "shield"} size={12} />{t(`subagents.place.${child.where}`)}</span>}
         <span className="subagent-chip" data-phase={phase}><span className={`sub-dot ${subagentState(child)}`} aria-hidden="true" /><Icon name={PHASE_ICON[phase]} size={12} />{t(PHASE_WORD[phase])}</span>
         <span className="grow" />
         {when && <span className="subagent-when" title={whenTitle}>{when}</span>}
