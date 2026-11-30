@@ -14,6 +14,8 @@ That proves the mechanics on the real host; no real model judges a real batch he
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 import time
 from collections import Counter
@@ -196,8 +198,14 @@ def _run(host: Any, wrapped: Wrapped) -> None:
         assert " ".join(quote["quote"].split()) in " ".join(quote["extracted_text"].split()), f"not the message's own words: {quote['quote']!r}"
     assert len(state["pages"]) <= 15, f"the import made {len(state['pages'])} pages"
     journal = ok(host.api.get("/api/atlas/journal?limit=200"))["entries"]
-    digest = [e for e in journal if e["action"] == "digest" and "60 messages" in e["summary"]]
+    said = "60 messages" if os.environ.get("LANG_UI", "ru") == "en" else "60 сообщений"
+    digest = [e for e in journal if e["action"] == "digest" and said in e["summary"]]
     assert digest, f"no digest of the import in the journal: {[e['summary'] for e in journal][:5]}"
+    # What the background says it did is a sentence in his language: no statistics line, no slug, no ISO title.
+    for _wake, _job, _status, summary in runs:
+        assert not re.search(r"open_count|vectors \d|\b(merged|episodes rolled up|import digests)\b", summary), f"an internal summary: {summary!r}"
+    for entry in journal:
+        assert not any(slug in entry["summary"] for slug in entry["slugs"] if "-" in slug), f"a slug in the journal: {entry['summary']!r}"
     # "Think now" twice: the first may work, the second finds nothing new and makes no call at all.
     think_now(host)
     journal = ok(host.api.get("/api/atlas/journal?limit=200"))["entries"]

@@ -26,7 +26,7 @@ from typing import Any
 
 from protocore.contracts.types import MessageRole, TextBlock
 
-from daedalus.host import user_style
+from daedalus.host import helper_models, user_style
 from daedalus.host.guest_turns import METADATA_KEY, guest_runs, is_guest, talk_runs
 from daedalus.host.prompts import without_turn_context
 
@@ -79,13 +79,10 @@ def _same(text: str) -> str:
 
 
 def helper_preset(manager: Any, wanted: str = "") -> str:
-    """The preset a helper call goes to: ``wanted`` when it names one, else the guess's own, else a
-    middle one of the table, as the action review uses."""
-    presets = manager.config.presets
-    if wanted and wanted in presets:
-        return wanted
-    own = manager.config.assist.predict_preset
-    return own if own in presets else (manager.config.middle_preset() or "")
+    """The preset a helper call goes to: ``wanted`` when it names one, else the guess's own, else the
+    price rule's (:mod:`daedalus.host.helper_models`); "" when nothing safe is configured."""
+    config = manager.config
+    return helper_models.helper_preset(config, getattr(manager, "providers", None), wanted if wanted in config.presets else config.assist.predict_preset)
 
 
 async def spent_today(db: Any, purpose: str) -> float:
@@ -174,6 +171,8 @@ class Predictor:
             if kept is not None and kept[0] == last:
                 return {"text": kept[1]}
             preset = helper_preset(manager)
+            if not preset:
+                return {"text": "", "skipped": "no_model"}
             provider, model = manager.providers.rungs_for(manager.config, preset or None)[0]
             if not manager.provider_costs_nothing(provider.endpoint.id, model) and await self.spent_today() >= settings.predict_usd_per_day:
                 return {"text": "", "skipped": "cap"}

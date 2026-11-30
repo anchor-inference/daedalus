@@ -236,6 +236,8 @@ def account_view(row: Any, calendar_id: str | None = None, conflicts: int = 0, c
     elif row["provider"] == "google_session":
         view["writes"] = bool(credentials.get("writes"))
         view["pending_writes"] = len(credentials.get("pending") or {})
+        # Repeating events and changed occurrences the signed-in path cannot write: kept here, said why.
+        view["held_writes"] = len(credentials.get("held") or [])
     view["calendar_id"] = calendar_id
     view["calendars"] = calendars or []
     view["status"] = sync_status(row)
@@ -510,6 +512,9 @@ class CalendarStore:
             "pending_sync": bool(row["dirty"]) or (master is not None and bool(master["dirty"])),
             "conflict": bool(row["conflict"]) or (master is not None and bool(master["conflict"])),
         }
+        # A Google calendar reached through the signed-in browser writes plain events only: a change to a
+        # repeating one waits with this reason rather than as a pending change that never goes.
+        view["sync_held"] = "repeating" if view["pending_sync"] and calendar["kind"] == "google_session" and (view["recurring"] or master is not None) else None
         if all_day:
             view["start_date"] = start_at[:10]
             view["end_date"] = end_at[:10]

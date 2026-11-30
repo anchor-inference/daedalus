@@ -401,7 +401,7 @@ async def review(ask: Ask, prompt: str, *, preset: str, timeout: float, cut: int
         return Verdict("ask", f"the review did not answer within {timeout:.0f} s", failed=True, elapsed_ms=int((time.monotonic() - started) * 1000))
     except Exception as exc:  # noqa: BLE001 — see the module's note: the review fails closed, to a question
         logger.warning("the action review could not be made: %s", exc)
-        return Verdict("ask", f"the review could not be made ({type(exc).__name__})", failed=True, elapsed_ms=int((time.monotonic() - started) * 1000))
+        return Verdict("ask", f"the review could not be made ({type(exc).__name__}: {exc})"[:300], failed=True, elapsed_ms=int((time.monotonic() - started) * 1000))
     elapsed = int((time.monotonic() - started) * 1000)
     parsed = parse_verdict(answer)
     if parsed is None:

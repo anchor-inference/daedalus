@@ -183,6 +183,7 @@ from daedalus.harness import conditions as member_conditions
 from daedalus.harness.capabilities import CAPABILITIES
 from daedalus.host import (
     attached_files,
+    background_roles,
     capabilities,
     component_install,
     git_branch,
@@ -238,7 +239,7 @@ from daedalus.speech import tts_catalog
 from daedalus.speech.embedding_catalog import MODEL as SEARCH_MODEL
 from daedalus.speech.engine import CACHE as ENGINE_CACHE
 from daedalus.speech.engine import SAMPLE_RATE, SpeechError, clamp_rate
-from daedalus.speech.service import note_transcribers, recogniser_available, transcribe_recording
+from daedalus.speech.service import CLOUD, note_transcribers, recogniser_available, transcribe_recording
 from daedalus.speech.tts_engine import CACHE as VOICE_CACHE
 from daedalus.speech.tts_engine import MAX_SPEED, MIN_SPEED, TtsError
 from daedalus.speech.tts_service import MEDIA_TYPE_HEADER, SEQUENCE_TYPE
@@ -253,7 +254,7 @@ from daedalus.stores.harness import HarnessStore
 from daedalus.stores.inference_budget import InferenceBudget
 from daedalus.stores.media import MEDIA_TENANT
 from daedalus.stores.projects import Project, ProjectError
-from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, provider_speed, run_speeds
+from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, RATE_SQL, provider_speed, run_speeds
 from daedalus.stores.quota import quota_forecast
 from daedalus.stores.sqlite import ReceiptConflict, message_text
 from daedalus.stores.staff import ACTIVE_STATUSES, HARNESSES, Staff, StaffBusy, StaffError
@@ -2246,8 +2247,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     @api.post("/api/conversation-search/model")
     async def search_download(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         service = await conversation_search()
-        service.downloads.start(SEARCH_MODEL.id)
-        return await service.status()
+        return await service.download()
 
     @api.post("/api/conversation-search/model/cancel")
     async def search_cancel(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -3152,7 +3152,12 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # The door narrows the stream to the link's session; what of that session the visitor may see
             # is narrowed here, by type and by the link's terminal setting (``events.visitor_keeps``).
             row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
-            keep = visitor_keeps(share_policy.terminals(share_policy.parse(row["policy"] if row is not None else None)))
+            terminals = share_policy.terminals(share_policy.parse(row["policy"] if row is not None else None))
+            boxed: set[str] = set()
+            if terminals == "container":
+                rows = await app.db.fetchall("SELECT id FROM terminals WHERE owner_kind = 'session' AND owner_id = ? AND env = 'container'", (session,))
+                boxed = {str(found["id"]) for found in rows}
+            keep = visitor_keeps(terminals, boxed)
         frames = event_stream(
             manager.bus, flt, after=cursor, is_disconnected=request.is_disconnected, client=client, kind=kind,
             on_open=opened, on_close=closed, keep=keep,
@@ -3622,7 +3627,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "local": app.speech.state(),
         }
 
-    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str) -> dict[str, Any]:
+    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str, *, local_only: bool = False) -> dict[str, Any]:
         """A recording from the site's microphone → its words, marked as a transcript, for a composer.
 
         A recording that could not be transcribed is kept in ``kept``, not deleted: the error names
@@ -3658,7 +3663,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         else:
             raise HTTPException(422, "send the audio, or the name of a kept recording")
         try:
-            transcript = await transcribe_recording(app.speech, app.config, manager, target)
+            transcript = await transcribe_recording(app.speech, app.config, manager, target, local_only=local_only)
         except TranscriptionError as exc:
             logger.warning("voice note %s kept after a failed transcription: %s", target.name, exc)
             raise HTTPException(502, {"message": str(exc), "recording": target.name}) from exc
@@ -3691,8 +3696,22 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         recording: str = Form(""),
         _: dict[str, Any] = Depends(auth),
     ) -> dict[str, Any]:
-        """A voice note in a session's composer; see ``transcribe_into``."""
-        return await transcribe_into(await session_recordings(session_id), audio, recording)
+        """A voice note in a session's composer; see ``transcribe_into``.
+
+        A live link's visitor's note is the link's spending like any call their turn makes. A local model
+        costs nothing and is counted as nothing. The endpoint is priced by nobody here, so under a money
+        limit it is what an unpriced model is: left out unless the link allows unpriced models, and the
+        note refused when nothing else can hear it. Before, it ran outside the link's spend whatever the
+        link said."""
+        local_only = False
+        if _.get("via") == "share":
+            row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
+            policy = share_policy.parse(row["policy"] if row is not None else None)
+            local_only = policy.get("budget_usd") is not None and policy.get("allow_unpriced") is False
+            if local_only and not any(who.kind != CLOUD for who in note_transcribers(app.speech, app.config)):
+                raise HTTPException(403, {"message": "this link counts what it spends and the speech-to-text service has no known price; type the message instead",
+                                          "code": "unpriced"})
+        return await transcribe_into(await session_recordings(session_id), audio, recording, local_only=local_only)
 
     @api.delete("/api/sessions/{session_id}/transcribe/{recording}")
     async def forget_recording(session_id: str, recording: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -6497,7 +6516,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         recent = await app.db.fetchall(
             "SELECT u.at, u.provider_id, u.model, u.purpose, u.session_id, u.run_id, u.input_tokens, u.output_tokens,"
             " u.cache_read_tokens, u.reasoning_tokens, u.cost_usd, u.duration_ms, u.first_byte_ms, u.first_token_ms,"
-            " u.output_tokens_per_second, u.raw, u.account, s.title session_title"
+            f" {RATE_SQL} AS output_tokens_per_second, u.raw, u.account, s.title session_title"
             " FROM usage_events u LEFT JOIN sessions s ON s.id = u.session_id ORDER BY u.seq DESC LIMIT 200"
         )
         by_session = await app.db.fetchall(
@@ -6935,10 +6954,13 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         # And what an empty main orchestrator preset means: a mid-tier one.
         data["dispatcher"]["middle"] = app.config.middle_preset() or ""
         # What an empty translator preset means: the helpers' cheap one.
-        data["translation"]["suggested"] = translation.translator_preset(app.config)
+        data["translation"]["suggested"] = translation.translator_preset(app.config, manager.providers)
         # And what an empty fallback translator means for it: another route serving the same model, if any.
         data["translation"]["fallback_suggested"] = translation.automatic_fallback(
-            app.config, data["translation"]["suggested"], ready=manager.providers.available(), health=manager.model_health)
+            app.config, data["translation"]["suggested"], ready=manager.providers.available(), health=manager.model_health,
+            providers=manager.providers) if data["translation"]["suggested"] else ""
+        # Every background role and the model it runs on now, with why, so a model chosen for the operator is never silent.
+        data["background_roles"] = background_roles.describe(app.config, manager.providers, ready=manager.providers.available(), health=manager.model_health)
         # Which models are broken or slow, so Settings → Models and providers and every model picker can mark them.
         data["model_health"] = await manager.model_health.view(app.config)
         # What a preset left to its model does with the on-demand tool groups, so the switch can say it.

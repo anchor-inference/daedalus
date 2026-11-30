@@ -517,9 +517,14 @@ async def test_the_buttons_under_an_answer_are_the_ones_the_archivist_offered_an
         assert handed.status_code == 200 and board[0]["project_id"] == "p1" and "Купить билеты в Токио" in board[0]["notes"]
         saved = await client.post("/api/atlas/chat/actions/a3", params={"session": "arch-1"})
         assert saved.status_code == 200 and (await service.read_page(saved.json()["action"]["done"]["slug"], include_sensitive=True))["body_md"] == "Визы нужны к 15 января."
+        # A restart of the host keeps the buttons with the answer they belong to, and what was done with them.
+        again = AtlasService(service.store, service.ingest, config=lambda: service.config, watch=False)
+        app.extensions["atlas"] = again
+        kept = (await client.get("/api/atlas/chat/actions", params={"session": "arch-1"})).json()["actions"]
+        assert [a["kind"] for a in kept] == ["calendar", "task", "page"] and kept[0]["done"]["event_id"]
     # The next turn of the conversation starts with no buttons: they belonged to the answer before it.
-    service.suggestions.pop("arch-1")
-    assert "arch-1" not in service.suggestions
+    await service.withdraw_offer("arch-1")
+    assert await service.offered("arch-1") is None
 
 
 async def _done(value: Any) -> Any:

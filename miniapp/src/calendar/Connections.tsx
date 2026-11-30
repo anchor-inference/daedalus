@@ -308,6 +308,7 @@ function SessionAccount({ account, toast, after }: { account: Account; toast: (t
         <span>{t("cal.google.writes")}</span>
       </div>
       {!!account.pending_writes && <span className="cal-account-where">{t("cal.google.pending", { count: account.pending_writes })}</span>}
+      {!!account.held_writes && <span className="cal-account-where cal-held" data-held-writes>{plural("cal.google.held", account.held_writes)}</span>}
       <div className="cal-gcal-actions">
         <Button size="sm" busy={checking} onClick={() => void runCheck()}>{t("cal.google.check")}</Button>
         <Button size="sm" aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>{t("cal.google.calendars.choose")}</Button>

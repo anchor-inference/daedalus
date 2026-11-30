@@ -1216,10 +1216,11 @@ class AtlasStub:
                 return _err(405, f"{name} is written by the assistant")
             self.schema = str((body or {}).get("body", "")) if isinstance(body, dict) else self.schema
         if name == "index.md":
-            lines = ["# Atlas Index", ""]
+            # The shape the host writes (``render_index_md``): the operator's language, the kinds by their labels.
+            lines = ["# Оглавление Атласа", "", f"Страниц: {len(self.live())}, тем: {len(self.clusters)}", ""]
             for cluster in self.clusters:
                 lines.append(f"## {cluster['name']}")
-                lines.extend(f"- [[{n['title']}]] · {n['kind']}" for n in self.live() if n["cluster_id"] == cluster["id"])
+                lines.extend(f"- [[{n['slug']}|{n['title']}]] ({n['kind']})" for n in self.live() if n["cluster_id"] == cluster["id"])
                 lines.append("")
             text = "\n".join(lines)
             return _ok({"name": name, "body": text, "updated_at": iso(self.now), "editable": False})

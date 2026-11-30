@@ -49,6 +49,7 @@ import { AsrSettingsCard } from "./AsrSettings";
 import { McpServers } from "./McpServers";
 import { AutopilotSettings, UserStyleCard } from "./AutopilotSettings";
 import { TranslationSettings } from "./TranslationSettings";
+import { BackgroundModels } from "./BackgroundModels";
 import { DesktopAppCard } from "../updatedialog";
 import { SecretsCard } from "../secrets";
 import { KeyproxyCard, SearchKeys } from "../keyproxy";
@@ -868,6 +869,7 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
                 <Switch checked={s.model.fallback_to_session ?? true} onChange={(fallback_to_session) => save({ model: { fallback_to_session } as any })} label={t("settings.auxiliary.fallback")} />
               </Row>
             </SetGroup>
+            <BackgroundModels s={s} save={save} presetLabel={(id) => presetName(s, id)} />
           </>
         );
       case "accounts":

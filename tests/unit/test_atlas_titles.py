@@ -89,7 +89,7 @@ class Drops:
     def __init__(self) -> None:
         self.texts: list[str] = []
 
-    async def __call__(self, text: str, files: list[Any], source_kind: str, source_ref: str, when: datetime, job: str = "", forward: Any = None) -> str:
+    async def __call__(self, text: str, files: list[Any], source_kind: str, source_ref: str, when: datetime, job: str = "", forward: Any = None, author: Any = None) -> str:
         self.texts.append(text)
         return f"drop-{len(self.texts)}"
 

@@ -674,16 +674,16 @@ async def test_a_burst_of_writes_rewrites_the_index_once_and_then_catches_up(db:
     index_path = settings.atlas_dir / "index.md"
     assert "Заметка номер 29" not in index_path.read_text(encoding="utf-8")
     await store.refresh_index()
-    assert "Total nodes: 30" in index_path.read_text(encoding="utf-8")
+    assert "30 pages" in index_path.read_text(encoding="utf-8")
 
     quick = AtlasStore(db, settings.atlas_dir, index_interval=0.05)
     await quick.create_node(title="Первая", body_md="text")
     await quick.create_node(title="Вторая", body_md="text")
     for _ in range(100):
-        if "Total nodes: 32" in index_path.read_text(encoding="utf-8"):
+        if "32 pages" in index_path.read_text(encoding="utf-8"):
             break
         await asyncio.sleep(0.05)
-    assert "Total nodes: 32" in index_path.read_text(encoding="utf-8")
+    assert "32 pages" in index_path.read_text(encoding="utf-8")
 
 
 async def test_a_patch_that_fails_in_the_database_puts_the_old_file_back(

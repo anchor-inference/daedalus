@@ -53,7 +53,7 @@ from daedalus.browser.user import Pairing, RelayDesk
 from daedalus.browser.workflows import DRAFT_TIMEOUT_SECONDS, Workflows
 from daedalus.config import keyproxy_base
 from daedalus.extensions.notifications import Draft
-from daedalus.host import task_effort
+from daedalus.host import helper_models, task_effort
 from daedalus.host.engine_factory import TENANT
 from daedalus.host.events import EventFilter
 from daedalus.terminals.update import DaemonUpdate
@@ -318,7 +318,7 @@ def _port_range(text: str) -> list[int] | None:
 
 
 async def page_model(app: Application, text: str, *, preset: str, effort: str, purpose: str, max_tokens: int, timeout: float) -> str:
-    """One request to the preset named for the purpose, else a middle one of the table: reading a page for
+    """One request to the preset named for the purpose, else the price rule's: reading a page for
     a word or a list is not what the agent's own model is for. ``effort`` is the purpose's own, from
     Settings → Browser (:mod:`daedalus.host.task_effort`)."""
     manager = app.manager
@@ -328,8 +328,10 @@ async def page_model(app: Application, text: str, *, preset: str, effort: str, p
         # A visitor's turn of a live link reads pages and watches them on the link's service model.
         preset, effort = held["preset"], held["effort"]
     if preset not in config.presets:
-        preset = config.middle_preset() or ""
-    provider, model = manager.providers.rungs_for(config, preset or None)[0]
+        preset = helper_models.helper_preset(config, manager.providers)
+    if not preset:
+        raise RuntimeError("no model to read the page with: none is chosen in Settings → Browser and none of the table is safe to spend on unasked")
+    provider, model = manager.providers.rungs_for(config, preset)[0]
     request = LLMRequest(
         model=model,
         messages=[Message(role=MessageRole.user, content_blocks=[TextBlock(text=text)])],

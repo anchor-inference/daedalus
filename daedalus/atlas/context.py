@@ -14,31 +14,42 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from protocore.contracts.runtime_constants import LoopConstants
+from protocore.runtime.token_counting import estimate_tokens
+
 from daedalus.atlas.model import ContextBlock, NodeFilter
 from daedalus.atlas.prompts import read_schema
 
 BUDGETS: dict[str, int] = {"state": 80, "overview": 1200, "filing": 600, "schema": 3000, "profile": 800, "agenda": 400, "threads": 400}
 """Tokens per section, in the order the sections are sent."""
 HARD_CAP_TOKENS = 7000
-CHARS_PER_TOKEN = 3
-"""A token is about four characters of English and fewer of Russian; three keeps a Russian section inside its budget."""
+_RC = LoopConstants()
+"""The core's per-script ratios (the estimate the loop itself plans the context window with)."""
 FULL_OPEN = "<atlas-context>"
 """Wraps the whole block, so a turn can tell whether the history still holds one (a compaction removes it)."""
 
 
+def tokens_of(text: str) -> int:
+    """The core's estimate of what ``text`` costs, each script at its own ratio. A flat three characters a token
+    let a Russian section run past its budget: Cyrillic is about two and a half characters a token."""
+    return estimate_tokens(text, _RC)
+
+
 def _cut(text: str, tokens: int) -> str:
     """The text's leading lines that fit ``tokens``; a cut says so, so the model knows there is more to read."""
-    limit = tokens * CHARS_PER_TOKEN
-    if len(text) <= limit:
+    if tokens_of(text) <= tokens:
         return text
+    tail = "\n… (cut here; WikiRead has the rest)"
+    room = tokens - tokens_of(tail)
     kept: list[str] = []
     used = 0
     for line in text.splitlines():
-        if used + len(line) + 1 > limit - 40:
+        cost = tokens_of(line + "\n")
+        if used + cost > room:
             break
         kept.append(line)
-        used += len(line) + 1
-    return "\n".join(kept) + "\n… (cut here; WikiRead has the rest)"
+        used += cost
+    return "\n".join(kept) + tail
 
 
 def _titled(title: str, body: str) -> str:
@@ -167,7 +178,7 @@ async def assistant_context(service: Any, *, now: datetime) -> ContextBlock:
         text = _cut(raw[name], min(budget, max(0, HARD_CAP_TOKENS - spent)))
         if text:
             sections[name] = text
-            spent += len(text) // CHARS_PER_TOKEN + 1
+            spent += tokens_of(text)
     return ContextBlock(sections)
 
 
@@ -189,4 +200,4 @@ def delta(told: Mapping[str, str], current: ContextBlock) -> tuple[str, dict[str
     return "\n".join(parts), hashes
 
 
-__all__ = ["BUDGETS", "FULL_OPEN", "HARD_CAP_TOKENS", "assistant_context", "delta"]
+__all__ = ["BUDGETS", "FULL_OPEN", "HARD_CAP_TOKENS", "assistant_context", "delta", "tokens_of"]

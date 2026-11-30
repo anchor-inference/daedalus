@@ -20,9 +20,10 @@ import { errorText } from "./ui";
 import { Icon } from "./icons";
 import { Button, Select, Segmented, Sheet } from "./ui/primitives";
 import { useMedia } from "./shell";
+import { Row } from "./settingsrow";
 import {
   amount, billingsInUse, buildPolicy, fieldSection, formatPct, formatUsd, formOf, freshForm, generatePassword, lockAll, revalue, summarize,
-  measurable, toggleAllowed, toggleIn, withOwn, type AllowedEntry, type LiveForm, type LiveOptions, type LivePolicy, type RoleForm, type RolePreset, type ShareRole, type Terminals,
+  measurable, toggleAllowed, toggleIn, unpricedUncounted, withOwn, type AllowedEntry, type Files, type LiveForm, type LiveOptions, type LivePolicy, type RoleForm, type RolePreset, type ShareRole, type Terminals,
 } from "./livepolicy";
 import "./share.css";
 
@@ -191,6 +192,7 @@ export function LiveLinkWindow({ sessionId, start, onClose, toast }: { sessionId
                 {plural("live.visitors", item.visitors.length)} · {item.expires_at ? t("live.expires", { when: relTime(item.expires_at) }) : t("live.noexpiry")}
               </span>
               {spentLine && <span className="sub live-win-rowfacts">{spentLine}</span>}
+              {unpricedUncounted(item.policy) && <span className="live-win-rowwarn" data-unpriced-old><Icon name="alert" size={12} /> {t("live.unpriced.mark")}</span>}
             </button>
             <div className="live-win-rowtools">
               <Button size="sm" variant="quiet" icon={copied === item.id ? "check" : "copy"} disabled={!item.url} onClick={async () => { if (!(await copyValue(item.url, item.id))) toast(t("svc.copyfail")); }}>{t("common.copy")}</Button>
@@ -250,10 +252,11 @@ function LinkPane({ sessionId, link, options, phone, toast, onCreated }: { sessi
 
   const setRole = (id: string, next: RoleForm) => setForm((was) => ({ ...was, roles: { ...was.roles, [id]: next } }));
 
-  async function save() {
+  /** `next` is a form changed by a one-press fix, saved before React has drawn it. */
+  async function save(next: LiveForm = form) {
     setErrors({});
     setBusy(true);
-    const policy = buildPolicy(form, options);
+    const policy = buildPolicy(next, options);
     try {
       if (!link) {
         const sent: Record<string, unknown> = { expires_hours: EXPIRY_HOURS[expiry] ?? null, label: label.trim(), policy };
@@ -303,19 +306,16 @@ function LinkPane({ sessionId, link, options, phone, toast, onCreated }: { sessi
 
         <section className="live-sec" data-section="access" aria-labelledby="live-sec-access">
           <h4 id="live-sec-access" className="live-sec-title">{t("live.sec.access")}</h4>
-          <div className="live-grid2">
-            <div className="field-box">
-              <label className="field-label" htmlFor="live-label">{t("live.label")}</label>
+          {/* The settings rows of the app: words left, one control right, every control ending at one edge. */}
+          <div className="set-card live-card">
+            <Row title={t("live.label")} desc={errorAt("label") ? <span className="field-error">{errorAt("label")}</span> : t("live.label.hint")} htmlFor="live-label" data-live-row="label">
               <input id="live-label" className="field" value={label} maxLength={80} placeholder={t("live.label.placeholder")} onChange={(e) => setLabel(e.target.value)} aria-invalid={errorAt("label") ? true : undefined} />
-              {errorAt("label") ? <div className="field-error">{errorAt("label")}</div> : <div className="sub field-hint">{t("live.label.hint")}</div>}
-            </div>
-            <div className="field-box">
-              <label className="field-label" htmlFor="live-expiry">{t("live.expiry")}</label>
+            </Row>
+            <Row title={t("live.expiry")} desc={errorAt("expires_hours") ? <span className="field-error">{errorAt("expires_hours")}</span> : undefined} data-live-row="expiry">
               <Select id="live-expiry" size="md" label={t("live.expiry")} value={expiry} onChange={setExpiry} invalid={!!errorAt("expires_hours")}
                 options={[...(link ? [{ id: "keep", label: link.expires_at ? t("live.expiry.keep", { when: absTime(link.expires_at) }) : t("live.expiry.keep.never") }] : []),
                   ...EXPIRIES.map((hours) => ({ id: expiryId(hours), label: link ? t("live.expiry.from.now", { when: expiryLabel(hours) }) : expiryLabel(hours) }))]} />
-              {errorAt("expires_hours") && <div className="field-error">{errorAt("expires_hours")}</div>}
-            </div>
+            </Row>
           </div>
           <PasswordBlock link={link} value={password} onChange={setPassword} error={errorAt("password") ?? errorAt("clear_password")} />
         </section>
@@ -335,45 +335,35 @@ function LinkPane({ sessionId, link, options, phone, toast, onCreated }: { sessi
         </section>
 
         <LimitsBlock form={form} options={options} link={link} onChange={(patch) => setForm((was) => ({ ...was, ...patch }))}
+          onRefuseUnpriced={() => { const next = { ...form, allowUnpriced: false }; setForm(next); void save(next); }}
           errorUsd={errorAt("policy.budget_usd")} errorPct={errorAt("policy.budget_weekly_pct")} />
 
         <section className="live-sec" data-section="terminals" aria-labelledby="live-sec-term">
-          <h4 id="live-sec-term" className="live-sec-title">{t("live.sec.terminals")}</h4>
-          <p className="sub live-sec-sub">{t("live.term.sub")}</p>
-          <div className="access-options live-term" role="radiogroup" aria-label={t("live.sec.terminals")}>
-            {options.terminals.map((item) => (
-              <label key={item} className={`access-option ${form.terminals === item ? "on" : ""}`} data-terminals={item}>
-                <input type="radio" name="live-terminals" checked={form.terminals === item} onChange={() => setForm((was) => ({ ...was, terminals: item as Terminals }))} />
-                <span>
-                  <b>{t(`live.term.${item}`)}</b>
-                  <span className="sub">{t(`live.term.${item}.sub`, { place: t(`live.place.${options.place}`) })}</span>
-                </span>
-              </label>
-            ))}
+          <h4 id="live-sec-term" className="live-sec-title">{t("live.sec.shell")}</h4>
+          {/* One warning for the commands and the files alike: on a host session both are the operator's own. */}
+          {options.place === "host"
+            ? <div className="live-warning live-shell-host" role="note" data-shell-host><Icon name="alert" size={14} /> <span>{t("live.shell.host")}</span></div>
+            : <p className="sub live-sec-sub">{t("live.shell.sub")}</p>}
+          <div className="set-card live-card">
+            {(options.shell ?? []).length > 0 && (
+              <Row title={t("live.shell.row")} desc={t(`live.shell.${form.shell}.sub.${options.place}`)} data-live-row="shell" data-value={form.shell}>
+                <Segmented size="sm" label={t("live.shell.row")} value={form.shell} className="live-seg"
+                  options={(options.shell ?? []).map((item) => ({ id: item, label: t(`live.shell.${item}`) }))} onChange={(item) => setForm((was) => ({ ...was, shell: item as Terminals }))} />
+              </Row>
+            )}
+            {(options.files ?? []).length > 0 && (
+              <Row title={t("live.files.row")} desc={t(`live.files.${form.files}.sub.${options.place}`)} data-live-row="files" data-value={form.files}>
+                <Segmented size="sm" label={t("live.files.row")} value={form.files} className="live-seg"
+                  options={(options.files ?? []).map((item) => ({ id: item, label: t(`live.files.${item}`) }))} onChange={(item) => setForm((was) => ({ ...was, files: item as Files }))} />
+              </Row>
+            )}
+            <Row title={t("live.sec.terminals")} desc={t(`live.term.${form.terminals}.sub`, { place: t(`live.place.${options.place}`) })} data-live-row="terminals" data-value={form.terminals}>
+              <Segmented size="sm" label={t("live.sec.terminals")} value={form.terminals} className="live-seg"
+                options={options.terminals.map((item) => ({ id: item, label: t(`live.term.${item}`) }))} onChange={(item) => setForm((was) => ({ ...was, terminals: item as Terminals }))} />
+            </Row>
           </div>
-          {errorAt("policy.terminals") && <div className="field-error">{errorAt("policy.terminals")}</div>}
+          {["policy.terminals", "policy.shell", "policy.files"].map((field) => errorAt(field) && <div key={field} className="field-error">{errorAt(field)}</div>)}
         </section>
-
-        {(options.shell ?? []).length > 0 && (
-          <section className="live-sec" data-section="shell" aria-labelledby="live-sec-shell">
-            <h4 id="live-sec-shell" className="live-sec-title">{t("live.sec.shell")}</h4>
-            {options.place === "host"
-              ? <div className="live-warning live-shell-host" role="note" data-shell-host><Icon name="alert" size={14} /> <span>{t("live.shell.host")}</span></div>
-              : <p className="sub live-sec-sub">{t("live.shell.sub")}</p>}
-            <div className="access-options live-term" role="radiogroup" aria-label={t("live.sec.shell")}>
-              {(options.shell ?? []).map((item) => (
-                <label key={item} className={`access-option ${form.shell === item ? "on" : ""}`} data-shell={item}>
-                  <input type="radio" name="live-shell" checked={form.shell === item} onChange={() => setForm((was) => ({ ...was, shell: item as Terminals }))} />
-                  <span>
-                    <b>{t(`live.shell.${item}`)}</b>
-                    <span className="sub">{t(`live.shell.${item}.sub.${options.place}`)}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            {errorAt("policy.shell") && <div className="field-error">{errorAt("policy.shell")}</div>}
-          </section>
-        )}
 
         <WithheldBlock items={options.withheld ?? []} />
       </div>
@@ -624,7 +614,8 @@ function Chips({ label, anyLabel, anyTitle, values, chosen, fixed, single, onTog
 
 /** The two limits. The one that applies to the models the visitor can reach comes first and in full;
  *  the other stays reachable but says that nothing chosen is billed that way. */
-function LimitsBlock({ form, options, link, onChange, errorUsd, errorPct }: { form: LiveForm; options: LiveOptions; link: LiveLink | null; onChange: (patch: Partial<LiveForm>) => void; errorUsd?: string; errorPct?: string }) {
+function LimitsBlock({ form, options, link, onChange, onRefuseUnpriced, errorUsd, errorPct }: { form: LiveForm; options: LiveOptions; link: LiveLink | null; onChange: (patch: Partial<LiveForm>) => void; onRefuseUnpriced: () => void; errorUsd?: string; errorPct?: string }) {
+  const old = unpricedUncounted(link?.policy);
   const used = billingsInUse(form, options);
   const measure = measurable(form, options);
   const order: ("usd" | "pct")[] = used.has("subscription") && !used.has("metered") ? ["pct", "usd"] : ["usd", "pct"];
@@ -639,37 +630,41 @@ function LimitsBlock({ form, options, link, onChange, errorUsd, errorPct }: { fo
     const id = `live-limit-${kind}`;
     return (
       <div key={kind} className={`live-limit ${relevant ? "" : "quiet"}`} data-limit={kind}>
-        <label className="field-label" htmlFor={id}>{t(`live.limit.${kind}`)}</label>
-        <div className="live-limit-input">
-          {kind === "usd" && <span className="live-limit-unit">$</span>}
-          <input id={id} className="field" inputMode="decimal" value={text} placeholder={t("live.limit.none")} aria-invalid={error ? true : undefined}
-            onChange={(e) => onChange(kind === "usd" ? { budgetUsd: e.target.value } : { budgetPct: e.target.value })} />
-          {kind === "pct" && <span className="live-limit-unit">%</span>}
-        </div>
-        <div className="sub live-limit-sub">{t(relevant ? `live.limit.${kind}.sub` : `live.limit.${kind}.unused`)}</div>
-        {relevant && (
-          // Whether this limit can count what the chosen models spend, said before the link is made: a limit
-          // that silently counted nothing was the operator's to know about, not the visitor's to find.
-          <div className={`sub live-measure ${kind === "usd" ? measure.usd : measure.pct}`} data-measure={kind === "usd" ? measure.usd : measure.pct}>
-            <Icon name={(kind === "usd" ? measure.usd === "all" : measure.pct === "readings") ? "check" : "alert"} size={13} />
-            <span>{kind === "usd"
-              ? (measure.usd === "unpriced" ? t("live.measure.usd.unpriced", { models: measure.unpriced.join(", ") }) : t("live.measure.usd.all"))
-              : t(`live.measure.pct.${measure.pct}`)}</span>
+        <Row title={t(`live.limit.${kind}`)} desc={t(relevant ? `live.limit.${kind}.sub` : `live.limit.${kind}.unused`)} htmlFor={id}>
+          {/* The unit inside the number's box, as every number of the app's settings has it. */}
+          <span className="settings-num live-limit-input">
+            <input id={id} className="field" inputMode="decimal" value={text} placeholder={t("live.limit.none")} aria-invalid={error ? true : undefined}
+              onChange={(e) => onChange(kind === "usd" ? { budgetUsd: e.target.value } : { budgetPct: e.target.value })} />
+            <span className="settings-unit">{kind === "usd" ? "$" : "%"}</span>
+          </span>
+        </Row>
+        {(relevant || spent !== null || error) && (
+          <div className="set-block live-limit-more">
+            {relevant && (
+              // Whether this limit can count what the chosen models spend, said before the link is made: a limit
+              // that silently counted nothing was the operator's to know about, not the visitor's to find.
+              <div className={`sub live-measure ${kind === "usd" ? measure.usd : measure.pct}`} data-measure={kind === "usd" ? measure.usd : measure.pct}>
+                <Icon name={(kind === "usd" ? measure.usd === "all" : measure.pct === "readings") ? "check" : "alert"} size={13} />
+                <span>{kind === "usd"
+                  ? (measure.usd === "unpriced" ? t("live.measure.usd.unpriced", { models: measure.unpriced.join(", ") }) : t("live.measure.usd.all"))
+                  : t(`live.measure.pct.${measure.pct}`)}</span>
+              </div>
+            )}
+            {kind === "usd" && relevant && measure.usd === "unpriced" && (
+              <label className="live-unpriced" data-allow-unpriced>
+                <input type="checkbox" checked={form.allowUnpriced} onChange={(e) => onChange({ allowUnpriced: e.target.checked })} />
+                <span>{t("live.unpriced.allow")}<span className="sub">{t(form.allowUnpriced ? "live.unpriced.on" : "live.unpriced.off")}</span></span>
+              </label>
+            )}
+            {spent !== null && (
+              <div className="live-spent">
+                <div className="live-spent-line sub">{limit ? t("live.spent.of", { spent: kind === "usd" ? formatUsd(spent) : formatPct(spent), limit: kind === "usd" ? formatUsd(limit) : formatPct(limit) }) : t("live.spent.only", { spent: kind === "usd" ? formatUsd(spent) : formatPct(spent) })}</div>
+                {limit ? <div className="live-bar" role="progressbar" aria-valuemin={0} aria-valuemax={limit} aria-valuenow={spent}><span style={{ width: `${Math.min(100, (spent / limit) * 100)}%` }} className={spent >= limit ? "full" : spent / limit > 0.8 ? "near" : ""} /></div> : null}
+              </div>
+            )}
+            {error && <div className="field-error">{error}</div>}
           </div>
         )}
-        {kind === "usd" && relevant && measure.usd === "unpriced" && (
-          <label className="live-unpriced" data-allow-unpriced>
-            <input type="checkbox" checked={form.allowUnpriced} onChange={(e) => onChange({ allowUnpriced: e.target.checked })} />
-            <span>{t("live.unpriced.allow")}<span className="sub">{t(form.allowUnpriced ? "live.unpriced.on" : "live.unpriced.off")}</span></span>
-          </label>
-        )}
-        {spent !== null && (
-          <div className="live-spent">
-            <div className="live-spent-line sub">{limit ? t("live.spent.of", { spent: kind === "usd" ? formatUsd(spent) : formatPct(spent), limit: kind === "usd" ? formatUsd(limit) : formatPct(limit) }) : t("live.spent.only", { spent: kind === "usd" ? formatUsd(spent) : formatPct(spent) })}</div>
-            {limit ? <div className="live-bar" role="progressbar" aria-valuemin={0} aria-valuemax={limit} aria-valuenow={spent}><span style={{ width: `${Math.min(100, (spent / limit) * 100)}%` }} className={spent >= limit ? "full" : spent / limit > 0.8 ? "near" : ""} /></div> : null}
-          </div>
-        )}
-        {error && <div className="field-error">{error}</div>}
       </div>
     );
   };
@@ -677,7 +672,14 @@ function LimitsBlock({ form, options, link, onChange, errorUsd, errorPct }: { fo
     <section className="live-sec" data-section="limits" aria-labelledby="live-sec-limits">
       <h4 id="live-sec-limits" className="live-sec-title">{t("live.sec.limits")}</h4>
       <p className="sub live-sec-sub">{t("live.limit.what")}</p>
-      <div className="live-grid2">{order.map(card)}</div>
+      {old && (
+        <div className="live-warning live-unpriced-old" role="alert" data-unpriced-old>
+          <Icon name="alert" size={14} />
+          <span className="grow">{t("live.unpriced.old")}</span>
+          <Button size="sm" className="live-unpriced-fix" onClick={onRefuseUnpriced}>{t("live.unpriced.fix")}</Button>
+        </div>
+      )}
+      <div className="set-card live-card live-limits">{order.map(card)}</div>
     </section>
   );
 }

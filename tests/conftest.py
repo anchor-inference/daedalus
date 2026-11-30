@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import contextlib
+import faulthandler
 import os
+import signal
+import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,6 +32,62 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 
     gc.collect()
     gc.freeze()
+
+
+TEST_TIMEOUT_SECONDS = float(os.environ.get("DAEDALUS_TEST_TIMEOUT", "300"))
+"""How long one phase of one test (setup, the test, teardown) may run before it is failed with every
+thread's stack. A run of the Telegram tests once sat for two hours and forty-five minutes with nothing on
+the terminal until it was killed, and the next run passed: a hang that only kills the run says nothing
+about where it was. 0 switches the guard off."""
+
+
+class TestTimedOut(Exception):
+    """Raised inside a test that ran past :data:`TEST_TIMEOUT_SECONDS`, where it was when the time ran out."""
+
+    __test__ = False
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    with _watched(item, "setup"):
+        yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
+    with _watched(item, "call"):
+        yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    with _watched(item, "teardown"):
+        yield
+
+
+@contextlib.contextmanager
+def _watched(item: pytest.Item, phase: str) -> Iterator[None]:
+    """Fail the phase with a traceback if it outlasts the limit.
+
+    A timer signal, not a thread: the exception has to be raised in the test's own thread, where the event
+    loop sits blocked in ``select`` or a coroutine spins, so it unwinds through the test and is reported as
+    its failure, the stack of every thread written first. The suite then goes on to the next test."""
+    if TEST_TIMEOUT_SECONDS <= 0 or threading.current_thread() is not threading.main_thread() or not hasattr(signal, "setitimer"):
+        yield
+        return
+
+    def expired(signum: int, frame: object) -> None:
+        sys.stderr.write(f"\n{item.nodeid} ({phase}) ran past {TEST_TIMEOUT_SECONDS:g} s; every thread's stack:\n")
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        raise TestTimedOut(f"{item.nodeid} ({phase}) ran past {TEST_TIMEOUT_SECONDS:g} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, TEST_TIMEOUT_SECONDS)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def rebuilder_at(tmp_path: Path) -> Path:

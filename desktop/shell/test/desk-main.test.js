@@ -75,6 +75,7 @@ function fakeElectron({ sources = [] } = {}) {
     }
     show() {
       this.visible = true;
+      this.shownAfter = this.webContents ? this.webContents.sent.length : 0;
     }
     hide() {
       this.visible = false;
@@ -398,6 +399,7 @@ test('Quick Drop is the same window in its other mode, and each shortcut turns i
   assert.equal(quick.webContents.url, 'http://127.0.0.1:48765/app/quick?lang=en', 'one page for both modes');
   assert.equal(quick.visible, true);
   assert.deepEqual(quick.webContents.sent.at(-1), ['quick:shown', { mode: 'drop' }]);
+  assert.equal(quick.shownAfter, quick.webContents.sent.length, 'the mode is sent before the window is shown, not one frame after');
   const mode = electron.handlers.get('quick:mode');
   assert.equal(await mode(from(quick.webContents)), 'drop', 'a page loaded by this press collects the mode it missed');
   assert.equal(await mode(from(new electron.FakeContents())), 'chat', 'a page that is not the window is told nothing of it');

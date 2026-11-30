@@ -89,7 +89,9 @@ def test_an_expensive_translator_is_passed_over_for_the_cheapest_safe_model() ->
     # Before, this table compiled on the middle preset by strength: a metered Claude.
     choice = spend.compiler_choice(manager(translation="anthropic.opus"))
     assert choice is not None and choice.chosen_by == "cheapest"
-    assert choice.preset == "plan.glm", "a plan costs nothing and is preferred over a local model and a paid one"
+    # A plan is not free: it spends a quota, weighed at the model's published API price, and nobody publishes
+    # one for this plan's model, so it is never chosen unasked. The local model costs nothing.
+    assert choice.preset == "home.qwen", "the cheapest capable model under the bound"
 
 
 def test_a_table_with_only_expensive_metered_models_chooses_nothing() -> None:

@@ -49,6 +49,8 @@ export type Occurrence = Structured & {
   version: number;
   writable: boolean;
   pending_sync: boolean;
+  /** Why a pending change is not sent: a Google calendar reached by signing in writes plain events only. */
+  sync_held?: "repeating" | null;
   /** Edited here and at the provider before the two synced: the host keeps both until one is chosen,
    *  a structured flag rather than words in an error, so the screen can offer the two versions. */
   conflict?: boolean;
@@ -117,6 +119,8 @@ export type Account = {
   calendars?: { id: string; name: string; color: string; remote_calendar_id: string; writable: boolean }[];
   writes?: boolean;
   pending_writes?: number;
+  /** Changes to repeating events the signed-in Google path cannot write, kept here with that reason. */
+  held_writes?: number;
 };
 
 /** A calendar a signed-in Google account offers, ticked when it is kept here. */

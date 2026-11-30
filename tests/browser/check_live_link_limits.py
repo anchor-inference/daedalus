@@ -168,10 +168,11 @@ def expected_create(words: dict[str, str]) -> dict:
     roles["subagents"]["allowed"] = [{"preset": "claude-sonnet-5", "accounts": ["acc-100"], "efforts": []}, {"preset": "claude-opus-5", "accounts": ["acc-team"], "efforts": []},
                                      {"preset": "gpt-6-codex", "accounts": [], "efforts": ["high"]}]
     roles["quick"]["allowed"] = [{"preset": "gem-3-flash", "accounts": [], "efforts": []}]
-    # The new policy fields, written every time: no commands for the agent (chosen below; a container
-    # session starts at all) and unpriced models refused under the money limit (the default of a new link).
+    # The new policy fields, written every time: no commands for the agent and the files read only (both
+    # chosen below; a container session starts at all) and unpriced models refused under the money limit
+    # (the default of a new link).
     return {"expires_hours": 24, "label": "Анна — меню", "password": PASSWORD,
-            "policy": {"roles": roles, "budget_usd": 5, "budget_weekly_pct": 3, "terminals": "none", "shell": "none", "allow_unpriced": False}}
+            "policy": {"roles": roles, "budget_usd": 5, "budget_weekly_pct": 3, "terminals": "none", "shell": "none", "files": "read", "allow_unpriced": False}}
 
 
 def operator(browser, lang: str, width: int, height: int, scheme: str, problems: list[str], full: bool) -> None:  # type: ignore[no-untyped-def]
@@ -240,14 +241,15 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
     expect(window.locator("[data-limit='pct'] [data-measure='readings']")).to_have_count(1)
     if window.locator("[data-allow-unpriced]").count():
         problems.append("the unpriced box is offered with no unpriced model chosen")
-    window.locator("[data-terminals='none'] input").evaluate("el => el.scrollIntoView({block: 'center'})")
-    window.locator("[data-terminals='none'] input").check()
-    # A container session's agent keeps its commands unless the operator takes them away, and nothing warns.
-    expect(window.locator("[data-shell='all'] input")).to_be_checked()
+    choose(window, "terminals", "none")
+    # A container session's agent keeps its commands and its files unless the operator takes them away, and
+    # nothing warns.
+    expect(window.locator("[data-live-row='shell']")).to_have_attribute("data-value", "all")
+    expect(window.locator("[data-live-row='files']")).to_have_attribute("data-value", "all")
     if window.locator("[data-shell-host]").count():
         problems.append("a container session's window warns that commands run on the operator's computer")
-    window.locator("[data-shell='none'] input").evaluate("el => el.scrollIntoView({block: 'center'})")
-    window.locator("[data-shell='none'] input").check()
+    choose(window, "shell", "none")
+    choose(window, "files", "read")
     summary = window.locator("[data-live-summary]").inner_text()
     if not summary.strip():
         problems.append("the summary strip is empty")
@@ -300,6 +302,17 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
     context.close()
 
 
+def choose(window, row: str, value: str) -> None:  # type: ignore[no-untyped-def]
+    """One choice of a settings row of the window (commands, files, terminals), pressed by its value."""
+    found = window.locator(f"[data-live-row='{row}']")
+    found.evaluate("el => el.scrollIntoView({block: 'center'})")
+    labels = {"terminals": {"all": ("All", "Все"), "container": ("In the container", "В контейнере"), "none": ("None", "Нет")},
+              "shell": {"all": ("On", "Включены"), "container": ("In the container", "В контейнере"), "none": ("Off", "Выключены")},
+              "files": {"all": ("Change", "Менять"), "read": ("Read", "Читать"), "none": ("None", "Нет")}}[row][value]
+    found.get_by_role("radio", name=labels[1] if found.page.evaluate("document.documentElement.lang") == "ru" else labels[0], exact=True).click()
+    expect(found).to_have_attribute("data-value", value)
+
+
 def host_session(browser, lang: str, width: int, height: int, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
     """A conversation in a host folder: the window says in plain words that the agent's commands run on the
     operator's computer, starts with them off, offers no "only in the container", and a model with no price
@@ -315,8 +328,10 @@ def host_session(browser, lang: str, width: int, height: int, problems: list[str
     open_window(page, words)
     window = page.locator("[data-live-window]")
     expect(window.locator("[data-shell-host]")).to_be_visible()
-    expect(window.locator("[data-shell='none'] input")).to_be_checked()
-    if window.locator("[data-shell='container']").count():
+    expect(window.locator("[data-live-row='shell']")).to_have_attribute("data-value", "none")
+    # The operator's own files: a new link reads them and changes none, said in the row's sentence.
+    expect(window.locator("[data-live-row='files']")).to_have_attribute("data-value", "read")
+    if window.locator("[data-live-row='shell'] [role=radio]").count() != 2:
         problems.append("a host session is offered commands only in a container")
     main = window.locator(".live-role[data-role='main']")
     press(main.get_by_role("radio", name=words["set"]))
@@ -327,7 +342,7 @@ def host_session(browser, lang: str, width: int, height: int, problems: list[str
     expect(measure).to_contain_text("yandex/yandexgpt-6-pro")
     allow = window.locator("[data-allow-unpriced] input")
     expect(allow).not_to_be_checked()
-    page.locator("[data-live-window] [data-section='shell']").evaluate("el => el.scrollIntoView({block: 'start'})")
+    page.locator("[data-live-window] [data-section='terminals']").evaluate("el => el.scrollIntoView({block: 'start'})")
     shot(page, f"gaps-window-shell-host-{width}-dark-{lang}")
     page.locator("[data-live-window] [data-section='limits']").evaluate("el => el.scrollIntoView({block: 'start'})")
     shot(page, f"gaps-window-limits-unpriced-{width}-dark-{lang}")
@@ -340,12 +355,49 @@ def host_session(browser, lang: str, width: int, height: int, problems: list[str
         page.wait_for_timeout(50)
     body = api_stub.LIVE.writes[0][2] if api_stub.LIVE.writes else {}
     policy = body.get("policy") or {}
-    if (policy.get("shell"), policy.get("allow_unpriced"), policy.get("budget_usd")) != ("none", True, 2):
+    if (policy.get("shell"), policy.get("files"), policy.get("allow_unpriced"), policy.get("budget_usd")) != ("none", "read", True, 2):
         problems.append(f"the host session's POST does not carry no commands and unpriced allowed: {json.dumps(policy, ensure_ascii=False)[:400]}")
     for role in ("translation", "service"):
         kept = (policy.get("roles") or {}).get(role)
         if not kept or kept.get("allowed"):
             problems.append(f"the {role} role is not written locked to its value: {kept}")
+    context.close()
+
+
+def old_link(browser, lang: str, width: int, height: int, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """A link saved before unpriced models could be refused, under a money limit: the list marks it, its
+    window says that such models run uncounted, and one press saves it refusing them."""
+    words = WORDS[lang]
+    api_stub.LIVE = api_stub.LiveLinks()
+    roles = {role["id"]: {key: role["current"][key] for key in ("preset", "effort", "account")} | {"allowed": []} for role in live_options()["roles"]}
+    api_stub.LIVE.links[SESSION] = [{"id": "shr_old", "url": f"{api_stub.LiveLinks.BASE}/v/{'k' * 43}/", "created_at": "2026-11-20T10:00:00+00:00", "expires_at": None,
+                                     "revoked_at": None, "active": True, "last_seen_at": None, "connections": 0, "visitors": [], "label": "Старая ссылка",
+                                     "has_password": True, "policy": {"roles": roles, "budget_usd": 3, "terminals": "none"}, "spent": {"usd": 0.4, "weekly_pct": 0}}]
+    context = browser.new_context(viewport={"width": width, "height": height})
+    page = context.new_page()
+    page.route("**/api/**", stub)
+    page.goto(f"{BASE}/agents/{SESSION}?token=t&scheme=dark&lang={lang}")
+    page.wait_for_selector(".composer", timeout=15000)
+    page.get_by_role("button", name=words["actions"], exact=True).click()
+    page.wait_for_selector(".ph-session-menu, [role='menu']", timeout=5000)
+    sheet = page.locator(".ph-session-menu")
+    (sheet.get_by_role("button", name=words["share"], exact=True) if sheet.count() else page.get_by_role("menuitem", name=words["share"], exact=True)).click()
+    page.locator(".live-links .live-open-settings").first.click()
+    window = page.locator("[data-live-window]")
+    expect(window.locator(".live-win-row[data-link='shr_old'] [data-unpriced-old]")).to_have_count(1, timeout=10000)
+    warning = window.locator(".live-unpriced-old")
+    expect(warning).to_be_visible()
+    warning.evaluate("el => el.scrollIntoView({block: 'center'})")
+    shot(page, f"window-unpriced-old-{width}-dark-{lang}")
+    press(warning.locator(".live-unpriced-fix"))
+    deadline = time.monotonic() + 5
+    while not api_stub.LIVE.writes and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    sent = api_stub.LIVE.writes[0][2] if api_stub.LIVE.writes else {}
+    if (api_stub.LIVE.writes[0][0] if api_stub.LIVE.writes else "") != "PATCH" or (sent.get("policy") or {}).get("allow_unpriced") is not False:
+        problems.append(f"the one press did not save the old link refusing unpriced models: {json.dumps(sent, ensure_ascii=False)[:300]}")
+    expect(window.locator(".live-unpriced-old")).to_have_count(0, timeout=5000)
+    expect(window.locator("[data-unpriced-old]")).to_have_count(0)
     context.close()
 
 
@@ -412,6 +464,8 @@ def run() -> int:
         operator(browser, "ru", 1920, 1080, "light", problems, full=True)
         host_session(browser, "ru", 1920, 1080, problems)
         host_session(browser, "ru", 390, 844, problems)
+        old_link(browser, "ru", 1920, 1080, problems)
+        old_link(browser, "en", 390, 844, problems)
         visitor(browser, "ru", 1920, 1080, problems)
         visitor(browser, "ru", 390, 844, problems)
         browser.close()

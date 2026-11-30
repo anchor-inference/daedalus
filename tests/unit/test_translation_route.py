@@ -53,11 +53,17 @@ async def test_a_broken_twin_is_passed_over(db: Database) -> None:
     assert translation.fallback_preset(cfg, GO, health=health) == DIRECT
 
 
-def test_without_a_twin_the_helper_preset_on_another_route_then_the_same_route() -> None:
-    lone = {GO: ("opencode", "deepseek-v4.1-flash"), HAIKU: ("claude", "claude-haiku-5-5"), OTHER_GO: ("opencode", "kimi-k3")}
-    assert translation.fallback_preset(config(presets=lone), GO) == HAIKU
-    # The helper preset is on the translator's own route: no other route to ask, so the same one, as before.
-    assert translation.fallback_preset(config(presets=lone, helper=OTHER_GO), GO) == GO
+def test_without_a_twin_the_cheapest_capable_preset_on_another_route_then_the_same_route() -> None:
+    # DeepSeek's own API is priced (built in) under the bound; a plan Haiku with no published price is not
+    # chosen unasked, since what it costs the plan's quota is unknown.
+    lone = {GO: ("opencode", "deepseek-v4.1-flash"), HAIKU: ("claude", "claude-haiku-5-5"), OTHER_GO: ("opencode", "kimi-k3"),
+            DIRECT: ("deepseek", "deepseek-chat")}
+    assert translation.fallback_preset(config(presets=lone), GO) == DIRECT
+    # The guess's preset is on the translator's own route, so it is passed over for the one off it.
+    assert translation.fallback_preset(config(presets=lone, helper=OTHER_GO), GO) == DIRECT
+    # Nothing priced under the bound off the route: no other route to ask, so the same one.
+    alone = {GO: ("opencode", "deepseek-v4.1-flash"), HAIKU: ("claude", "claude-haiku-5-5"), OTHER_GO: ("opencode", "kimi-k3")}
+    assert translation.fallback_preset(config(presets=alone, helper=OTHER_GO), GO) == GO
 
 
 def test_the_operators_choice_wins() -> None:

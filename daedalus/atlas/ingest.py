@@ -40,7 +40,7 @@ from typing import Any, Protocol
 from daedalus.atlas import enrich as atlas_enrich
 from daedalus.atlas import spend
 from daedalus.atlas.embeddings import Embedder, SearchIndexEmbedder, nearest_pages, refresh_page
-from daedalus.atlas.episodes import checked_quote, default_title
+from daedalus.atlas.episodes import checked_quote
 from daedalus.atlas.extract import (
     LASTING_REASONS,
     Extracted,
@@ -56,6 +56,7 @@ from daedalus.atlas.markdown import SENSITIVITY_RANK, VALID_KINDS, VALID_RELATIO
 from daedalus.atlas.model import EpisodeItem
 from daedalus.atlas.nudges import NudgeBook
 from daedalus.atlas.profile import append_line, ensure_profile
+from daedalus.atlas.words import period_title
 from daedalus.security.untrusted import fenced
 from daedalus.stores.atlas import (
     VALID_RAW_SOURCES,
@@ -1418,7 +1419,9 @@ class AtlasIngest:
             plain = str(own).split("\n", 1)[-1] if str(own).startswith("Forwarded ") else str(own)
             alone = atlas_enrich.trivial(plain, form=extracted.form, forwarded=forwarded, read=extracted.text) and not any(f.status == "read" for f in found)
             user = str((first.get("forward") or {}).get("user") or "") if isinstance(first.get("forward"), Mapping) else ""
-            messages.append(BatchMessage(f"m{len(messages) + 1}", str(drop["id"]), raw, list(raw_refs), words, at, found, str(own), user, alone))
+            written = raw.ocr_json.get("author") if isinstance(raw.ocr_json.get("author"), Mapping) else {}
+            messages.append(BatchMessage(f"m{len(messages) + 1}", str(drop["id"]), raw, list(raw_refs), words, at, found, str(own), user,
+                                         dict(written), alone))
         return messages
 
     async def _take_back_batch(self, raw_ids: Sequence[str], *, keep: Sequence[str] = ()) -> None:
@@ -1502,6 +1505,7 @@ class AtlasIngest:
                             create.raw_refs = [r for ref in proposal.cites.get(create.ref, refs) for r in by_ref[ref].raw_refs]
                         for patch in proposal.proposal.patches:
                             patch.raw_refs = [r for ref in proposal.cites.get(patch.slug, refs) for r in by_ref[ref].raw_refs]
+                        per_page_sensitivity(proposal)
                         applied = await apply_proposal(self.store, proposal.proposal, raw_refs=[r for m in messages for r in m.raw_refs],
                                                        raw_id=messages[0].raw.id, reason=f"batch {batch}: {proposal.proposal.summary}"[:200],
                                                        embedder=self.embedder, remind=False)
@@ -1568,7 +1572,7 @@ class AtlasIngest:
         day = min(m.at for m in messages)[:10]
         last = max(m.at for m in messages)[:10]
         try:
-            node = await self.store.seal_episode(title=proposal.title or default_title("day", date.fromisoformat(day)), level="day",
+            node = await self.store.seal_episode(title=proposal.title or period_title("day", date.fromisoformat(day), self.language()), level="day",
                                                  period_from=day, period_to=last, summary_md=proposal.summary_md or "",
                                                  items=items, actor="agent")
         except AlreadySealed:
@@ -1576,6 +1580,13 @@ class AtlasIngest:
             if row is None:
                 raise
             return str(row["episode_slug"])
+        # The episode retells every message of the day, so it is as sensitive as the most sensitive one. Before,
+        # it looked only at the pages: a passport number the model left to the episode alone (no page cites it)
+        # was sealed into a normal episode, readable from every chat.
+        level = proposal.level()
+        if SENSITIVITY_RANK[level] > SENSITIVITY_RANK[str(node.get("sensitivity") or "normal")]:
+            node = await self.store.patch_node(node["slug"], sensitivity=level, reason="sealed over a message of that sensitivity", actor="agent",
+                                               expected_version=node["version"])
         for message in messages:
             if await self.store.raw_is_sensitive_only(message.raw.id):
                 if node.get("sensitivity") != "sensitive":
@@ -1628,9 +1639,10 @@ class AtlasIngest:
         by_ref = {m.ref: m for m in messages}
         pages = []
         if proposal.proposal is not None:
+            per_page_sensitivity(proposal)
             for create in proposal.proposal.creates:
                 pages.append({"action": "create", "title": create.title, "kind": create.kind, "summary": create.summary,
-                              "items": proposal.cites.get(create.ref, [])})
+                              "sensitivity": create.sensitivity, "items": proposal.cites.get(create.ref, [])})
             for patch in proposal.proposal.patches:
                 title = next((c.title for c in candidates if c.slug == patch.slug), patch.slug)
                 pages.append({"action": "patch", "slug": patch.slug, "title": title, "append_md": patch.append_md[:600],
@@ -1896,6 +1908,7 @@ BATCH_SHAPE = """{
   "edges": [{"from": "<slug or ref>", "to": "<slug or ref>", "relation": "...", "why": "one sentence", "confidence": 0.0-1.0}],
   "dates": [{"date": "YYYY-MM-DD", "what": "what happens then", "page": "<slug or ref>"}],
   "episode_only": ["m3"],
+  "item_sensitivity": {"m4": "private"},
   "threads": [{"page": "<slug or ref>", "what": "an intention or a question the operator wrote to himself", "open": true}],
   "wishes": [{"page": "<slug or ref>", "what": "a standing wish", "contact_every": null}]
 }"""
@@ -1912,6 +1925,8 @@ Rules:
 - Every page names in "items" the messages it rests on. Every message is either in some page's items or in episode_only.
 - Every edge says why it exists. List every concrete date the messages state.
 - sensitivity "sensitive" for documents, health, money, passwords, identity papers; "private" for personal matters; else "normal".
+  Judge it per message: "item_sensitivity" names every message that is private or sensitive (an ordinary one is left out), and a
+  page is as sensitive as the messages it rests on, not as the whole day; the top-level "sensitivity" is the most sensitive message's.
 - Never ask the operator anything; when unsure, file it with an honest confidence.
 - A saved message is the operator's own note, even when forwarded from someone else.
 - Language: titles, summaries, bodies and the episode are written in the operator's language (named below as "Write in"),
@@ -1951,6 +1966,9 @@ class BatchMessage:
     """The message's own words, unfenced, for its language and its profile links; never shown to a model as is."""
     forward_user: str = ""
     """The public username of the person a forward came from: a key for their page."""
+    author: dict[str, Any] = field(default_factory=dict)
+    """Who wrote it when it is not the operator (``{name, keys}``, recorded by the import): bound to the person page
+    of that name that the batch makes or patches from it."""
     trivial: bool = False
     """A bare phone number, a lone mention, an empty video note, a picture with no words, that no lookup
     explained: it stays in the episode and gets no page of its own (see :func:`demote_trivial`)."""
@@ -1970,11 +1988,18 @@ class BatchProposal:
     episode_only: list[str] = field(default_factory=list)
     threads: list[dict[str, Any]] = field(default_factory=list)
     wishes: list[dict[str, Any]] = field(default_factory=list)
+    levels: dict[str, str] = field(default_factory=dict)
+    """A message ref to how sensitive that message is (see :func:`per_page_sensitivity`); every message is
+    here once the answer is read, an ordinary one as ``normal``."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"episode": {"title": self.title, "summary_md": self.summary_md, "quotes": [{"item": k, "quote": v} for k, v in self.quotes.items()]},
                 "pages": self.proposal.to_dict() if self.proposal is not None else None, "cites": self.cites,
-                "episode_only": self.episode_only, "threads": self.threads, "wishes": self.wishes}
+                "episode_only": self.episode_only, "threads": self.threads, "wishes": self.wishes, "item_sensitivity": self.levels}
+
+    def level(self) -> str:
+        """The most sensitive message's level: the episode quotes and retells every message, so it is this."""
+        return max(self.levels.values(), key=SENSITIVITY_RANK.__getitem__, default="normal")
 
 
 def batch_prompt(messages: Sequence[BatchMessage], candidates: Sequence[Candidate], today: str, *, language: str = "", kinds: str = "") -> str:
@@ -2046,7 +2071,47 @@ def parse_batch(answer: str | Mapping[str, Any], existing: Sequence[str], refs: 
     threads = [dict(t) for t in data.get("threads") or [] if isinstance(t, Mapping) and str(t.get("what") or "").strip()][:20]
     wishes = [dict(w) for w in data.get("wishes") or [] if isinstance(w, Mapping) and str(w.get("what") or "").strip()][:20]
     return BatchProposal(proposal, cites, str(episode.get("title") or "").strip()[:160], str(episode.get("summary_md") or "").strip(),
-                         quotes, list(dict.fromkeys(only)), threads, wishes)
+                         quotes, list(dict.fromkeys(only)), threads, wishes, item_levels(data, known))
+
+
+def item_levels(data: Mapping[str, Any], refs: Sequence[str]) -> dict[str, str]:
+    """How sensitive each message of a batch is, from the answer's ``item_sensitivity``.
+
+    The day's top-level ``sensitivity`` used to be written on every page of the day, so one private message
+    made a page about a public GitHub repository private and a passport scan made the whole day's pages
+    sensitive. Now each message carries its own level and a page takes the levels of the messages it rests on.
+    When in doubt the rule falls back to the old, stricter one: an answer whose day is private or sensitive
+    but which names no message at that level (a model that ignored the per-message field, or a level it could
+    not place) spreads the day's level over every message, as before."""
+    day = str(data.get("sensitivity") or "normal")
+    day = day if day in VALID_SENSITIVITIES else "sensitive"
+    named = data.get("item_sensitivity") if isinstance(data.get("item_sensitivity"), Mapping) else {}
+    levels = {ref: "normal" for ref in refs}
+    for ref, level in named.items():
+        if str(ref) in levels:
+            # An unknown word is read as the strictest level rather than dropped: the model meant something by it.
+            levels[str(ref)] = str(level) if str(level) in VALID_SENSITIVITIES else "sensitive"
+    if SENSITIVITY_RANK[day] > max((SENSITIVITY_RANK[v] for v in levels.values()), default=0):
+        levels = {ref: _stricter(level, day) for ref, level in levels.items()}
+    return levels
+
+
+def per_page_sensitivity(proposal: BatchProposal) -> None:
+    """Give every page of a batch the sensitivity of the messages it rests on (its ``cites``), never less than
+    its own, and take the day's level off the proposal so :func:`apply_proposal` does not spread it again.
+    A page that names no message rests on all of them (:func:`parse_batch`), so it gets the day's level."""
+    inner = proposal.proposal
+    if inner is None:
+        return
+    def cited(name: str) -> str:
+        return max((proposal.levels.get(ref, "sensitive") for ref in proposal.cites.get(name, list(proposal.levels))),
+                   key=SENSITIVITY_RANK.__getitem__, default=proposal.level())
+    for create in inner.creates:
+        create.sensitivity = _stricter(cited(create.ref), create.sensitivity)
+    for patch in inner.patches:
+        level = cited(patch.slug)
+        patch.sensitivity = _stricter(level, patch.sensitivity) if level != "normal" or patch.sensitivity else None
+    inner.sensitivity = "normal"
 
 
 def _without_unknown_pages(pages: dict[str, Any], existing: Sequence[str]) -> dict[str, Any]:
@@ -2136,7 +2201,7 @@ def demote_trivial(proposal: BatchProposal, trivial: set[str]) -> BatchProposal:
     cited = {r for found in cites.values() for r in found}
     only = list(dict.fromkeys([*proposal.episode_only, *sorted(r for r in trivial if r not in cited)]))
     return BatchProposal(inner if inner.creates or inner.patches else None, cites, proposal.title, proposal.summary_md, proposal.quotes, only,
-                         proposal.threads, proposal.wishes)
+                         proposal.threads, proposal.wishes, proposal.levels)
 
 
 def _profiles(message: BatchMessage) -> list[tuple[str, str, str]]:
@@ -2174,9 +2239,16 @@ async def bind_profile_keys(store: AtlasStore, messages: Sequence[BatchMessage],
         node = await store.get_node(slug, include_sensitive=True)
         if node is None or node["kind"] != "person":
             continue
+        names = {normalised(n) for n in (node["title"], *node["aliases"])}
         for ref in refs:
             if ref in by_ref:
-                for key in _profiles(by_ref[ref]):
+                message = by_ref[ref]
+                keys = list(_profiles(message))
+                # The author's keys only when the page is theirs by name: a page made from Masha's message may be
+                # about someone she mentions.
+                if message.author.get("name") and normalised(str(message.author["name"])) in names:
+                    keys += [tuple(k) for k in message.author.get("keys") or [] if len(k) == 3]
+                for key in keys:
                     with contextlib.suppress(AtlasError, ValueError):
                         await store.put_key(*key, slug)
 

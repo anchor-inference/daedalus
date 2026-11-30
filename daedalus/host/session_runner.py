@@ -5205,7 +5205,11 @@ class SessionManager:
         """
         if not exact:
             preset = self.model_health.usable(self.config, preset, task=purpose)
-        provider, model = self.providers.rungs_for(self.config, preset or None)[0]
+        if not preset:
+            # An empty preset reached ``rungs_for`` as "the default model", so a helper with no safe model
+            # quietly ran on the operator's main one, whatever it cost.
+            raise RuntimeError("no model for this helper: none is chosen in Settings and none of the table is safe to spend on unasked")
+        provider, model = self.providers.rungs_for(self.config, preset)[0]
         if self.budget_exceeded() and not self.provider_costs_nothing(provider.endpoint.id, model):
             raise RuntimeError("daily inference budget exceeded")
         lead = [Message(role=MessageRole.system, content_blocks=[TextBlock(text=instructions)])] if instructions.strip() else []
@@ -7638,7 +7642,7 @@ class SessionManager:
             blocked.add("AtlasAsk")
         if share_tools.held(self, state.session.id, state.metadata):
             blocked |= share_tools.withheld_names(known)
-            blocked |= known & share_tools.shell_withheld(self, state.session.id, state.metadata)
+            blocked |= known & share_tools.link_withheld(self, state.session.id, state.metadata)
         return blocked
 
     async def _load_capability_ancestors(self, state: SessionState) -> None:
@@ -7671,7 +7675,7 @@ class SessionManager:
                 off |= {"ChatLookup"} & own
             if share_tools.held(self, state.session.id, state.metadata):
                 off |= share_tools.withheld_names(own)
-                off |= own & share_tools.shell_withheld(self, state.session.id, state.metadata)
+                off |= own & share_tools.link_withheld(self, state.session.id, state.metadata)
             return guest_turns.narrowed(ToolVisibilityPolicy(blocked=off), state.guest_turn, own)
         policy = ToolVisibilityPolicy(blocked=self.blocked_tools_for(state))
         return guest_turns.narrowed(policy, state.guest_turn, (t.name for t in self.tools.list_all()))
@@ -8319,8 +8323,9 @@ class SessionManager:
             state = self._states.get(session_id)
             if state is not None and tool not in share_tools.STAYS and share_tools.held(self, session_id, state.metadata):
                 return Decision("deny", "not available while this conversation is shared by a link", share_tools.RULE, told=share_tools.refusal(tool))
-            if state is not None and tool in share_tools.shell_withheld(self, session_id, state.metadata):
-                return Decision("deny", "the live link over this conversation gives the agent no commands", share_tools.RULE, told=share_tools.shell_refusal(tool))
+            if state is not None and tool in share_tools.link_withheld(self, session_id, state.metadata):
+                reason = "gives the agent no commands" if tool in share_tools.SHELL_TOOLS else "leaves the agent fewer file tools"
+                return Decision("deny", f"the live link over this conversation {reason}", share_tools.RULE, told=share_tools.link_refusal(tool))
             if state is not None and not policy_admits(self.tool_policy_for(state), tool):
                 return Decision("deny", "the tool is outside this session's effective capability set", "session.capabilities")
             turn = guest_turns.restricted(state.guest_turn) if state is not None else None

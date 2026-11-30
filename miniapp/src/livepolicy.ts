@@ -32,8 +32,10 @@ export type Chooser = "visitor" | "agent" | "none";
 export type ShareRole = { id: string; label: string; pickable: boolean; chooser: Chooser; current: RoleValue & { allowed?: AllowedEntry[] }; presets: RolePreset[] };
 export type Terminals = "all" | "container" | "none";
 /** `withheld` is what the agent loses for the whole conversation while any link is live. */
-/** `shell` is what the agent's own commands may be under the link, offered like the terminals. */
-export type LiveOptions = { roles: ShareRole[]; place: "container" | "host"; terminals: Terminals[]; shell?: Terminals[]; withheld?: { id: string; label: string; why: string }[] };
+/** `shell` is what the agent's own commands may be under the link, offered like the terminals; `files` what
+ *  is left of the conversation's files, to the agent and to the visitor's Files tab alike. */
+export type LiveOptions = { roles: ShareRole[]; place: "container" | "host"; terminals: Terminals[]; shell?: Terminals[]; files?: Files[]; withheld?: { id: string; label: string; why: string }[] };
+export type Files = "all" | "read" | "none";
 
 export type AllowedEntry = { preset: string; accounts: string[]; efforts: string[] };
 export type RolePolicy = RoleValue & { allowed: AllowedEntry[] };
@@ -43,6 +45,7 @@ export type LivePolicy = {
   budget_weekly_pct?: number | null;
   terminals?: Terminals;
   shell?: Terminals;
+  files?: Files;
   allow_unpriced?: boolean;
 };
 
@@ -58,6 +61,8 @@ export type LiveForm = {
   terminals: Terminals;
   /** The agent's own commands. A session in a host folder runs them on the operator's computer. */
   shell: Terminals;
+  /** The conversation's files: all, read only, none. A session in a host folder has the operator's own. */
+  files: Files;
   allowUnpriced: boolean;
 };
 
@@ -141,7 +146,10 @@ export function freshForm(options: LiveOptions): LiveForm {
   // since what they reach there is the container's.
   const shells = options.shell ?? ["all"];
   const shell: Terminals = options.place === "host" && shells.includes("none") ? "none" : shells.includes("all") ? "all" : shells[0] ?? "none";
-  return { roles, budgetUsd: "", budgetPct: "", terminals, shell, allowUnpriced: false };
+  // The same for the files: on the operator's computer a new link reads them and changes none.
+  const reach = options.files ?? ["all"];
+  const files: Files = options.place === "host" && reach.includes("read") ? "read" : reach.includes("all") ? "all" : reach[0] ?? "none";
+  return { roles, budgetUsd: "", budgetPct: "", terminals, shell, files, allowUnpriced: false };
 }
 
 /** The form an existing link's policy opens as. A role the policy leaves out is shown at the session's
@@ -160,6 +168,8 @@ export function formOf(policy: LivePolicy | undefined, options: LiveOptions): Li
   if (policy) {
     const shell = policy.shell ?? "all";
     if ((options.shell ?? ["all"]).includes(shell)) form.shell = shell;
+    const files = policy.files ?? "all";
+    if ((options.files ?? ["all"]).includes(files)) form.files = files;
     form.allowUnpriced = policy.allow_unpriced ?? true;
   }
   return form;
@@ -187,7 +197,7 @@ export function buildPolicy(form: LiveForm, options: LiveOptions): LivePolicy {
   const pct = amount(form.budgetPct);
   return {
     roles, budget_usd: usd === null || Number.isNaN(usd) ? null : usd, budget_weekly_pct: pct === null || Number.isNaN(pct) ? null : pct,
-    terminals: form.terminals, shell: form.shell, allow_unpriced: form.allowUnpriced,
+    terminals: form.terminals, shell: form.shell, ...(options.files ? { files: form.files } : {}), allow_unpriced: form.allowUnpriced,
   };
 }
 
@@ -237,7 +247,7 @@ export function summarize(form: LiveForm, options: LiveOptions, password: boolea
     const label = main.presets.find((item) => item.id === kept.preset)?.label ?? kept.preset;
     const more = presetsOf(main).size - 1;
     // A set of the value's own preset alone is not "only": the visitor may still change its effort or account.
-    parts.push(more > 0 ? t("live.sum.main.set", { model: label, n: String(more) })
+    parts.push(more > 0 ? plural("live.sum.main.set", more, { model: label })
       : keptSet(main, kept).length ? t("live.sum.main.tuned", { model: label })
       : t("live.sum.main.locked", { model: label }));
   }
@@ -254,6 +264,7 @@ export function summarize(form: LiveForm, options: LiveOptions, password: boolea
   parts.push(limits.length ? t("live.sum.limits", { limits: limits.join(t("live.sum.and")) }) : t("live.sum.nolimits"));
   parts.push(t(`live.sum.term.${form.terminals}`));
   parts.push(t(`live.sum.shell.${form.shell}`));
+  if (options.files) parts.push(t(`live.sum.files.${form.files}`));
   if (options.withheld?.length) parts.push(plural("live.sum.withheld", options.withheld.length));
   return parts.join(" ");
 }
@@ -275,7 +286,7 @@ export function generatePassword(random: (n: number) => number = (n) => crypto.g
 
 /** The field a host's refusal names, mapped to the section of the window that shows it. */
 export function fieldSection(field: string): "access" | "models" | "limits" | "terminals" | "" {
-  if (/^policy\.shell/.test(field)) return "terminals";
+  if (/^policy\.(shell|files)/.test(field)) return "terminals";
   if (/^policy\.allow_unpriced/.test(field)) return "limits";
   if (/^(label|password|expires_hours|clear_password)/.test(field)) return "access";
   if (/^policy\.roles/.test(field)) return "models";
@@ -305,4 +316,11 @@ export function measurable(form: LiveForm, options: LiveOptions): { usd: "none" 
     pct: !plans.length ? "none" : plans.some((preset) => preset.measured === "estimate") ? "estimate" : "readings",
     unpriced,
   };
+}
+
+/** A link saved before `allow_unpriced` existed, under a money limit: it lets a model with no known price
+ *  run uncounted, and saving it again in the window kept that, since the window reads it back as it meant.
+ *  The window warns of it and the list marks it, so the operator learns of it without opening every link. */
+export function unpricedUncounted(policy: LivePolicy | undefined): boolean {
+  return !!policy && policy.budget_usd != null && policy.allow_unpriced === undefined;
 }

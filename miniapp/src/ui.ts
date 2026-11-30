@@ -3,7 +3,7 @@
 import { ApiError, telegram } from "./api";
 import { confirmDialog } from "./ui/dialogs";
 import { asSentence, bytes, tokens } from "./format";
-import { t } from "./i18n";
+import { DICT, t } from "./i18n";
 
 /** The Telegram bridge only when the app really runs inside Telegram: the script also loads in a plain
  *  browser, where it reports version 6.0 and rejects every method (showConfirm → WebAppMethodUnsupported). */
@@ -78,6 +78,10 @@ export function errorText(e: unknown, failed?: string): string {
 }
 
 function errorReason(e: unknown): string {
+  // A refusal with a stable code is worded here; its `reason` is the host's internal sentence ("Atlas node not
+  // found: <slug>"), which is what the page used to show.
+  const code = e instanceof ApiError ? (e.data?.detail as { code?: unknown } | undefined)?.code : undefined;
+  if (typeof code === "string" && DICT[`error.${code}`]) return t(`error.${code}`);
   if (e instanceof ApiError && e.status === 413) return t("upload.toolarge");
   if (e instanceof ApiError && e.bare) {
     const key = STATUS_TEXT[e.status];

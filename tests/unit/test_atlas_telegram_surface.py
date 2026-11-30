@@ -32,7 +32,7 @@ async def _services(db: Database, settings: Settings, *, logged_in: bool = True)
     account = TelegramAccount(store, AtlasCipher(settings.secrets_dir / "atlas-fernet.key"), client_factory=factory, env=ENV)
     drops: list[dict[str, Any]] = []
 
-    async def submit(text: str, files: list[Any], source_kind: str, source_ref: str, when: Any, job: str = "", forward: Any = None) -> str:
+    async def submit(text: str, files: list[Any], source_kind: str, source_ref: str, when: Any, job: str = "", forward: Any = None, author: Any = None) -> str:
         drops.append({"text": text, "ref": source_ref})
         return "d"
 

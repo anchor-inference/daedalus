@@ -63,6 +63,9 @@ def first_screen(host: Host, browser: Browser, word: Callable[[str, str], str]) 
                 context.close()
         finally:
             CURRENT[:] = [host]
+            # The blank host booked its calls through the run's one scripted model, which it pointed at its own
+            # database; closed now, it made every later part's compile call fail with "database is not open".
+            host.model.db = host.app.db
 
 
 def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:

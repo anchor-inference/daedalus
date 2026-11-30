@@ -8,7 +8,7 @@ import { t } from "./i18n";
 type SearchSettings = {
   mode: "off" | "local"; paused: boolean; reason: string; busy: boolean;
   indexed: number; pending: number; label: string; size_bytes: number;
-  licence: string; installed: boolean;
+  licence: string; installed: boolean; source?: string; consented?: boolean;
   progress?: { state: string; done_bytes: number; total_bytes: number; error: string };
 };
 
@@ -36,6 +36,8 @@ export function SearchComponent() {
       desc={<>
         <span className="comp-note">{t("search.local.hint")}</span>
         {state && <span className="comp-note">{state.label} · {state.licence} · {modelSize(state.size_bytes)}</span>}
+        {/* Fetched only from the button: a fresh installation used to download it unasked, at its first index pass. */}
+        {state && !state.installed && <span className="comp-note" data-search-download-note>{t("search.download.what", { size: modelSize(state.size_bytes), source: state.source || "github.com" })}</span>}
       </>}
     >
       {state && !state.installed && !downloading && <Button size="sm" variant="primary" onClick={() => void action("/api/conversation-search/model", "post")}>{t("search.download")}</Button>}

@@ -93,7 +93,7 @@ def _period_end(day_or_time: str) -> str:
     return f"{day_or_time}T99" if len(day_or_time) == 10 else day_or_time
 
 
-def _sections(body: str) -> dict[str, str]:
+def page_sections(body: str) -> dict[str, str]:
     """A page's ``## `` sections by heading, in order."""
     out: dict[str, str] = {}
     current: str | None = None
@@ -154,19 +154,29 @@ _SENSITIVE_RAW_SQL = f"""
 vault path) or a drop turned it into a sensitive page, and no live page outside the shield cites it.
 Deleted sensitive pages count, so deleting the page does not make the scan behind it public. An item a
 normal page also cites stays visible with that page, as the export always shipped it."""
+_AUTHORED_BY = """EXISTS (SELECT 1 FROM json_each({raw}.ocr_json, '$.author.keys') au JOIN atlas_keys ak
+                           ON ak.provider = json_extract(au.value, '$[0]') AND ak.namespace = json_extract(au.value, '$[1]')
+                              AND ak.ext_id = json_extract(au.value, '$[2]')
+                           WHERE ak.node_slug = ?)"""
+"""True for a raw item ``{raw}`` that the person whose page is the parameter wrote: one of the message's author keys
+(recorded by the import) is bound to that page. Matched by key, so a message from Masha is hers whatever her name
+is written as, and a namesake's is not."""
 _CANONICAL_FM_KEYS: frozenset[str] = frozenset((*CANONICAL_FRONTMATTER_ORDER, "summary"))
 
 Publish = Callable[..., Awaitable[Any]]
 
 
 class AtlasError(ValueError):
-    """Base validation/domain error for Atlas operations."""
+    """Base validation/domain error for Atlas operations. ``code`` is what a route sends for the app to word: the
+    message is an internal sentence (with a slug in it), never the text the operator reads."""
 
     status = 400
+    code = "atlas.refused"
 
 
 class AtlasNotFound(AtlasError):
     status = 404
+    code = "atlas.not_found"
 
 
 class QuoteNotFound(AtlasError):
@@ -183,6 +193,7 @@ class VocabularyRefused(AtlasError):
 
 class AtlasConflict(AtlasError):
     status = 409
+    code = "atlas.conflict"
 
 
 @dataclass(frozen=True, slots=True)
@@ -650,6 +661,8 @@ class AtlasStore:
         self.raw_dir = self.vault_dir / "raw"
         self.publish = publish
         self.index_interval = index_interval
+        self.language: Callable[[], str] = lambda: ""
+        """The operator's language, what ``index.md`` is written in; the Atlas service sets it from his setting."""
         self._vault_lock = asyncio.Lock()
         self._index_written_at = float("-inf")
         self._index_task: asyncio.Task[None] | None = None
@@ -736,7 +749,7 @@ class AtlasStore:
         self._index_written_at = time.monotonic()
         self.ensure_ready()
         index_path = self.vault_dir / "index.md"
-        rendered = render_index_md(await self._index_rows_conn(conn, include_sensitive=True), await self._clusters_conn(conn))
+        rendered = await self._render_index_conn(conn, include_sensitive=True)
         try:
             if index_path.read_text(encoding="utf-8") == rendered:
                 return
@@ -745,6 +758,14 @@ class AtlasStore:
         if journal is not None:
             journal.remember(index_path)
         write_untranslated(index_path, rendered)
+
+    async def _render_index_conn(self, conn: aiosqlite.Connection, *, include_sensitive: bool) -> str:
+        """``index.md`` in the operator's language with the vocabulary's labels: the one way it is rendered, for the
+        file and for every reader (the Memory screen read a second, English rendering)."""
+        words = await (await conn.execute("SELECT word, label_ru, label_en FROM atlas_vocabulary WHERE axis = 'kind'")).fetchall()
+        labels = {str(w["word"]): {"label_ru": str(w["label_ru"] or ""), "label_en": str(w["label_en"] or "")} for w in words}
+        return render_index_md(await self._index_rows_conn(conn, include_sensitive=include_sensitive), await self._clusters_conn(conn),
+                               lang=self.language(), labels=labels)
 
     async def _index_rows_conn(self, conn: aiosqlite.Connection, *, include_sensitive: bool) -> list[dict[str, Any]]:
         # Only the columns the index shows. Reading every body to list titles made each page write
@@ -926,6 +947,16 @@ class AtlasStore:
         row = await self.db.fetchone(f"SELECT * FROM atlas_raw_items r WHERE r.id = ?{shield}", (raw_id,))
         return _raw_from_row(row, deduplicated=False) if row is not None else None
 
+    async def set_raw_author(self, raw_ids: Sequence[str], author: Mapping[str, Any]) -> None:
+        """Record who wrote a message on its raw items (``ocr_json.author``: ``{name, keys}``), what the person
+        filter and People match against the keys bound to a person page."""
+        keys = [[str(part) for part in key] for key in author.get("keys") or [] if isinstance(key, list | tuple) and len(key) == 3 and all(key)]
+        if not raw_ids or not keys:
+            return
+        value = json.dumps({"name": str(author.get("name") or ""), "keys": keys}, ensure_ascii=False)
+        await self.db.execute(f"UPDATE atlas_raw_items SET ocr_json = json_set(ocr_json, '$.author', json(?)) WHERE id IN ({','.join('?' for _ in raw_ids)})",
+                              (value, *raw_ids))
+
     async def update_raw_item(
         self,
         raw_id: str,
@@ -941,6 +972,9 @@ class AtlasStore:
             if row is None:
                 raise AtlasNotFound(f"Raw item not found: {raw_id}")
             new_text = row["extracted_text"] if extracted_text is None else extracted_text
+            if ocr_json is not None and "author" not in ocr_json and (author := _json_loads(row["ocr_json"], {}).get("author")):
+                # Who wrote the message is not part of reading it: a reading replaces what was read, never who wrote it.
+                ocr_json = {**ocr_json, "author": author}
             new_ocr = row["ocr_json"] if ocr_json is None else json.dumps(ocr_json, ensure_ascii=False)
             new_status = row["status"] if status is None else status
             await conn.execute(
@@ -3183,9 +3217,7 @@ class AtlasStore:
         Obsidian. Anything else reads it through here.
         """
         async with self.db.transaction() as conn:
-            nodes = await self._index_rows_conn(conn, include_sensitive=include_sensitive)
-            clusters = await self._clusters_conn(conn)
-        return render_index_md(nodes, clusters)
+            return await self._render_index_conn(conn, include_sensitive=include_sensitive)
 
     async def read_log_md(self, *, include_sensitive: bool = False) -> str:
         """The vault's ``log.md`` without the lines that name a sensitive page, unless asked for them."""
@@ -4031,8 +4063,11 @@ class AtlasStore:
                                           JOIN atlas_raw_items praw ON praw.id = pr.value OR praw.path = pr.value
                                           WHERE pi.episode_slug = {t}slug AND pi.raw_id = praw.id AND pp.deleted_at IS NULL
                                             AND (pp.slug = ? OR EXISTS (SELECT 1 FROM atlas_edges pq
-                                                 WHERE (pq.from_slug = pp.slug AND pq.to_slug = ?) OR (pq.to_slug = pp.slug AND pq.from_slug = ?)))))""")
-            params.extend([f.person, f.person, f.person, f.person, f.person])
+                                                 WHERE (pq.from_slug = pp.slug AND pq.to_slug = ?) OR (pq.to_slug = pp.slug AND pq.from_slug = ?))))
+                               OR EXISTS (SELECT 1 FROM json_each({t}raw_refs_json) ar
+                                          JOIN atlas_raw_items araw ON araw.id = ar.value OR araw.path = ar.value
+                                          WHERE {_AUTHORED_BY.format(raw="araw")}))""")
+            params.extend([f.person, f.person, f.person, f.person, f.person, f.person])
         if f.episode is not None:
             clauses.append(f"""{t}slug != ? AND EXISTS (SELECT 1 FROM atlas_episode_items ei, json_each({t}raw_refs_json) er
                                                        JOIN atlas_raw_items eraw ON eraw.id = er.value OR eraw.path = er.value
@@ -4061,13 +4096,18 @@ class AtlasStore:
         more = len(rows) > limit
         return {"items": items, "next": f"{items[-1]['updated_at']}|{items[-1]['slug']}" if more and items else None}
 
-    async def _may_reshape_conn(self, conn: aiosqlite.Connection, current: Mapping[str, Any], run_id: str | None) -> None:
+    async def _may_reshape_conn(self, conn: aiosqlite.Connection, current: Mapping[str, Any], run_id: str | None, *,
+                                placing: bool = False) -> None:
         """A background pass reshapes a page only once something changed since a pass last left it (a newer
         version, or a raw citing it that arrived after), and not a fourth time in 30 days: a page reshaped
-        that often is one the passes disagree about, and only the operator or new material moves it on."""
+        that often is one the passes disagree about, and only the operator or new material moves it on.
+
+        ``placing`` (a page with no parent given its first) is exempt from the first rule: it re-decides nothing.
+        Without the exemption a day episode sealed by one pass was refused its week by the roll-up of the next,
+        and the refusal failed the whole roll-up."""
         if run_id is None:
             return
-        if current["version"] <= current["settled_version"]:
+        if current["version"] <= current["settled_version"] and not placing:
             newer = await (await conn.execute(
                 """SELECT 1 FROM json_each(?) ref JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value
                    WHERE r.created_at > (SELECT coalesce(max(created_at), '') FROM atlas_revisions WHERE node_slug = ? AND version = ?)
@@ -4101,7 +4141,7 @@ class AtlasStore:
         if current is None:
             raise AtlasNotFound(f"Atlas node not found: {slug}")
         async with self.db.transaction() as conn:
-            await self._may_reshape_conn(conn, current, run_id)
+            await self._may_reshape_conn(conn, current, run_id, placing=op == "move" and not current.get("parent_slug") and bool(parent))
         why = f"reshape:{op}: {reason.strip()}"
         if op == "rename":
             clean = (title or "").strip()
@@ -4128,8 +4168,7 @@ class AtlasStore:
                          run_id: str | None = None) -> list[dict[str, Any]]:
         """Cut an overgrown page into parts under it. Each part is a new page with ``parent_slug = slug``, its
         body the listed sections of the source; the source becomes the hub, its body cut to its lead plus a
-        link to each part. Edges stay on the source. Returns the new pages; undo is archiving them and undoing
-        the source's split revision."""
+        link to each part. Edges stay on the source. Returns the new pages; :meth:`unsplit_node` takes it back."""
         if not parts:
             raise AtlasError("A split names its parts")
         source = await self.get_node(slug, include_sensitive=True)
@@ -4137,7 +4176,7 @@ class AtlasStore:
             raise AtlasNotFound(f"Atlas node not found: {slug}")
         async with self.db.transaction() as conn:
             await self._may_reshape_conn(conn, source, run_id)
-        sections = _sections(source["body_md"])
+        sections = page_sections(source["body_md"])
         taken: set[str] = set()
         made: list[dict[str, Any]] = []
         why = f"reshape:split: {reason.strip()}"
@@ -4157,6 +4196,34 @@ class AtlasStore:
         if run_id is not None:
             await self.stamp(slug, hub["version"], run_id=run_id)
         return made
+
+    async def unsplit_node(self, slug: str, parts: Sequence[str], *, actor: str) -> dict[str, Any]:
+        """Take a split back as one operation: the hub's body as it was before its split revision, and every part
+        the split made archived with the reason. Everything is checked before anything is written (the hub has a
+        split revision, each part is a live page under the hub), so a refused undo leaves the hub and its parts
+        as they were. Before, undoing a split was two steps the caller had to get right — archive the parts,
+        then undo the hub's revision — and a caller that stopped between them left a hub linking to archived
+        pages. Returns the hub."""
+        hub = await self.get_node(slug, include_sensitive=True)
+        if hub is None:
+            raise AtlasNotFound(f"Atlas node not found: {slug}")
+        row = await self.db.fetchone(
+            "SELECT id FROM atlas_revisions WHERE node_slug = ? AND reason LIKE 'reshape:split:%' ORDER BY version DESC, rowid DESC LIMIT 1",
+            (slug,))
+        if row is None:
+            raise AtlasError(f"{slug} was never split")
+        live = []
+        for part in dict.fromkeys(parts):
+            node = await self.get_node(part, include_sensitive=True)
+            if node is None or node["archived_at"]:
+                continue
+            if node.get("parent_slug") != slug:
+                raise AtlasConflict(f"{part} is no longer a part of {slug}")
+            live.append(part)
+        restored = await self.undo_node(slug, str(row["id"]))
+        for part in live:
+            await self.archive_node(part, reason=f"the split of {slug} was undone", actor=actor)
+        return restored
 
     async def archive_node(self, slug: str, *, reason: str, actor: str, run_id: str | None = None,
                            expected_version: int | None = None) -> dict[str, Any]:
@@ -4354,11 +4421,21 @@ class AtlasStore:
                    (SELECT count(*) FROM atlas_edges e JOIN atlas_nodes o
                         ON o.slug = CASE WHEN e.from_slug = p.slug THEN e.to_slug ELSE e.from_slug END
                     WHERE (e.from_slug = p.slug OR e.to_slug = p.slug) AND o.deleted_at IS NULL
-                      AND json_extract(o.frontmatter_json, '$.thread.open') = 1) AS open_threads
+                      AND json_extract(o.frontmatter_json, '$.thread.open') = 1) AS open_threads,
+                   (SELECT max(coalesce(w.occurred_at, w.created_at)) FROM atlas_keys wk
+                        JOIN atlas_raw_items w ON EXISTS (SELECT 1 FROM json_each(w.ocr_json, '$.author.keys') wa
+                            WHERE json_extract(wa.value, '$[0]') = wk.provider AND json_extract(wa.value, '$[1]') = wk.namespace
+                              AND json_extract(wa.value, '$[2]') = wk.ext_id)
+                    WHERE wk.node_slug = p.slug) AS last_wrote_at,
+                   (SELECT count(*) FROM atlas_keys wk
+                        JOIN atlas_raw_items w ON EXISTS (SELECT 1 FROM json_each(w.ocr_json, '$.author.keys') wa
+                            WHERE json_extract(wa.value, '$[0]') = wk.provider AND json_extract(wa.value, '$[1]') = wk.namespace
+                              AND json_extract(wa.value, '$[2]') = wk.ext_id)
+                    WHERE wk.node_slug = p.slug AND coalesce(w.occurred_at, w.created_at) >= ?) AS wrote_30d
             FROM atlas_nodes p
             WHERE p.kind = 'person' AND p.deleted_at IS NULL AND p.archived_at IS NULL {'' if include_sensitive else 'AND ' + _OUT_P}
             """,
-            (since,),
+            (since, since),
         )
         needle = query.strip().lower().replace("ё", "е")
         people = []
@@ -4368,9 +4445,11 @@ class AtlasStore:
                 continue
             frontmatter = _json_loads(row["frontmatter_json"], {})
             wish = frontmatter.get("wish") if isinstance(frontmatter, dict) else None
+            # A message they wrote is a mention as much as a page linked to them: the later of the two is when they were last seen.
+            seen = max((str(v) for v in (row["last_seen_at"], row["last_wrote_at"]) if v), default=None)
             people.append({"slug": str(row["slug"]), "title": str(row["title"]), "summary": str(row["summary"]), "aliases": aliases,
-                           "last_seen_at": row["last_seen_at"] or row["occurred_to"] or row["updated_at"],
-                           "mentions_30d": int(row["mentions_30d"] or 0), "open_threads": int(row["open_threads"] or 0),
+                           "last_seen_at": seen or row["occurred_to"] or row["updated_at"],
+                           "mentions_30d": int(row["mentions_30d"] or 0) + int(row["wrote_30d"] or 0), "open_threads": int(row["open_threads"] or 0),
                            "wish": wish, "sensitivity": str(row["sensitivity"])})
         return sorted(people, key=lambda p: (str(p["last_seen_at"] or ""), p["title"]), reverse=True)
 

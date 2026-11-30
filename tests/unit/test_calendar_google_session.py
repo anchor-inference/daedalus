@@ -341,3 +341,21 @@ async def test_the_routes_never_answer_with_a_secret(db, tmp_path, google, monke
         # Disconnecting closes the connection's browser and deletes its profile, with the sign-in.
         assert (await client.delete(f"/api/calendar/accounts/{account_id}")).status_code == 200
         assert google.forgotten == 1
+
+
+async def test_a_repeating_event_is_held_back_with_its_reason_instead_of_waiting_unsaid(db, tmp_path, google):
+    store, service, sync, account, calendar_id = await _writable(db, tmp_path, google)
+    series = await store.create({"calendar_id": calendar_id, "title": "Планёрка по понедельникам", "start_at": "2026-12-07T09:00:00Z",
+                                 "end_at": "2026-12-07T09:30:00Z", "recurrence": "FREQ=WEEKLY;COUNT=4"})
+    plain = await store.create({"calendar_id": calendar_id, "title": "Один раз", "start_at": "2026-12-08T09:00:00Z", "end_at": "2026-12-08T10:00:00Z"})
+    await sync.sync(account["id"])
+    # The plain event went; the series was not sent as one event, and the account says why it waits.
+    assert google.writes == [("create", "Один раз")]
+    assert (await store.get(plain["id"]))["pending_sync"] is False
+    view = (await store.accounts())[0]
+    assert view["held_writes"] == 1 and view["pending_writes"] == 0
+    found = await store.occurrences("2026-12-01T00:00:00Z", "2026-12-31T00:00:00Z", [calendar_id])
+    # A series made here is named by its first occurrence; its occurrences carry the series' own id.
+    weekly = [item for item in found if item["event_id"] == series["id"].split(":")[0]]
+    assert len(weekly) == 4 and all(item["sync_held"] == "repeating" for item in weekly)
+    assert next(item for item in found if item["title"] == "Один раз")["sync_held"] is None

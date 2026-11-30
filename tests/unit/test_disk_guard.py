@@ -562,3 +562,41 @@ async def test_the_views_know_the_limits_before_the_guard_has_made_its_first_pas
         await client.get("/api/disk/session/sess1")  # measures it, so the overview lists it
         row = (await client.get("/api/disk")).json()["workspaces"][0]
         assert (row["limit_bytes"], row["own_limit"]) == (9 * MB, True)
+
+
+async def test_a_sessions_caches_are_listed_and_cleared_only_on_request(host) -> None:
+    """A writing session left 985 MB in its folder: a ``.venv`` from ``uv add`` and an unpacked office suite.
+    The screen showed it and nothing cleared it. Only the caches a tool makes again go, and only when asked;
+    a project's checkout needs its name typed."""
+    app, root = host
+    workspace = root / "sess1"
+    _fill(workspace / ".venv" / "lib" / "big.so", 2 * MB)
+    _fill(workspace / "kursovaya" / "__pycache__" / "calc.pyc", 10_000)
+    _fill(workspace / "web" / "node_modules" / "left-pad" / "index.js", 20_000)
+    _fill(workspace / "office" / "libreoffice-core.deb", 1_000)
+    _fill(workspace / "office" / "root" / "usr" / "lib" / "soffice.bin", MB)
+    _fill(workspace / "kursovaya" / "build.py", 5_000)
+    _fill(workspace / "kursovaya" / "out" / "report.docx", 7_000)
+    _fill(workspace / "notes" / "usr" / "plan.md", 10)  # a "usr" folder with no package beside it is the agent's own
+    _fill(workspace / "repo" / "node_modules" / "kept.js", 10)
+    _git(workspace / "repo", "init", "-q")
+    _git(workspace / "repo", "add", "-f", "node_modules/kept.js")
+    _git(workspace / "repo", "commit", "-q", "-m", "vendored")
+    async with _client(_api(app)) as client:
+        detail = (await client.get("/api/disk/session/sess1")).json()["workspaces"][0]
+        caches = {c["path"]: c["kind"] for c in detail["caches"]}
+        assert caches == {".venv": "venv", "kursovaya/__pycache__": "pycache", "web/node_modules": "node", "office/root": "deb", "repo/node_modules": "node"}
+        assert detail["checkout"] is False
+        assert (workspace / ".venv").exists(), "listing removes nothing"
+        result = (await client.post("/api/disk/caches", json={"workspace": "sess1"})).json()
+        assert sorted(result["removed"]) == sorted(set(caches) - {"repo/node_modules"}) and result["freed_bytes"] >= 3 * MB
+        assert {r["path"]: r["reason"] for r in result["refused"]} == {"repo/node_modules": "tracked"}
+        for kept in ("kursovaya/build.py", "kursovaya/out/report.docx", "notes/usr/plan.md", "office/libreoffice-core.deb", "repo/node_modules/kept.js"):
+            assert (workspace / kept).exists(), kept
+        # A project's folder: listed, and cleared only with its name.
+        _fill(root / "proj" / ".venv" / "x", MB)
+        project = (await client.get("/api/disk/project/proj")).json()["workspaces"][0]
+        assert project["checkout"] is True and [c["path"] for c in project["caches"]] == [".venv"]
+        refused = await client.post("/api/disk/caches", json={"workspace": "proj"})
+        assert refused.status_code == 409 and (root / "proj" / ".venv").exists()
+        assert (await client.post("/api/disk/caches", json={"workspace": "proj", "confirm": "proj"})).json()["removed"] == [".venv"]

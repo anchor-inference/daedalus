@@ -2472,6 +2472,19 @@ export type ActionRulesSettings = {
   injection_effort?: string;
 };
 
+/** One background role and the model it runs on now (daedalus/host/background_roles.py). */
+export type BackgroundRole = {
+  id: string;
+  setting: string;
+  preset: string;
+  label: string;
+  chosen_by: "setting" | "unlisted" | "translation" | "vision" | "guess" | "cheapest" | "none" | "same_model" | "same_route" | "recommended" | "chat" | "off";
+  billing: "" | "subscription" | "local" | "metered";
+  usd_per_mtok: number | null;
+  /** What the role took before the cost rule, when the rule chose differently; "" when chosen in Settings. */
+  before?: string;
+};
+
 export type Settings = {
   revision: string;
   /** The language every answer is written in; "auto" answers in the operator's own. */
@@ -2486,6 +2499,8 @@ export type Settings = {
   model_health?: Record<string, ModelHealth>;
   /** What each preset costs and where that comes from, by preset id. */
   prices?: Record<string, PriceView>;
+  /** Every background role and the model it resolves to now, with why. */
+  background_roles?: BackgroundRole[];
   providers: Record<string, ProviderConf>;
   provider_kinds?: string[];
   prompt: { rules: string; default_rules?: string };
@@ -2514,7 +2529,9 @@ export type Settings = {
     usd_per_day?: number; usd_per_import?: number; confirm_import_usd?: number; auto_usd_per_mtok?: number; questions_open?: number; question_every?: number;
     chat_preset?: string; read_chats?: boolean; brief?: boolean; brief_time?: string; review_day?: string; review_time?: string; nudges_per_day?: number;
     brief_telegram?: boolean; brief_push?: boolean; life?: boolean; life_usd_per_day?: number;
-    enrich?: boolean; enrich_public_channels?: boolean; enrich_search_drops?: boolean; enrich_search_imports?: boolean };
+    enrich?: boolean; enrich_public_channels?: boolean; enrich_search_drops?: boolean; enrich_search_imports?: boolean;
+    enrich_fetches_per_drop?: number; enrich_fetches_per_import?: number; enrich_kb_per_drop?: number; enrich_seconds_per_drop?: number;
+    enrich_channel_posts?: number; enrich_channel_hours?: number };
   memory?: { classify_preset: string; classify_effort?: string; synthesis_effort?: string; sensitive_allowed: string[]; consolidate: boolean; auto_merge: boolean; search_chats?: boolean; generate?: boolean; synthesis_preset?: string; synthesis_usd_per_day?: number; paused?: boolean };
   /** `host_memory_cap`: what every program run on the host may use together: "60%", "24G" or "none". */
   terminals?: { running_cap: number; host_memory_cap?: string };
@@ -2523,7 +2540,7 @@ export type Settings = {
   /** The sidebar's pinned rows and its More launcher (navconfig.ts reads it). Missing on an older host. */
   navigation?: NavConfig;
   /** The helpers around the operator's messages; absent from a host older than them. */
-  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number };
+  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number; auto_usd_per_mtok?: number };
   /** Autopilot: the master switch, the judge's model, the turns after one message, the daily allowance. */
   autopilot?: { enabled: boolean; preset?: string; effort?: string; max_continuations: number; usd_per_day: number };
   /** Talking to the agent in another language: the operator's own, the default for the agent, the

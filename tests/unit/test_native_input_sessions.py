@@ -22,9 +22,13 @@ from daedalus.config import Settings
 from daedalus.extensions import subagents as subagents_module
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.session_runner import SessionManager
+from daedalus.host.staff_daedalus import DaedalusStaffRuntime
+from daedalus.staff_runtime import StartRequest
 from daedalus.stores.database import Database
+from daedalus.stores.projects import FolderSpec
 from daedalus.tools import vision
 from tests.support.models import FALLBACK_PRESET, model_config
+from tests.support.pdfs import scanned_pdf
 from tests.unit.test_session_runner import ScriptedProvider
 
 
@@ -121,6 +125,51 @@ async def test_a_session_started_as_staff_is_started_sees_with_its_own_model(wor
     world.seeing.script = [{"tool": "ImageView", "args": {"path": "page-01.png"}}, {"text": "fine"}]
     await _finished(world.manager, state.session.id, lambda: world.manager.submit(state.session.id, "look", origin="staff"))
     assert len(_shown(world.seeing)) == 1
+
+
+async def test_the_staff_adapter_itself_starts_a_member_that_sees_with_its_own_model(world: Any, tmp_path: Path) -> None:
+    """The test above starts a session the way the adapter does; this one goes through the adapter
+    (``DaedalusStaffRuntime.start``) with a real project, folder and member, the model named for the member,
+    and a picture and a PDF page in the folder. The member's ImageView and DocView answer with pictures,
+    read by its own model, though the installation's default model takes none."""
+
+    manager = world.manager
+    folder = tmp_path / "bakery"
+    folder.mkdir()
+    (folder / "page-01.png").write_bytes(_png())
+    (folder / "scan.pdf").write_bytes(scanned_pdf(2))
+    project = await manager.projects.create("Bakery", [FolderSpec(str(folder))])
+    member = await manager.staff.hire(project.id, name="Ada", model=FALLBACK_PRESET, isolation="shared")
+    world.seeing.script = [
+        {"tool": "ImageView", "args": {"path": "page-01.png"}},
+        {"tool": "DocView", "args": {"path": "scan.pdf", "pages": "1", "mode": "native"}},
+        {"text": "both look right"},
+    ]
+    request = StartRequest(
+        staff=member, project=project, folder=project.folders[0], cwd=folder, worktree=None, task=None,
+        first_message="check the page and the scan", brief_text="You check pages.", staff_session_id="st-1",
+        env=manager.projects.local_env, model=FALLBACK_PRESET, effort="", agent="", permission_level="all",
+        permission_mode="", team_url="", team_token="",
+    )
+    started: dict[str, Any] = {}
+
+    async def start() -> None:
+        started["value"] = await DaedalusStaffRuntime(manager).start(request)
+
+    done = asyncio.Event()
+
+    async def on_finished(sid: str, run_id: str, status: str) -> None:
+        if sid == started.get("value", SimpleNamespace(session_id="")).session_id:
+            done.set()
+
+    manager.on_finished(on_finished)
+    await start()
+    await asyncio.wait_for(done.wait(), timeout=60)
+    results = [b for r in world.seeing.requests for m in r.messages if m.role is MessageRole.tool
+               for b in m.content_blocks if isinstance(b, ToolResultBlock)]
+    pictures = {b.tool_call_id: len(b.images) for b in results}
+    assert len(pictures) == 2 and all(count >= 1 for count in pictures.values()), [b.content[:200] for b in results]
+    assert not world.blind.requests, "the member never ran on the default model"
 
 
 async def test_a_session_without_a_run_in_this_process_reads_the_model_it_would_run_on(world: Any) -> None:

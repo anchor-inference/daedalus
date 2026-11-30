@@ -854,7 +854,7 @@ async def suggest_next(context: ToolContext, actions: list[dict[str, Any]]) -> T
         offered.append(action)
     if not offered:
         return error(context, "offer at least one action, or do not call this")
-    service.suggestions[context.session_id] = {"actions": offered, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+    await service.offer(context.session_id, {"actions": offered, "at": datetime.now(UTC).isoformat(timespec="seconds")})
     return ok(context, f"{len(offered)} button(s) under your answer: " + "; ".join(f"{a['kind']}: {a['title']}" for a in offered), count=len(offered))
 
 

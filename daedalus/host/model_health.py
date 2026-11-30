@@ -32,6 +32,8 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from daedalus.host import helper_models
+
 if TYPE_CHECKING:
     from daedalus.config import RuntimeConfig
     from daedalus.stores.database import Database
@@ -212,7 +214,7 @@ class ModelHealth:
 
     def usable(self, config: RuntimeConfig, preset_id: str, *, task: str = "") -> str:
         """``preset_id``, or a stand-in when it is marked broken: the same model on another provider, else
-        the helpers' cheap preset, else the first preset of the table that is not broken. The log names
+        the cheapest safe preset that is not broken (:mod:`daedalus.host.helper_models`). The log names
         both, so a helper that answers from a different model is never a mystery."""
         if not preset_id or self.broken(config, preset_id) is None:
             return preset_id
@@ -231,10 +233,12 @@ class ModelHealth:
             for pid in pool:
                 if config.presets[pid].provider != primary.provider and same_model(config.presets[pid].model, primary.model):
                     return pid
-        helper = config.assist.predict_preset if config.assist.predict_preset in config.presets else (config.middle_preset() or "")
-        if helper in pool:
-            return helper
-        return pool[0] if pool else preset_id
+        # A stand-in is still a model nobody named for this call, so the price rule picks it among the
+        # presets that can answer. The guess's preset, else the first of the table that was not broken, used
+        # to be taken, which on a real table could be a metered Opus; with nothing safe the broken preset is
+        # kept and fails visibly. Priced from the configuration: this object holds no provider registry.
+        found = helper_models.automatic(config.model_copy(update={"presets": {pid: config.presets[pid] for pid in pool}}))
+        return found.preset if found is not None else preset_id
 
     # -- slowness, from the calls already made ----------------------------------------------
 

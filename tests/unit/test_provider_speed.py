@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -16,7 +17,7 @@ from daedalus.extensions.api import build_app
 from daedalus.host.session_runner import SessionManager
 from daedalus.providers.openai_compat import CallTiming, OpenAICompatibleProvider, ProviderEndpoint, UsageRecord
 from daedalus.stores.database import Database
-from daedalus.stores.provider_speed import percentile, provider_speed, run_speeds, turn_speed
+from daedalus.stores.provider_speed import RATE_SQL, percentile, provider_speed, run_speeds, turn_speed
 from daedalus.stores.sqlite import SqliteUsageSink
 from tests.unit.test_providers import RecordingSink, _chunk, _request, _sse
 
@@ -184,7 +185,7 @@ async def test_the_speed_summary_is_per_provider_and_model_over_its_window(setti
     sink = SqliteUsageSink(db)
 
     def record(provider: str, model: str, first_token: int | None, rate: float | None, *, first_byte: int | None = 40) -> UsageRecord:
-        return UsageRecord(provider_id=provider, model=model, purpose="stream", raw={}, normalized={"output_tokens": 100}, cost_usd=0.0,
+        return UsageRecord(provider_id=provider, model=model, purpose="stream", raw={"finish_reason": "stop"}, normalized={"output_tokens": 100}, cost_usd=0.0,
                            duration_ms=5_000, run_id=None, session_id=None, first_byte_ms=first_byte, first_token_ms=first_token, output_tokens_per_second=rate)
 
     for first_token, rate in ((800, 60.0), (900, 70.0), (1_000, 80.0), (4_000, None)):
@@ -263,3 +264,29 @@ def test_a_turn_with_no_timed_call_or_few_tokens_has_no_speed() -> None:
     assert turn_speed([]) is None
     assert turn_speed([{"model": "m", "output_tokens": 19, "output_tokens_per_second": 50.0}]) is None
     assert turn_speed([{"model": "m", "output_tokens": 20, "output_tokens_per_second": 50.0}]) == {"tokens": 20, "ms": 400, "rate": 50.0, "calls": 1, "model": "m"}
+
+
+async def test_a_rate_written_before_it_was_fixed_is_read_over_the_whole_generation(settings: Settings, db: Database) -> None:
+    """The rows written while the rate was taken over the visible stretch only: the cut Write's 90,083 tokens
+    a second skewed every median and chart it fell in. A row without the stop reason every streamed call has
+    recorded since is read over the call less its wait for the first token; a row with one is read as it is."""
+    sink = SqliteUsageSink(db)
+
+    def record(raw: dict[str, Any], output: int, duration: int, first_token: int, rate: float) -> UsageRecord:
+        return UsageRecord(provider_id="claude", model="opus", purpose="stream", raw=raw, normalized={"output_tokens": output}, cost_usd=0.0,
+                           duration_ms=duration, run_id="r1", session_id="s1", first_byte_ms=300, first_token_ms=first_token, output_tokens_per_second=rate)
+
+    await sink.record(record({}, 32_000, 237_000, 650, 90_083.0))  # the cut Write, before the fix
+    await sink.record(record({}, 400, 10_000, 2_000, 48.0))  # an ordinary old call, already slower than its span allows
+    await sink.record(record({"finish_reason": "length"}, 32_000, 237_000, 650, 135.6))  # the same call measured now
+    rates = sorted(r["output_tokens_per_second"] for r in await db.fetchall(f"SELECT {RATE_SQL} AS output_tokens_per_second FROM usage_events"))
+    assert rates == [48.0, 135.39, 135.6]
+    speed = (await provider_speed(db, hours=24))[0]
+    assert speed.tokens_per_second_p50 == 135.39
+    assert (await run_speeds(db, "s1", ["r1"]))["r1"]["rate"] < 200
+    manager = SessionManager(settings, RuntimeConfig(), db=db)
+    application = SimpleNamespace(settings=settings, config=RuntimeConfig(), db=db, manager=manager, front=None, extensions={})
+    api = build_app(application, "tok")  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:  # type: ignore[arg-type]
+        recent = (await client.get("/api/usage", headers={"X-Daedalus-Token": "tok"})).json()["recent"]
+    assert max(r["output_tokens_per_second"] for r in recent) < 200

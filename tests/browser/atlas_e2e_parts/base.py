@@ -47,6 +47,7 @@ from daedalus.config import (  # noqa: E402
     ProviderConfig,
     RuntimeConfig,
     Settings,
+    TranslationConfig,
 )
 from daedalus.providers import modelsdev, registry  # noqa: E402
 from tests.browser import offline  # noqa: E402
@@ -300,6 +301,8 @@ class Host:
                 presets={"fake": ModelPresetConfig(provider="fake", model="fake-model", images=True, context_window=32000, max_output_tokens=2048)},
                 model=ModelConfig(preset="fake"),
                 atlas=AtlasConfig(compile_preset="fake", vision_preset="fake", **offline.OFFLINE_ATLAS),
+                # The operator's language is the one the check's screens are in: the wiki words what it did in it.
+                translation=TranslationConfig(operator_language=LANG),
             )
             config.save(settings.config_path)
 

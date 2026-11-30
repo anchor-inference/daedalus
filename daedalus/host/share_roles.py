@@ -11,7 +11,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from daedalus.config import REASONING_EFFORTS, keyproxy_upstream
-from daedalus.host import subagent_models
+from daedalus.host import helper_models, subagent_models
 from daedalus.host.share_spend import billing_of, unpriced
 from daedalus.host.translation import translator_preset
 from daedalus.providers.accounts import ACCOUNT_UPSTREAMS
@@ -39,11 +39,11 @@ each is the same kind of short helper call, most installations leave all six on 
 and six rows would bury the two that matter; a link that sets the row runs all six on its one model."""
 
 
-def service_presets(config: Any, main: str) -> list[str]:
+def service_presets(config: Any, main: str, providers: Any = None) -> list[str]:
     """The preset each of the service role's six calls runs on in the installation now, in a fixed order:
     review, injection check, page reading, injection monitor, compaction, title. The row's current value is
     the one most of them use, so a link that keeps it changes as few of them as possible."""
-    middle = config.middle_preset() or ""
+    middle = helper_models.helper_preset(config, providers)
 
     def own(name: str) -> str:
         return name if name in config.presets else middle
@@ -131,8 +131,8 @@ async def describe(app: Application, session_id: str) -> list[dict[str, Any]]:
         "quick": (quick[0] if quick else "", config.subagents.quick_effort, list(quick)),
         "vision": (vision[0] if vision else "", manager.vision_effort_for(session_id), [pid for pid in ready if config.presets[pid].images]),
     }
-    currents["translation"] = (translator_preset(config), config.translation.effort, ready)
-    service = service_presets(config, main)
+    currents["translation"] = (translator_preset(config, manager.providers), config.translation.effort, ready)
+    service = service_presets(config, main, manager.providers)
     counted = Counter(pid for pid in service if pid in config.presets)
     currents["service"] = (counted.most_common(1)[0][0] if counted else "", "", ready)
     # The installation's own lists name presets and no efforts: a helper may be started on any effort of them.

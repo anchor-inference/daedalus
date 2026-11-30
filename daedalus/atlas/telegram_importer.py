@@ -65,7 +65,21 @@ FINISHED = ("done", "failed", "cancelled")
 
 class Submit(Protocol):
     async def __call__(self, text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
-                       forward: dict[str, Any] | None = None) -> str: ...
+                       forward: dict[str, Any] | None = None, author: dict[str, Any] | None = None) -> str: ...
+
+
+def author_of(message: TgMessage) -> dict[str, Any] | None:
+    """Who wrote a message, as exact keys a person page can be bound to: ``{name, keys: [[provider, namespace, id]]}``.
+
+    A forward is its original author's (their public username); a message someone else sent in a chat the operator
+    allowed is its sender's (their user id). The operator's own message has no author recorded: the person filter
+    is about other people. Before, nothing was recorded, so "messages from Masha" could only be found by her name
+    written in the text."""
+    if message.forward_user:
+        return {"name": message.forwarded_from, "keys": [["telegram", "username", message.forward_user.lower()]]}
+    if not message.outgoing and message.sender_id and not message.forwarded_from:
+        return {"name": message.sender_name, "keys": [["telegram", "user_id", message.sender_id]]}
+    return None
 
 
 Publish = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -545,7 +559,7 @@ class TelegramImporter:
         if first.forward_user:
             # A person's public name: a key for their page, never something a lookup reads.
             forward = {**(forward or {}), "user": first.forward_user}
-        await self._submit(text, files, "tg", source_ref, first.date, job["id"], forward=forward)
+        await self._submit(text, files, "tg", source_ref, first.date, job["id"], forward=forward, author=author_of(first))
         stats["drops"] += 1
 
     async def _chat_title(self, bridge: ReadOnlyTelegramBridge, peer: str) -> str:
@@ -577,11 +591,13 @@ def queued_drop_submit(store: AtlasStore) -> Submit:
     registered its own: the message is kept, and the engine picks the queued drops up when it arrives."""
 
     async def submit(text: str, files: list[RawItemResult], source_kind: str, source_ref: str, when: datetime, job: str = "",
-                     forward: dict[str, Any] | None = None) -> str:
+                     forward: dict[str, Any] | None = None, author: dict[str, Any] | None = None) -> str:
         # Marked as the engine marks it, so the engine taking it up later fences it and files it without asking.
         drop = await store.create_drop(raw_id=files[0].id if files else None, author_input=text, status="queued",
                                        trace=[{"source": source_ref, "files": [f.id for f in files], "untrusted": source_kind, "import": job or None,
-                                               "at": when.isoformat(), "forward": forward}])
+                                               "at": when.isoformat(), "forward": forward, **({"author": author} if author else {})}])
+        if author and files:
+            await store.set_raw_author([f.id for f in files], author)
         return str(drop["id"])
 
     return submit
@@ -595,6 +611,7 @@ __all__ = [
     "JobNotFound",
     "Submit",
     "TelegramImporter",
+    "author_of",
     "logical_groups",
     "queued_drop_submit",
 ]

@@ -15,6 +15,7 @@ import { plural, t } from "./i18n";
 import { Entry, GrepHit, NameHit, Row, SearchMode, Tree, ancestorsOf, collapseAll, emptyTree, filterLoaded, groupGrep, keyMove, loadedRows, markMatches, openFolder, openFolders, parentOf, readGrep, readNameSearch, setError, setListing, setLoading, splitPath, toggleFolder, typeAhead, visibleRows } from "./explorer";
 
 import { FileSkeleton } from "./feedback";
+import { visitFiles } from "./visit";
 import "./explorerpanel.css";
 
 /** A row as the pane draws it: a tree entry, a name hit, a content hit's file (`count`) or one of its lines. */
@@ -32,8 +33,9 @@ export function Explorer({ base: sessionBase, rootPath, env, upload: canUpload =
   const shown = folders.find((f) => f.id === (folder || home));
   const base = folderBase(sessionBase, folder, home);
   const athome = !folder || folder === home;
-  // The pane writes only where the agent could: a folder the session may not write offers no upload.
-  const uploadUrl = canUpload && (shown ? shown.writable : athome) ? `${base}/files/upload` : undefined;
+  // The pane writes only where the agent could: a folder the session may not write offers no upload, nor
+  // does a live link that leaves its visitor the files to read only (the host refuses the upload too).
+  const uploadUrl = canUpload && visitFiles() === "all" && (shown ? shown.writable : athome) ? `${base}/files/upload` : undefined;
   const where = shown?.path || (athome ? rootPath ?? "" : "");
   const shownEnv = shown?.env ?? (athome ? env : undefined);
   const [copied, copy] = useCopied();

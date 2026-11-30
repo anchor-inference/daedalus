@@ -138,6 +138,26 @@ export function streamedImages(raw: unknown): ToolImage[] {
   return out;
 }
 
+/** Whether a writer's result says the reply cap cut the call and only the part that arrived was saved. */
+export function cutOff(item: ToolItem): boolean {
+  return !item.error && typeof item.result === "string" && /^CUT OFF:|"next_step": "CUT OFF:/.test(item.result);
+}
+
+/** The steps without the failed twin of a cut write. When the reply cap cuts a Write, the core answers the cut
+ *  call itself as interrupted (an error) and saves the part that arrived under a call of its own, whose result
+ *  opens with CUT OFF. Both were drawn, so the turn read "Wrote file (failed)" beside "Cut off at the output
+ *  limit, part saved" for the one write; the failed twin is the same call, so it goes and the saved one stays. */
+export function withoutCutTwins<T extends { kind: string }>(items: T[]): T[] {
+  const tools = items.filter((item): item is T & ToolItem => item.kind === "tool");
+  const pathOf = (item: ToolItem) => (typeof item.args.path === "string" ? item.args.path : "");
+  const twins = new Set<string>();
+  tools.forEach((item, index) => {
+    if (!item.error || (item.name !== "Write" && item.name !== "AppendFile")) return;
+    if (tools.slice(index + 1).some((later) => later.name === item.name && cutOff(later) && pathOf(later) === pathOf(item))) twins.add(item.id);
+  });
+  return twins.size ? items.filter((item) => !(item.kind === "tool" && twins.has((item as unknown as ToolItem).id))) : items;
+}
+
 export function parseArgs(raw: string): Record<string, unknown> {
   try {
     return JSON.parse(raw || "{}");
@@ -294,6 +314,7 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
   const before = new Map<string, Turn>();
   for (const t of previous) before.set(t.key, t);
   return turns.map((t, i) => {
+    t.activity = withoutCutTwins(t.activity);
     t.sig = sigs[i].join("|");
     const old = before.get(t.key);
     return old && old.sig === t.sig ? old : t;
@@ -363,6 +384,7 @@ export function applyLive(base: Turn | null, live: LiveState, now: number): Turn
   const annotated = new Map(live.tools.filter((lt) => lt.groups?.length).map((lt) => [lt.id, lt.groups]));
   if (annotated.size) t.activity = t.activity.map((a) => (a.kind === "tool" && !a.groups && annotated.has(a.id) ? { ...a, groups: annotated.get(a.id) } : a));
   for (const g of live.groups ?? []) t.activity.push({ kind: "group", group: g.group, tools: g.tools });
+  t.activity = withoutCutTwins(t.activity);
   if (live.text) {
     // What streams is the original; a translation belongs to the written copy, which replaces this.
     t.answer = stripHeadline(live.text);

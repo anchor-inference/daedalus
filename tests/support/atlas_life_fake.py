@@ -21,6 +21,7 @@ from daedalus.atlas.episodes import EPISODE_PROMPT
 from daedalus.atlas.ingest import BATCH_PROMPT, SYSTEM_PROMPT
 from daedalus.atlas.profile import PROFILE_PROMPT
 from daedalus.atlas.settle import JUDGE_PROMPT
+from daedalus.atlas.words import plural
 
 COST = 0.0005
 HEAD = re.compile(r"^## (m\d+) · (\S+)$", re.MULTILINE)
@@ -133,7 +134,8 @@ class ScriptedAsk:
             # A week keeps the telling quote of each of its days, word for word.
             quotes += part.get("quotes", [])[:1]
         period = material["period"] if isinstance(material["period"], str) else material["period"][0]
-        return {"title": f"{material['level']} {period}", "summary_md": f"Что было: {len(material.get('parts') or material.get('items') or [])} частей.",
+        count = len(material.get("parts") or material.get("items") or [])
+        return {"title": f"{material['level']} {period}", "summary_md": f"Что было: {count} {plural('ru', count, ['часть', 'части', 'частей'])}.",
                 "quotes": quotes}
 
     def judge(self, request: dict[str, Any]) -> dict[str, Any]:

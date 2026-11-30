@@ -556,9 +556,12 @@ function EffortRow({ presetThinks, effort, thinking, onChoose, account, only = n
 }
 
 /** The accounts of the session's subscription, names only: the quota reading asks every vendor and the picker cannot wait for it. */
-function useUpstreamAccounts(upstream: string): SubscriptionAccount[] {
+function useUpstreamAccounts(upstream: string): { accounts: SubscriptionAccount[]; follow: boolean } {
   const { data } = useSubscriptionAccounts(false);
-  return data?.upstreams.find((row) => row.upstream === upstream)?.accounts ?? [];
+  const row = data?.upstreams.find((item) => item.upstream === upstream);
+  // On a live link's page the host answers with the accounts the link lets the visitor pick, and says
+  // whether "the usual order" is one of them.
+  return { accounts: row?.accounts ?? [], follow: (row as { follow?: boolean } | undefined)?.follow ?? true };
 }
 
 function chosenName(choice: AccountChoice, accounts: SubscriptionAccount[]): string {
@@ -574,11 +577,13 @@ function chosenName(choice: AccountChoice, accounts: SubscriptionAccount[]): str
  * "default" first, which follows Settings, then each account with what keeps it from answering.
  */
 function AccountChip({ choice }: { choice: AccountChoice }) {
-  const accounts = useUpstreamAccounts(choice.upstream);
+  const { accounts, follow } = useUpstreamAccounts(choice.upstream);
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  if (accounts.length < 2) return null;
-  const rows: { id: string; text: string; hint: ReactNode }[] = [{ id: "", text: chosenName({ ...choice, chosen: "" }, accounts), hint: t("composer.account.default.hint") },
+  // The operator chooses among two accounts or more; a visitor among what the link leaves, which may be
+  // one account beside the usual order.
+  if (inShare() ? accounts.length === 0 || accounts.length + (follow ? 1 : 0) < 2 : accounts.length < 2) return null;
+  const rows: { id: string; text: string; hint: ReactNode }[] = [...(follow ? [{ id: "", text: chosenName({ ...choice, chosen: "" }, accounts), hint: t("composer.account.default.hint") }] : []),
     ...accounts.map((a) => { const status = statusOf(a); return { id: a.id, text: accountName(a), hint: status.tone === "ok" ? a.plan : status.text }; })];
   return (
     <span data-branch="account" className="model-account">
