@@ -260,7 +260,6 @@ async def test_a_dropped_connection_is_retried_then_paused_and_resumed(db: Datab
                             for k in range(60)]
     client.drop[functions.messages.GetHistoryRequest] = 1
     job = await importer.start(include_media=False)
-    assert job["last_message_id"] == done["last_message_id"]
     client.drop[functions.messages.GetHistoryRequest] = 50
     paused = await _finish(importer, job["id"])
     assert paused["status"] == "paused" and paused["error"] == "telegram_unavailable"
@@ -270,6 +269,31 @@ async def test_a_dropped_connection_is_retried_then_paused_and_resumed(db: Datab
     finished = await _finish(importer, job["id"])
     assert finished["status"] == "done"
     assert len(ingest.drops) == first + 60 and len({d["ref"] for d in ingest.drops}) == len(ingest.drops)
+
+
+async def test_an_import_from_an_earlier_date_reads_what_lies_before_the_last_one(db: Database, settings: Settings) -> None:
+    """After an import of the last few days, one "since" a month before read nothing: it began where the
+    first had ended. It reads the older part, steps over what the first read, and counts only its own."""
+    client = FakeTelegramClient()
+    client.chats[ME_ID] = saved = client.chats[ME_ID][:120]
+    importer, client, ingest, _, _, _ = _world(db, settings, client)
+    late, early = saved[-10].date - timedelta(seconds=1), saved[-60].date - timedelta(seconds=1)
+    assert await importer.pending(since_date=late) == 10
+    recent = await _finish(importer, (await importer.start(since_date=late, include_media=False))["id"])
+    assert recent["status"] == "done" and recent["processed_count"] == 10
+    assert await importer.pending(since_date=early) == 50
+    assert await importer.pending() == 110
+    job = await importer.start(since_date=early, include_media=False)
+    assert job["total_estimated"] == 50
+    older = await _finish(importer, job["id"])
+    assert older["status"] == "done" and older["processed_count"] == 50
+    assert len({d["ref"] for d in ingest.drops}) == len(ingest.drops), "nothing was handed over twice"
+    client.chats[ME_ID] += [FakeMessage(ME_ID, 900_000, datetime(2030, 1, 1, tzinfo=UTC), text="новое")]
+    assert await importer.pending(since_date=early) == 1
+    assert await importer.pending() == 61
+    rest = await _finish(importer, (await importer.start(include_media=False))["id"])
+    assert rest["processed_count"] == 61 and len({d["ref"] for d in ingest.drops}) == len(ingest.drops)
+    assert await importer.pending() == 0
 
 
 async def test_a_second_run_reads_only_what_is_new(db: Database, settings: Settings) -> None:
