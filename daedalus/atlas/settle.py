@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 from daedalus.atlas.ingest import Ask, find_candidates, normalised
 from daedalus.atlas.model import SplitPart
+from daedalus.atlas.removal import restore_set
 from daedalus.atlas.words import list_names, say
 from daedalus.memory.polarity import differ
 from daedalus.stores.atlas import AtlasError, AtlasStore, page_sections
@@ -471,6 +472,8 @@ async def undo_entry(store: AtlasStore, entry: Mapping[str, Any], *, actor: str 
         hub = str(undo["hub"])
         await store.unsplit_node(hub, [str(p) for p in undo.get("parts") or []], actor=actor)
         reverted = [hub, *[str(p) for p in undo.get("parts") or []]]
+    elif undo.get("op") == "restore":
+        reverted = await restore_set(store, [str(s) for s in undo.get("slugs") or []], str(undo.get("removal") or ""))
     elif undo.get("op") == "unlink":
         for low, high in undo.get("edges") or []:
             if await store.unlink_nodes(str(low), str(high), SAME):

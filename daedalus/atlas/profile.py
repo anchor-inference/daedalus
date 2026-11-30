@@ -73,7 +73,7 @@ async def append_line(store: Any, slug: str, text: str, source: str, *, run_id: 
     write: the lines above, the operator's among them, are left exactly as they are."""
     node = await store.get_node(slug, include_sensitive=True)
     clean = " ".join(text.split())
-    if node is None or not clean or clean.casefold() in " ".join(node["body_md"].split()).casefold():
+    if node is None or node.get("archived_at") or not clean or clean.casefold() in " ".join(node["body_md"].split()).casefold():
         return False
     line = f"- {today}: {clean} ({source})"
     body = f"{node['body_md'].rstrip()}\n{line}\n" if node["body_md"].strip() else f"{line}\n"
@@ -150,6 +150,8 @@ async def refresh(ctx: RunContext) -> JobResult:
             continue
         name = " ".join(str(person["name"]).split())[:120]
         slug = await _person_page(store, name, ctx.run_id)
+        if slug is None:
+            continue
         if await append_line(store, slug, str(person.get("line") or ""), f"memory:{person['memory']}", run_id=ctx.run_id, today=today):
             added += 1
             touched.add(slug)
@@ -158,12 +160,14 @@ async def refresh(ctx: RunContext) -> JobResult:
     return JobResult(status="done", summary=say(ctx.lang, "profile.done", n=len(changed), added=added), journal=journal)
 
 
-async def _person_page(store: Any, name: str, run_id: str | None) -> str:
+async def _person_page(store: Any, name: str, run_id: str | None) -> str | None:
     """The person page of this exact name or alias, else a new one. A first name alone matches only a page
-    that is titled by it exactly: two people who share one are kept apart until something proves them one."""
-    for target in await store.link_targets(include_sensitive=True):
+    that is titled by it exactly: two people who share one are kept apart until something proves them one.
+    None when the operator archived that person's page: it is neither written to nor made again."""
+    for target in await store.link_targets(include_sensitive=True, with_archived=True):
         if target.get("kind") == "person" and name.casefold() in [str(t).casefold() for t in [target["title"], *target.get("aliases", [])]]:
-            return str(target["slug"])
+            node = await store.get_node(str(target["slug"]), include_sensitive=True)
+            return None if node is None or node.get("archived_at") else str(target["slug"])
     node = await store.create_node(title=name, kind="person", body_md="", summary="", actor="agent", reason="a person from the chats' memory",
                                    run_id=run_id)
     return str(node["slug"])

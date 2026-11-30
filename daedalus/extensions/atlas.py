@@ -603,7 +603,8 @@ class AtlasService:
         if not slugs:
             return []
         rows = await self.store.db.fetchall(
-            f"SELECT slug FROM atlas_nodes WHERE role = '' AND deleted_at IS NULL AND slug IN ({','.join('?' for _ in slugs)})", tuple(slugs))
+            f"SELECT slug FROM atlas_nodes WHERE role = '' AND deleted_at IS NULL AND archived_at IS NULL AND slug IN ({','.join('?' for _ in slugs)})",
+            tuple(slugs))
         live = {str(r["slug"]) for r in rows}
         return [s for s in slugs if s in live]
 
@@ -1245,8 +1246,9 @@ class AtlasService:
         return node
 
     async def delete_page(self, slug: str, *, actor: str = "operator", reason: str = "deleted by the operator") -> dict[str, Any]:
-        """Soft-delete a page (its last revision undoes it)."""
-        return await self.store.soft_delete_node(slug, actor=actor, reason=reason)
+        """Soft-delete a page (its last revision undoes it). The operator's delete is a decision the background
+        life respects: nothing it rested on is filed or sealed into the chronicle again."""
+        return await self.store.soft_delete_node(slug, actor=actor, reason=reason, decided=True)
 
     async def undo_page(self, slug: str, revision_id: str | None = None) -> dict[str, Any]:
         """Undo a page's last change, or back to ``revision_id``."""

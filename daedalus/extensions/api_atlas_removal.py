@@ -1,0 +1,68 @@
+"""Removals: the card the operator answers with one press, whoever proposed the set.
+
+The assistant proposes through ``WikiRemove``; the operator proposes his own from Memory or Sources here. Either
+way the set is frozen when proposed and carried out only by ``POST …/answer``, which is the operator's route under
+his own login: no tool reaches it, so the assistant cannot approve what it proposed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
+
+from fastapi import Depends, FastAPI, Query
+from pydantic import BaseModel, Field
+
+from daedalus.atlas import removal
+from daedalus.extensions.api_atlas import _answering, refusal
+from daedalus.extensions.atlas import AtlasService, atlas_service
+
+if TYPE_CHECKING:
+    from daedalus.app import Application
+
+
+class ProposeBody(BaseModel):
+    slugs: list[str] = Field(default_factory=list, max_length=removal.MAX_PAGES)
+    raws: list[str] = Field(default_factory=list, max_length=removal.MAX_PAGES)
+    sources: bool = False
+    reason: str = Field("", max_length=500)
+    suggested: Literal["archive", "delete"] = "archive"
+
+
+class AnswerBody(BaseModel):
+    action: Literal["archive", "delete", "cancel"]
+    keep: list[str] = Field(default_factory=list, max_length=removal.MAX_PAGES)
+    keep_raws: list[str] = Field(default_factory=list, max_length=removal.MAX_PAGES)
+
+
+def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
+    def service() -> AtlasService:
+        found = atlas_service(app)
+        if found is None:
+            raise refusal(404, "atlas.off", "The Atlas mode is switched off")
+        return found
+
+    @api.get("/api/atlas/removals")
+    async def atlas_removals(session: str = Query("", max_length=64), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The removals of a conversation still waiting for the operator's answer (the card under the answer)."""
+        return {"removals": await removal.pending(service().store, session)}
+
+    @api.post("/api/atlas/removals", status_code=201)
+    async def atlas_removal_propose(body: ProposeBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The operator's own set (pages picked in Memory, sources in Sources): frozen and shown on the same card."""
+        s = service()
+        with _answering():
+            return await removal.propose(s, removal.Wanted(slugs=body.slugs, raws=body.raws, sources=body.sources),
+                                         reason=body.reason.strip() or "-", suggested=body.suggested, proposed_by="operator")
+
+    @api.get("/api/atlas/removals/{removal_id}")
+    async def atlas_removal(removal_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        with _answering():
+            return await removal.view(service().store, removal_id)
+
+    @api.post("/api/atlas/removals/{removal_id}/answer")
+    async def atlas_removal_answer(removal_id: str, body: AnswerBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The one press: archive, delete for good, or cancel; 409 when it was answered already or expired."""
+        s = service()
+        with _answering():
+            return await removal.answer(s, removal_id, body.action, keep=body.keep, keep_raws=body.keep_raws, lang=s.language())

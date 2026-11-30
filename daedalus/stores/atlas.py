@@ -396,6 +396,19 @@ def _revision_from_row(row: aiosqlite.Row) -> dict[str, Any]:
 _STORED_ID = re.compile(r"^[0-9a-f]{24}-")
 
 
+def source_keys(source_ref: str) -> list[str]:
+    """The keys a removed source is remembered by: its ref, and for an album (``tg:<chat>:<first>-<last>``) each
+    end as a message of its own, since a later import may read the album's messages one by one."""
+    ref = source_ref.strip()
+    if not ref:
+        return []
+    keys = [ref]
+    head, _, ids = ref.rpartition(":")
+    if head and "-" in ids:
+        keys += [f"{head}:{part}" for part in ids.split("-") if part]
+    return keys
+
+
 def raw_name(path: str) -> str:
     """A raw item's own file name: its vault path's last part without the id the store puts in front,
     which keeps two files of one name apart in ``raw/`` and means nothing to a reader."""
@@ -1587,6 +1600,9 @@ class AtlasStore:
             record = prev_fm.get("merge_undo") if isinstance(prev_fm.get("merge_undo"), dict) else {}
             for item in record.get("rewritten") or []:
                 await self._undo_wikilink_rewrite(str(item.get("slug") or ""), int(item.get("version") or 0), revived["slug"], slug)
+        if updated.get("deleted_at") is None and not updated.get("archived_at"):
+            # An undo that brings a removed page back is the operator's own: what its removal dismissed returns too.
+            await self.undismiss(slug)
         return updated
 
     async def _undo_wikilink_rewrite(self, slug: str, version: int, source_slug: str, target_slug: str) -> None:
@@ -1690,7 +1706,10 @@ class AtlasStore:
         *,
         actor: str = "operator",
         reason: str = "deleted",
+        decided: bool = False,
     ) -> dict[str, Any]:
+        """Take a page out (its last revision brings it back). ``decided`` when the operator removed it, so its
+        raws are dismissed as an archive's are and nothing in the background writes it again."""
         if actor not in VALID_ACTORS:
             raise AtlasError(f"Unsupported actor: {actor!r}")
         validate_slug(slug)
@@ -1717,6 +1736,9 @@ class AtlasStore:
                 deleted_row = await (await conn.execute("SELECT * FROM atlas_nodes WHERE slug = ?", (slug,))).fetchone()
                 assert deleted_row is not None
                 deleted = _node_from_row(deleted_row)
+        if decided:
+            sealed = [str(r["raw_id"]) for r in await self.db.fetchall("SELECT raw_id FROM atlas_episode_items WHERE episode_slug = ?", (slug,))]
+            await self.dismiss_for(current, sealed=sealed)
 
         await self._announce(
             "atlas.node.changed",
@@ -2195,10 +2217,13 @@ class AtlasStore:
             found.update({str(r["slug"]): {k: r[k] for k in ("slug", "title", "kind", "sensitivity", "updated_at")} for r in rows})
         return found
 
-    async def link_targets(self, *, include_sensitive: bool = False) -> list[dict[str, Any]]:
+    async def link_targets(self, *, include_sensitive: bool = False, with_archived: bool = False) -> list[dict[str, Any]]:
         """Every live page, small: ``{slug, title, aliases, kind, sensitivity, updated_at}``, for resolving
-        wikilinks and for the candidate search's alias hits."""
+        wikilinks and for the candidate search's alias hits. An archived page is left out unless asked for: a
+        filing that found it by its name patched it, and a settle pass merged it back into a live page."""
         shield = "" if include_sensitive else f"AND {_OUT}"
+        if not with_archived:
+            shield += " AND archived_at IS NULL"
         rows = await self.db.fetchall(
             f"SELECT slug, title, aliases_json, kind, sensitivity, updated_at FROM atlas_nodes WHERE deleted_at IS NULL {shield} ORDER BY slug"
         )
@@ -2362,8 +2387,9 @@ class AtlasStore:
         return _lint_from_row(row) if row is not None else None
 
     async def embedding_vectors(self, model: str, *, include_sensitive: bool = False) -> dict[str, list[float]]:
-        """Every live page's vector of ``model``, the sensitive ones only when asked for, in SQL."""
-        shield = "" if include_sensitive else f" AND {_OUT_N}"
+        """Every live page's vector of ``model``, the sensitive ones only when asked for, in SQL; never an archived
+        page's, so the nearest pages a filing or the duplicate check finds are pages still in use."""
+        shield = " AND n.archived_at IS NULL" if include_sensitive else f" AND {_OUT_N}"
         rows = await self.db.fetchall(
             f"""SELECT e.node_slug, e.dimension, e.vector FROM atlas_embeddings e
                 JOIN atlas_nodes n ON n.slug = e.node_slug WHERE n.deleted_at IS NULL AND e.model = ?{shield}""",
@@ -2387,7 +2413,7 @@ class AtlasStore:
         rows = await self.db.fetchall(
             f"""SELECT n.slug, bm25(atlas_nodes_fts, 0.0, 4.0, 3.0, 2.0, 1.0) AS rank
                 FROM atlas_nodes_fts f JOIN atlas_nodes n ON n.slug = f.slug
-                WHERE atlas_nodes_fts MATCH ? AND n.deleted_at IS NULL{shield}
+                WHERE atlas_nodes_fts MATCH ? AND n.deleted_at IS NULL AND n.archived_at IS NULL{shield}
                 ORDER BY rank ASC, n.slug ASC LIMIT ?""",
             (match, limit),
         )
@@ -2410,12 +2436,13 @@ class AtlasStore:
 
     async def graph_rows(self, *, include_sensitive: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every live page (slug, kind, title, summary, sensitivity, cluster_id, updated_at) and every edge
-        between two live pages, the sensitive ones only when asked for, in SQL."""
-        shield = "" if include_sensitive else f" AND {_OUT}"
+        between two live pages, the sensitive ones only when asked for, in SQL. Archived pages are not in it:
+        the hygiene found orphans among them and the communities kept them."""
+        shield = " AND archived_at IS NULL" if include_sensitive else f" AND {_OUT}"
         nodes = await self.db.fetchall(
             f"SELECT slug, kind, title, summary, sensitivity, cluster_id, updated_at FROM atlas_nodes WHERE deleted_at IS NULL{shield}"
         )
-        edge_shield = "" if include_sensitive else f" AND {_OUT_NF} AND {_OUT_NT}"
+        edge_shield = " AND nf.archived_at IS NULL AND nt.archived_at IS NULL" if include_sensitive else f" AND {_OUT_NF} AND {_OUT_NT}"
         edges = await self.db.fetchall(
             f"""SELECT e.id, e.from_slug, e.to_slug, e.relation, e.why, e.confidence FROM atlas_edges e
                 JOIN atlas_nodes nf ON nf.slug = e.from_slug JOIN atlas_nodes nt ON nt.slug = e.to_slug
@@ -2430,9 +2457,10 @@ class AtlasStore:
         return (int(edges["c"]) if edges else 0, int(clusters["c"]) if clusters else 0)
 
     async def lint_pages(self) -> dict[str, dict[str, Any]]:
-        """Every live page with its body and aliases, for the hygiene checks."""
+        """Every live page with its body and aliases, for the hygiene checks; an archived one is not checked."""
         rows = await self.db.fetchall(
-            "SELECT slug, kind, title, summary, body_md, aliases_json, sensitivity, updated_at FROM atlas_nodes WHERE deleted_at IS NULL"
+            "SELECT slug, kind, title, summary, body_md, aliases_json, sensitivity, updated_at FROM atlas_nodes"
+            " WHERE deleted_at IS NULL AND archived_at IS NULL"
         )
         pages: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -2536,7 +2564,7 @@ class AtlasStore:
             """
             SELECT n.slug, n.file_hash FROM atlas_nodes n
             LEFT JOIN atlas_embeddings e ON e.node_slug = n.slug
-            WHERE n.deleted_at IS NULL
+            WHERE n.deleted_at IS NULL AND n.archived_at IS NULL
               AND (e.node_slug IS NULL OR e.model != ? OR e.content_hash != n.file_hash)
             ORDER BY n.updated_at DESC
             LIMIT ?
@@ -4229,7 +4257,12 @@ class AtlasStore:
                            expected_version: int | None = None) -> dict[str, Any]:
         """Take a page out of the listings, the search, the graph and every reader outside the mode, with why.
         It stays readable by its address in the mode, and :meth:`restore_node` brings it back. An archived
-        episode unseals its raws, so a later pass can seal them again; what it sealed is kept on it for a restore."""
+        episode gives up its raws; what it sealed is kept on it for a restore.
+
+        An archive made outside a background run (``run_id`` None: the operator, or the assistant on his word)
+        is a decision, and :meth:`dismiss_for` makes the background life respect it. Before, the episode's
+        raws were handed back "so a later pass can seal them again", and the night's chronicle did exactly that
+        minutes after the operator had the days removed: ten day episodes and five weeks came back."""
         if not reason or not reason.strip():
             raise AtlasError("Archiving says why")
         node = await self.get_node(slug, include_sensitive=True)
@@ -4246,6 +4279,8 @@ class AtlasStore:
                                         run_id=run_id, expected_version=expected_version)
         if run_id is not None:
             await self.stamp(slug, changed["version"], run_id=run_id)
+        else:
+            await self.dismiss_for(node, sealed=[str(r["raw_id"]) for r in header.get("unsealed_items") or []])
         return changed
 
     async def restore_node(self, slug: str, *, actor: str, expected_version: int | None = None) -> dict[str, Any]:
@@ -4257,6 +4292,8 @@ class AtlasStore:
         if not node["archived_at"]:
             raise AtlasConflict(f"{slug} is not archived")
         header = {k: v for k, v in node["frontmatter"].items() if k not in ("archived", "archive_reason", "unsealed_items")}
+        # Only the operator (or the assistant on his word) restores, and what the archive dismissed comes back with it.
+        await self.undismiss(slug)
         for item in node["frontmatter"].get("unsealed_items") or []:
             await self.db.execute(
                 "INSERT OR IGNORE INTO atlas_episode_items(episode_slug, raw_id, level, quote, position) VALUES (?, ?, ?, ?, ?)",
@@ -4386,7 +4423,8 @@ class AtlasStore:
 
     async def unsealed_raws(self, *, level: Level, before: str, job: str | None = None, limit: int = 200) -> list[RawItemResult]:
         """Raw items that happened before ``before`` and no live episode seals at ``level``, oldest first;
-        ``job`` narrows them to one import's."""
+        ``job`` narrows them to one import's. A dismissed raw (its pages or episode removed by a decision) is
+        never among them: the chronicle does not write a removed day again, and a roll-up leaves it out."""
         params: list[Any] = [level, before]
         job_sql = ""
         if job is not None:
@@ -4397,6 +4435,7 @@ class AtlasStore:
         rows = await self.db.fetchall(
             f"""SELECT r.* FROM atlas_raw_items r
                 WHERE NOT EXISTS (SELECT 1 FROM atlas_episode_items i WHERE i.raw_id = r.id AND i.level = ?)
+                  AND NOT EXISTS (SELECT 1 FROM atlas_dismissals dm WHERE dm.raw_id = r.id)
                   AND coalesce(r.occurred_at, r.created_at) < ? {job_sql}
                 ORDER BY coalesce(r.occurred_at, r.created_at) ASC, r.id ASC LIMIT ?""",
             [*params, limit],
@@ -4522,6 +4561,161 @@ class AtlasStore:
                         "on_date": str(r["on_date"]), "what": str(r["what"]), "raw_id": r["raw_id"], "yearly": bool(r["yearly"]),
                         "sensitivity": str(r["sensitivity"])})
         return sorted(out, key=lambda d: (d["on"], d["title"]))
+
+    async def dismiss_for(self, node: Mapping[str, Any], *, sealed: Sequence[str] = (), by: str | None = None) -> int:
+        """Remember that the operator removed ``node`` (archived or deleted it, himself or through the assistant), so
+        the background life never writes it again: the raws an episode ``sealed`` and the raws only removed pages
+        cite are dismissed under ``by`` (the page's slug unless said), open hygiene findings about it are closed and
+        the suggestions naming it expire. A raw another live page still cites stays, since that page rests on it.
+        Returns how many raws were dismissed."""
+        slug = str(node["slug"])
+        key = by or slug
+        now = _now_iso()
+        refs = [str(r) for r in node.get("raw_refs") or []]
+        async with self.db.transaction() as conn:
+            ids = set(str(r) for r in sealed)
+            if node.get("role") != "episode" and refs:
+                marks = ", ".join("?" for _ in refs)
+                rows = await (await conn.execute(
+                    f"""SELECT r.id FROM atlas_raw_items r WHERE (r.id IN ({marks}) OR r.path IN ({marks}))
+                        AND NOT EXISTS (SELECT 1 FROM atlas_nodes o, json_each(o.raw_refs_json) oref
+                                        WHERE o.slug != ? AND o.deleted_at IS NULL AND o.archived_at IS NULL AND o.role = ''
+                                          AND (oref.value = r.id OR oref.value = r.path))""",
+                    (*refs, *refs, slug))).fetchall()
+                ids |= {str(r["id"]) for r in rows}
+            for raw_id in ids:
+                await conn.execute("INSERT OR IGNORE INTO atlas_dismissals(raw_id, by_key, at) SELECT id, ?, ? FROM atlas_raw_items WHERE id = ?",
+                                   (key, now, raw_id))
+            await conn.execute(
+                "UPDATE atlas_lint_issues SET status = 'dismissed', resolved_at = ? WHERE status = 'open' AND (primary_slug = ? OR secondary_slug = ?)",
+                (now, slug, slug))
+            await conn.execute(
+                """UPDATE atlas_nudges SET status = 'expired', decided_at = ? WHERE status IN ('queued', 'shown', 'later')
+                   AND EXISTS (SELECT 1 FROM json_each(atlas_nudges.pages_json) p
+                               WHERE CASE p.type WHEN 'object' THEN json_extract(p.value, '$.slug') ELSE p.value END = ?)""",
+                (now, slug))
+        return len(ids)
+
+    async def undismiss(self, by: str) -> None:
+        """Take back what :meth:`dismiss_for` remembered under ``by``: the operator restored the page."""
+        await self.db.execute("DELETE FROM atlas_dismissals WHERE by_key = ?", (by,))
+
+    async def removed_sources(self, refs: Sequence[str]) -> set[str]:
+        """Which of these source refs (``tg:<chat>:<message>``) the operator removed: deleted for good (a tombstone)
+        or kept but dismissed with the pages made from them. An import skips them, so a removal stays one."""
+        clean = [str(r) for r in refs if r]
+        if not clean:
+            return set()
+        marks = ", ".join("?" for _ in clean)
+        rows = await self.db.fetchall(
+            f"""SELECT key AS ref FROM atlas_tombstones WHERE kind = 'source' AND key IN ({marks})
+                UNION SELECT r.source_ref FROM atlas_raw_items r JOIN atlas_dismissals d ON d.raw_id = r.id WHERE r.source_ref IN ({marks})""",
+            (*clean, *clean))
+        return {str(r["ref"]) for r in rows}
+
+    async def purge(self, slugs: Sequence[str], raw_ids: Sequence[str], *, removal_id: str) -> dict[str, int]:
+        """Delete pages and raw items for good, which nothing undoes: the rows and everything that hangs off them
+        (revisions, the search index, vectors, links, dates, reminders, hygiene findings, episode items, keys,
+        the suggestions naming them), their journal lines, the drops that carried the raws, and the files of
+        both in the vault. What is left is a tombstone per raw (its hash and source ref, no content), so an
+        import never brings the same thing back, and a dismissal of the raws a deleted page rested on but that
+        stay (pages only), so the chronicle never writes them again. ``log.md`` gets a count, no title.
+
+        Returns ``{pages, raws, bytes}``: how many were deleted."""
+        pages = list(dict.fromkeys(str(s) for s in slugs))
+        raws = list(dict.fromkeys(str(r) for r in raw_ids))
+        now = _now_iso()
+        key = f"removal:{removal_id}"
+        gone = {"pages": 0, "raws": 0, "bytes": 0}
+        async with self._vault_write() as journal:
+            async with self.db.transaction() as conn:
+                async def rows(sql: str, params: Sequence[Any]) -> list[aiosqlite.Row]:
+                    return list(await (await conn.execute(sql, tuple(params))).fetchall())
+
+                for start in range(0, len(pages), 400):
+                    part = pages[start:start + 400]
+                    marks = ", ".join("?" for _ in part)
+                    found = await rows(f"SELECT * FROM atlas_nodes WHERE slug IN ({marks})", part)
+                    # The raws these pages rested on that stay (pages only, or shared): dismissed before the episode
+                    # items go with the pages, or the night would find the day unsealed and write it again.
+                    sealed = await rows(f"SELECT raw_id FROM atlas_episode_items WHERE episode_slug IN ({marks})", part)
+                    kept = {str(r["raw_id"]) for r in sealed}
+                    for node in found:
+                        refs = [str(r) for r in _json_loads(node["raw_refs_json"], [])]
+                        if refs:
+                            ref_marks = ", ".join("?" for _ in refs)
+                            kept |= {str(r["id"]) for r in await rows(
+                                f"SELECT id FROM atlas_raw_items WHERE id IN ({ref_marks}) OR path IN ({ref_marks})", [*refs, *refs])}
+                    for raw_id in kept - set(raws):
+                        await conn.execute("INSERT OR IGNORE INTO atlas_dismissals(raw_id, by_key, at) SELECT id, ?, ? FROM atlas_raw_items WHERE id = ?",
+                                           (key, now, raw_id))
+                    await conn.execute(f"DELETE FROM atlas_nodes_fts WHERE slug IN ({marks})", part)
+                    await conn.execute(
+                        f"""DELETE FROM atlas_nudges WHERE EXISTS (SELECT 1 FROM json_each(atlas_nudges.pages_json) p
+                            WHERE CASE p.type WHEN 'object' THEN json_extract(p.value, '$.slug') ELSE p.value END IN ({marks}))""", part)
+                    await conn.execute(f"DELETE FROM atlas_nodes WHERE slug IN ({marks})", part)
+                    for slug in part:
+                        self._unlink_node(journal, slug)
+                    gone["pages"] += len(found)
+                purged = set(pages)
+                if purged:
+                    for entry in await rows("SELECT id, slugs_json FROM atlas_journal WHERE slugs_json != '[]'", ()):
+                        named = [str(s) for s in _json_loads(entry["slugs_json"], [])]
+                        if not purged & set(named):
+                            continue
+                        left = [s for s in named if s not in purged]
+                        if left:
+                            await conn.execute("UPDATE atlas_journal SET slugs_json = ? WHERE id = ?", (json.dumps(left), entry["id"]))
+                        else:
+                            # A line about only what is gone would keep its title in the journal after a delete for good.
+                            await conn.execute("DELETE FROM atlas_journal WHERE id = ?", (entry["id"],))
+                    for drop in await rows("SELECT id, created_nodes_json FROM atlas_drops WHERE created_nodes_json != '[]'", ()):
+                        made = [str(s) for s in _json_loads(drop["created_nodes_json"], [])]
+                        left = [s for s in made if s.removeprefix("patched:") not in purged]
+                        if len(left) != len(made):
+                            await conn.execute("UPDATE atlas_drops SET created_nodes_json = ? WHERE id = ?", (json.dumps(left), drop["id"]))
+                for start in range(0, len(raws), 400):
+                    part = raws[start:start + 400]
+                    marks = ", ".join("?" for _ in part)
+                    found = await rows(f"SELECT id, sha256, source_ref, path, size, coalesce(occurred_at, created_at) AS at FROM atlas_raw_items WHERE id IN ({marks})", part)
+                    refs: set[str] = set()
+                    for raw in found:
+                        await conn.execute("INSERT OR IGNORE INTO atlas_tombstones(key, kind, occurred_at, removed_at, removal_id) VALUES (?, 'sha256', ?, ?, ?)",
+                                           (str(raw["sha256"]), raw["at"], now, removal_id))
+                        for ref in source_keys(str(raw["source_ref"])):
+                            refs.add(ref)
+                            await conn.execute("INSERT OR IGNORE INTO atlas_tombstones(key, kind, occurred_at, removed_at, removal_id) VALUES (?, 'source', ?, ?, ?)",
+                                               (ref, raw["at"], now, removal_id))
+                        path = self.vault_dir / str(raw["path"])
+                        journal.remember(path)
+                        path.unlink(missing_ok=True)
+                        gone["bytes"] += int(raw["size"] or 0)
+                    ids = {str(r["id"]) for r in found}
+                    # The drop that carried a raw holds the message's words as typed: it goes with the raw.
+                    for drop in await rows("SELECT id, raw_id, trace_json FROM atlas_drops", ()):
+                        trace = _json_loads(drop["trace_json"], [])
+                        first = trace[0] if isinstance(trace, list) and trace and isinstance(trace[0], dict) else {}
+                        files = {str(f) for f in first.get("files") or []}
+                        if str(drop["raw_id"] or "") in ids or files & ids or (first.get("source") and str(first.get("source")) in refs):
+                            await conn.execute("DELETE FROM atlas_drops WHERE id = ?", (drop["id"],))
+                    await conn.execute(f"DELETE FROM atlas_raw_items WHERE id IN ({marks})", part)
+                    gone["raws"] += len(found)
+                await self._refresh_index_conn(conn, journal)
+                self._log(journal, "removal", f"{gone['pages']} pages and {gone['raws']} sources deleted for good")
+        await self._announce("atlas.node.changed", {"slug": "", "action": "deleted", "version": 0, "kind": ""})
+        return gone
+
+    async def removed_count(self, prefix: str, *, since: str | None = None) -> int:
+        """How many messages under ``prefix`` (``tg:<chat>:``, or ``tg:`` for every chat) an import would skip as
+        removed, from ``since`` on: the import's estimate says so before it starts."""
+        like = prefix.replace("%", "").replace("_", "") + "%"
+        row = await self.db.fetchone(
+            """SELECT count(*) AS n FROM (
+                   SELECT key FROM atlas_tombstones WHERE kind = 'source' AND key LIKE ? AND key NOT LIKE '%-%' AND coalesce(occurred_at, '') >= ?
+                   UNION SELECT r.source_ref FROM atlas_raw_items r JOIN atlas_dismissals d ON d.raw_id = r.id
+                   WHERE r.source_ref LIKE ? AND coalesce(r.occurred_at, r.created_at) >= ?)""",
+            (like, since or "", like, since or ""))
+        return int(row["n"]) if row else 0
 
     async def stamp(self, slug: str, version: int, *, run_id: str | None) -> None:
         """Mark the version a pass left the page at; a pass reshapes it again only once something moved past it."""

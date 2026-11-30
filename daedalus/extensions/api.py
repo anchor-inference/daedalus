@@ -75,6 +75,7 @@ from daedalus.extensions import (
     api_atlas,
     api_atlas_chat,
     api_atlas_life,
+    api_atlas_removal,
     api_atlas_telegram,
     api_atlas_today,
     api_attempt_diagnostics,
@@ -1925,6 +1926,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_atlas_chat.register(api, app, auth)
             # Atlas speaking first: Today's brief, its suggestions and their answers.
             api_atlas_today.register(api, app, auth)
+            # A set of pages and sources proposed for removal, carried out only by the operator's press.
+            api_atlas_removal.register(api, app, auth)
             # Canvases: a chat's and its project's boards, their history, files and public links.
             api_canvases.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.
