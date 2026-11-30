@@ -200,3 +200,20 @@ def test_dropping_a_quoted_line_takes_its_attribution_and_shows_the_line_itself(
     assert body.replace(*drops[0]) == "Вечер.\nЛампа.\n"
     before, after = strike._changed_lines("а\nб twitch\nв\n", "б twitch\n", "")
     assert (before, after) == ("б twitch", ""), "the card shows the struck line, not the one under it"
+
+
+async def test_a_page_moved_after_the_plan_is_still_struck_and_one_rewritten_is_left(lived: AtlasService, store: AtlasStore) -> None:
+    service = lived
+    moved = await store.create_node(title="Вечер", kind="topic", body_md="Ужин.\n- стрим twitch.tv/z\nПрогулка.", actor="agent", reason="test")
+    edited = await store.create_node(title="Ноябрь", kind="topic", body_md="Работа.\n- стрим twitch.tv/z\n", actor="agent", reason="test")
+    hub = await store.create_node(title="Неделя", kind="topic", body_md="неделя", actor="agent", reason="test")
+    pages = await strike.plan(store, {moved["slug"]: strike.line_drops(moved["body_md"], "twitch.tv/z"),
+                                      edited["slug"]: strike.line_drops(edited["body_md"], "twitch.tv/z")})
+    made = await strike.propose(store, pages, what="стрим", session_id="s")
+    # Between the card and the press: the night puts one page under its week, the operator rewrites the other's line.
+    await store.reshape_node(moved["slug"], "move", actor="agent", reason="part of the week", parent=hub["slug"])
+    await store.patch_node(edited["slug"], body_md="Работа.\n- стрим twitch.tv/z в субботу\n", reason="his edit", actor="operator")
+    done = await strike.answer(service, made["id"], "strike", lang="ru")
+    assert done["result"]["pages"] == 1 and done["result"]["skipped"] == 1
+    assert (await store.get_node(moved["slug"], include_sensitive=True))["body_md"] == "Ужин.\nПрогулка."
+    assert "в субботу" in (await store.get_node(edited["slug"], include_sensitive=True))["body_md"], "his newer words are not written over"

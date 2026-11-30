@@ -184,10 +184,11 @@ async def plan(store: Any, edits: Mapping[str, Sequence[tuple[str, str]]], *, ma
     return out
 
 
-async def apply(store: Any, pages: Sequence[PageStrike], *, what: str, actor: str, lang: str, key: str, check_version: bool = True) -> dict[str, Any]:
+async def apply(store: Any, pages: Sequence[PageStrike], *, what: str, actor: str, lang: str, key: str) -> dict[str, Any]:
     """Write each page's new text as a revision, drop its episode's items for the struck messages (at every level, so
     the week over the day lets go of them too) and dismiss those messages under ``key``. One journal entry, whose
-    undo puts the text, the items and the messages back. A page changed since the plan is skipped, not overwritten."""
+    undo puts the text, the items and the messages back. A page changed since the plan gets the same edits on its
+    current text, or is skipped when the struck words are no longer there."""
     written: dict[str, int] = {}
     skipped: list[str] = []
     items: list[dict[str, Any]] = []
@@ -195,11 +196,23 @@ async def apply(store: Any, pages: Sequence[PageStrike], *, what: str, actor: st
     reason = f"strike: {what.strip()}"[:200]
     for page in pages:
         node = await store.get_node(page.slug, include_sensitive=True)
-        if node is None or node.get("archived_at") or (check_version and int(node["version"]) != page.version):
+        if node is None or node.get("archived_at"):
             skipped.append(page.slug)
             continue
-        if page.body != node["body_md"]:
-            changed = await store.patch_node(page.slug, body_md=page.body, reason=reason, actor=actor, expected_version=int(node["version"]))
+        body = page.body
+        if int(node["version"]) != page.version:
+            # The page moved on since the plan (the night put a day under its week, someone patched it). The edits
+            # are exact text, so they still apply where every one of them is still there; a page whose struck words
+            # changed is left as it is rather than written over with the plan's older text.
+            current = str(node["body_md"])
+            if not all(old in current for old, _ in page.edits):
+                skipped.append(page.slug)
+                continue
+            for old, new in page.edits:
+                current = current.replace(old, new)
+            body = current
+        if body != node["body_md"]:
+            changed = await store.patch_node(page.slug, body_md=body, reason=reason, actor=actor, expected_version=int(node["version"]))
             written[page.slug] = int(changed["version"])
         raws |= set(page.raws)
     if raws:

@@ -94,7 +94,12 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     assert len(ok(host.api.get("/api/atlas/removals", params={"session": chat}))["strikes"]) == 1, "one strike for every page"
     card.locator("[data-action='strike-do']").click()
     expect(page.locator(".atlas-today [data-strike][data-state='done']")).to_be_visible(timeout=15000)
-    assert holding(host, pages) == [], "the link is out of every page"
+    left = holding(host, pages)
+    if left:
+        result = host.call(lambda app: app.db.fetchall("SELECT result_json FROM atlas_strikes"))
+        revisions = host.call(lambda app: app.db.fetchall(
+            f"SELECT node_slug, version, actor, reason FROM atlas_revisions WHERE node_slug IN ({','.join('?' for _ in left)}) ORDER BY created_at", left))
+        raise AssertionError(f"the link is still on {left}: {[dict(r) for r in result]} {[dict(r) for r in revisions]}")
     archived = host.call(lambda app: app.db.fetchall(
         f"SELECT slug FROM atlas_nodes WHERE archived_at IS NOT NULL AND slug IN ({','.join('?' for _ in pages)})", pages))
     assert archived == [], "no page was archived to strike a line"
