@@ -95,7 +95,7 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     page.locator(".ph-menu:visible").first.click()
     page.wait_for_selector(".ph-drawer-root.open .atlas-nav .sb-nav-t")
     names = page.locator(".ph-drawer-root.open .atlas-nav .sb-nav-t").all_inner_texts()
-    expected = [word("Today", "Сегодня"), word("Memory", "Память"), word("People", "Люди"), word("Timeline", "Хроника"), word("Sources", "Источники"), word("Settings", "Настройки")]
+    expected = [word("Atlas", "Атлас"), word("Memory", "Память"), word("People", "Люди"), word("Timeline", "Хроника"), word("Sources", "Источники"), word("Settings", "Настройки")]
     assert names[:6] == expected, names
     page.keyboard.press("Escape")
     open_app(page, host, "/atlas")

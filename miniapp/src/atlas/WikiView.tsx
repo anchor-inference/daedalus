@@ -593,7 +593,7 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
   const back = !wide && showPage ? atlasPath("pages") : undefined;
   // An empty vault is the place's first screen, not a tree that found nothing beside a pane asking to pick.
   if (status && status.counts.nodes === 0 && !showPage) {
-    const today = atlasPath("today");
+    const today = atlasPath("chat");
     const telegram = atlasPath("telegram");
     return (
       <>
@@ -604,7 +604,7 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
             <h2 className="atlas-hero-title">{t("atlas.memory.empty")}</h2>
             <p className="atlas-hero-body">{t("atlas.memory.emptyBody")}</p>
             <div className="atlas-hero-starters">
-              <a className="atlas-starter" href={today} onClick={(e) => go(e, today)} data-starter="today"><span className="atlas-starter-t">{t("atlas.memory.toToday")}</span></a>
+              <a className="atlas-starter" href={today} onClick={(e) => go(e, today)} data-starter="today"><span className="atlas-starter-t">{t("atlas.memory.toChat")}</span></a>
               <a className="atlas-starter" href={telegram} onClick={(e) => go(e, telegram)} data-starter="import"><span className="atlas-starter-t">{t("atlas.today.start.import")}</span></a>
             </div>
           </div>

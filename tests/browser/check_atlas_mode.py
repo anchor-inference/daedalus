@@ -28,11 +28,11 @@ def main() -> int:
         page.wait_for_selector(".atlas-sidebar [data-nav='atlas-memory']")
         assert page.url.split("?")[0].endswith("/app/atlas"), page.url
         names = page.locator(".atlas-nav .sb-nav-t").all_inner_texts()
-        assert names[:6] == ["Сегодня", "Память", "Люди", "Хроника", "Источники", "Настройки"], names
+        assert names[:6] == ["Атлас", "Память", "Люди", "Хроника", "Источники", "Настройки"], names
         assert names[6:] == ["Быстрый захват"], "Quick capture is the column's action, not a seventh place"
         # The old addresses land where the same thing lives now.
         for old, new in (("/atlas/drop", "/app/atlas/sources/incoming"), ("/atlas/wiki/tokyo-trip-2027", "/app/atlas/memory/pages/tokyo-trip-2027"),
-                         ("/atlas/chat", "/app/atlas/today"), ("/atlas/lint", "/app/atlas/memory/journal"), ("/atlas/graph", "/app/atlas/memory/graph")):
+                         ("/atlas/lint", "/app/atlas/memory/journal"), ("/atlas/graph", "/app/atlas/memory/graph")):
             page.goto(f"{BASE}{old}?token=t&lang=ru")
             page.wait_for_url(f"**{new}**")
         # The mode's own Settings, last in the list with the gear, opens inside the mode with the mode's rows.
@@ -92,7 +92,7 @@ def main() -> int:
         page.wait_for_selector(".atlas-today .composer-field")
         open_drawer(page)
         page.wait_for_selector(".ph-drawer-root.open .atlas-nav [data-nav='atlas-people']")
-        assert page.locator(".ph-drawer-root.open .atlas-nav .sb-nav-t").all_inner_texts()[:6] == ["Сегодня", "Память", "Люди", "Хроника", "Источники", "Настройки"]
+        assert page.locator(".ph-drawer-root.open .atlas-nav .sb-nav-t").all_inner_texts()[:6] == ["Атлас", "Память", "Люди", "Хроника", "Источники", "Настройки"]
         page.locator(".ph-drawer-root.open [data-nav='atlas-people']").click()
         page.wait_for_selector(".atlas-person-row")
         for path in ("/atlas/sources/incoming", "/atlas/settings", "/atlas/memory/pages", "/atlas/memory/pages/tokyo-trip-2027", "/atlas/memory/kinds/image",

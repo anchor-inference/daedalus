@@ -28,8 +28,8 @@ const TimelineScreen = lazy(retried(() => import("./Timeline"), (m) => ({ defaul
 const SourcesView = lazy(retried(() => import("./SourcesView"), (m) => ({ default: m.SourcesView })));
 const AtlasSettingsScreen = lazy(retried(() => import("../screens/AtlasSettings"), (m) => ({ default: m.AtlasSettingsScreen })));
 
-export const VIEW_ICONS: Record<AtlasView, IconName> = { today: "atlas", memory: "brain", people: "user", timeline: "clock", sources: "plug", settings: "settings" };
-const HOME: Record<AtlasView, AtlasPlace> = { today: "today", memory: "pages", people: "people", timeline: "timeline", sources: "incoming", settings: "settings" };
+export const VIEW_ICONS: Record<AtlasView, IconName> = { chat: "chat", memory: "brain", people: "user", timeline: "clock", sources: "plug", settings: "settings" };
+const HOME: Record<AtlasView, AtlasPlace> = { chat: "chat", memory: "pages", people: "people", timeline: "timeline", sources: "incoming", settings: "settings" };
 
 /** The count beside a destination, from the one status read: what the operator would count there. */
 function countOf(view: AtlasView, status: AtlasStatus | undefined): { n: number; urgent: boolean } {
@@ -115,17 +115,17 @@ export const QUICK_KEY = MAC ? "⌘ ⇧ Space" : "Ctrl ⇧ Space";
 
 /** Which destination an address is in, and what it says beneath it. */
 export function atlasRoute(route: Pick<Route, "detail" | "inner">): { view: AtlasView; tab: string; rest: string | null; moved: string | null } {
-  const detail = route.detail ?? "today";
+  const detail = route.detail ?? "chat";
   const inner = route.inner;
   const moved = ATLAS_MOVED[detail];
-  if (moved) return { view: "today", tab: "", rest: null, moved: atlasPath(moved, inner) };
+  if (moved) return { view: "chat", tab: "", rest: null, moved: atlasPath(moved, inner) };
   if (detail === "memory" || detail === "sources") {
     const [head, ...more] = (inner ?? "").split("/");
     const tabs: readonly string[] = detail === "memory" ? MEMORY_TABS : SOURCE_TABS;
     const tab = tabs.includes(head) ? head : tabs[0];
     return { view: detail, tab, rest: tabs.includes(head) ? more.join("/") || null : null, moved: null };
   }
-  const view = (VIEWS as readonly string[]).includes(detail) ? (detail as AtlasView) : "today";
+  const view = (VIEWS as readonly string[]).includes(detail) ? (detail as AtlasView) : "chat";
   return { view, tab: "", rest: inner, moved: null };
 }
 
@@ -168,7 +168,7 @@ export function AtlasScreen({ route, toast }: { route: Route; toast: (text: stri
   if (moved) return <Moved to={moved} />;
   return (
     <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
-      {view === "today" && <TodayScreen query={route.query} toast={toast} />}
+      {view === "chat" && <TodayScreen query={route.query} toast={toast} />}
       {view === "memory" && (
         <Tabbed view="memory" tab={tab}>
           {(tab as MemoryTab) === "pages" && <WikiView slug={rest} query={route.query} toast={toast} />}

@@ -412,7 +412,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   useEffect(() => {
     if (!question || !sessionId || asked.current) return;
     asked.current = true;
-    navigate(atlasPath("today"), { replace: true });
+    navigate(atlasPath("chat"), { replace: true });
     ask(sessionId, question).catch((e) => toast(errorText(e)));
   }, [question, sessionId, toast]);
   const fresh = async () => {
@@ -435,7 +435,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   };
   const day = new Date().toLocaleDateString(lang() === "ru" ? "ru-RU" : "en-GB", { weekday: "long", day: "numeric", month: "long" });
   const header = (
-    <PageHeader title={t("atlas.view.today")} subtitle={phone ? undefined : day}
+    <PageHeader title={t("atlas.view.chat")} subtitle={phone ? undefined : day}
       actions={<>{!phone && <ModelChip view={view} />}{phone
         ? <button type="button" className="iconbtn" onClick={() => void fresh()} data-action="chat-new" aria-label={t("atlas.chat.new")} title={t("atlas.chat.new")}><Icon name="compose" /></button>
         : <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>}</>} />
@@ -451,7 +451,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   return (
     <>
       {header}
-      <div className={`screen page-full atlas-today ${(showDay || dayFailed) && wide ? "with-day" : ""}`} data-atlas-view="today" data-first={first ? "" : undefined}>
+      <div className={`screen page-full atlas-today ${(showDay || dayFailed) && wide ? "with-day" : ""}`} data-atlas-view="chat" data-first={first ? "" : undefined}>
         <div className="atlas-today-talk" onMouseOver={over} onMouseLeave={out} onFocus={keys.onFocus} onBlur={keys.onBlur} onPointerDown={keys.onPointerDown} onClick={(e) => {
           const link = (e.target as Element).closest?.("a[href^='/app/atlas/']") as HTMLAnchorElement | null;
           if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -463,7 +463,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
         }}>
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
-              <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("today"))} toast={toast} embedded headless
+              <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("chat"))} toast={toast} embedded headless
                 banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
                 flow={<Offers sessionId={sessionId} toast={toast} />} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />

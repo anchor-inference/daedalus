@@ -141,7 +141,7 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
       await api.post(`/api/sessions/${session_id}/messages`, messageBody(words, {}));
       setText("");
       invalidate("/api/atlas/chat");
-      navigate(atlasPath("today"));
+      navigate(atlasPath("chat"));
     } catch (e) {
       toast(errorText(e));
     }
@@ -230,7 +230,7 @@ function Composer({ toast, hero = false }: { toast: (text: string) => void; hero
 function Hero({ composer }: { composer: ReactNode }) {
   const sources = atlasPath("telegram");
   const wiki = atlasPath("pages");
-  const chat = atlasPath("today");
+  const chat = atlasPath("chat");
   return (
     <section className="atlas-hero" data-state="empty" aria-labelledby="atlas-hero-title">
       <div className="atlas-hero-head">
@@ -268,7 +268,7 @@ function KnowsSide({ toast }: { toast: (text: string) => void }) {
   }
   if (!data) return <aside className="atlas-drops-side" aria-busy="true" />;
   const c = data.counts;
-  const chat = atlasPath("today");
+  const chat = atlasPath("chat");
   const rows: [string, number, string][] = [["pages", c.nodes, atlasPath("pages")], ["links", c.edges, atlasPath("graph")], ["clusters", c.clusters, atlasPath("graph")], ["needs", c.needs_you, atlasPath("incoming")], ["lint", c.lint_open, atlasPath("journal")]];
   return (
     <aside className="atlas-drops-side" aria-label={t("atlas.drop.sideLabel")}>
