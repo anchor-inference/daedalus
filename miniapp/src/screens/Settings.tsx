@@ -983,6 +983,11 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
         return (
           <>
             <SetGroup title={t("settings.chat.app")}>
+              {/* Rich by default: the blocks are what the app is for, and plain stays one tap away for whoever prefers it. */}
+              <Row title={t("settings.chat.style")} desc={t(`settings.chat.style.${s.answer_style === "plain" ? "plain" : "rich"}.sub`)} data-setting="answer_style">
+                <Segmented label={t("settings.chat.style")} value={s.answer_style === "plain" ? "plain" : "rich"} onChange={(answer_style) => save({ answer_style })}
+                  options={(["rich", "plain"] as const).map((id) => ({ id, label: t(`settings.chat.style.${id}`) }))} />
+              </Row>
               <Row title={t("settings.chat.predict")} desc={t("settings.chat.predict.sub")} data-setting="assist.predict" {...shipped(s.assist?.predict ?? true, true, () => save({ assist: { ...s.assist, predict: true } }), t("common.on"))}>
                 <Switch checked={s.assist?.predict ?? true} onChange={(predict) => save({ assist: { ...s.assist, predict } })} label={t("settings.chat.predict")} />
               </Row>

@@ -142,10 +142,10 @@ describe("a mermaid fence", () => {
 });
 
 describe("the syntax the system prompt teaches", () => {
-  // The model copies the card and the flow of its system prompt; one the app could not draw would
-  // teach every session a broken block. Read from the prompt's own source, as the model reads it.
+  // The model copies the blocks of its system prompt; one the app could not draw would teach every
+  // session a broken block. Read from the answer shapes' own source, as the model reads it.
   const example = async (opener: string): Promise<string[]> => {
-    const prompt = (await import("../../daedalus/host/prompts.py?raw")).default as string;
+    const prompt = (await import("../../daedalus/host/answer_style.py?raw")).default as string;
     const lines = prompt.slice(prompt.indexOf(`    ${opener}`)).split("\n");
     return lines.slice(0, lines.indexOf("    :::") + 1).map((line) => line.replace(/^ {4}/, ""));
   };
@@ -169,5 +169,16 @@ describe("the syntax the system prompt teaches", () => {
     const emoji = [flow.icon, ...flow.rows.flatMap((row) => row.nodes.map((node) => node.icon))];
     expect(emoji.filter((one) => !flowIcon(one))).toEqual([]);
     expect(renderMarkdown([opener, ...rest].join("\n"))).toContain('<figure class="flow">');
+  });
+
+  it("draws its figures, its timeline and its chart", async () => {
+    const stats = renderMarkdown((await example(":::stats")).join("\n"));
+    expect(stats).toContain('class="rblock rstats"');
+    expect(stats.match(/class="rstat[ "]/g)?.length).toBe(2);
+    const timeline = renderMarkdown((await example(":::timeline Title")).join("\n"));
+    expect(timeline.match(/class="rmoment[ "]/g)?.length).toBe(2);
+    const chart = renderMarkdown((await example(":::chart Notes per month")).join("\n"));
+    expect(chart.match(/class="rbar[ "]/g)?.length).toBe(2);
+    for (const html of [stats, timeline, chart]) expect(html).not.toContain(":::");
   });
 });

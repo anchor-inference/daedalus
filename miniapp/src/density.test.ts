@@ -186,7 +186,10 @@ const LARGE_ALLOWED = [".answer", ".summary-body", ".preview-doc", ".composer-bo
   // The calendar: an open event's title is a pane's heading (a sheet's, 16 on a phone), the number of a
   // day over its column and in the agenda is that day's heading, and a new event's title is typed at the
   // size it will be read at.
-  ".cal-view-title", ".cal-tg-num", ".cal-agenda-num", ".cal-title-input", ".field.cal-title-input"];
+  ".cal-view-title", ".cal-tg-num", ".cal-agenda-num", ".cal-title-input", ".field.cal-title-input",
+  // An answer's figures are read at a glance, as a stat's number is, and a page's card shows its letter
+  // as a glyph on its tile; both are drawn in an answer, whose prose is allowed its own sizes.
+  ".rstat-value", ".rcard-page .fav-lg", ".rcard-entity .rcard-page .fav-lg"];
 
 /** Surfaces that are meant to be large: a screen, a dialog, a stage, an empty state, a bar that holds
  *  rows rather than being one. Everything else is a row, a control or an avatar, and is held to the tokens. */

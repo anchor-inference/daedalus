@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from daedalus.host.answer_style import answer_style_section
+
 SCHEMA_MAX_CHARS = 12_000
 """How much of ``schema.md`` a turn carries. The operator's conventions fit in far less; a file pasted
 over by accident must not fill the window."""
@@ -57,6 +59,22 @@ by adding up searches. Answering a question changes no page unless he asked you 
 """
 """The assistant's standing brief. It names nothing of the operator's, so it is the same bytes on every turn."""
 
+ASSISTANT_SHAPES = """Your answers in those shapes, a page always as [[slug]]:
+- Who is X → one :::entity with title: [[slug]], meta: who they are to the operator · where, two or three facts, \
+note: since when, or from what.
+- What do I have about Y → a :::card per page, the best first: title: [[slug]], meta: kind · last change, one line on \
+why it matters. More than six → those six, then one line "and N more: [[a]], [[b]]".
+- What happened (a week, a trip, a person's year) → :::timeline, a moment per line, its pages as [[slug]] in its words.
+- How many → :::stats first ("23 — pages", "31 — sources"), then a sentence. Numbers by month or by kind → :::chart.
+- Compare A and B → a :::card each, then a table of only the fields that differ.
+- A plan to remove, archive, move or merge → :::stats of what changes ("14 — to archive"), then a bold heading per \
+category with its count and up to five [[slug]] under it. A decision or a procedure → :::flow.
+- A yes or no, one date, "filed under [[slug]]" → one sentence, no block.
+"""
+"""What the shared vocabulary looks like in the assistant's own answers: the questions it is asked most, each with
+its shape. Without them it knew the blocks and still wrote paragraphs and tables (four answers of four, the
+day it was measured)."""
+
 ASSISTANT_COMPACTION = (
     "This is the operator's conversation with Atlas, their personal assistant, over their wiki. The vault's state is "
     "re-sent every turn and every page is in the wiki: do not summarise page contents. Keep, verbatim, what the "
@@ -67,9 +85,11 @@ ASSISTANT_COMPACTION = (
 nowhere else, the pages do."""
 
 
-def assistant_sections(*, language: str) -> tuple[str, ...]:
-    """The assistant's system prompt: its brief and the host's answer-language line, nothing that varies by turn."""
-    return tuple(s for s in (ASSISTANT, language) if s)
+def assistant_sections(*, language: str, style: str = "rich") -> tuple[str, ...]:
+    """The assistant's system prompt: its brief, the answer shapes every chat shares with the assistant's own
+    uses of them, and the host's answer-language line; nothing that varies by turn."""
+    shapes = answer_style_section(style, media=False)
+    return tuple(s for s in (ASSISTANT, shapes, ASSISTANT_SHAPES if style != "plain" else "", language) if s)
 
 
 def read_schema(vault_dir: Path) -> str:
@@ -81,4 +101,4 @@ def read_schema(vault_dir: Path) -> str:
     return text if len(text) <= SCHEMA_MAX_CHARS else text[:SCHEMA_MAX_CHARS] + "\n… (schema.md is longer; the rest was left out)"
 
 
-__all__ = ["ASSISTANT", "ASSISTANT_COMPACTION", "SCHEMA_MAX_CHARS", "assistant_sections", "read_schema"]
+__all__ = ["ASSISTANT", "ASSISTANT_COMPACTION", "ASSISTANT_SHAPES", "SCHEMA_MAX_CHARS", "assistant_sections", "read_schema"]

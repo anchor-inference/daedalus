@@ -112,7 +112,7 @@ function QuickCapture({ onClose, toast }: { onClose: () => void; toast: (text: s
   const askAtlas = () => {
     if (!text.trim()) return;
     onClose();
-    navigate(atlasPath("today", null, { ask: text.trim() }));
+    navigate(atlasPath("chat", null, { ask: text.trim() }));
   };
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown" && hits.length) {

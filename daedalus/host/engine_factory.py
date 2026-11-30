@@ -22,6 +22,7 @@ from protocore.runtime.tool_permission import (
 from daedalus.atlas import prompts as atlas_prompts
 from daedalus.config import RuntimeConfig, core_compaction_trigger
 from daedalus.host import prompts
+from daedalus.host.answer_style import answer_style_section
 from daedalus.host.environment_facts import environment_facts
 from daedalus.host.hooks import DaedalusHookManager
 from daedalus.providers.openai_compat import OpenAICompatibleProvider
@@ -223,6 +224,7 @@ def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path,
     return (
         prompts.PERSONA,
         prompts.rules_section(config.prompt.rules),
+        answer_style_section(config.answer_style, media=bool({"AttachMedia", "Widget"} & set(admitted))),
         prompts.language_section(config.answer_language),
         prompts.governance_section(deps.governance_path),
         *prompts.tool_sections(advertised, admitted=admitted),
@@ -319,7 +321,7 @@ def build_engine(
         sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
     elif role == "atlas":
         # No governance section: it speaks of folders, commands and repositories the assistant has none of.
-        sections = atlas_prompts.assistant_sections(language=prompts.language_section(config.answer_language))
+        sections = atlas_prompts.assistant_sections(language=prompts.language_section(config.answer_language), style=config.answer_style)
     else:
         sections = ()  # written below, once the surface the run advertises is known
     engine_config = QueryEngineConfig(

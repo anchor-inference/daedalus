@@ -21,13 +21,13 @@ export const ORCHESTRATION = `${BASE}/orchestration`;
  *  home there. */
 export const ORCHESTRATION_LIST = `${BASE}/orchestration/projects`;
 
-/** Atlas mode's home: Today, the assistant with the day around it. */
+/** Atlas mode's home: the conversation with the assistant, with the day beside it. */
 export const ATLAS = `${BASE}/atlas`;
 
 /** Every place of the mode by its name, and the address it lives at: the six destinations, with the tabs of
  *  Memory and Sources under theirs. */
 export const ATLAS_PLACES = {
-  today: "today", pages: "memory/pages", kinds: "memory/kinds", graph: "memory/graph", journal: "memory/journal",
+  chat: "chat", pages: "memory/pages", kinds: "memory/kinds", graph: "memory/graph", journal: "memory/journal",
   people: "people", timeline: "timeline", incoming: "sources/incoming", telegram: "sources/telegram", vault: "sources/vault", settings: "settings",
 } as const;
 export type AtlasPlace = keyof typeof ATLAS_PLACES;
@@ -42,7 +42,7 @@ export function atlasPath(place: AtlasPlace, what?: string | null, query?: Recor
 
 /** The mode's addresses before it was the assistant, and where each lives now: a saved link or a bookmark
  *  still lands on the same thing. */
-export const ATLAS_MOVED: Record<string, AtlasPlace> = { drop: "incoming", wiki: "pages", kinds: "kinds", graph: "graph", chat: "today", lint: "journal" };
+export const ATLAS_MOVED: Record<string, AtlasPlace> = { drop: "incoming", wiki: "pages", kinds: "kinds", graph: "graph", lint: "journal" };
 
 /** The desktop's page of projects: a table in the conversation's place, where a phone opens the
  *  projects sheet instead. A query on the start screen rather than a screen of its own, because it is

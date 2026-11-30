@@ -214,7 +214,7 @@ export type LintIssue = {
 
 /** The six destinations of the mode, in the order the column lists them: the assistant first, because asking
  *  something that remembers is what the mode is for; the mode's own settings last, as in every other mode. */
-export const VIEWS = ["today", "memory", "people", "timeline", "sources", "settings"] as const;
+export const VIEWS = ["chat", "memory", "people", "timeline", "sources", "settings"] as const;
 export type AtlasView = (typeof VIEWS)[number];
 
 /** The tabs of Memory and of Sources, each its own address under the destination. */

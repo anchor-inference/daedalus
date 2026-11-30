@@ -892,7 +892,7 @@ class AtlasStub:
                 result = None
                 if choice == "do":
                     kind = nudge["action"].get("type")
-                    result = {"type": "opened", "link": nudge["action"].get("link")} if kind == "open" else {"type": "asked" if kind == "ask" else "collected", "link": "/app/atlas/today", "session_id": self.chat_session}
+                    result = {"type": "opened", "link": nudge["action"].get("link")} if kind == "open" else {"type": "asked" if kind == "ask" else "collected", "link": "/app/atlas/chat", "session_id": self.chat_session}
                 return _ok({"nudge": nudge, "resolution": nudge["status"], **({"result": result} if result else {})})
         if head == "journal":
             rows = [] if self.blank else self._journal()

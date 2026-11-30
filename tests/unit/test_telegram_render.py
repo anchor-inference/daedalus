@@ -198,6 +198,23 @@ def test_a_flow_reads_as_rows_and_arrows_in_a_chat() -> None:
     )
 
 
+def test_figures_a_timeline_and_a_chart_read_as_text_in_a_chat() -> None:
+    """The app draws them as tiles, a rule with dots and bars; a chat gets one line of bold numbers, a list with
+    the dates bold and a line per bar in block characters scaled to the largest. A figure written after its
+    words is read the other way round, a bar with no number is left out, and a negative one draws no bar."""
+    answer = (
+        ":::stats\npages: 23\n==31 — sources==\n:::\n\n:::timeline\n- 2026-03 — ==Moved== — to Lisbon\nlater\n:::\n\n"
+        ":::chart Saved\nSep — 6\nOct — 12\nnothing\nNov — -2\nnote: by month\n:::"
+    )
+    assert flatten_evidence(answer).split("\n") == [
+        "**23** pages · **31** sources", "",
+        "- **2026-03** — Moved — to Lisbon", "- later", "",
+        "**Saved**", "Sep ██████ 6", "Oct ████████████ 12", "Nov ▏ -2", "*by month*",
+    ]
+    quoted = "```\n:::stats\n1 — a\n:::\n```"
+    assert flatten_evidence(quoted) == quoted
+
+
 def test_a_mermaid_fence_and_a_quoted_flow_stay_code_in_a_chat() -> None:
     fence = "```mermaid\nflowchart TD\n  A --> B\n```"
     assert flatten_evidence(fence) == fence

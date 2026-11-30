@@ -158,6 +158,7 @@ def remove_picked(page: Page) -> None:
 
 
 def stub_states() -> list[State]:
+    import check_atlas_rich
     from api_stub import ATLAS
 
     nodes = ATLAS.nodes
@@ -234,6 +235,7 @@ def stub_states() -> list[State]:
         page.locator(".atlas-capture-field").fill("Позвонить Марине насчёт сметы на кухню до пятницы, и спросить про плитку 30×60")
 
     blank_on, blank_off = flag("blank")
+    rich_on, rich_off = check_atlas_rich.seeded()
     empty_on, empty_off = flag("empty")
     arch_on, arch_off = mark(archived, archived=True)
     doubt_on, doubt_off = mark(unsettled, settled=False, doubt={"question": "Это про ремонт кухни или про дачу?"})
@@ -244,6 +246,7 @@ def stub_states() -> list[State]:
         State("today-empty", "/atlas", "today", before=blank_on, after=blank_off),
         State("today-removal", "/atlas", "today", wait="[data-removal]", act=removal_card),
         State("today-removal-list", "/atlas", "today", wait="[data-removal]", act=removal_list),
+        State("today-rich", "/atlas", "today", before=rich_on, after=rich_off, wait=".atlas-today-talk .rchart"),
         State("pages", "/atlas/memory/pages", "pages", main=True),
         State("pages-pick", "/atlas/memory/pages", "pages", act=pick_pages),
         State("pages-remove-sheet", "/atlas/memory/pages", "pages", act=remove_picked),
