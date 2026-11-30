@@ -56,7 +56,9 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
   const scope = useProjectScope(sessionId, approval.key, widen);
   const forProject = widen && !!scope?.available;
   const title = approval.chrome ? t("composer.chrome.title", { name: approval.chrome.name })
-    : approval.blocked ? t("composer.blocked.title", { tool: approval.tool || "tool" }) : t("composer.approval.title", { tool: approval.tool || "tool" });
+    : approval.blocked ? t("composer.blocked.title", { tool: approval.tool || "tool" })
+    // Atlas's helper on the operator's machine: what it asks in words, not the name of the tool behind it.
+    : approval.tool === "Helper" ? t("composer.approval.helper") : t("composer.approval.title", { tool: approval.tool || "tool" });
   const approveLabel = t(approval.chrome ? "composer.chrome.allow" : approval.blocked ? "composer.allowAnyway" : "composer.approve");
   const denyLabel = t(approval.chrome ? "composer.chrome.deny" : approval.blocked ? "composer.keepBlocked" : "composer.deny");
   const allow = () => { onApprove?.(approval); onAnswered?.("allow"); };

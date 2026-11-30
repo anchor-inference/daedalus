@@ -223,7 +223,7 @@ async def helper(context: ToolContext, task: str, title: str = "", where: str = 
         asked = bool(HOST_WORDS.search(said))
         cleared = asked or config.helpers_host_unasked or getattr(state, "bypass", False) or _granted(manager, state, arguments)
         if not cleared:
-            place = f"in the project {project.name} ({project.primary.path})" if project is not None else "in a new folder of its own on your machine"
+            place = f"in the project {project.name} ({project.primary.path})" if project is not None else "in a new folder of its own"
             reason = f"start a helper on your machine, {place}, to: {' '.join(task.split())[:160]}"
             key = _host_question(manager, state, arguments, reason)
             # Worded as every policy question is, so the app draws its ordinary card from this result.
