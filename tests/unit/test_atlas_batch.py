@@ -462,3 +462,36 @@ async def test_a_message_someone_else_wrote_is_found_by_its_author_not_by_the_na
     assert days == ["2026-10-06", "2026-10-09"], "the day she only asked for bread is hers too"
     person = next(p for p in await store.people(include_sensitive=True) if p["slug"] == page["slug"])
     assert str(person["last_seen_at"]).startswith("2026-10-09"), "her last message is when she was last seen"
+
+
+async def test_files_are_read_ahead_of_their_day_several_at_once_and_each_only_once(store: AtlasStore, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every picture of an import was described in turn inside its day's batch, and the batches wait for one
+    another: reading runs ahead of filing, several files at a time, and a batch that comes to a file being
+    read waits for that reading rather than paying for a second."""
+    from daedalus.atlas.extract import Extracted
+
+    service = build(store, ScriptedAsk(db))
+    raws = [await store.register_raw(f"картинка {n}".encode(), "tg", source_ref=f"tg:777:{n}", mime="image/png", filename=f"{n}.png") for n in range(6)]
+    drops = [{"raw_id": raws[0].id, "trace": [{"files": [raws[1].id, raws[2].id]}]}, {"raw_id": raws[3].id, "trace": [{"files": [raws[4].id]}]},
+             {"raw_id": raws[5].id, "trace": [{}]}]
+    read: list[str] = []
+    busy = {"now": 0, "most": 0}
+
+    async def slow(raw: Any) -> tuple[Extracted, list[str]]:
+        busy["now"] += 1
+        busy["most"] = max(busy["most"], busy["now"])
+        await asyncio.sleep(0.05)
+        busy["now"] -= 1
+        read.append(raw.id)
+        return Extracted(f"прочитано {raw.id}", "image", "снимок"), [raw.path]
+
+    monkeypatch.setattr(service.ingest, "_extract", slow)
+    ahead = asyncio.create_task(service.ingest.read_ahead(drops, at_once=3))
+    await asyncio.sleep(0.01)
+    first, _ = await service.ingest.read_once(raws[0])  # the batch comes to a file while it is being read
+    await ahead
+    assert sorted(read) == sorted(r.id for r in raws), "each file read once"
+    assert busy["most"] == 3
+    again, refs = await service.ingest.read_once(raws[4])
+    assert first.text == f"прочитано {raws[0].id}" and again.text == f"прочитано {raws[4].id}" and refs == [raws[4].path]
+    assert len(read) == 6, "a reading kept on the item is not made again"
