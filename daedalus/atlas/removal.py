@@ -363,10 +363,16 @@ async def sources_page(store: Any, *, text: str = "", group: str = "", state: st
                     JOIN json_each(n.raw_refs_json) ref ON ref.value = r.id OR ref.value = r.path
                     WHERE r.id IN ({marks}) ORDER BY n.role != '', n.updated_at DESC""", ids):
             cited.setdefault(str(row["id"]), []).append({"slug": str(row["slug"]), "title": str(row["title"])})
-    # A message or a clip is named by its first words: "message.txt" a thousand times says nothing.
-    items = [{"id": str(r["id"]), "group": str(r["g"]),
-              "name": (" ".join(str(r["lead"] or "").split())[:140] if str(r["g"]) in ("message", "link") and str(r["lead"] or "").strip() else "")
-              or raw_name(str(r["path"])), "mime": str(r["mime"] or ""), "size": int(r["size"] or 0),
+    # A message is named by its first words and a link by its address: "message.txt" a thousand times says nothing.
+    def named(r: Any) -> str:
+        ref = str(r["source_ref"] or "")
+        if str(r["g"]) == "link" and ref.startswith(("http://", "https://")):
+            return ref[:200]
+        if str(r["g"]) == "message" and str(r["lead"] or "").strip():
+            return " ".join(str(r["lead"]).split())[:140]
+        return raw_name(str(r["path"]))
+
+    items = [{"id": str(r["id"]), "group": str(r["g"]), "name": named(r), "mime": str(r["mime"] or ""), "size": int(r["size"] or 0),
               "at": str(r["at"] or ""), "origin": origin_of(str(r["source_kind"]), str(r["source_ref"] or "")), "state": str(r["state"]),
               "pages": cited.get(str(r["id"]), [])[:3], "pages_total": len(cited.get(str(r["id"]), []))} for r in rows]
     return {"items": items, "total": int(total["n"]) if total else 0, "offset": max(0, offset), "groups": totals,

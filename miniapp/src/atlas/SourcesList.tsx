@@ -8,8 +8,7 @@ import { api } from "../api";
 import { absDate, bytes } from "../format";
 import { DICT, plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { atlasPath } from "../router";
-import { go, Page, PageHeader, useMedia } from "../shell";
+import { Page, PageHeader, useMedia } from "../shell";
 import { errorText } from "../ui";
 import { Button, EmptyState, RowSkeleton, Select } from "../ui/primitives";
 import { WindowedRows } from "../virtual";
@@ -126,19 +125,14 @@ export function SourcesList({ toast }: { toast: (text: string) => void }) {
                     <span>{originWord(s.origin)}</span>
                     {s.at && <span className="num">{absDate(s.at)}</span>}
                     {s.size > 0 && <span className="num">{bytes(s.size)}</span>}
-                    {s.pages.length > 0 ? (
-                      <span className="atlas-srclist-pages">
-                        {s.pages.map((p) => {
-                          const href = atlasPath("pages", p.slug);
-                          return picked ? <span key={p.slug} className="truncate">{p.title}</span>
-                            : <a key={p.slug} className="truncate" href={href} onClick={(e) => go(e, href)}>{p.title}</a>;
-                        })}
-                        {s.pages_total > s.pages.length && <span className="num">+{s.pages_total - s.pages.length}</span>}
-                      </span>
-                    ) : <span>{t("atlas.srclist.noPages")}</span>}
+                    <span className={`atlas-srclist-state ${s.state}`} data-state={s.state}>{t(`atlas.srclist.state.${s.state}`)}</span>
+                  </span>
+                  <span className="atlas-srclist-pages truncate">
+                    {s.pages.length > 0
+                      ? s.pages.map((p) => p.title).join(", ") + (s.pages_total > s.pages.length ? ` +${s.pages_total - s.pages.length}` : "")
+                      : t("atlas.srclist.noPages")}
                   </span>
                 </span>
-                <span className={`atlas-srclist-state ${s.state}`} data-state={s.state}>{t(`atlas.srclist.state.${s.state}`)}</span>
               </>
             );
             return picked

@@ -988,7 +988,8 @@ class AtlasStub:
         for node in self.live():
             for ref in node.get("raw_refs") or []:
                 citing.setdefault(str(ref), []).append({"slug": node["slug"], "title": node["title"]})
-        items = [{"id": r["id"], "group": group(r), "name": (" ".join(str(r.get("extracted_text") or "").split())[:140] if group(r) in ("message", "link") else "") or r["name"], "mime": r["mime"], "size": r["size"], "at": r["created_at"], "origin": origin(r),
+        items = [{"id": r["id"], "group": group(r), "name": (str(r.get("source_ref") or "") if group(r) == "link" and str(r.get("source_ref") or "").startswith("http")
+                                                            else " ".join(str(r.get("extracted_text") or "").split())[:140] if group(r) == "message" else "") or r["name"], "mime": r["mime"], "size": r["size"], "at": r["created_at"], "origin": origin(r),
                   "state": "unread" if i % 7 == 3 else "set_aside" if i % 11 == 5 else "read",
                   "pages": (citing.get(r["id"]) or citing.get(r["path"]) or [])[:3],
                   "pages_total": len(citing.get(r["id"]) or citing.get(r["path"]) or [])} for i, r in enumerate(found)]
