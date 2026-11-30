@@ -41,6 +41,7 @@ from daedalus.extensions.atlas import atlas_service
 from daedalus.extensions.notifications import Action, ActionOutcome, ActionRefused, ActionRequest, Draft
 from daedalus.host.notify_routing import in_quiet_hours
 from daedalus.host.notify_text import render
+from daedalus.tools.atlas_helpers import helper_spend
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -421,7 +422,8 @@ class Assistant:
             "state": {
                 "compiling": service.compiling, "unsettled": int(unsettled["n"]) if unsettled else 0,
                 "spend": {"compile_today": compile_today, "life_24h": float(life["usd"]) if life else 0.0,
-                          "caps": {"compile": atlas.usd_per_day, "life": atlas.life_usd_per_day}},
+                          "helpers_24h": (await helper_spend(db))["usd"],
+                          "caps": {"compile": atlas.usd_per_day, "life": atlas.life_usd_per_day, "helpers": atlas.helpers_usd_per_day}},
                 "next_run_at": next_run,
             },
         }

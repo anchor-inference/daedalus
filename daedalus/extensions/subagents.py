@@ -182,6 +182,14 @@ TASK_HEADER = (
     "verbatim, and the leader sees nothing else you wrote]\n\n"
 )
 
+PLACED_TASK_HEADER = (
+    "[task from your leader session {leader} via SubAgent — you work in a folder of your own, not in the leader's "
+    "workspace; do the task, then put the complete result in your final reply: it is delivered to the leader "
+    "verbatim, and the leader sees nothing else you wrote]\n\n"
+)
+"""The header of a helper its leader placed elsewhere (``on_host``, ``project_id``): told it works in the
+leader's workspace, it looked for the leader's files in a folder that does not have them."""
+
 BRIEF = (
     "You are a subagent of session {leader}: a helper started for one task. Work in the shared workspace "
     "(the leader reads the files you leave there), do not ask the operator questions, do not start "
@@ -366,9 +374,22 @@ class Subagents:
         persona: str | None = None,
         tools_off: list[str] | None = None,
         effort: str | None = None,
+        on_host: bool = False,
+        project_id: str | None = None,
+        brief: str = "",
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Start a helper of ``leader_id``.
+
+        A helper works beside its leader, in the leader's project, unless the caller places it: ``on_host``
+        starts it in a scratch folder of its own on the operator's machine (as a host chat is started), and
+        ``project_id`` in one of the operator's projects. ``brief`` is added to the standing brief and
+        ``metadata`` to the helper's own; the assistant of Atlas places its helpers this way, and its
+        helpers are still subagents in every other respect (the report, the panel, the caps, the restart)."""
         manager = self.app.manager
         assert manager is not None
+        if on_host and project_id:
+            raise ValueError("a helper on the host works in a folder of its own; a project's folder decides where its agents run")
         leader = await manager.get_state(leader_id)
         if leader is None:
             raise ValueError("unknown leader session")
@@ -415,6 +436,7 @@ class Subagents:
             while f"{label}-{n}" in taken:
                 n += 1
             label = f"{label}-{n}"
+        own_metadata = metadata
         metadata: dict[str, Any] = {
             "subagent_of": leader_id,
             "subagent_name": label,
@@ -426,8 +448,10 @@ class Subagents:
             "subagent_idle": idle,
             "brief": (IDLE_BRIEF if idle else BRIEF).format(leader=leader_id)
             + (WITHHELD.format(names=", ".join(withheld)) if withheld else "")
-            + (f"\n\n[persona: {persona}]\n{persona_text}" if idle and persona_text else ""),
+            + (f"\n\n[persona: {persona}]\n{persona_text}" if idle and persona_text else "")
+            + (f"\n\n{brief.strip()}" if brief.strip() else ""),
             "unattended": True,
+            **(own_metadata or {}),
         }
         if withheld:
             metadata["tools_off"] = withheld
@@ -443,7 +467,12 @@ class Subagents:
         # and moving the project would then move the leader and leave the child behind.
         if leader.project is None:
             raise RuntimeError("the leader has no project")
-        child = await manager.create_session(f"[sub] {label}", metadata=metadata, project_id=leader.project.id, folder_id=leader.metadata.get("folder_id") or None)
+        if on_host:
+            child = await manager.create_session(f"[sub] {label}", metadata=metadata, on_host=True)
+        elif project_id:
+            child = await manager.create_session(f"[sub] {label}", metadata=metadata, project_id=project_id)
+        else:
+            child = await manager.create_session(f"[sub] {label}", metadata=metadata, project_id=leader.project.id, folder_id=leader.metadata.get("folder_id") or None)
         cid = child.session.id
         if model is not None:
             await manager.set_model(cid, preset=model)
@@ -481,7 +510,8 @@ class Subagents:
             }
         if wait:
             self._waited.add(cid)
-        run_id = await manager.submit(cid, TASK_HEADER.format(leader=leader_id) + opening + task + contract_text(expects, deliverable), as_answer=False, origin=f"subagent-task:{leader_id}")
+        header = PLACED_TASK_HEADER if on_host or project_id else TASK_HEADER
+        run_id = await manager.submit(cid, header.format(leader=leader_id) + opening + task + contract_text(expects, deliverable), as_answer=False, origin=f"subagent-task:{leader_id}")
         result: dict[str, Any] = {"session_id": cid, "run_id": run_id, "name": label, "model": model or "(leader's model)", "effort": effort, "answer": None, "kept": bool(keep)}
         if not wait:
             return result
@@ -871,6 +901,9 @@ class Subagents:
                 "effort": str(settings.get("effort") or ""),
                 "kept": bool(meta.get("subagent_keep")),
                 "idle_start": bool(meta.get("subagent_idle")),
+                # Where its commands run, for the mark on its card: a helper on the operator's machine is
+                # a different thing to stop and to trust than one in the sandbox.
+                "where": "host" if state is not None and (manager.projects.local_env == "host" or manager.host_folder_of(row["id"], state.metadata, state.project) is not None) else "container",
                 "created_at": row["created_at"],
                 "last_activity_at": row["last_message_at"],
                 "run_started_at": run_started_at(state) if state is not None else None,
@@ -1039,7 +1072,8 @@ class Subagents:
         if cause == "completed":
             reply = await self.answer(session_id)
             body = contract_verdict(state, reply or no_answer(state))
-            fate = f"It stays for follow-ups: SubAgentSend({name!r}, …)." if kept else "It has been removed; its files are in your workspace."
+            fate = (f"Its conversation stays as session {session_id}; HelperKeep copies a file it made into raw/." if state.metadata.get("atlas_helper")
+                    else f"It stays for follow-ups: SubAgentSend({name!r}, …)." if kept else "It has been removed; its files are in your workspace.")
             report = f"[subagent {name!r} finished: {status}. {fate}]\n\n{body}"
             if state.metadata.get(PARKED_KEY):
                 await self._set_meta(session_id, {PARKED_KEY: None})
@@ -1289,6 +1323,10 @@ class Subagents:
         for row in await self._child_rows(leader_id):
             cid = row["id"]
             if cid in reminded or cid in self._removing or cid in self._waited:
+                continue
+            if row["metadata"].get("atlas_helper"):
+                # The assistant of Atlas keeps its helpers as the record of what it handed out, and has no
+                # SubAgentDelete to answer the reminder with: asked, it would spend a turn saying so.
                 continue
             if row["metadata"].get(PARKED_KEY) or row["metadata"].get(HELD_KEY):
                 continue  # not forgotten: the cap holds it, and the host moves it on when the cap reopens

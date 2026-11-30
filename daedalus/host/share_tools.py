@@ -114,6 +114,8 @@ GOES: dict[str, str] = {
     # The assistant's reads by period and episode and beyond the wiki (the chats' memory, the profile, the chats),
     # its reshaping and its reminders.
     **dict.fromkeys(("MemoryLookup", "Profile", "ChatLookup", "WikiList", "Timeline", "WikiReshape", "RemindMe", "WikiRemove"), "wiki"),
+    # Its helpers and its counts: a helper is started from the wiki's conversation and handed its pages.
+    **dict.fromkeys(("Helper", "HelperKeep", "WikiCount"), "wiki"),
 }
 """Every host tool that goes, with its kind. A tool of an MCP server goes as ``accounts`` without being named."""
 

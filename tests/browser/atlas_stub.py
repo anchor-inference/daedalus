@@ -1407,6 +1407,26 @@ class AtlasStub:
             return [{"slug": issue["primary_slug"], "action": "deleted", "version": self.nodes[issue["primary_slug"]]["version"]}]
         return []
 
+    def helpers(self) -> list[dict]:
+        """The Atlas conversation's helpers as the host's subagent list draws them."""
+        now = datetime.now(UTC)
+
+        def one(sid: str, name: str, brief: str, where: str, running: bool, report: dict | None, usd: float) -> dict:
+            return {"session_id": sid, "name": name, "title": brief, "brief": brief, "status": "running" if running else "idle", "parked": None,
+                    "reports_held": 0, "running": running, "model": "deepseek-flash", "provider": "deepseek", "effort": "medium", "kept": True,
+                    "idle_start": False, "where": where, "created_at": iso(now - timedelta(minutes=9)), "last_activity_at": iso(now - timedelta(minutes=1)),
+                    "run_started_at": iso(now - timedelta(minutes=3)) if running else None, "finished_at": None if running else iso(now - timedelta(minutes=6)),
+                    "activity": {"tool": "Exec", "last_tool": "Read", "steps": 7} if running else None,
+                    "usage": {"calls": 6, "input": 48000, "output": 3100, "cache_read": 30000, "usd": usd, "unpriced": 0},
+                    "context": {"tokens": 21000, "window": 128000}, "report": report}
+
+        return [
+            one("a7f1e1000001", "Папка Downloads", "Разложи файлы папки Downloads по типам и скажи, что там было", "host", True, None, 0.012),
+            one("a7f1e1000002", "Поезда Токио–Киото", "Сравни поезда Токио–Киото по времени и цене и сведи в таблицу", "container", False,
+                {"at": iso(now - timedelta(minutes=6)), "cause": "completed", "summary": "Nozomi — 2 ч 15 мин, 14 170 ¥; Hikari — 2 ч 40 мин, 13 850 ¥.",
+                 "delivered": True, "delivered_at": iso(now - timedelta(minutes=6))}, 0.006),
+        ]
+
     def seed_chat(self) -> list[dict]:
         """The Archivist's conversation as the pictures show it: a question, three tool steps, an answer
         with wikilinks and a date that offers a calendar event."""

@@ -1731,6 +1731,18 @@ class AtlasConfig(BaseModel):
     read_chats: bool = False
     """Let the Atlas conversation search ordinary chats' history, beyond their memory. That history holds tool
     output, code and pasted keys, so it stays off unless chosen, and no background pass ever reads it."""
+    helpers: bool = True
+    """Let the assistant start a helper: an ordinary agent with the whole tool set (shell, files, browser, web,
+    code) for a task its own closed tools cannot do. The assistant itself never gets those tools; the helper is
+    a separate session that reports back to it."""
+    helpers_where: Literal["container", "host"] = "container"
+    """Where a helper runs when neither the operator nor the task says: the sandbox, or the operator's machine."""
+    helpers_host_unasked: bool = False
+    """Start a helper on the operator's machine without the approval card. Off, the assistant (which reads
+    imported text nobody vetted) needs one press for every host helper the operator did not ask for himself."""
+    helpers_usd_per_day: float = Field(default=1.0, ge=0)
+    """What the assistant's helpers may cost together over a rolling 24 hours. Reached, no helper starts, and
+    a running one stops at its share; 0 = no helper may spend at all."""
     batch_messages: int = Field(default=25, ge=1, le=200)
     """Imported messages of one day filed in one compiling call, at most."""
     batch_chars: int = Field(default=12_000, ge=1000, le=200_000)
@@ -2041,12 +2053,13 @@ ATLAS_TOOLS = [
     "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "HistorySearch", "HistoryExpand",
+    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount",
 ]
 """Everything the assistant of Atlas may call: the wiki's tools, the read-only Telegram ones, reading Daedalus's
 memory (never writing it), and reading back its own conversation. No shell, no file tools, no web beyond
-WebClip, no subagents, no MCP, no memory writes, no tool search, and no AskUser: it keeps its wiki for itself
-and decides rather than asks. It reads sensitive pages, and anything else on its surface would be a way for
+WebClip and WebSearch, no subagents of the ordinary kind, no MCP, no memory writes, no tool search, and no AskUser: it keeps its wiki for itself
+and decides rather than asks. What it cannot do with these it hands to a ``Helper``, a separate ordinary
+session that reports back. It reads sensitive pages, and anything else on its surface would be a way for
 them to leave. Its tools live in a registry of their own, so a tool added to the host later never reaches it
 by default; this list is the whole of that registry. ``ChatLookup`` is on the list but refused by the session's
 tool policy while ``[atlas] read_chats`` is off."""
