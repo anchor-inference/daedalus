@@ -977,6 +977,21 @@ class AtlasStub:
                 "effects": {"links": [{"slug": n["slug"], "title": n["title"], "n": 1} for n in linked], "links_total": len(linked),
                             "episodes": [{"slug": "week-2026-10-2", "title": "Неделя 2, 2026-10", "n": 3}] if sources else [], "kept_sources": 2 if sources else 0}}
 
+    def _strike_rows(self) -> dict[str, dict]:
+        """A strike waiting on the same card: one mention out of three pages and a day, each line before and after."""
+        if not hasattr(self, "strike_rows"):
+            self.strike_rows: dict[str, dict] = {}
+            if not self.blank:
+                pages = [n for n in self.live() if n["sensitivity"] != "sensitive"][:3]
+                rows = [{"slug": n["slug"], "title": n["title"], "kind": n["kind"], "role": "", "raws": [],
+                         "before": ["- запись стрима: https://twitch.tv/videos/2210457 (смотрели вместе)"], "after": [""]} for n in pages]
+                rows.append({"slug": "day-2026-10-08", "title": "8 октября", "kind": "episode", "role": "episode", "raws": ["r-stream"],
+                             "before": ["Вечером смотрели стрим про кулинарию, днём купил лампу в коридор."], "after": ["Днём купил лампу в коридор."]})
+                self.strike_rows["s1a2b3c4d5e6"] = {"id": "s1a2b3c4d5e6", "kind": "strike", "status": "pending", "what": "ссылка на стрим",
+                                                    "session_id": self.chat_session or "a71a5a000001", "created_at": iso(self.now),
+                                                    "expires_at": iso(self.now + timedelta(days=3)), "pages": rows, "messages": 1, "result": {}}
+        return self.strike_rows
+
     def _removals(self, method: str, rest: list[str], one: dict, sent: dict) -> tuple[int, str, str | bytes]:
         """Removals as the host keeps them: the conversation's waiting card, the operator's own set, the one press."""
         if not hasattr(self, "removal_rows"):
@@ -990,13 +1005,25 @@ class AtlasStub:
                                                                      suggested="delete", by="assistant", session=self.chat_session or "a71a5a000001")
         if not rest and method == "GET":
             session = one.get("session") or ""
-            return _ok({"removals": [r for r in self.removal_rows.values() if r["session_id"] == session and r["status"] == "pending"]})
+            return _ok({"removals": [r for r in self.removal_rows.values() if r["session_id"] == session and r["status"] == "pending"],
+                        "strikes": [r for r in self._strike_rows().values() if r["session_id"] == session and r["status"] == "pending"]})
         if not rest and method == "POST":
             rid = _hex(f"removal:{len(self.removal_rows)}")
             made = self._removal_of([str(s) for s in sent.get("slugs") or []], [str(r) for r in sent.get("raws") or []], rid=rid,
                                     reason=str(sent.get("reason") or ""), suggested=str(sent.get("suggested") or "archive"), by="operator", session="")
             self.removal_rows[rid] = made
             return _ok(made, 201)
+        struck = self._strike_rows().get(rest[0]) if rest else None
+        if struck is not None and rest[1:] == ["answer"] and method == "POST":
+            if struck["status"] != "pending":
+                return _err(409, "already answered")
+            kept = set(sent.get("keep") or [])
+            done = len([p for p in struck["pages"] if p["slug"] not in kept])
+            if sent.get("action") == "strike":
+                struck.update(status="done", pages=[], result={"action": "strike", "pages": done, "skipped": 0, "messages": struck["messages"]})
+            else:
+                struck.update(status="cancelled", pages=[], result={"action": "cancel"})
+            return _ok(struck)
         found = self.removal_rows.get(rest[0]) if rest else None
         if found is None:
             return _err(404, "no such removal")

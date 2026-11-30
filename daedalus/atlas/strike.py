@@ -77,6 +77,27 @@ def _around(line: str, needle: str) -> str:
     return ("…" if start else "") + line[start:start + LINE_CHARS] + ("…" if start + LINE_CHARS < len(line) else "")
 
 
+def line_drops(body: str, needle: str) -> list[tuple[str, str]]:
+    """Edits that take out every line holding ``needle``, each with its newline. A quoted line takes the quote's
+    attribution under it ("> — 2026-11-18") along, which would otherwise stand alone under nothing."""
+    lines = body.splitlines(keepends=True)
+    folded = needle.casefold()
+    edits: list[tuple[str, str]] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if folded in line.casefold():
+            taken = line
+            if line.lstrip().startswith(">"):
+                while index + 1 < len(lines) and lines[index + 1].lstrip().startswith("> —"):
+                    index += 1
+                    taken += lines[index]
+            if taken not in (old for old, _ in edits):
+                edits.append((taken, ""))
+        index += 1
+    return edits
+
+
 def lines_with(body: str, needle: str) -> list[str]:
     """The lines of ``body`` that hold ``needle``, matched without case (in any alphabet: SQLite's ``lower`` folds
     only ASCII, which is why this is done here and not in the query)."""
@@ -88,7 +109,8 @@ def _changed_lines(body: str, old: str, new: str) -> tuple[str, str]:
     """The first line ``old`` touches, before and after the edit, for the card's before/after."""
     at = body.find(old)
     start = body.rfind("\n", 0, at) + 1
-    end = body.find("\n", at + len(old))
+    # An edit that takes a whole line takes its newline too; the line it shows is that one, not the next.
+    end = body.find("\n", at + len(old.rstrip("\n")))
     end = len(body) if end < 0 else end
     before = body[start:end]
     after = body[start:at] + new + body[at + len(old):end]
@@ -313,5 +335,5 @@ async def answer(service: Any, strike_id: str, action: str, *, keep: Sequence[st
     return await view(store, strike_id)
 
 
-__all__ = ["DIRECT_MOST", "MAX_PAGES", "PageStrike", "StrikeError", "answer", "apply", "find", "is_strike", "lines_with", "pending", "plan",
+__all__ = ["DIRECT_MOST", "MAX_PAGES", "PageStrike", "StrikeError", "answer", "apply", "find", "is_strike", "line_drops", "lines_with", "pending", "plan",
            "propose", "revert_versions", "unstrike", "view"]

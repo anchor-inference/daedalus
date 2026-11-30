@@ -191,3 +191,12 @@ def test_the_assistants_old_results_are_cut_in_small_batches_near_the_end() -> N
     atlas = _for_role("atlas", rc)
     assert {key: getattr(atlas, key) for key in ATLAS_RESULTS} == ATLAS_RESULTS
     assert _for_role("agent", rc) is rc, "every other role keeps the whole-view rule"
+
+
+def test_dropping_a_quoted_line_takes_its_attribution_and_shows_the_line_itself() -> None:
+    body = "Вечер.\n> Смотрел стрим https://twitch.tv/x\n> — 2026-11-18\nЛампа.\n"
+    drops = strike.line_drops(body, "twitch.tv/x")
+    assert drops == [("> Смотрел стрим https://twitch.tv/x\n> — 2026-11-18\n", "")]
+    assert body.replace(*drops[0]) == "Вечер.\nЛампа.\n"
+    before, after = strike._changed_lines("а\nб twitch\nв\n", "б twitch\n", "")
+    assert (before, after) == ("б twitch", ""), "the card shows the struck line, not the one under it"

@@ -138,6 +138,12 @@ def removal_card(page: Page) -> None:
     page.locator("[data-removal]").first.scroll_into_view_if_needed()
 
 
+def strike_list(page: Page) -> None:
+    page.locator("[data-action='strike-list']").first.click()
+    page.locator("[data-part='strike-list'] [data-slug]").nth(1).locator("input").click()
+    page.locator("[data-strike]").first.scroll_into_view_if_needed()
+
+
 def removal_list(page: Page) -> None:
     page.locator("[data-action='removal-list']").first.click()
     page.locator("[data-part='removal-list'] [data-slug]").nth(2).locator("input").click()
@@ -246,6 +252,7 @@ def stub_states() -> list[State]:
         State("today-empty", "/atlas", "today", before=blank_on, after=blank_off),
         State("today-removal", "/atlas", "today", wait="[data-removal]", act=removal_card),
         State("today-removal-list", "/atlas", "today", wait="[data-removal]", act=removal_list),
+        State("today-strike-list", "/atlas", "today", wait="[data-strike]", act=strike_list),
         State("today-rich", "/atlas", "today", before=rich_on, after=rich_off, wait=".atlas-today-talk .rchart"),
         State("pages", "/atlas/memory/pages", "pages", main=True),
         State("pages-pick", "/atlas/memory/pages", "pages", act=pick_pages),

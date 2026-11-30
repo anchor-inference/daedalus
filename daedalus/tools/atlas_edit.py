@@ -94,8 +94,7 @@ async def wiki_strike(context: ToolContext, what: str, match: str = "", edits: l
                           + "\nNow call again with edits for all of them in one call (or drop_lines=true).", count=len(found))
             for page in found:
                 node = await store.get_node(page["slug"], include_sensitive=True)
-                lines = strikes.lines_with(str(node["body_md"]), match) if node else []
-                planned[page["slug"]] = [(line + "\n", "") for line in dict.fromkeys(lines)] if lines else []
+                planned[page["slug"]] = strikes.line_drops(str(node["body_md"]), match) if node else []
         pages = await strikes.plan(store, planned, match=match)
     except AtlasError as exc:
         return error(context, str(exc))
