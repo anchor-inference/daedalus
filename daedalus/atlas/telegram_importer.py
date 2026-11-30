@@ -137,6 +137,42 @@ class _Control:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+@dataclass(frozen=True)
+class Covered:
+    """What one earlier import read: the messages after ``first`` up to ``last``, from ``since`` on (all when None)."""
+
+    since: datetime | None
+    first: int
+    last: int
+
+    def holds(self, message: TgMessage) -> bool:
+        return self.first < message.id <= self.last and (self.since is None or message.date >= self.since)
+
+
+def _instant(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    parsed = datetime.fromisoformat(raw)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def covered_ranges(jobs: list[dict[str, Any]]) -> list[Covered]:
+    """What the chat's earlier imports read, oldest job first, no message twice. A job lists the runs of
+    messages it handed over; one that lists none is from when a job began at the newest message any earlier
+    job had reached and read on from its date, so that is its one range."""
+    ranges: list[Covered] = []
+    reached = 0
+    for job in sorted(jobs, key=lambda j: j["created_at"]):
+        options = dict((job.get("stats") or {}).get("options") or {})
+        last = int(job["last_message_id"])
+        if "read" in options:
+            ranges += [Covered(None, int(first), int(end)) for first, end in options["read"]]
+        elif last > reached:
+            ranges.append(Covered(_instant(options.get("since_date")), reached, last))
+        reached = max(reached, last)
+    return ranges
+
+
 class TelegramImporter:
     """Runs the import jobs of one account, one at a time."""
 
@@ -227,24 +263,30 @@ class TelegramImporter:
     # control
 
     async def pending(self, chat_id: str = "saved", since_date: datetime | None = None) -> int | None:
-        """How many messages a new import of ``chat_id`` would read: those after the checkpoint of earlier jobs
-        and, with ``since_date``, on or after that day. Asked before an import starts, so the page can say what
-        compiling them will cost; None when Telegram would not count the range."""
+        """How many messages a new import of ``chat_id`` would read: those on or after ``since_date`` (all of
+        them without one) that no earlier import read. Asked before an import starts, so the page can say
+        what compiling them will cost; None when Telegram would not count the range."""
         bridge = await self._bridge()
         chat = await bridge.describe_chat(chat_id)
         jobs = [job for job in await self.store.list_import_jobs(limit=500) if job["chat_id"] == chat.id]
-        return await self._range_count(bridge, chat.id, since_date, max((int(job["last_message_id"]) for job in jobs), default=0),
-                                       sum(int(job["processed_count"]) for job in jobs))
+        return await self._range_count(bridge, chat.id, since_date, covered_ranges(jobs))
 
     @staticmethod
-    async def _range_count(bridge: ReadOnlyTelegramBridge, chat_id: str, since: datetime | None, checkpoint: int, taken: int) -> int | None:
-        """The messages an import of the range will read. Without a date and a checkpoint it is the chat's whole
-        count; otherwise Telegram counts the range itself. A three-day import was shown as "12 of ~4657" when
-        this was the chat's count less what earlier jobs took, whatever the range."""
+    async def _range_count(bridge: ReadOnlyTelegramBridge, chat_id: str, since: datetime | None, covered: list[Covered]) -> int | None:
+        """The messages an import from ``since`` will read: Telegram's count of the range, less the part of
+        each earlier import that falls inside it."""
         try:
-            if since is None and not checkpoint:
-                return max(int(await bridge.count_messages(chat_id) or 0) - taken, 0)
-            return await bridge.count_messages(chat_id, since=since, after_id=checkpoint)
+            total = await bridge.count_messages(chat_id, since=since)
+            for block in covered:
+                if total is None:
+                    return None
+                lower = block.since if since is None else since if block.since is None else max(since, block.since)
+                before = await bridge.count_messages(chat_id, since=lower, after_id=block.first)
+                after = await bridge.count_messages(chat_id, since=lower, after_id=block.last)
+                if before is None or after is None:
+                    return None
+                total -= max(before - after, 0)
+            return None if total is None else max(total, 0)
         except TelegramError:
             return None
 
@@ -266,9 +308,11 @@ class TelegramImporter:
         for job in jobs:
             if job["status"] == "paused":
                 return await self.resume(job["id"])
-        checkpoint = max((int(job["last_message_id"]) for job in jobs), default=0)
-        taken = sum(int(job["processed_count"]) for job in jobs)
-        total = await self._range_count(bridge, chat.id, since_date, checkpoint, taken)
+        # Every job reads from the chat's first message and steps over what earlier jobs read. A job once began
+        # at the newest message any earlier job had reached, so after an import of the last three days an
+        # import "since October" read nothing: all of October lay before that point.
+        covered = covered_ranges(jobs)
+        total = await self._range_count(bridge, chat.id, since_date, covered)
         session_id = await self._session_id() if self._session_id is not None else None
         job = await self.store.create_import_job(
             session_id=session_id,
@@ -280,8 +324,9 @@ class TelegramImporter:
         )
         options = {"include_media": bool(include_media), "max_file_mb": float(max_file_mb),
                    "since_date": since_date.isoformat() if since_date else None, "total_known": total is not None,
-                   "first_message_at": None, "last_message_at": None}
-        job = await self.store.update_import_job(job["id"], last_message_id=checkpoint,
+                   "first_message_at": None, "last_message_at": None, "read": [],
+                   "covered": [[block.since.isoformat() if block.since else None, block.first, block.last] for block in covered]}
+        job = await self.store.update_import_job(job["id"], last_message_id=0,
                                                  stats={**empty_stats(), "options": options, "skipped": []})
         self._launch(job["id"])
         await self._announce(job)
@@ -436,6 +481,7 @@ class TelegramImporter:
         max_bytes = int(float(options.get("max_file_mb", DEFAULT_MAX_FILE_MB)) * (1 << 20))
         checkpoint = int(job["last_message_id"])
         processed = int(job["processed_count"])
+        covered = [Covered(_instant(raw_since), int(first), int(last)) for raw_since, first, last in options.get("covered") or []]
         try:
             bridge = await self._bridge()
             while True:
@@ -453,7 +499,22 @@ class TelegramImporter:
                 for group in groups:
                     if self._control.stop:
                         raise _Stopped
+                    block = next((b for b in covered if b.holds(group[0])), None)
+                    if block is not None:
+                        # An earlier import read this message and everything up to its own last one: go on
+                        # from there, with nothing handed over twice.
+                        checkpoint = max(checkpoint, block.last)
+                        job = await self._stats_patch(job, stats, last_message_id=checkpoint)
+                        break
                     await self._hand_over(bridge, job, stats, group, include_media, max_bytes)
+                    # The run of messages this job read, for a later import to step over: one more message
+                    # on the run it was on, or a new run after a date or an earlier import was stepped over.
+                    runs = [list(run) for run in options.get("read") or []]
+                    if runs and runs[-1][1] == checkpoint:
+                        runs[-1][1] = group[-1].id
+                    else:
+                        runs.append([group[0].id - 1, group[-1].id])
+                    options["read"] = runs
                     checkpoint = group[-1].id
                     processed += len(group)
                     # The range the import covered, for "Earlier imports" to name in words.
