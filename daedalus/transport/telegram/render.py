@@ -76,6 +76,9 @@ _BAR_WIDTH = 12
 _CITE_ONE = r"\[\^([^\]\n]{0,40})\]\((https?://[^)\s]+)\)"
 _CITE_RUN_RE = re.compile(rf"{_CITE_ONE}(?:[ \t]*{_CITE_ONE})*")
 _SITE_RE = re.compile(r"^https?://(?:www\d?\.|m\.)?([^/?#:]+)", re.IGNORECASE)
+_IMAGE_RE = re.compile(r"!\[((?:\\.|[^\]\\\n]){0,500})\]\(\s*<?([^)\s<>]+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+_INLINE_MATH_RE = re.compile(r"(^|[^\\$\w])(?:\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<![\s\\])\$(?![\d$\w])|\\\((.+?)\\\))", re.MULTILINE)
+_DISPLAY_MATH_RE = re.compile(r"^[ \t]*(?:\$\$(.+?)\$\$|\\\[(.+?)\\\])[ \t]*$", re.MULTILINE | re.DOTALL)
 
 
 def _site(url: str) -> str:
@@ -233,9 +236,11 @@ def flatten_rich(text: str) -> str:
     and the key names would be noise, so a card becomes its title as a link with its lines under it,
     a flow its rows one per line with the arrows between them (:func:`_flow_text`), and the citations
     beside a sentence become the sites they name, each a link, in brackets. A mermaid fence is left a
-    code block: a chat cannot draw it, and the source is what the reader can still use.
+    code block: a chat cannot draw it, and the source is what the reader can still use. For the same
+    reason a formula becomes its TeX as code, and a picture a link to its address (a file the app keeps,
+    which a chat cannot be shown, is said by its words).
     """
-    if ":::" not in text and "[^" not in text:
+    if ":::" not in text and "[^" not in text and "![" not in text and "$" not in text and "\\" not in text:
         return text
     out: list[str] = []
     lines = text.split("\n")
@@ -270,10 +275,30 @@ def flatten_rich(text: str) -> str:
         links = [f"[{label.strip() or _site(url)}]({url})" for label, url in re.findall(_CITE_ONE, match.group(0))]
         return f" ({', '.join(links)})"
 
-    # Citations are rewritten outside code only: a fence quoting the syntax keeps it as written.
+    def picture(match: re.Match[str]) -> str:
+        # A chat cannot be handed the app's pictures: a web address stays a link to open, a file the app
+        # keeps (raw:… or a path of the conversation) is said by its words.
+        label = match.group(1).replace("\\]", "]").replace("\\[", "[").strip()
+        address = match.group(2)
+        if re.match(r"https?://", address, re.IGNORECASE):
+            return f"🖼 [{label or _site(address)}]({address})"
+        return f"🖼 {label}".rstrip() if address.startswith("raw:") else f"🖼 {label or address.rsplit('/', 1)[-1]}"
+
+    def formula(match: re.Match[str]) -> str:
+        tex = (match.group(1) or match.group(2) or "").strip()
+        return f"```\n{tex}\n```" if tex else match.group(0)
+
+    def outside_code(piece: str) -> str:
+        piece = _CITE_RUN_RE.sub(cites, piece)
+        piece = _IMAGE_RE.sub(picture, piece)
+        # A formula reads as its source: in a fence on its own lines, as code inside a sentence.
+        piece = _DISPLAY_MATH_RE.sub(formula, piece)
+        return _INLINE_MATH_RE.sub(lambda m: f"{m.group(1)}`{(m.group(2) or m.group(3)).strip()}`", piece)
+
+    # Citations, pictures and formulas are rewritten outside code only: a fence quoting the syntax keeps it.
     joined = "\n".join(out)
     pieces = re.split(r"(```.*?```|`[^`\n]*`)", joined, flags=re.DOTALL)
-    return "".join(piece if index % 2 else _CITE_RUN_RE.sub(cites, piece) for index, piece in enumerate(pieces))
+    return "".join(piece if index % 2 else outside_code(piece) for index, piece in enumerate(pieces))
 
 
 def flatten_evidence(text: str) -> str:

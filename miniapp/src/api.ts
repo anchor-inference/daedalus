@@ -2507,7 +2507,9 @@ export type Settings = {
   background_roles?: BackgroundRole[];
   providers: Record<string, ProviderConf>;
   provider_kinds?: string[];
-  prompt: { rules: string; default_rules?: string };
+  /** `stale_default`: the saved rules are an earlier default (perhaps with lines of their own); `proposed` is the new
+   *  default with those lines after it, `diff` the change to it. Absent or null otherwise. */
+  prompt: { rules: string; default_rules?: string; stale_default?: { proposed: string; diff: string } | null };
   /** `image_view`: how ImageView shows a picture when the agent names no mode; `keep_images`: how many of the
    *  newest pictures tools returned still ride in each request. */
   vision: { preset: string; effort?: string; max_output_tokens: number; image_view?: "native" | "describe"; keep_images?: number };

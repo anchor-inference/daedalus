@@ -2,8 +2,11 @@
 // host, a card picture that failed replaced by its site's mark, the popover of a citation chip, and
 // the turn's sources — the button under the answer and the panel it opens.
 
-import { memo, useEffect, useMemo, useState } from "react";
+import { createElement, memo, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
+import { iconSvg } from "./icons";
+import { renderMarkdown } from "./md";
+import { RawHtml } from "./rawhtml";
 import { inShare } from "./visit";
 import { plural, t } from "./i18n";
 import { Icon } from "./icons";
@@ -94,10 +97,118 @@ function paint(mark: HTMLElement): void {
 // the message around it streams (see diagrams.ts).
 let diagrams: typeof import("./diagrams") | null = null;
 
+// ── an answer's pictures and formulas ──────────────────────────────────────────────────────
+
+// A picture of an answer as a blob address, one request per picture for the whole app: a web address
+// through the host's card-picture route (cardImageUrl), a file Atlas keeps through its raw route, a
+// file of the conversation through the session's file route. Each request carries the credential,
+// which an <img src> cannot.
+const answerPictures = new Map<string, Promise<string | null>>();
+
+function blobOf(url: string): Promise<string | null> {
+  const known = answerPictures.get(url);
+  if (known) return known;
+  const asked = api.fetch(url)
+    .then(async (response) => (response.ok && (response.headers.get("content-type") ?? "").startsWith("image/") ? URL.createObjectURL(await response.blob()) : null))
+    .catch(() => null);
+  answerPictures.set(url, asked);
+  return asked;
+}
+
+const rawRoute = (id: string, thumb: boolean) => `/api/atlas/raw/${encodeURIComponent(id)}${thumb ? "?variant=thumb" : ""}`;
+
+/** Where the picture of a conversation's file is read from: the session screen marks its conversation
+ *  with its file route and its folder, and a path outside that folder has no address there. */
+function fileRoute(button: HTMLElement, path: string): string | null {
+  const place = button.closest<HTMLElement>("[data-files-base]");
+  const base = place?.dataset.filesBase;
+  if (!base) return null;
+  const root = (place?.dataset.workspace ?? "").replace(/\/+$/, "");
+  const rel = !path.startsWith("/") ? path.replace(/^\.\//, "") : root && path.startsWith(root + "/") ? path.slice(root.length + 1) : null;
+  return rel ? `${base}/download?path=${encodeURIComponent(rel)}` : null;
+}
+
+function pictureOf(button: HTMLElement, thumb: boolean): Promise<string | null> {
+  const kind = button.dataset.img;
+  const target = button.dataset.target ?? "";
+  if (inShare()) return Promise.resolve(null);
+  if (kind === "web") return cardImageUrl(target);
+  if (kind === "raw") return blobOf(rawRoute(target, thumb));
+  const route = fileRoute(button, target);
+  return route ? blobOf(route) : Promise.resolve(null);
+}
+
+/** A picture that will not come. A web address becomes a link the reader may open; a file Atlas keeps
+ *  that is not a picture (a document) becomes a tile that opens it; a file of the conversation keeps its
+ *  name, and its press still opens the file where it can be opened. */
+function pictureMissing(button: HTMLElement): void {
+  const kind = button.dataset.img;
+  const target = button.dataset.target ?? "";
+  const name = button.title || target;
+  const label = `<span class="ans-file-name">${escapeText(name)}</span>`;
+  if (kind === "web") {
+    const link = document.createElement("a");
+    link.className = "note-remote";
+    link.href = target;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.innerHTML = `${iconSvg("image", 13)}${label}`;
+    button.replaceWith(link);
+    return;
+  }
+  button.classList.add("ans-file");
+  button.innerHTML = `${iconSvg(kind === "raw" ? "file" : "image", 14)}${label}`;
+}
+
+function showPicture(button: HTMLElement): void {
+  if (button.dataset.asked) return;
+  button.dataset.asked = "1";
+  const img = button.querySelector("img");
+  void pictureOf(button, true).then((url) => {
+    if (!button.isConnected) return;
+    if (url && img) {
+      img.src = url;
+      button.classList.add("ready");
+    } else pictureMissing(button);
+  });
+}
+
+// The math renderer and its stylesheet are a chunk of their own, fetched with the first formula the
+// reader meets; until then the formula reads as its source.
+let katex: typeof import("katex").default | null = null;
+let katexAsked = false;
+
+function drawFormulas(root: HTMLElement): void {
+  if (!katex) {
+    if (katexAsked) return;
+    katexAsked = true;
+    void Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(([module]) => {
+      katex = module.default;
+      document.querySelectorAll<HTMLElement>(".math[data-tex]:not([data-drawn])").forEach(drawFormula);
+    }).catch(() => { katexAsked = false; });
+    return;
+  }
+  root.querySelectorAll<HTMLElement>(".math[data-tex]:not([data-drawn])").forEach(drawFormula);
+}
+
+function drawFormula(element: HTMLElement): void {
+  if (!katex) return;
+  element.dataset.drawn = "1";
+  try {
+    // No trust and no macros of the model's beyond TeX's own: \href and \url stay text, so a formula
+    // cannot carry a link out of the answer.
+    katex.render(element.dataset.tex ?? "", element, { displayMode: element.classList.contains("math-display"), throwOnError: false, trust: false, maxExpand: 200 });
+  } catch {
+    element.textContent = element.dataset.tex ?? "";
+  }
+}
+
 /** Fill the site marks and draw the diagrams of markup just written into the page. Cheap when there are none. */
 export function hydrateRich(root: HTMLElement): void {
   root.querySelectorAll<HTMLElement>(".fav[data-host]").forEach(paint);
   root.querySelectorAll<HTMLImageElement>("img.rcard-img[data-src]").forEach(watch);
+  root.querySelectorAll<HTMLElement>("button.ans-img").forEach(showPicture);
+  if (root.querySelector(".math[data-tex]")) drawFormulas(root);
   if (diagrams) diagrams.hydrateDiagrams(root);
   else if (root.querySelector(".codecard[data-mermaid]")) {
     void import("./diagrams").then((module) => {
@@ -106,6 +217,14 @@ export function hydrateRich(root: HTMLElement): void {
     });
   }
 }
+
+/** Text an agent wrote, drawn as its answer in the chat is: the same renderer and the same hydration (site
+ *  marks, card pictures, an answer's pictures, formulas, diagrams). For what shows an agent's words outside
+ *  the conversation itself: a helper's report on its card, a teammate's turn, a schedule's last answer. */
+export const RichText = memo(function RichText({ text, className = "" }: { text: string; className?: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  return <RawHtml className={className} html={html} onWritten={hydrateRich} />;
+});
 
 // ── the citation popover ────────────────────────────────────────────────────────────────────
 
@@ -186,6 +305,19 @@ if (typeof document !== "undefined") {
       if (popFor === chip) hoverTimer = window.setTimeout(closePop, 200);
     });
   }
+  // A picture in an answer opens full size in the app's viewer. A file of the conversation is not
+  // here: it carries an evidence mark, and the session screen opens it with its other pictures.
+  document.addEventListener("click", (e) => {
+    const button = (e.target as HTMLElement | null)?.closest?.("button.ans-img") as HTMLElement | null;
+    if (!button || button.dataset.evidence) return;
+    e.preventDefault();
+    if (button.classList.contains("ans-file")) {
+      if (button.dataset.img === "raw") void blobOf(rawRoute(button.dataset.target ?? "", false)).then((url) => url && window.open(url, "_blank", "noopener"));
+      else if (button.dataset.img === "raw" || !button.dataset.img) return;
+      return;
+    }
+    void openViewer(button);
+  });
   // A card's picture that did not load: the site's mark takes its place. Error events do not
   // bubble, so this listens in the capture phase.
   document.addEventListener("error", (e) => {
@@ -193,6 +325,20 @@ if (typeof document !== "undefined") {
     if (!(img instanceof HTMLImageElement) || !img.classList.contains("rcard-img")) return;
     toTile(img);
   }, true);
+}
+
+/** The full picture in the app's viewer, mounted on its own: an answer is drawn in a chat, a note, a
+ *  helper's card or a side window, and none of them has to carry a viewer for its pictures. */
+async function openViewer(button: HTMLElement): Promise<void> {
+  const url = await pictureOf(button, false);
+  if (!url) return;
+  const [{ MediaViewer }, { createRoot }] = await Promise.all([import("./media"), import("react-dom/client")]);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const name = button.title || button.dataset.target || "";
+  const close = () => { root.unmount(); host.remove(); button.focus(); };
+  root.render(createElement(MediaViewer, { items: [{ key: url, kind: "image", name, filename: name, url, download: url }], start: 0, onClose: close }));
 }
 
 // ── the turn's sources ──────────────────────────────────────────────────────────────────────

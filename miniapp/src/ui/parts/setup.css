@@ -497,6 +497,15 @@ input.field[type="range"] {
 /* What the helper brought back, in a recessed well; how it ended is the card's tag. */
 .subagent-report { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border-radius:var(--radius-sm); background:var(--inset); box-shadow:var(--shadow-ring); }
 .subagent-report p { margin:0; color:var(--fg); font-size:var(--fs-13); line-height:1.4; overflow-wrap:anywhere; }
+/* The report as the answer it is (sources.tsx, RichText), at the card's size: about five lines until pressed,
+   the cut faded rather than sliced, so a figure block or a card shows its head and says there is more. */
+.subagent-report-body { position:relative; max-height:7.6em; overflow:hidden; cursor:pointer; }
+.subagent-report-body.open { max-height:none; cursor:default; }
+.subagent-report-body:not(.open)::after { content:""; position:absolute; left:0; right:0; bottom:0; height:2.2em; background:linear-gradient(to bottom, transparent, var(--inset)); pointer-events:none; }
+.answer.subagent-report-text { font-size:var(--fs-13); line-height:1.45; overflow-wrap:anywhere; }
+.answer.subagent-report-text p { margin:0 0 6px; }
+.subagent-report-text > :first-child { margin-top:0; }
+.subagent-report-text > :last-child { margin-bottom:0; }
 .subagent-delivery { display:inline-flex; align-items:center; gap:5px; color:var(--fg-3); font-size:var(--fs-12); }
 .subagent-delivery.ok .ic { color:var(--ok); }
 .subagent-delivery.wait { color:var(--warn); }

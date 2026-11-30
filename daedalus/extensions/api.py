@@ -212,6 +212,7 @@ from daedalus.host.predict import Predictor
 from daedalus.host.presence import MAX_ID_LENGTH, MAX_PROJECTS, MAX_SESSIONS, MAX_TERMINALS, PresenceReport
 from daedalus.host.prompt_changes import PromptChangePlanner
 from daedalus.host.prompts import DEFAULT_RULES, without_turn_context
+from daedalus.host.rules_history import stale_copy
 from daedalus.host.reveal import came_through, platform_family
 from daedalus.host.services import SCRATCH_DIR_NAME
 from daedalus.host.session_import import imported_view
@@ -6953,6 +6954,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         data["revision"] = config_revision(app.config)
         data["providers_available"] = list(manager.providers.available())
         data["prompt"]["default_rules"] = DEFAULT_RULES.strip()
+        data["prompt"]["stale_default"] = stale_copy(app.config.prompt.rules)
         data["search_backends"] = websearch.catalogue()
         # What an empty orchestrator preset means, so the setting can show it preselected.
         data["orchestrator"]["strongest"] = app.config.strongest_preset() or ""

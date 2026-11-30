@@ -8,6 +8,7 @@ import { locale, t } from "../i18n";
 import { Icon } from "../icons";
 import { renderMarkdown } from "../md";
 import { RawHtml } from "../rawhtml";
+import { hydrateRich } from "../sources";
 import { useQuery } from "../store";
 import { toast } from "../ui/dialogs";
 import {
@@ -77,7 +78,7 @@ function BlockBody({ block, ctx }: { block: Block; ctx: BlockContext }) {
 export function MarkdownView({ text, className = "" }: { text: string; className?: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
   if (!text.trim()) return null;
-  return <RawHtml className={`summary-body cal-md ${className}`} html={html} />;
+  return <RawHtml className={`summary-body cal-md ${className}`} html={html} onWritten={hydrateRich} />;
 }
 
 function Check({ on, label, onToggle, disabled, className = "" }: { on: boolean; label: string; onToggle: () => void; disabled: boolean; className?: string }) {

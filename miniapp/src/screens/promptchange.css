@@ -22,3 +22,8 @@
   .prompt-review-sheet .prompt-review { flex:1; min-height:0; grid-template-rows:auto minmax(0, 1fr) auto auto; }
   .prompt-review-sheet .prompt-review-diff { max-height:none; }
 }
+
+/* The note under the rules when they are a saved copy of an earlier default: one muted line and two quiet buttons. */
+.rules-stale { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.rules-stale-text { margin:0; flex:1 1 240px; color:var(--fg-2); font-size:var(--fs-13); line-height:1.45; }
+.rules-stale-actions { display:flex; flex-wrap:wrap; gap:8px; }

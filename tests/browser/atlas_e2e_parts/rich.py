@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from playwright.sync_api import Browser, expect
 
+from daedalus.config import ATLAS_TOOLS
 from daedalus.atlas.prompts import ASSISTANT_SHAPES
 from daedalus.host.answer_style import PLAIN, answer_style_section
 from tests.browser.atlas_e2e_parts.base import Host, ok, open_app, page_by_title
@@ -50,7 +51,7 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     expect(talk.locator(".rchart .rbar-fill")).to_have_count(2, timeout=40000)
     seen = system_of(host.model.seen[-1])
     assert ":::stats" in seen and ASSISTANT_SHAPES.strip()[:60] in seen, "the assistant's run was not taught the answer shapes"
-    assert answer_style_section("rich", media=False).strip()[:200] in seen, "the vocabulary is not the shared one"
+    assert answer_style_section("rich", tools=ATLAS_TOOLS).strip()[:200] in seen, "the vocabulary is not the shared one"
     card = talk.locator(f".rcard-inapp a.rcard-title[href='/app/atlas/memory/pages/{quote(slug, safe='')}']")
     expect(card).to_have_count(1)
     assert card.inner_text().strip() == page_ref["title"], (card.inner_text(), page_ref["title"])

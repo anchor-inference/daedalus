@@ -2053,7 +2053,7 @@ ATLAS_TOOLS = [
     "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount",
+    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount", "Widget",
 ]
 """Everything the assistant of Atlas may call: the wiki's tools, the read-only Telegram ones, reading Daedalus's
 memory (never writing it), and reading back its own conversation. No shell, no file tools, no web beyond
@@ -2062,7 +2062,9 @@ and decides rather than asks. What it cannot do with these it hands to a ``Helpe
 session that reports back. It reads sensitive pages, and anything else on its surface would be a way for
 them to leave. Its tools live in a registry of their own, so a tool added to the host later never reaches it
 by default; this list is the whole of that registry. ``ChatLookup`` is on the list but refused by the session's
-tool policy while ``[atlas] read_chats`` is off."""
+tool policy while ``[atlas] read_chats`` is off. ``Widget`` is on it because it runs nothing of the assistant's: the
+document it writes is drawn in a frame of the operator's own browser with no network at all (no fetch, no request
+of any kind, no navigation), so what it shows of a sensitive page cannot leave through it."""
 
 
 class WebhookConfig(BaseModel):

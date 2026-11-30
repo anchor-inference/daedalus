@@ -16,13 +16,17 @@ from pathlib import Path
 from daedalus.atlas import prompts as atlas_prompts
 from daedalus.config import RuntimeConfig
 from daedalus.host import prompts
-from daedalus.host.answer_style import MEDIA, PLAIN, RICH, answer_style_section
+from daedalus.config import ATLAS_TOOLS, BTW_TOOLS, COMPANION_TOOLS, DISPATCHER_TOOLS, ORCHESTRATOR_TOOLS, PROMPT_COACH_TOOLS
+from daedalus.host.answer_style import MEDIA, PLAIN, RICH, WIDGET, answer_style_section
 from daedalus.stores.database import Database
 from daedalus.transport.telegram.render import flatten_evidence
 from tests.support.models import model_config
 from tests.unit.test_tool_surface import _manager, _system
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+EVERYTHING = ("AttachMedia", "Widget")
 
 
 def _example(opener: str) -> str:
@@ -33,8 +37,9 @@ def _example(opener: str) -> str:
 
 
 def test_every_kind_of_block_is_taught_once_with_the_content_it_is_for() -> None:
-    rich = answer_style_section("rich")
-    for syntax in (":::card", ":::entity", ":::flow", ":::stats", ":::timeline", ":::chart", "mermaid", "[^](url)", "Widget", "AttachMedia", "a table"):
+    rich = answer_style_section("rich", tools=EVERYTHING)
+    for syntax in (":::card", ":::entity", ":::flow", ":::stats", ":::timeline", ":::chart", "mermaid", "[^](url)", "Widget", "AttachMedia", "a table",
+                   "![what it shows]", "$…$", "$$…$$"):
         assert syntax in rich, syntax
     # A decision, not a list of syntax: each block is named after the content that calls for it.
     assert re.search(r"→ :::stats", rich) and re.search(r"→ :::timeline", rich) and re.search(r"→ :::chart", rich)
@@ -48,18 +53,21 @@ def test_plain_is_chosen_never_assumed() -> None:
     assert answer_style_section("plain") == PLAIN and ":::" not in PLAIN.replace("no ::: blocks", "")
     assert answer_style_section("") == answer_style_section("rich") == answer_style_section("something new")
     assert RuntimeConfig().answer_style == "rich"
-    assert MEDIA not in answer_style_section("rich", media=False)
+    assert MEDIA not in answer_style_section("rich") and WIDGET not in answer_style_section("rich")
+    assert WIDGET in answer_style_section("rich", tools=("Widget",)) and MEDIA not in answer_style_section("rich", tools=("Widget",))
 
 
 def test_atlas_carries_the_same_vocabulary_and_its_own_uses_of_it() -> None:
     sections = atlas_prompts.assistant_sections(language="")
     joined = "".join(sections)
-    assert answer_style_section("rich", media=False) in sections
+    assert answer_style_section("rich", tools=ATLAS_TOOLS) in sections
     # Its uses point at pages as [[slug]], which the app opens in Memory, and name the shapes it needs most.
     for shape in (":::entity with title: [[slug]]", ":::card per page", ":::timeline", ":::stats", ":::chart", "no block"):
         assert shape in atlas_prompts.ASSISTANT_SHAPES, shape
-    # Atlas has no AttachMedia or Widget: it is not told to use them.
-    assert "Widget" not in joined and "AttachMedia" not in joined
+    # Atlas has a Widget (a frame with no network in the operator's browser) and no AttachMedia; it shows a file it
+    # keeps by its raw id, which the app draws through Atlas's own route.
+    assert WIDGET in joined and "AttachMedia" not in joined and "Widget" in ATLAS_TOOLS
+    assert "](raw:<raw_id>)" in atlas_prompts.ASSISTANT_SHAPES
     plain = "".join(atlas_prompts.assistant_sections(language="", style="plain"))
     assert PLAIN in plain and atlas_prompts.ASSISTANT_SHAPES not in plain and ":::entity" not in plain
     # The cached prefix stays the same bytes from turn to turn.
@@ -102,7 +110,49 @@ def test_the_examples_read_as_text_in_telegram() -> None:
 
 
 def test_the_vocabulary_stays_small_enough_for_every_request() -> None:
-    # About 670 tokens of a Qwen tokenizer (the block it replaced in the rules was about 420); it sits near
-    # the head of every request of every session, so growing it is a decision.
-    assert len(RICH) <= 2_700, len(RICH)
-    assert len(atlas_prompts.ASSISTANT_SHAPES) <= 1_200, len(atlas_prompts.ASSISTANT_SHAPES)
+    # About 760 tokens of a Qwen tokenizer (the block it replaced in the rules was about 420); it sits near
+    # the head of every request of every session, so growing it is a decision. The last growth: pictures and
+    # formulas (one line each) and the sentence that puts the shapes over an older "Output:" paragraph, which
+    # pulled a saved copy of the old rules back to tables (measured: 6 answers of 20 with a block, 9 with it).
+    assert len(RICH) <= 3_100, len(RICH)
+    assert len(atlas_prompts.ASSISTANT_SHAPES) <= 1_400, len(atlas_prompts.ASSISTANT_SHAPES)
+
+
+def test_the_shapes_say_they_come_before_an_older_output_paragraph() -> None:
+    # A saved copy of the default rules from before the blocks says "tables, lists" in its Output paragraph, and
+    # the shapes follow it in the prompt; without this sentence the model sided with the earlier instruction.
+    assert "precedence over any earlier instruction about the form of output" in RICH
+
+
+def test_every_prompt_whose_answer_the_operator_reads_is_taught_the_shapes() -> None:
+    """The companion's text turns, a side question, a project's orchestrator and the main one are drawn by the same
+    renderer as a chat; each is given the one section, with the media lines of the tools it really has. The prompt
+    coach is not: its answer is a prompt for another agent."""
+    companion = prompts.companion_sections(name="Daedalus", answer_language="")
+    btw = prompts.btw_sections(answer_language="", workspace="/w")
+    orchestrator = prompts.orchestrator_sections(answer_language="", governance="")
+    dispatcher = prompts.dispatcher_sections(answer_language="", governance="")
+    assert answer_style_section("rich", tools=COMPANION_TOOLS) in companion
+    assert answer_style_section("rich", tools=BTW_TOOLS) in btw
+    assert answer_style_section("rich", tools=ORCHESTRATOR_TOOLS) in orchestrator and MEDIA in "".join(orchestrator)
+    assert answer_style_section("rich", tools=DISPATCHER_TOOLS) in dispatcher and MEDIA not in "".join(dispatcher)
+    assert "no blocks" in prompts.COMPANION  # a voice turn is read aloud
+    coach = "".join(prompts.coach_sections(answer_language="", workspace="/w"))
+    assert ":::" not in coach and "AttachMedia" not in PROMPT_COACH_TOOLS
+    # One source, no copies: the same bytes wherever it appears, and the same bytes turn after turn.
+    assert prompts.orchestrator_sections(answer_language="", governance="") == orchestrator
+    for plain in (prompts.companion_sections(name="D", answer_language="", style="plain"), prompts.btw_sections(answer_language="", workspace="/w", style="plain"),
+                  prompts.orchestrator_sections(answer_language="", governance="", style="plain"), prompts.dispatcher_sections(answer_language="", governance="", style="plain")):
+        assert PLAIN in plain and ":::stats" not in "".join(plain)
+
+
+def test_pictures_and_formulas_read_as_text_in_telegram() -> None:
+    text = flatten_evidence(
+        "Here: ![The bridge](https://example.org/a.jpg) and ![receipt](raw:0123456789abcdef01234567) and ![](out/plot.png).\n\n"
+        "Energy $E=mc^2$, prices $5 and $10.\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n`$kept$`"
+    )
+    assert "🖼 [The bridge](https://example.org/a.jpg)" in text
+    assert "🖼 receipt" in text and "raw:" not in text and "🖼 plot.png" in text
+    assert "`E=mc^2`" in text and "$5 and $10" in text
+    assert "```\n\\int_0^1 x\\,dx\n```" in text and "$$" not in text
+    assert "`$kept$`" in text

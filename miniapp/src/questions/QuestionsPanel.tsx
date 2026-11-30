@@ -19,6 +19,7 @@ import { plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { renderMarkdown } from "../md";
 import { RawHtml } from "../rawhtml";
+import { hydrateRich } from "../sources";
 import { answeredLine } from "../main/model";
 import { projectHome } from "../router";
 import { go } from "../shell";
@@ -533,7 +534,7 @@ function QuestionCard({ q: asked, draft, fate, fresh, files, onChange, onClear, 
       </header>
       {body && (
         <>
-          <RawHtml className={`q-text ${long && !open ? "folded" : ""}`} html={html} />
+          <RawHtml className={`q-text ${long && !open ? "folded" : ""}`} html={html} onWritten={hydrateRich} />
           {long && (
             <button type="button" className="q-more" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
               {t(open ? "questions.less" : "questions.more")}
