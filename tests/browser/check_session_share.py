@@ -16,6 +16,7 @@ the link is revoked and the open page loses the conversation at once.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import socket
@@ -383,6 +384,53 @@ def limits_held(browser: Any, host: Host, base: str, api: Any) -> None:
     guest.close()
 
 
+def account_chip(browser: Any, host: Host, api: Any) -> None:
+    """A conversation on a subscription with three accounts, shared so that its visitor may run on two of them:
+    the visitor's model picker shows the account chip, and its menu offers those two and nothing else (not the
+    third, and not "the usual order", which the link leaves out). The host's route was tested alone; the chip on
+    a visitor's page had never been drawn in a browser, because this host had no accounts."""
+    from daedalus.config import keyproxy_base
+
+    async def plan() -> list[str]:
+        assert host.app is not None and host.app.manager is not None
+        config = host.app.manager.config
+        config.providers["plan"] = ProviderConfig(name="Plan", base_url=keyproxy_base() + "/claude/v1")
+        config.presets["on-plan"] = ModelPresetConfig(provider="plan", model="plan-model", label="On the plan", context_window=32000, max_output_tokens=2048)
+        accounts = host.app.manager.subscription_accounts
+        return [(await accounts.add("claude", name)).id for name in ("Work", "Home", "Spare")]
+
+    work, home, spare = host.run(plan())
+    chat = api("POST", "/api/sessions", {"title": word("On the plan", "На подписке")})["id"]
+    api("POST", f"/api/sessions/{chat}/model", {"preset": "on-plan"})
+    policy = {"roles": {"main": {"preset": "on-plan", "effort": "", "account": work, "allowed": [{"preset": "on-plan", "accounts": [work, home], "efforts": []}]}},
+              "terminals": "none", "shell": "none"}
+    # Written into the link as the window writes "this model, on Work or Home". The window offers only presets
+    # whose endpoint answers, and this one is a key proxy nobody runs here, so the row is written directly, as
+    # the route's own test writes it.
+    made = api("POST", f"/api/sessions/{chat}/live-shares", {"policy": {"terminals": "none", "shell": "none"}})
+    assert host.app is not None
+    host.run(host.app.db.execute("UPDATE session_shares SET policy = ? WHERE id = ?", (json.dumps(policy), made["id"])))
+    link = made["url"]
+    for width, height in ((1440, 900), (390, 844)):
+        phone = width < 600
+        guest = browser.new_context(viewport={"width": width, "height": height}, is_mobile=phone, has_touch=phone, color_scheme="dark")
+        page = guest.new_page()
+        page.goto(f"{link}?lang={LANG}")
+        expect(page.locator(".composer")).to_be_visible(timeout=15000)
+        page.locator(".composer .model-select").click()
+        chip = page.locator(".model-account-chip")
+        expect(chip).to_be_visible(timeout=10000)
+        expect(chip).to_contain_text("Work")
+        chip.click()
+        menu = page.locator(".account-menu[role=menu]")
+        expect(menu).to_be_visible(timeout=5000)
+        rows = [row.get_attribute("data-account") for row in menu.locator("[data-account]").all()]
+        assert rows == [work, home], f"the visitor's account menu offers {rows}, not Work and Home ({spare} is the operator's alone)"
+        page.wait_for_timeout(500)
+        shot(page, f"account-chip-{'phone' if phone else 'desktop'}")
+        guest.close()
+
+
 def files_held(browser: Any, host: Host, base: str, token: str, api: Any) -> None:
     """What a link leaves of the conversation's files, for the agent and for the visitor's own hands, and the
     terminals kept to the container. Read only: the visitor's turn offers the agent reading tools and no
@@ -710,6 +758,9 @@ def main() -> None:
 
         # 5d. What it leaves of the conversation's files, and terminals kept to the container.
         files_held(browser, host, base, token, api)
+
+        # 5e. The visitor's account chip, on a link that lets them choose between two of three accounts.
+        account_chip(browser, host, api)
 
         # 6. Revoked: the open page loses the conversation at once.
         listed = api("GET", f"/api/sessions/{mine}/live-shares")

@@ -212,8 +212,8 @@ from daedalus.host.predict import Predictor
 from daedalus.host.presence import MAX_ID_LENGTH, MAX_PROJECTS, MAX_SESSIONS, MAX_TERMINALS, PresenceReport
 from daedalus.host.prompt_changes import PromptChangePlanner
 from daedalus.host.prompts import DEFAULT_RULES, without_turn_context
-from daedalus.host.rules_history import stale_copy
 from daedalus.host.reveal import came_through, platform_family
+from daedalus.host.rules_history import stale_copy
 from daedalus.host.services import SCRATCH_DIR_NAME
 from daedalus.host.session_import import imported_view
 from daedalus.host.session_runner import TENANT, Attachment, FolderUnworkable, HostUnreachable, clip_title

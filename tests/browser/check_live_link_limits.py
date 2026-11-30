@@ -342,6 +342,9 @@ def host_session(browser, lang: str, width: int, height: int, problems: list[str
     expect(measure).to_contain_text("yandex/yandexgpt-6-pro")
     allow = window.locator("[data-allow-unpriced] input")
     expect(allow).not_to_be_checked()
+    # A visitor's voice note is the same question as an unpriced model: heard by a local model only, and said so.
+    voice = {"en": "voice note is heard only by a local model", "ru": "только локальная модель"}[lang]
+    expect(measure).to_contain_text(voice)
     page.locator("[data-live-window] [data-section='terminals']").evaluate("el => el.scrollIntoView({block: 'start'})")
     shot(page, f"gaps-window-shell-host-{width}-dark-{lang}")
     page.locator("[data-live-window] [data-section='limits']").evaluate("el => el.scrollIntoView({block: 'start'})")
@@ -349,6 +352,7 @@ def host_session(browser, lang: str, width: int, height: int, problems: list[str
     page.locator("[data-live-window] .live-role[data-role='translation']").evaluate("el => el.scrollIntoView({block: 'start'})")
     shot(page, f"gaps-window-service-roles-{width}-dark-{lang}")
     allow.check()
+    expect(measure).to_contain_text({"en": "is not counted", "ru": "не учитывается"}[lang])
     window.locator(".live-save").click()
     deadline = time.monotonic() + 5
     while not api_stub.LIVE.writes and time.monotonic() < deadline:

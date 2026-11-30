@@ -280,6 +280,8 @@ def flatten_rich(text: str) -> str:
         # keeps (raw:… or a path of the conversation) is said by its words.
         label = match.group(1).replace("\\]", "]").replace("\\[", "[").strip()
         address = match.group(2)
+        if address.startswith("daedalus-media:"):
+            return match.group(0)  # an attached item's place: sent as the item itself, and its mark removed below
         if re.match(r"https?://", address, re.IGNORECASE):
             return f"🖼 [{label or _site(address)}]({address})"
         return f"🖼 {label}".rstrip() if address.startswith("raw:") else f"🖼 {label or address.rsplit('/', 1)[-1]}"

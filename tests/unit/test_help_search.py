@@ -83,6 +83,11 @@ QUESTIONS: list[tuple[str, str]] = [
     ("how do custom pages work", "docs:pages"),
     ("как дать агенту доступ к GitHub", "docs:github-access"),
     ("how do I sign in without Telegram", "docs:install"),
+    # The answer style row, by the words on its own control.
+    ("Насыщенное", "setting:answer_style"),
+    ("Простое оформление ответов", "setting:answer_style"),
+    ("plain answers", "setting:answer_style"),
+    ("rich answers with cards", "setting:answer_style"),
 ]
 
 

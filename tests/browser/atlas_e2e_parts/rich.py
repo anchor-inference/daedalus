@@ -3,19 +3,22 @@
 The scripted model answers a question with a person's card that names a page of the vault as ``[[slug]]``,
 figures and a bar chart; the check reads, in the real browser on the real host, that the request carried the
 shared vocabulary and the assistant's own uses of it, that the card opens the page in Memory, the figures and
-the bars are drawn, and nothing runs past a phone's screen. Settings → Chat's Plain, saved through the real
+the bars are drawn, and nothing runs past a phone's screen. The same answer shows a picture the vault keeps by its
+raw id and a formula: the picture is read through Atlas's raw route and drawn, a press opens it full size, and the
+formula is typeset by the math chunk. Settings → Chat's Plain, saved through the real
 route, takes the blocks out of the next run's prompt and puts them back when Rich is chosen again.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from urllib.parse import quote
 
 from playwright.sync_api import Browser, expect
 
-from daedalus.config import ATLAS_TOOLS
 from daedalus.atlas.prompts import ASSISTANT_SHAPES
+from daedalus.config import ATLAS_TOOLS
 from daedalus.host.answer_style import PLAIN, answer_style_section
 from tests.browser.atlas_e2e_parts.base import Host, ok, open_app, page_by_title
 
@@ -36,10 +39,14 @@ def answer_style(host: Host, style: str) -> None:
 def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     page_ref = page_by_title(host, "MARK-first")
     slug = page_ref["slug"]
+    pictures = ok(host.api.get("/api/atlas/raw", params={"mime": "image"}))["items"]
+    assert pictures, "the vault holds no picture to show"
+    raw_id = pictures[0]["id"]
     host.model.archivist[:] = [
         {"tool": "WikiSearch", "args": {"query": "личная вики"}},
         {"text": f":::entity\ntitle: [[{slug}]]\nmeta: страница · из Избранного\nГлавное о личной вики.\n:::\n\n"
-                 ":::stats\n12 — страниц\n==3 — исходника==\n:::\n\n:::chart По месяцам\nОкт — 4\nНоя — 9\n:::"},
+                 ":::stats\n12 — страниц\n==3 — исходника==\n:::\n\n:::chart По месяцам\nОкт — 4\nНоя — 9\n:::\n\n"
+                 f"![Чек]({'raw:' + raw_id})\n\nРост за месяц $\\frac{{9}}{{4}} \\approx 2{{,}}25$, а не $5 и $10."},
     ]
     context = browser.new_context(**PHONE)
     page = context.new_page()
@@ -56,7 +63,15 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     expect(card).to_have_count(1)
     assert card.inner_text().strip() == page_ref["title"], (card.inner_text(), page_ref["title"])
     expect(talk.locator(".rstat")).to_have_count(2)
+    picture = talk.locator(f"button.ans-img[data-img='raw'][data-target='{raw_id}']")
+    expect(picture).to_have_class(re.compile(r"\bready\b"), timeout=15000)
+    assert picture.locator("img").evaluate("img => img.naturalWidth") > 0, "the kept picture was not drawn"
+    expect(talk.locator(".math .katex")).to_have_count(1, timeout=15000)
     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"), "a rich answer runs past the phone's screen"
+    picture.click()
+    expect(page.locator(".media-viewer img")).to_have_count(1, timeout=10000)
+    page.keyboard.press("Escape")
+    expect(page.locator(".media-viewer")).to_have_count(0)
     card.click()
     page.wait_for_url(f"**/atlas/memory/pages/{quote(slug, safe='')}**")
     context.close()

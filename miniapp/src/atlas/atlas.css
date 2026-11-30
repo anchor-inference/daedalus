@@ -587,6 +587,15 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-compile-paused { margin: 0; padding: 0 var(--space-2); color: var(--fg); font-size: var(--fs-13); }
 .atlas-compile > .btn { margin: var(--space-1) var(--space-2) 0; }
 .atlas-set-now { padding: var(--space-2) 0; }
+/* Compact (Settings' "Now" and the Telegram import) the panel is a short list of facts, not a column of buttons: on a
+   phone each line took a touch row's 44 px with muted 13 px words, four lines filled the screen while saying little,
+   and the lines sat a step to the right of the heading and the fields around them. Here a line is a dense row in the
+   reading ink on the same left edge, a long model name wraps rather than being cut, and the icons stay quiet. */
+.atlas-compile.compact { gap: 0; }
+.atlas-compile.compact .atlas-compile-row { min-height: var(--row-h-dense); padding-inline: 0; color: var(--fg); font-size: var(--fs-14); }
+.atlas-compile.compact .atlas-compile-row > span { white-space: normal; overflow-wrap: anywhere; }
+.atlas-compile.compact .atlas-compile-row > svg { flex: none; color: var(--fg-3); }
+.atlas-compile.compact > .btn { margin: var(--space-2) 0 0; }
 
 /* Today: the conversation in the middle, the day beside it where the window is wide (a column of 360 from 1280),
    above it as a card on a phone. The page never scrolls: the conversation scrolls inside itself, so the composer
@@ -835,3 +844,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-helpers .subagent-brief { min-height: var(--row-h-touch); }
 /* On a phone the mark keeps only its icon: with the word too, the helper's name was cut to four letters. */
 @media (max-width: 480px) { .atlas-helpers .subagent-place-word { display: none; } .atlas-helpers .subagent-place { gap: 0; padding: 3px 5px; } }
+/* On a phone the head of a helper's card had room for "Папка Downlo…" beside its place, its state and its time: the
+   name takes the first line whole and the marks follow on the second, which costs a line and says what it is. */
+@media (max-width: 480px) {
+  .atlas-helpers .subagent-card-head { flex-wrap: wrap; row-gap: 2px; padding-block: var(--space-2); }
+  .atlas-helpers .subagent-card-head > .subagent-name { flex: 1 1 100%; }
+}
