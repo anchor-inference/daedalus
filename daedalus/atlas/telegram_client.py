@@ -804,49 +804,15 @@ class ReadOnlyTelegramBridge:
                 found.append(_message_of(message, key))
         return found
 
-    async def count_messages(self, chat_id: str | int, *, since: datetime | None = None, after_id: int = 0) -> int | None:
-        """How many messages the chat holds, as Telegram counts them (one request for one message). With
-        ``since`` or ``after_id``, how many of them are newer than both.
-
-        The range is counted from where a history request lands: asked for the one message just before the
-        date (or the id), Telegram says how many messages are newer than the one it returned. A search with
-        no words and a lower date was used before, and Telegram answers that with the whole chat's count
-        whatever the bounds, so every range read "4657". None comes back when Telegram does not say the
-        position, so the caller says "so far" rather than a number it made up."""
+    async def count_messages(self, chat_id: str | int) -> int:
+        """How many messages the chat holds, as Telegram counts them (one request for one message). Telegram
+        counts no part of a chat: a wordless search with a lower date answers the whole chat's count, and a
+        history request does not say where its page lies, so a range is counted by whoever walks it."""
         _, peer = await self.__chat(chat_id)
         entity = await self.__entity(peer)
-        if since is None and not after_id:
-            with _translated(self.__on_revoked):
-                found = await self.__client.get_messages(entity, limit=1)
-            return int(getattr(found, "total", None) or len(found or ()))
-        counts: list[int] = []
-        for offset_id, offset_date in ((int(after_id) + 1 if after_id else 0, None), (0, since)):
-            if not offset_id and offset_date is None:
-                continue
-            newer = await self.__newer_than(entity, offset_id, offset_date)
-            if newer is None:
-                return None
-            counts.append(newer)
-        return min(counts)
-
-    async def __newer_than(self, entity: Any, offset_id: int, offset_date: datetime | None) -> int | None:
-        """The messages newer than the last one before ``offset_id`` or ``offset_date``; None when unknown."""
-        request = functions.messages.GetHistoryRequest(
-            peer=entity, offset_id=offset_id, offset_date=offset_date, add_offset=0, limit=1, max_id=0, min_id=0, hash=0)
-        try:
-            with _translated(self.__on_revoked):
-                result = await self.__client(request)
-        except (FloodWait, SessionRevoked):
-            raise
-        except TelegramError:
-            return None
-        messages = list(getattr(result, "messages", None) or ())
-        total = getattr(result, "count", None)
-        if not messages:
-            # Nothing is older than the bound: every message of the chat is in the range.
-            return int(total) if total is not None else None
-        position = getattr(result, "offset_id_offset", None)
-        return int(position) if position is not None else None
+        with _translated(self.__on_revoked):
+            found = await self.__client.get_messages(entity, limit=1)
+        return int(getattr(found, "total", None) or len(found or ()))
 
     # public channels: the one way past the allowlist, and only to what anyone can read
 

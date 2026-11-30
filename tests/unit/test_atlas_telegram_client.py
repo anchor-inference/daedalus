@@ -320,17 +320,3 @@ def test_a_forward_from_a_public_channel_carries_its_name_and_post_and_a_private
     assert (first.forward_channel, first.forward_post, first.forwarded_from) == ("startup_inside", 501, "Стартап изнутри")
     assert (second.forward_channel, second.forward_post) == ("", None) and second.forwarded_from == "Закрытый клуб"
     assert (third.forward_channel, third.forward_post) == ("", None)
-
-
-async def test_the_count_of_a_range_is_the_messages_after_the_date_not_the_whole_chat() -> None:
-    from datetime import UTC
-
-    client = FakeTelegramClient()
-    bridge = _bridge(client)
-    saved = client.chats[ME_ID]
-    since = saved[-40].date
-    expected = sum(1 for m in saved if m.date >= since)
-    assert await bridge.count_messages("saved") == len(saved)
-    assert await bridge.count_messages("saved", since=since) == expected < 100
-    assert await bridge.count_messages("saved", since=since, after_id=saved[-5].id) == 4
-    assert await bridge.count_messages("saved", since=datetime(2100, 1, 1, tzinfo=UTC)) == 0
