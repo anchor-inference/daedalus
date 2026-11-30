@@ -957,6 +957,8 @@ class AtlasIngest:
         self.clarify_below = clarify_below
         self.today = today
         self._locks: dict[str, asyncio.Lock] = {}
+        self._reads: dict[str, asyncio.Task[tuple[Extracted, list[str]]]] = {}
+        """The files being read now, by raw item, so reading ahead and a batch never pay for one picture twice."""
 
     @classmethod
     def for_host(cls, store: AtlasStore, manager: Any, *, speech: Any = None, search: Any = None) -> AtlasIngest:
@@ -1205,6 +1207,53 @@ class AtlasIngest:
         await self.store.patch_node(slug, body_md=body, frontmatter=frontmatter, summary=extracted.description[:200] or None,
                                     reason="read again", actor="system", raw_id=raw_id, expected_version=node["version"])
 
+    async def read_once(self, raw: RawItemResult) -> tuple[Extracted, list[str]]:
+        """A raw item's reading, made once and kept on the item: a file read before (a restart, or read ahead
+        of its day's turn) is not read again, and two callers at once wait for the one reading. An import of
+        two hundred messages took most of an hour because every picture was described in turn, inside its
+        day's batch, while the batches themselves wait for one another."""
+        task = self._reads.get(raw.id)
+        if task is None:
+            raw = await self.store.get_raw_item(raw.id, include_sensitive=True) or raw
+            if raw.status == "done" and (raw.extracted_text or raw.ocr_json.get("form")):
+                return Extracted(raw.extracted_text, str(raw.ocr_json.get("form") or "text"), str(raw.ocr_json.get("description") or "")), [raw.path]
+            task = self._reads.get(raw.id)
+        if task is None:
+            task = asyncio.ensure_future(self._read_and_keep(raw))
+            self._reads[raw.id] = task
+            task.add_done_callback(lambda _, key=raw.id: self._reads.pop(key, None))
+        return await asyncio.shield(task)
+
+    async def _read_and_keep(self, raw: RawItemResult) -> tuple[Extracted, list[str]]:
+        extracted, raw_refs = await self._extract(raw)
+        await self.store.update_raw_item(raw.id, extracted_text=extracted.text, ocr_json=dict(describe(extracted)) | extracted.meta, status="done")
+        return extracted, raw_refs
+
+    async def read_ahead(self, drops: Sequence[Mapping[str, Any]], *, at_once: int) -> None:
+        """Read the files of drops whose turn has not come, ``at_once`` at a time, so their batches find the
+        readings made. A file that cannot be read is left for its batch, which says why."""
+        gate = asyncio.Semaphore(max(1, at_once))
+
+        async def one(raw_id: str) -> None:
+            async with gate:
+                raw = await self.store.get_raw_item(raw_id, include_sensitive=True)
+                if raw is None:
+                    return
+                try:
+                    with spend.booked_as(spend.PURPOSE_VISION):
+                        await self.read_once(raw)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — the batch reads it again and records the reason
+                    logger.info("atlas raw item %s not read ahead: %s", raw_id, type(exc).__name__)
+
+        wanted: list[str] = []
+        for drop in drops:
+            trace = drop.get("trace") or []
+            first = trace[0] if trace and isinstance(trace[0], Mapping) else {}
+            wanted += [str(i) for i in [drop.get("raw_id"), *(first.get("files") or [])] if i]
+        await asyncio.gather(*(one(raw_id) for raw_id in dict.fromkeys(wanted)))
+
     async def _extract_rest(self, drop: Mapping[str, Any], first: Extracted, raw_refs: list[str]) -> tuple[Extracted, list[str]]:
         """Fold the drop's other files (an album, several files dropped at once) into one reading. The first
         file's form stays the drop's form; each further file adds its words and a line of description."""
@@ -1218,12 +1267,11 @@ class AtlasIngest:
             if raw is None:
                 continue
             try:
-                extracted, more = await self._extract(raw)
+                extracted, more = await self.read_once(raw)
             except Exception as exc:  # noqa: BLE001 — one unreadable file of several keeps the rest
                 logger.info("atlas drop %s: file %s not read: %s", drop["id"], raw_id, exc)
                 refs.append(raw.path)
                 continue
-            await self.store.update_raw_item(raw.id, extracted_text=extracted.text, ocr_json=dict(describe(extracted)) | extracted.meta, status="done")
             texts.append(extracted.text)
             descriptions.append(extracted.description)
             refs += more
@@ -1382,12 +1430,7 @@ class AtlasIngest:
                 continue
             taken.add(raw.id)
             with spend.booked_as(spend.PURPOSE_VISION):
-                if raw.status == "done" and (raw.extracted_text or raw.ocr_json.get("form")):
-                    extracted = Extracted(raw.extracted_text, str(raw.ocr_json.get("form") or "text"), str(raw.ocr_json.get("description") or ""))
-                    raw_refs = [raw.path]
-                else:
-                    extracted, raw_refs = await self._extract(raw)
-                    await self.store.update_raw_item(raw.id, extracted_text=extracted.text, ocr_json=dict(describe(extracted)) | extracted.meta, status="done")
+                extracted, raw_refs = await self.read_once(raw)
                 extracted, raw_refs = await self._extract_rest(drop, extracted, raw_refs)
             author, read = drop["author_input"], extracted.text
             if origin := _untrusted_origin(drop):

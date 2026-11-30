@@ -169,6 +169,7 @@ class AtlasService:
         self._batching = asyncio.Lock()
         self._claimed: set[str] = set()
         self._job_locks: dict[str, asyncio.Lock] = {}
+        self._reading_ahead: dict[str, asyncio.Task[None]] = {}
         self._jobs_of: dict[str, str] = {}
         """The import job of each drop in a batch being formed or filed, for the job's lock."""
         self.pause: dict[str, Any] | None = None
@@ -278,6 +279,7 @@ class AtlasService:
             self._compiling.update(ids)
             try:
                 if batch:
+                    self._read_ahead_of(batch[0])
                     # One import's days are filed one after another, oldest first, so a person met on Monday is
                     # a candidate page on Tuesday: two days filed at once each wrote the person anew.
                     async with self._import_lock(batch[0]):
@@ -304,6 +306,31 @@ class AtlasService:
                 self._queue.task_done()
 
     # -- batch filing: an import's messages of one local day compiled together ------------------------
+
+    READ_AHEAD = 4
+    """How many files of an import are read at once ahead of their day's turn."""
+
+    def _read_ahead_of(self, drop_id: str) -> None:
+        """Start reading the files of the import's waiting drops, once per import at a time. Filing stays one
+        day after another; reading a picture or a voice note depends on no other day, so it does not wait."""
+        job = self._jobs_of.get(drop_id, "")
+        if not job or job in self._reading_ahead:
+            return
+
+        async def run() -> None:
+            try:
+                drops = [await self.store.get_drop(row["id"]) for row in await self._job_drops(job)]
+                await self.ingest.read_ahead([d for d in drops if d is not None], at_once=self.READ_AHEAD)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — reading ahead is a head start, never a reason to fail an import
+                logger.warning("atlas import %s: reading ahead stopped", job, exc_info=True)
+            finally:
+                self._reading_ahead.pop(job, None)
+
+        self._reading_ahead[job] = task = asyncio.get_running_loop().create_task(run(), name=f"atlas-read-ahead-{job}")
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     def _import_lock(self, drop_id: str) -> asyncio.Lock:
         # Keyed by the import job, read from the drop's first trace entry when it was queued.
