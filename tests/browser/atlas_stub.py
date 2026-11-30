@@ -940,11 +940,87 @@ class AtlasStub:
             if one.get("person"):
                 episodes = [e for e in episodes if any(p["slug"] == one["person"] for p in e["people"])]
             return _ok({"episodes": episodes})
+        if head == "removals":
+            return self._removals(method, rest, one, sent)
         if head == "vocabulary" and method == "GET":
             counts = self.status()["kinds"]
             return _ok({"kinds": [{"word": k, "label_ru": k, "label_en": k, "count": counts.get(k, 0), "canonical": None, "status": "active"} for k in KINDS],
                         "relations": [{"word": r, "label_ru": r, "label_en": r, "inverse": None, "count": 0} for r in RELATIONS]})
         return None
+
+    def _removal_of(self, slugs: list[str], raws: list[str], *, rid: str, reason: str, suggested: str, by: str, session: str) -> dict:
+        """A removal as the host's view draws it: the frozen pages, the sources by kind and size, what else it touches."""
+        pages = []
+        for slug in slugs:
+            node = self.nodes.get(slug)
+            if node is None:
+                continue
+            pages.append({"slug": slug, "title": node["title"], "kind": node["kind"], "role": node.get("role", ""), "level": "", "mine": slug == "tokyo-trip-2027",
+                          "sensitivity": node["sensitivity"], "archived": False, "when": node["updated_at"][:10]})
+        counts: dict[str, int] = {}
+        for page in pages:
+            counts[page["kind"]] = counts.get(page["kind"], 0) + 1
+        sources = []
+        for rid_ in raws:
+            raw = self.raws.get(rid_)
+            if raw is None:
+                continue
+            group = "image" if raw["mime"].startswith("image/") else "voice" if raw["mime"].startswith("audio/") else "link" if raw.get("source_kind") == "web" else "message" if raw["mime"].startswith("text/") else "document"
+            sources.append({"id": rid_, "group": group, "size": raw["size"], "when": raw["created_at"][:10], "name": raw["name"]})
+        raw_counts: dict[str, int] = {}
+        for raw in sources:
+            raw_counts[raw["group"]] = raw_counts.get(raw["group"], 0) + 1
+        linked = [n for n in self.live() if n["slug"] not in slugs][:3]
+        return {"id": rid, "status": "pending", "reason": reason, "suggested": suggested, "proposed_by": by, "session_id": session,
+                "created_at": iso(self.now), "expires_at": iso(self.now + timedelta(days=3)), "result": {}, "pages": pages, "raws": sources,
+                "counts": counts, "raw_counts": raw_counts, "bytes": sum(r["size"] for r in sources), "mine": sum(1 for p in pages if p["mine"]),
+                "effects": {"links": [{"slug": n["slug"], "title": n["title"], "n": 1} for n in linked], "links_total": len(linked),
+                            "episodes": [{"slug": "week-2026-10-2", "title": "Неделя 2, 2026-10", "n": 3}] if sources else [], "kept_sources": 2 if sources else 0}}
+
+    def _removals(self, method: str, rest: list[str], one: dict, sent: dict) -> tuple[int, str, str | bytes]:
+        """Removals as the host keeps them: the conversation's waiting card, the operator's own set, the one press."""
+        if not hasattr(self, "removal_rows"):
+            self.removal_rows: dict[str, dict] = {}
+            if not self.blank:
+                # The assistant's proposal waiting under its answer: links and thoughts of an import, with their sources.
+                live = [n for n in self.live() if n["kind"] in ("link", "thought") and n["sensitivity"] != "sensitive"][:11] + [self.nodes["tokyo-trip-2027"]]
+                raws = [r for r in self.raws][:9]
+                self.removal_rows["rm-assistant"] = self._removal_of([n["slug"] for n in live], raws, rid="rm-assistant",
+                                                                     reason="Вы просили убрать ссылки на стримы и случайные мысли из импорта Избранного",
+                                                                     suggested="delete", by="assistant", session=self.chat_session or "a71a5a000001")
+        if not rest and method == "GET":
+            session = one.get("session") or ""
+            return _ok({"removals": [r for r in self.removal_rows.values() if r["session_id"] == session and r["status"] == "pending"]})
+        if not rest and method == "POST":
+            rid = _hex(f"removal:{len(self.removal_rows)}")
+            made = self._removal_of([str(s) for s in sent.get("slugs") or []], [str(r) for r in sent.get("raws") or []], rid=rid,
+                                    reason=str(sent.get("reason") or ""), suggested=str(sent.get("suggested") or "archive"), by="operator", session="")
+            self.removal_rows[rid] = made
+            return _ok(made, 201)
+        found = self.removal_rows.get(rest[0]) if rest else None
+        if found is None:
+            return _err(404, "no such removal")
+        if len(rest) == 1 and method == "GET":
+            return _ok(found)
+        if rest[1:] == ["answer"] and method == "POST":
+            if found["status"] != "pending":
+                return _err(409, "already answered")
+            action = str(sent.get("action") or "cancel")
+            kept = set(sent.get("keep") or [])
+            pages = [p["slug"] for p in found["pages"] if p["slug"] not in kept]
+            raws = [r["id"] for r in found["raws"] if r["id"] not in set(sent.get("keep_raws") or [])]
+            if action == "cancel":
+                found.update(status="cancelled", pages=[], raws=[])
+                return _ok(found)
+            for slug in pages:
+                node = self.nodes.get(slug)
+                if node is not None and action == "archive":
+                    node["frontmatter"] = {**node["frontmatter"], "archived": iso(self.now)}
+                elif node is not None:
+                    node["deleted_at"] = iso(self.now)
+            found.update(status="done", pages=[], raws=[], result={"action": action, "pages": len(pages), "raws": len(raws) if action == "delete" else 0})
+            return _ok(found)
+        return _err(405, "not a removal route")
 
     def _drops(self, method: str, rest: list[str], one: dict, body: object) -> tuple[int, str, str | bytes]:
         if not rest and method == "GET":

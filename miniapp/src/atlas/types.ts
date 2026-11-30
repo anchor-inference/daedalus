@@ -179,6 +179,8 @@ export type CompileEstimate = {
   messages: number | null;
   known?: boolean;
   since_date?: string | null;
+  /** Messages the operator removed before, which the import skips. */
+  removed?: number;
   compiler: AtlasModel | null;
   usd: number;
   tokens: number | null;
@@ -263,3 +265,14 @@ export type Episode = { slug: string; title: string; level: "day" | "week" | "mo
   raw_count: number; parent_slug: string | null; children: string[]; people: { slug: string; title: string }[] };
 /** The conversation's view: its session, the model answering and what that model costs per million tokens. */
 export type AssistantView = { session_id: string; model: string; model_name: string; billing: string; usd_in: number | null; usd_out: number | null; busy: boolean };
+
+/** One page of a removal, frozen when it was proposed. `mine`: the operator wrote or edited it himself. */
+export type RemovalPage = { slug: string; title: string; kind: string; role: string; level: string; mine: boolean; sensitivity: Sensitivity; archived: boolean; when: string };
+export type RemovalRaw = { id: string; group: string; size: number; when: string; name: string };
+/** A set proposed for removal and answered once (`GET/POST /api/atlas/removals…`). */
+export type Removal = {
+  id: string; status: "pending" | "done" | "cancelled" | "expired"; reason: string; suggested: "archive" | "delete"; proposed_by: "assistant" | "operator";
+  session_id: string; created_at: string; expires_at: string; result: { action?: "archive" | "delete"; pages?: number; raws?: number; bytes?: number };
+  pages: RemovalPage[]; raws: RemovalRaw[]; counts: Record<string, number>; raw_counts: Record<string, number>; bytes: number; mine?: number;
+  effects: { links: { slug: string; title: string; n: number }[]; links_total: number; episodes: { slug: string; title: string; n: number }[]; kept_sources: number };
+};
