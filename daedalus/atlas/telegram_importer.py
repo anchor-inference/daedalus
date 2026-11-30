@@ -137,6 +137,12 @@ class _Control:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+COUNT_WALK_PAGE = 100
+COUNT_WALK_MAX = 3000
+"""How far a range is walked to be counted: thirty requests of a hundred messages. A longer range is announced
+without a number rather than paid for with a minute of requests before the import has begun."""
+COUNT_KEPT_SECONDS = 300.0
+
 @dataclass(frozen=True)
 class Covered:
     """What one earlier import read: the messages after ``first`` up to ``last``, from ``since`` on (all when None)."""
@@ -196,6 +202,7 @@ class TelegramImporter:
         self.batch_size = max(2, min(int(batch_size), 100))
         self._retry_delays = tuple(retry_delays)
         self._titles: dict[str, str] | None = None
+        self._counts: dict[tuple[Any, ...], tuple[float, int | None]] = {}
         """The account's dialogs by id, read once when a forward has no name of its own."""
         self._session_id = session_id
         self._task: asyncio.Task[None] | None = None
@@ -265,30 +272,44 @@ class TelegramImporter:
     async def pending(self, chat_id: str = "saved", since_date: datetime | None = None) -> int | None:
         """How many messages a new import of ``chat_id`` would read: those on or after ``since_date`` (all of
         them without one) that no earlier import read. Asked before an import starts, so the page can say
-        what compiling them will cost; None when Telegram would not count the range."""
+        what compiling them will cost; None when the range is too long to count."""
         bridge = await self._bridge()
         chat = await bridge.describe_chat(chat_id)
         jobs = [job for job in await self.store.list_import_jobs(limit=500) if job["chat_id"] == chat.id]
-        return await self._range_count(bridge, chat.id, since_date, covered_ranges(jobs))
+        return await self._range_count(bridge, chat.id, since_date, jobs)
 
-    @staticmethod
-    async def _range_count(bridge: ReadOnlyTelegramBridge, chat_id: str, since: datetime | None, covered: list[Covered]) -> int | None:
-        """The messages an import from ``since`` will read: Telegram's count of the range, less the part of
-        each earlier import that falls inside it."""
+    async def _range_count(self, bridge: ReadOnlyTelegramBridge, chat_id: str, since: datetime | None, jobs: list[dict[str, Any]]) -> int | None:
+        """The messages an import from ``since`` will read. Without a date it is the chat's count less what
+        earlier jobs read. With one the range is walked as the import will walk it, stepping over earlier
+        imports, because Telegram counts no part of a chat: asked through a search with a lower date it gave
+        the whole chat's count, and every range read "4657". A walk past ``COUNT_WALK_MAX`` gives None, and
+        an answer is kept a few minutes, since the page asks again at every change of the date."""
+        covered = covered_ranges(jobs)
+        key = (chat_id, since, tuple(covered))
+        kept = self._counts.get(key)
+        if kept is not None and kept[0] > asyncio.get_running_loop().time():
+            return kept[1]
         try:
-            total = await bridge.count_messages(chat_id, since=since)
-            for block in covered:
-                if total is None:
-                    return None
-                lower = block.since if since is None else since if block.since is None else max(since, block.since)
-                before = await bridge.count_messages(chat_id, since=lower, after_id=block.first)
-                after = await bridge.count_messages(chat_id, since=lower, after_id=block.last)
-                if before is None or after is None:
-                    return None
-                total -= max(before - after, 0)
-            return None if total is None else max(total, 0)
+            if since is None:
+                counted: int | None = max(await bridge.count_messages(chat_id) - sum(int(job["processed_count"]) for job in jobs), 0)
+            else:
+                counted, checkpoint = 0, 0
+                while counted is not None:
+                    batch = [m async for m in bridge.iter_messages(chat_id, limit=COUNT_WALK_PAGE, after_id=checkpoint, since_date=since, oldest_first=True)]
+                    if not batch:
+                        break
+                    for message in batch:
+                        block = next((b for b in covered if b.holds(message)), None)
+                        if block is not None:
+                            checkpoint = max(checkpoint, block.last)
+                            break
+                        counted, checkpoint = counted + 1, message.id
+                    if counted > COUNT_WALK_MAX:
+                        counted = None
         except TelegramError:
             return None
+        self._counts = {key: (asyncio.get_running_loop().time() + COUNT_KEPT_SECONDS, counted)}
+        return counted
 
     async def start(
         self,
@@ -312,7 +333,7 @@ class TelegramImporter:
         # at the newest message any earlier job had reached, so after an import of the last three days an
         # import "since October" read nothing: all of October lay before that point.
         covered = covered_ranges(jobs)
-        total = await self._range_count(bridge, chat.id, since_date, covered)
+        total = await self._range_count(bridge, chat.id, since_date, jobs)
         session_id = await self._session_id() if self._session_id is not None else None
         job = await self.store.create_import_job(
             session_id=session_id,

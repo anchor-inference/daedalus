@@ -349,15 +349,6 @@ class FakeTelegramClient:
             # id. A fake that honoured the bounds once passed a range count the real service never gave.
             items = self.chats[int(request.peer)]
             return type("MessagesSlice", (), {"count": len(items), "messages": items[-1:]})()
-        if isinstance(request, functions.messages.GetHistoryRequest):
-            # One page of history ending before the offset, newest first, with the position of its first
-            # message among all of the chat's (how many are newer than it).
-            items = self.chats[int(request.peer)]
-            older = [m for m in items if (not request.offset_id or m.id < request.offset_id)
-                     and (request.offset_date is None or m.date < request.offset_date)]
-            page = list(reversed(older))[: request.limit]
-            return type("MessagesSlice", (), {"count": len(items), "messages": page,
-                                              "offset_id_offset": len(items) - len(older) if page else None})()
         raise Forbidden(f"unexpected raw request {type(request).__name__}")
 
     async def connect(self) -> None:
