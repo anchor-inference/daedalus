@@ -2502,6 +2502,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         presets = list(chosen) if isinstance(chosen, list) else ["deepseek-flash"]
         return 200, "application/json", json.dumps({"presets": presets, "inherited": not isinstance(chosen, list), "allowed": [p for p in presets if p in {o["id"] for o in options}],
                                                     "default": ["deepseek-flash"], "options": options})
+    if method.upper() == "GET" and len(parts) == 5 and parts[2] == "sessions" and parts[4] == "subagents":
+        # The Atlas conversation's helpers, drawn under it: one at work on the operator's machine and one done in
+        # the container, so every state of the card is read; any other chat's list is empty here.
+        return 200, "application/json", json.dumps({"subagents": ATLAS.helpers() if parts[3] in ATLAS.chat_messages else []})
     if method.upper() == "GET" and len(parts) == 5 and parts[2] == "sessions" and parts[4] == "quick-agents":
         # A running QuickAgent call finds its helper here by the call's id; the stub's chats have none running.
         return 200, "application/json", json.dumps({"quick_agents": []})

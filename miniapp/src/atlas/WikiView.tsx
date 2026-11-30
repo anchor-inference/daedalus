@@ -20,6 +20,7 @@ import { errorText } from "../ui";
 import { Button, EmptyState, IconButton, RowSkeleton, Segmented, Select, confirmDialog } from "../ui/primitives";
 import { byId, clusterColour, foldTitle, LINKS_KEY, nodeKey, nodesKey, resolveWikilinks, revisionsKey, STATUS_KEY, useAtlasStatus, useLinks } from "./api";
 import { RawList } from "./raws";
+import { RemovalSheet } from "./RemovalCard";
 import { KINDS, type AtlasNode, type Cluster, type Edge, type Kind, type NodeDetail, type NodeLite, type NodePreview, type NodeRow, type Page, type Revision, type Sensitivity, type Unread, type VaultFile } from "./types";
 
 const FILES = ["index.md", "log.md", "schema.md"] as const;
@@ -41,6 +42,10 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
   const [limit, setLimit] = useState(500);
   // Archived pages are out of the tree, the search and the graph; this shows them, and only them.
   const [archived, setArchived] = useState(false);
+  // Picking pages to remove as one set: a box per row, a bar with the count, and the removal card in a sheet.
+  const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [removing, setRemoving] = useState<string[] | null>(null);
+  const phone = useMedia("(max-width: 1023px)");
   const { data: status } = useAtlasStatus();
   const key = nodesKey({ sort: "title", limit, cluster, archived });
   const { data, error, loading, refresh } = useQuery<Page<NodeRow>>(key, { staleMs: 10000 });
@@ -53,7 +58,12 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
     else next.add(id);
     return next;
   });
-  void toast;
+  const pick = (id: string) => setPicked((cur) => {
+    const next = new Set(cur ?? []);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   return (
     <div className="atlas-tree" aria-label={t("atlas.wiki.tree")}>
       <div className="atlas-tree-tools">
@@ -61,6 +71,7 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
         <div className="atlas-tree-row">
           <Segmented value={by} onChange={setBy} label={t("atlas.wiki.group")} options={[{ id: "cluster", label: t("atlas.wiki.byCluster") }, { id: "kind", label: t("atlas.wiki.byKind") }]} />
           <Button size="sm" variant={archived ? "primary" : "quiet"} icon="archive" aria-pressed={archived} onClick={() => setArchived((a) => !a)} data-action="wiki-archived">{t("atlas.wiki.archived")}</Button>
+          <Button size="sm" variant={picked ? "primary" : "quiet"} icon="check" aria-pressed={!!picked} onClick={() => setPicked((p) => p ? null : new Set())} data-action="wiki-pick">{t("atlas.remove.select")}</Button>
         </div>
       </div>
       {cluster && (
@@ -88,17 +99,32 @@ function Tree({ slug, file, cluster, toast }: { slug: string | null; file: strin
             <span className="atlas-tree-head-t">{g.label}</span>
             <span className="num">{g.pages.length}</span>
           </button>
-          {!closed.has(g.id) && <TreeRows pages={g.pages} slug={slug} />}
+          {!closed.has(g.id) && <TreeRows pages={g.pages} slug={slug} picked={picked} pick={pick} />}
         </section>
       ))}
       {data && data.total > data.items.length && <div className="atlas-more"><Button size="sm" onClick={() => setLimit((l) => l + 500)}>{t("atlas.wiki.more", { n: data.total - data.items.length })}</Button></div>}
+      {picked && (
+        <div className="atlas-pick-bar" data-part="pick-bar">
+          <span className="num">{plural("atlas.remove.selected", picked.size)}</span>
+          <span className="grow" />
+          <Button size="sm" variant="quiet" onClick={() => setPicked(null)}>{t("common.cancel")}</Button>
+          <Button size="sm" variant="danger" icon="trash" disabled={picked.size === 0} onClick={() => setRemoving([...picked])} data-action="wiki-remove">{t("atlas.remove.remove")}</Button>
+        </div>
+      )}
+      {removing && <RemovalSheet slugs={removing} phone={phone} toast={toast} onClose={(done) => {
+        setRemoving(null);
+        if (done) {
+          setPicked(null);
+          invalidate(key);
+        }
+      }} />}
     </div>
   );
 }
 
 /** A group's pages, windowed: a vault of thousands keeps a screenful of rows in the page, the rest
  *  stand in as spacers of their measured height (the sidebar's chat list does the same). */
-function TreeRows({ pages, slug }: { pages: NodeRow[]; slug: string | null }) {
+function TreeRows({ pages, slug, picked, pick }: { pages: NodeRow[]; slug: string | null; picked: Set<string> | null; pick: (slug: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const keys = useMemo(() => pages.map((p) => p.slug), [pages]);
   return (
@@ -106,6 +132,14 @@ function TreeRows({ pages, slug }: { pages: NodeRow[]; slug: string | null }) {
       <WindowedRows keys={keys} host={host} rowSelector=":scope > .atlas-tree-row" estimate={46} pin={slug ? keys.indexOf(slug) : -1} render={(i) => {
         const p = pages[i];
         const href = atlasPath("pages", p.slug);
+        if (picked) {
+          return (
+            <label key={p.slug} className={`atlas-tree-row picking ${picked.has(p.slug) ? "on" : ""}`} data-slug={p.slug} title={p.title}>
+              <input type="checkbox" checked={picked.has(p.slug)} onChange={() => pick(p.slug)} aria-label={p.title} />
+              <span className="atlas-tree-t">{p.title}</span>
+            </label>
+          );
+        }
         return (
           <a key={p.slug} className={`atlas-tree-row ${slug === p.slug ? "on" : ""}`} href={href} onClick={(e) => go(e, href)} data-slug={p.slug} title={p.title} aria-current={slug === p.slug ? "page" : undefined}>
             <span className="atlas-tree-t">{p.title}</span>
@@ -319,6 +353,7 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
   const [tab, setTab] = useState<"links" | "sources" | "history">("links");
   const [lookingUp, setLookingUp] = useState(false);
   const [lookedUp, setLookedUp] = useState<string | null>(null);
+  const [removingRaws, setRemovingRaws] = useState<string[] | null>(null);
   useEffect(() => setEditing(false), [slug]);
   const changed = () => {
     invalidate(nodeKey(slug));
@@ -418,7 +453,16 @@ function PageView({ slug, wide, toast }: { slug: string; wide: boolean; toast: (
         <EdgeList title={t("atlas.page.outgoing")} edges={data.outgoing} side="to" names={names} />
         {!data.backlinks.length && !data.outgoing.length && <div className="atlas-side-note">{t("atlas.page.noLinks")}</div>}
       </>}
-      {tab === "sources" && (data.raws.length ? <div className="atlas-side-sec"><RawList raws={data.raws} /></div> : <div className="atlas-side-note">{t("atlas.page.noSources")}</div>)}
+      {tab === "sources" && (data.raws.length ? (
+        <div className="atlas-side-sec">
+          <RawList raws={data.raws} />
+          <Button size="sm" variant="quiet" icon="trash" onClick={() => setRemovingRaws(data.raws.map((r) => r.id))} data-action="page-remove-sources">{t("atlas.remove.source")}</Button>
+        </div>
+      ) : <div className="atlas-side-note">{t("atlas.page.noSources")}</div>)}
+      {removingRaws && <RemovalSheet slugs={[]} raws={removingRaws} phone={!wide} toast={toast} onClose={(done) => {
+        setRemovingRaws(null);
+        if (done) changed();
+      }} />}
       {tab === "history" && <History slug={slug} onUndo={(r) => void undo(r)} />}
     </aside>
   );
@@ -593,7 +637,7 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
   const back = !wide && showPage ? atlasPath("pages") : undefined;
   // An empty vault is the place's first screen, not a tree that found nothing beside a pane asking to pick.
   if (status && status.counts.nodes === 0 && !showPage) {
-    const today = atlasPath("today");
+    const today = atlasPath("chat");
     const telegram = atlasPath("telegram");
     return (
       <>
@@ -604,7 +648,7 @@ export function WikiView({ slug, query, toast }: { slug: string | null; query: U
             <h2 className="atlas-hero-title">{t("atlas.memory.empty")}</h2>
             <p className="atlas-hero-body">{t("atlas.memory.emptyBody")}</p>
             <div className="atlas-hero-starters">
-              <a className="atlas-starter" href={today} onClick={(e) => go(e, today)} data-starter="today"><span className="atlas-starter-t">{t("atlas.memory.toToday")}</span></a>
+              <a className="atlas-starter" href={today} onClick={(e) => go(e, today)} data-starter="today"><span className="atlas-starter-t">{t("atlas.memory.toChat")}</span></a>
               <a className="atlas-starter" href={telegram} onClick={(e) => go(e, telegram)} data-starter="import"><span className="atlas-starter-t">{t("atlas.today.start.import")}</span></a>
             </div>
           </div>

@@ -427,7 +427,8 @@ async def test_the_importer_hands_over_where_a_public_forward_came_from() -> Non
         return made
 
     class Store:
-        pass
+        async def removed_sources(self, refs: list[str]) -> set[str]:
+            return set()
 
     from daedalus.atlas.telegram_importer import empty_stats
 

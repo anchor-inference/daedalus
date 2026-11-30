@@ -21,6 +21,8 @@ import { Button } from "../ui/primitives";
 import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
 import { invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
+import { Helpers } from "./Helpers";
+import { Removals } from "./RemovalCard";
 import { PreviewCard, usePreview } from "./WikiView";
 import type { AssistantView, Brief, BriefItem, JournalEntry, Nudge, NudgeResult, Today, WeekReview } from "./types";
 
@@ -267,6 +269,7 @@ function StateBlock({ today, view }: { today: Today; view: AssistantView | undef
       {/* The compiling cap of 0 is "no limit" (the life's 0 is "nothing at all"): it read "$0.01 of $0". */}
       <div><dt>{t("atlas.state.compile")}</dt><dd className="num">{s.spend.caps.compile > 0 ? t("atlas.state.of", { spent: usd(s.spend.compile_today), cap: usd(s.spend.caps.compile) }) : t("atlas.state.noCap", { spent: usd(s.spend.compile_today) })}</dd></div>
       <div><dt>{t("atlas.state.life")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.life_24h), cap: usd(s.spend.caps.life) })}</dd></div>
+      {s.spend.helpers_24h !== undefined && <div><dt>{t("atlas.state.helpers")}</dt><dd className="num">{t("atlas.state.of", { spent: usd(s.spend.helpers_24h), cap: usd(s.spend.caps.helpers ?? 0) })}</dd></div>}
       {s.next_run_at && <div><dt>{t("atlas.state.next")}</dt><dd className="num">{relTime(s.next_run_at)}</dd></div>}
     </dl>
   );
@@ -412,7 +415,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   useEffect(() => {
     if (!question || !sessionId || asked.current) return;
     asked.current = true;
-    navigate(atlasPath("today"), { replace: true });
+    navigate(atlasPath("chat"), { replace: true });
     ask(sessionId, question).catch((e) => toast(errorText(e)));
   }, [question, sessionId, toast]);
   const fresh = async () => {
@@ -435,7 +438,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   };
   const day = new Date().toLocaleDateString(lang() === "ru" ? "ru-RU" : "en-GB", { weekday: "long", day: "numeric", month: "long" });
   const header = (
-    <PageHeader title={t("atlas.view.today")} subtitle={phone ? undefined : day}
+    <PageHeader title={t("atlas.view.chat")} subtitle={phone ? undefined : day}
       actions={<>{!phone && <ModelChip view={view} />}{phone
         ? <button type="button" className="iconbtn" onClick={() => void fresh()} data-action="chat-new" aria-label={t("atlas.chat.new")} title={t("atlas.chat.new")}><Icon name="compose" /></button>
         : <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>}</>} />
@@ -451,7 +454,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   return (
     <>
       {header}
-      <div className={`screen page-full atlas-today ${(showDay || dayFailed) && wide ? "with-day" : ""}`} data-atlas-view="today" data-first={first ? "" : undefined}>
+      <div className={`screen page-full atlas-today ${(showDay || dayFailed) && wide ? "with-day" : ""}`} data-atlas-view="chat" data-first={first ? "" : undefined}>
         <div className="atlas-today-talk" onMouseOver={over} onMouseLeave={out} onFocus={keys.onFocus} onBlur={keys.onBlur} onPointerDown={keys.onPointerDown} onClick={(e) => {
           const link = (e.target as Element).closest?.("a[href^='/app/atlas/']") as HTMLAnchorElement | null;
           if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -463,9 +466,9 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
         }}>
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
-              <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("today"))} toast={toast} embedded headless
+              <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("chat"))} toast={toast} embedded headless
                 banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
-                flow={<Offers sessionId={sessionId} toast={toast} />} placeholder={t("atlas.today.composer")} composerSave={save}
+                flow={<><Offers sessionId={sessionId} toast={toast} /><Helpers sessionId={sessionId} toast={toast} /><Removals sessionId={sessionId} toast={toast} phone={phone} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
           )}

@@ -152,9 +152,11 @@ async def test_an_episode_seals_exact_quotes_and_refuses_a_forged_one(store: Atl
     assert [r.id for r in await store.unsealed_raws(level="week", before="2026-01-01")] == [later]
     items = await store.episode_items(week["slug"], include_sensitive=True)
     assert [(i["raw_id"], i["quote"]) for i in items] == [(first, "брать квартиру на Ленина"), (second, "")]
-    # Reopening is archiving with a reason: its raws are free to be sealed again, and a restore seals them back.
+    # Archiving on the operator's word is a decision: its raws are not handed back to be sealed again (they were,
+    # and the night wrote the removed week again minutes later); a restore seals them back.
     await store.archive_node(week["slug"], reason="переделать", actor="agent")
-    assert {r.id for r in await store.unsealed_raws(level="week", before="2026-01-01")} == {first, second, later}
+    assert [r.id for r in await store.unsealed_raws(level="week", before="2026-01-01")] == [later]
+    assert not await store.db.fetchall("SELECT 1 FROM atlas_episode_items WHERE episode_slug = ?", (week["slug"],))
     await store.restore_node(week["slug"], actor="operator")
     assert [r.id for r in await store.unsealed_raws(level="week", before="2026-01-01")] == [later]
 

@@ -1,0 +1,56 @@
+/* The figures, timeline and bar chart of a rich answer (richblocks.ts). They belong to the flow's
+   family: one quiet panel at most, the answer's own type, the muted ink for what is secondary and the
+   accent only for the one item the model marked. A phone gets the same blocks narrower, never a
+   sideways scroll: figures wrap to the next line, a bar's label gives way before its number does. */
+.rblock { margin: 8px 0 14px; }
+.rblock-head { margin-bottom: 10px; color: var(--fg); font-size: var(--fs-14); font-weight: 600; line-height: var(--lh-ui); }
+.rblock-note { margin-top: 8px; color: var(--fg-3); font-size: var(--fs-12); line-height: var(--lh-ui); }
+
+/* Figures: each a tile with its number large and its words under it; a row wraps rather than squeezes. */
+.rstats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
+.rstat { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--inset); }
+.rstat.is-mark { border-color: color-mix(in srgb, var(--primary) 45%, var(--line)); background: color-mix(in srgb, var(--primary) 9%, var(--inset)); }
+.rstat-value { color: var(--fg); font-size: var(--fs-20); font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.rstat-label { color: var(--fg-2); font-size: var(--fs-13); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+
+/* A timeline: the dates in their own column on a desktop, a rule with a dot per moment down the left. */
+.rtimeline-list { position: relative; margin: 0; padding: 0 0 0 18px; list-style: none; }
+.rtimeline-list::before { content: ""; position: absolute; left: 4px; top: 8px; bottom: 8px; width: 1px; background: var(--line-strong); }
+.rmoment { position: relative; display: grid; grid-template-columns: minmax(64px, max-content) 1fr; column-gap: 12px; padding: 5px 0; line-height: var(--lh-ui); }
+.rmoment-dot { position: absolute; left: -18px; top: 11px; width: 9px; height: 9px; border-radius: 50%; background: var(--card); border: 1.5px solid var(--fg-3); }
+.rmoment.is-mark .rmoment-dot { background: var(--primary); border-color: var(--primary); }
+.rmoment-when { grid-column: 1; color: var(--fg-2); font-size: var(--fs-13); white-space: nowrap; padding-top: 1px; }
+.rmoment-title { grid-column: 2; color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
+.rmoment-text { grid-column: 2; color: var(--fg-2); font-size: var(--fs-13); overflow-wrap: anywhere; }
+.rmoment:not(:has(.rmoment-when)) .rmoment-title, .rmoment:not(:has(.rmoment-when)) .rmoment-text { grid-column: 1 / -1; }
+
+/* Bars: the label, the bar from zero, the number as written; the marked bar in the accent. */
+.rchart-bars { display: grid; grid-template-columns: minmax(0, max-content) minmax(60px, 1fr) max-content; column-gap: 10px; row-gap: 6px; align-items: center; }
+.rbar { display: contents; }
+.rbar-label { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-size: var(--fs-13); }
+.rbar-track { height: 10px; border-radius: 5px; background: var(--surface-2); overflow: hidden; }
+.rbar-fill { display: block; height: 100%; min-width: 2px; border-radius: 5px; background: color-mix(in srgb, var(--primary) 55%, var(--surface-2)); }
+.rbar.is-mark .rbar-fill { background: var(--primary); }
+.rbar.is-mark .rbar-label { color: var(--fg); font-weight: 600; }
+.rbar-value { color: var(--fg); font-size: var(--fs-13); text-align: right; white-space: nowrap; }
+.rbar-unit { color: var(--fg-3); }
+
+@media (max-width: 520px) {
+  /* Four figures are two rows of two on a phone, not three and an orphan. */
+  .rstats-row[data-n="4"] { grid-template-columns: repeat(2, 1fr); }
+  .rmoment { grid-template-columns: 1fr; }
+  .rmoment-when, .rmoment-title, .rmoment-text { grid-column: 1; }
+  .rbar-label { max-width: 12ch; }
+}
+
+/* A card about a page of the app (a wiki page, a person in Atlas) opens it in place: no arrow out. */
+.rcard-inapp a.rcard-title::after { content: none; }
+/* Its tile is a letter, not a site's picture: smaller than a product's photograph, the letter on the tile itself
+   rather than on a second square inside it, which read as a frame within a frame on the dark theme. */
+.rcard-media.rcard-page, .rcard-entity .rcard-media.rcard-page { width: 48px; border-radius: var(--radius-sm); }
+.rcard-page .fav-lg, .rcard-entity .rcard-page .fav-lg { width: 100%; background: transparent; color: var(--fg-2); font-size: var(--fs-18); font-weight: 600; }
+
+/* In Atlas's conversation a page the answer names is a chip, as it is on a page of the wiki: the reader
+   should see at a glance which words open a page and which are prose. */
+.atlas-today-talk .answer a[href^="/app/atlas/memory/pages/"]:not(.rcard-title):not(.rcard-media) { padding: 0 3px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--fg); text-decoration: none; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.atlas-today-talk .answer a[href^="/app/atlas/memory/pages?create="] { color: var(--fg-3); text-decoration: underline dashed; }

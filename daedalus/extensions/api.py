@@ -75,6 +75,7 @@ from daedalus.extensions import (
     api_atlas,
     api_atlas_chat,
     api_atlas_life,
+    api_atlas_removal,
     api_atlas_telegram,
     api_atlas_today,
     api_attempt_diagnostics,
@@ -911,6 +912,8 @@ class SettingsBody(BaseModel):
     """Which sections the agent's SettingsChange applies without asking, and how long a change waits."""
     answer_language: str | None = None
     """The language every answer is written in; ``auto`` answers in the operator's own."""
+    answer_style: str | None = None
+    """``rich`` (the blocks the app draws, by default) or ``plain`` Markdown."""
     translation: dict[str, Any] | None = None
     """The operator's language, the translator's model and the language a session's agent works in by default."""
     atlas: dict[str, Any] | None = None
@@ -1925,6 +1928,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_atlas_chat.register(api, app, auth)
             # Atlas speaking first: Today's brief, its suggestions and their answers.
             api_atlas_today.register(api, app, auth)
+            # A set of pages and sources proposed for removal, carried out only by the operator's press.
+            api_atlas_removal.register(api, app, auth)
             # Canvases: a chat's and its project's boards, their history, files and public links.
             api_canvases.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.

@@ -10,7 +10,7 @@ import { relTime, usd } from "../format";
 import { locale, plural, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { atlasPath } from "../router";
-import { go, Page, PageHeader } from "../shell";
+import { go, Page, PageHeader, useMedia } from "../shell";
 import { invalidate, prime, peek, useQuery } from "../store";
 import { errorText } from "../ui";
 import { Banner, Button, EmptyState, RowSkeleton, Segmented, Select, Switch, confirmDialog } from "../ui/primitives";
@@ -18,6 +18,7 @@ import { STATUS_KEY } from "./api";
 import { applyProgress, countWords, importProgress, phoneStage, rangeWords, sinceOf, skippedSummary, tgChatsKey, tgErrorKey, tgErrorOf, TG_IMPORTS_KEY, TG_STATUS_KEY, wizardStep, type TgAccount, type TgChat, type TgError, type TgJob, type TgLogin, type TgPolicy, type TgStatus } from "./telegram";
 import type { CompileEstimate, CompileView, Page as Listing, RawItem } from "./types";
 import { CompilePanel, modelWords, money } from "./compile";
+import { RemovalSheet } from "./RemovalCard";
 
 type ProgressEvent = Partial<TgJob> & { job_id?: string };
 
@@ -418,6 +419,12 @@ function TryDay({ job, toast }: { job: string; toast: (text: string) => void }) 
 }
 
 function estimateWords(e: CompileEstimate, since: string): string {
+  // What the operator removed before is skipped by the import, and the line says how much before he starts it.
+  const removed = e.removed ? ` · ${plural("atlas.tg.removedSkipped", e.removed)}` : "";
+  return estimateLine(e, since) + removed;
+}
+
+function estimateLine(e: CompileEstimate, since: string): string {
   const model = t("atlas.compile.with", { model: modelWords(e.compiler) });
   const range = since ? t("atlas.tg.rangeFrom", { from: rangeWords(since, null, locale()) }) : t("atlas.tg.rangeAll");
   if (e.messages === null) return `${range} · ${model} · ${t("atlas.tg.costPer", { usd: money(e.usd_per_drop) })}`;
@@ -586,6 +593,8 @@ function OtherSources({ toast }: { toast: (text: string) => void }) {
   const clips = useQuery<Listing<RawItem>>("/api/atlas/raw?source_kind=web&limit=3", { staleMs: 60000 });
   const vault = useQuery<{ path: string; pages: number; raws: number; bytes: number }>("/api/atlas/vault", { staleMs: 60000 });
   const [indexing, setIndexing] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const phone = useMedia("(max-width: 1023px)");
   const reindex = async () => {
     setIndexing(true);
     try {
@@ -613,7 +622,17 @@ function OtherSources({ toast }: { toast: (text: string) => void }) {
       <article className="atlas-src-card small" data-source="web">
         <header className="atlas-src-head"><span className="atlas-src-ico"><Icon name="link" size={18} /></span><span className="atlas-src-name"><h2>{t("atlas.src.clips")}</h2><span className="atlas-src-sum">{t("atlas.src.clipsSum")}</span></span></header>
         <div className="atlas-src-num num">{plural("atlas.src.items", clips.data?.total ?? 0)}</div>
-        <ul className="atlas-src-clips">{clips.data?.items.map((c) => <li key={c.id} title={c.source_ref}>{c.source_ref || c.name}</li>)}</ul>
+        <ul className="atlas-src-clips">{clips.data?.items.map((c) => (
+          <li key={c.id} title={c.source_ref}>
+            <span className="truncate">{c.source_ref || c.name}</span>
+            <button type="button" className="iconbtn flat small" onClick={() => setRemoving(c.id)} aria-label={t("atlas.remove.source")} title={t("atlas.remove.source")}
+              data-action="source-remove"><Icon name="trash" size={14} /></button>
+          </li>
+        ))}</ul>
+        {removing && <RemovalSheet slugs={[]} raws={[removing]} phone={phone} toast={toast} onClose={(done) => {
+          setRemoving(null);
+          if (done) invalidate("/api/atlas/raw?source_kind=web&limit=3");
+        }} />}
       </article>
       <article className="atlas-src-card small" data-source="vault">
         <header className="atlas-src-head"><span className="atlas-src-ico"><Icon name="book" size={18} /></span><span className="atlas-src-name"><h2>{t("atlas.src.vault")}</h2><span className="atlas-src-sum">{t("atlas.src.vaultSum")}</span></span></header>

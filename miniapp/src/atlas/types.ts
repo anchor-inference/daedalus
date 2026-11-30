@@ -179,6 +179,8 @@ export type CompileEstimate = {
   messages: number | null;
   known?: boolean;
   since_date?: string | null;
+  /** Messages the operator removed before, which the import skips. */
+  removed?: number;
   compiler: AtlasModel | null;
   usd: number;
   tokens: number | null;
@@ -212,7 +214,7 @@ export type LintIssue = {
 
 /** The six destinations of the mode, in the order the column lists them: the assistant first, because asking
  *  something that remembers is what the mode is for; the mode's own settings last, as in every other mode. */
-export const VIEWS = ["today", "memory", "people", "timeline", "sources", "settings"] as const;
+export const VIEWS = ["chat", "memory", "people", "timeline", "sources", "settings"] as const;
 export type AtlasView = (typeof VIEWS)[number];
 
 /** The tabs of Memory and of Sources, each its own address under the destination. */
@@ -250,7 +252,7 @@ export type Today = {
   review?: WeekReview | null;
   nudges: Nudge[];
   did: { run_id: string | null; at: string | null; summary: string; entries: JournalEntry[] } | null;
-  state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; caps: { compile: number; life: number } }; next_run_at: string | null };
+  state: { compiling: number; unsettled: number; spend: { compile_today: number; life_24h: number; helpers_24h?: number; caps: { compile: number; life: number; helpers?: number } }; next_run_at: string | null };
 };
 export type NudgeResult = { nudge: Nudge; resolution?: string; learned?: string;
   result?: { type: "opened" | "asked" | "collected" | string; link?: string; session_id?: string; slug?: string } };
@@ -263,3 +265,14 @@ export type Episode = { slug: string; title: string; level: "day" | "week" | "mo
   raw_count: number; parent_slug: string | null; children: string[]; people: { slug: string; title: string }[] };
 /** The conversation's view: its session, the model answering and what that model costs per million tokens. */
 export type AssistantView = { session_id: string; model: string; model_name: string; billing: string; usd_in: number | null; usd_out: number | null; busy: boolean };
+
+/** One page of a removal, frozen when it was proposed. `mine`: the operator wrote or edited it himself. */
+export type RemovalPage = { slug: string; title: string; kind: string; role: string; level: string; mine: boolean; sensitivity: Sensitivity; archived: boolean; when: string };
+export type RemovalRaw = { id: string; group: string; size: number; when: string; name: string };
+/** A set proposed for removal and answered once (`GET/POST /api/atlas/removals…`). */
+export type Removal = {
+  id: string; status: "pending" | "done" | "cancelled" | "expired"; reason: string; suggested: "archive" | "delete"; proposed_by: "assistant" | "operator";
+  session_id: string; created_at: string; expires_at: string; result: { action?: "archive" | "delete"; pages?: number; raws?: number; bytes?: number };
+  pages: RemovalPage[]; raws: RemovalRaw[]; counts: Record<string, number>; raw_counts: Record<string, number>; bytes: number; mine?: number;
+  effects: { links: { slug: string; title: string; n: number }[]; links_total: number; episodes: { slug: string; title: string; n: number }[]; kept_sources: number };
+};

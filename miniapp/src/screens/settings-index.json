@@ -1059,6 +1059,12 @@
       "synonyms": ["next message", "suggestion", "ghost text", "autocomplete", "prediction", "следующее сообщение", "подсказка", "автодополнение", "предсказание"]
     },
     {
+      "section": "chat", "anchor": "answer_style", "config": "answer_style",
+      "title": { "en": "Answer style", "ru": "Оформление ответов" },
+      "about": { "en": "Rich answers use the blocks the app draws (cards, figures, a timeline, a chart, a flow) wherever they fit; Plain keeps to ordinary Markdown.", "ru": "Насыщенные ответы используют блоки, которые рисует приложение (карточки, цифры, хронологию, график, схему), где они подходят; «Простые» — обычный Markdown." },
+      "synonyms": ["answer style", "rich answers", "plain answers", "cards", "formatting", "rich", "оформление", "оформление ответов", "насыщенные ответы", "карточки", "простые ответы", "форматирование"]
+    },
+    {
       "section": "chat", "anchor": "autopilot.enabled", "config": "autopilot.enabled",
       "title": { "en": "Autopilot", "ru": "Автопилот" },
       "about": { "en": "After a turn of a chat with autopilot on, a small model decides whether the work goes on by itself, is done or needs you. Each chat switches it on in its mode menu.", "ru": "После хода чата с включённым автопилотом небольшая модель решает: продолжить самому, сообщить о готовности или спросить вас. Каждый чат включает его в меню режима." },

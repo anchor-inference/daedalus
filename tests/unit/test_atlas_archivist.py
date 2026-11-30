@@ -43,9 +43,9 @@ from tests.unit.test_tool_surface import _manager
 EXPECTED_SURFACE = {
     "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "WikiReshape",
     "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
-    "RemindMe", "Profile", "MemoryLookup", "ChatLookup",
+    "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "HistorySearch", "HistoryExpand",
+    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount",
 }
 """Written out rather than read from the config, so widening the allowlist is a change to this test too."""
 
@@ -104,7 +104,10 @@ async def test_the_archivists_surface_is_exactly_its_list_and_nothing_the_host_a
         assert {"Exec", "Read", "Write", "WebFetch", "WebSearch", "SubAgent", "SpawnAgent", "Remember", "Recall", "ToolSearch", "McpEnable"} <= host
         assert not (host - EXPECTED_SURFACE) & own
         # The wiki's own tools are nobody else's: only the reader for ordinary chats is in the host's registry.
-        assert "AtlasAsk" in host and not (EXPECTED_SURFACE - {"HistorySearch", "HistoryExpand"}) & host
+        assert "AtlasAsk" in host and not (EXPECTED_SURFACE - {"HistorySearch", "HistoryExpand", "WebSearch"}) & host
+        # A search on the web reads the world and changes nothing; the shell, the files and the browser a task
+        # needs are a helper's, in a session of its own.
+        assert not {"Exec", "Read", "Write", "WebFetch", "BrowserOpen", "SubAgent"} & own
         state = await manager.create_session("archivist", metadata={"atlas": True})
         assert manager.is_atlas(state) and manager.registry_for(state) is manager.atlas_tools
         policy = manager.tool_policy_for(state)
@@ -384,7 +387,7 @@ async def test_a_hand_over_refuses_a_sensitive_page_by_name_and_sends_nothing(se
 
 
 async def test_a_shared_session_has_no_atlas_tool_at_all(settings: Settings, db: Database) -> None:
-    every = {"AtlasAsk", *EXPECTED_SURFACE} - {"HistorySearch", "HistoryExpand"}
+    every = {"AtlasAsk", *EXPECTED_SURFACE} - {"HistorySearch", "HistoryExpand", "WebSearch"}
     assert share_tools.withheld_names(every) == every
     assert {share_tools.kind_of(name) for name in every} == {"wiki"}
     manager = await _manager(settings, db)
