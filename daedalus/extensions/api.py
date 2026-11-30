@@ -911,6 +911,8 @@ class SettingsBody(BaseModel):
     """Which sections the agent's SettingsChange applies without asking, and how long a change waits."""
     answer_language: str | None = None
     """The language every answer is written in; ``auto`` answers in the operator's own."""
+    answer_style: str | None = None
+    """``rich`` (the blocks the app draws, by default) or ``plain`` Markdown."""
     translation: dict[str, Any] | None = None
     """The operator's language, the translator's model and the language a session's agent works in by default."""
     atlas: dict[str, Any] | None = None

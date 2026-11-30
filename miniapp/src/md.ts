@@ -11,6 +11,7 @@ import { HIGHLIGHT_MAX_LINES, highlight, langOfLabel } from "./highlight";
 import { fileTileIcon } from "./filetile";
 import { iconSvg } from "./icons";
 import { CARD_CLOSE_RE, CARD_OPEN_RE, CITE_RUN_RE, type Card, type Citation, citationsIn, parseCard, siteOf, webUrl } from "./rich";
+import { BLOCK_OPEN_RE, blockHtml, parseBlock } from "./richblocks";
 
 function escape(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -228,26 +229,51 @@ function citeChip(cites: Citation[]): string {
   return `<button type="button" class="cite" data-cite="${escape(urls)}" title="${escape(title)}" aria-label="${escape(t("rich.cite", { sites: title }))}">${favicon(host)}<span class="cite-label">${escape(label)}</span>${more}</button>`;
 }
 
+/** A card's address inside the app, `/app/…`, and the title to show for it. A `[[page]]` the screen's
+ *  wikilink resolver knows counts as such an address, in `url:` or as the whole title: Atlas's answers name
+ *  pages that way, and a card about a page that did not open the page was a card the reader had to go and
+ *  search for. A title that was the link becomes the page's name, never a link inside the card's link. */
+function inAppTarget(card: Card): { href: string; title: string } {
+  const resolved = (raw: string): { href: string; label: string } | null => {
+    const value = raw.trim().replace(/^<|>$/g, "");
+    if (APP_PATH_WHOLE.test(value)) return { href: value, label: "" };
+    if (!wikilinks || !/^\[\[[^\]\n]+\]\]$/.test(value)) return null;
+    const link = wikilinks(value).match(/^\[([^\]]*)\]\((\/app\/[^)\s]+)\)$/);
+    return link && APP_PATH_WHOLE.test(link[2]) ? { href: link[2], label: link[1] } : null;
+  };
+  const fromUrl = resolved(card.url);
+  const fromTitle = resolved(card.title);
+  const href = fromUrl?.href || fromTitle?.href || "";
+  return { href, title: fromTitle ? fromTitle.label || card.title : card.title };
+}
+
 function cardHtml(card: Card): string {
   const url = webUrl(card.url);
+  const inApp = url ? { href: "", title: card.title } : inAppTarget(card);
   const image = webUrl(card.image);
   const host = siteOf(url || image);
-  const link = (cls: string, inner: string) => url ? `<a class="${cls}" href="${escape(url)}" target="_blank" rel="noreferrer">${inner}</a>` : `<span class="${cls}">${inner}</span>`;
+  const link = (cls: string, inner: string) => url ? `<a class="${cls}" href="${escape(url)}" target="_blank" rel="noreferrer">${inner}</a>`
+    : inApp.href ? `<a class="${cls}" href="${escape(inApp.href)}" data-app-link>${inner}</a>` : `<span class="${cls}">${inner}</span>`;
   // The address is the model's, so the browser never fetches it: an injected page could have the
   // model write a picture whose address carries a secret. The picture has no src here; rich
   // hydration asks the host for it (/api/card-image, which drops the query string and checks the
-  // site), and a picture the host will not fetch becomes the site's mark.
+  // site), and a picture the host will not fetch becomes the site's mark. A page of the app has no
+  // site to show the mark of: its tile carries the title's first letter, as a person's avatar does.
+  const letter = escape((inApp.title.match(/[\p{L}\p{N}]/u)?.[0] ?? "·").toUpperCase());
   const media = image
     ? link("rcard-media", `<img class="rcard-img" data-src="${escape(image)}" alt="" decoding="async" data-host="${escape(host)}"/>`)
-    : host ? link("rcard-media rcard-tile", favicon(host, true)) : "";
-  const title = card.title ? link("rcard-title", inline(card.title)) : "";
+    : host ? link("rcard-media rcard-tile", favicon(host, true))
+    : inApp.href ? link("rcard-media rcard-tile rcard-page", `<span class="fav fav-lg" aria-hidden="true">${letter}</span>`) : "";
+  // Inside a link the title's own marks stay but its links go: an anchor inside an anchor is not HTML.
+  const titleText = inApp.href ? inline(inApp.title).replace(/<a\b[^>]*>|<\/a>/g, "") : inline(inApp.title);
+  const title = inApp.title ? link("rcard-title", titleText) : "";
   const badge = card.badge ? `<span class="rcard-badge">${inline(card.badge)}</span>` : "";
   const head = title || badge ? `<div class="rcard-head">${title}${badge}</div>` : "";
   const meta = card.meta ? `<div class="rcard-meta">${inline(card.meta)}</div>` : "";
   const body = card.body ? `<div class="rcard-body">${renderMarkdown(card.body)}</div>` : "";
   const links = card.links ? `<div class="rcard-links">${inline(card.links)}</div>` : "";
   const note = card.note ? `<div class="rcard-note">${inline(card.note)}</div>` : "";
-  return `<div class="rcard rcard-${card.kind}${media ? "" : " no-media"}">${media}<div class="rcard-main">${head}${meta}${body}${links}${note}</div></div>`;
+  return `<div class="rcard rcard-${card.kind}${media ? "" : " no-media"}${inApp.href ? " rcard-inapp" : ""}">${media}<div class="rcard-main">${head}${meta}${body}${links}${note}</div></div>`;
 }
 
 function flowNodeHtml(node: FlowNode): string {
@@ -406,6 +432,18 @@ export function renderMarkdown(text: string): string {
         if (next < lines.length && CARD_OPEN_RE.test(lines[next])) i = next;
       }
       out.push(`<div class="rcards">${cards.join("")}</div>`);
+      continue;
+    }
+    const blockOpen = line.match(BLOCK_OPEN_RE);
+    if (blockOpen) {
+      flush();
+      // Unclosed runs to the end, as a card and a flow do: that is the block still streaming.
+      const buf: string[] = [];
+      i++;
+      while (i < lines.length && !CARD_CLOSE_RE.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      const block = parseBlock(blockOpen[1], blockOpen[2], buf);
+      if (block.items.length || block.title) out.push(blockHtml(block, inline));
       continue;
     }
     const flowOpen = line.match(FLOW_OPEN_RE);

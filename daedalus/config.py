@@ -2901,6 +2901,10 @@ class RuntimeConfig(BaseModel):
     agent_settings: AgentSettingsConfig = Field(default_factory=AgentSettingsConfig)
     answer_language: str = "auto"
     """"auto" answers in the language of the request; otherwise a language name."""
+    answer_style: Literal["rich", "plain"] = "rich"
+    """How answers are shaped: ``rich`` reaches for the blocks the app draws (cards, figures, a timeline,
+    a chart, a flow) wherever the content fits one; ``plain`` keeps to ordinary Markdown. See
+    :mod:`daedalus.host.answer_style`."""
 
     @property
     def has_model(self) -> bool:

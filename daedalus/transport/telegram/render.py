@@ -68,6 +68,11 @@ _FLOW_STEP_RE = re.compile(r"^\s*(↑↓|↓↑|⇅|⇵|↕|↓|↑|⬇️?|⬆�
 _FLOW_STEP_ASCII = {"v": "↓", "^": "↑", "^v": "↕", "v^": "↕", "<->": "↕"}
 _FLOW_LINK_RE = re.compile(r"\s+(<->|↔|<-->|-->|->|→|<--|<-|←|\|)\s+")
 _FLOW_LINKS = {"<->": "↔", "<-->": "↔", "↔": "↔", "-->": "→", "->": "→", "→": "→", "<--": "←", "<-": "←", "←": "←", "|": "·"}
+_BLOCK_OPEN_RE = re.compile(r"^\s*:::\s*(stats|timeline|chart)\b\s*(.*)$", re.IGNORECASE)
+_BLOCK_KEY_RE = re.compile(r"^\s*(title|note|unit)\s*:\s?(.*)$", re.IGNORECASE)
+_BLOCK_SPLIT_RE = re.compile(r"\s+[—–-]\s+")
+_BLOCK_NUMBER_RE = re.compile(r"[−-]?\d[\d.,]*")
+_BAR_WIDTH = 12
 _CITE_ONE = r"\[\^([^\]\n]{0,40})\]\((https?://[^)\s]+)\)"
 _CITE_RUN_RE = re.compile(rf"{_CITE_ONE}(?:[ \t]*{_CITE_ONE})*")
 _SITE_RE = re.compile(r"^https?://(?:www\d?\.|m\.)?([^/?#:]+)", re.IGNORECASE)
@@ -147,11 +152,84 @@ def _flow_text(rest: str, lines: list[str]) -> list[str]:
     return head + out + ([f"*{note}*"] if note else [])
 
 
+def _halves(line: str) -> tuple[str, str] | None:
+    """A block's line split at its first spaced dash, or at a colon when it has none (as the app reads it)."""
+    parts = _BLOCK_SPLIT_RE.split(line, maxsplit=1)
+    if len(parts) == 2:
+        return parts[0].strip(), parts[1].strip()
+    colon = re.match(r"^(.+?):\s+(\S.*)$", line)
+    return (colon.group(1).strip(), colon.group(2).strip()) if colon else None
+
+
+def _number(raw: str) -> float | None:
+    """The number a chart's value says, read as the app reads it: a comma before three digits groups thousands."""
+    match = _BLOCK_NUMBER_RE.search(re.sub(r"[\s\u00a0\u202f]", "", raw))
+    if not match:
+        return None
+    plain = re.sub(r",(?=\d{3}(?:\D|$))", "", match.group(0).replace("−", "-")).replace(",", ".", 1)
+    try:
+        return float(plain)
+    except ValueError:
+        return None
+
+
+def _block_text(kind: str, rest: str, lines: list[str]) -> list[str]:
+    """Figures, a timeline or a bar chart as the lines a chat reads. Figures become one line, each number
+    bold before its words; a timeline a list, the date bold; a chart a line per bar, drawn in block
+    characters scaled to the largest, then the number as written. The key names and markers go, and
+    ``==…==`` marks become bold, as they do for a flow."""
+    title, note, unit = rest.strip(), "", ""
+    rows: list[str] = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("```"):
+            continue
+        key = _BLOCK_KEY_RE.match(line)
+        if key:
+            which, value = key.group(1).lower(), key.group(2).strip()
+            title, note, unit = (value, note, unit) if which == "title" else (title, value, unit) if which == "note" else (title, note, value)
+            continue
+        rows.append(re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", line).strip())
+    out: list[str] = []
+    if kind == "stats":
+        figures = []
+        for row in rows:
+            parts = _halves(row.replace("==", ""))
+            if not parts:
+                figures.append(row.replace("==", ""))
+                continue
+            value, label = parts if _number(parts[0]) is not None or _number(parts[1]) is None else (parts[1], parts[0])
+            figures.append(f"**{value}** {label}")
+        out = [" · ".join(figures)] if figures else []
+    elif kind == "timeline":
+        for row in rows:
+            row = re.sub(r"==(\S(?:.*?\S)?)==", r"\1", row)
+            parts = _BLOCK_SPLIT_RE.split(row, maxsplit=1)
+            out.append(f"- **{parts[0].strip()}** — {parts[1].strip()}" if len(parts) == 2 else f"- {row}")
+    else:
+        bars: list[tuple[str, float, str]] = []
+        for row in rows:
+            parts = _halves(row.replace("==", ""))
+            if not parts:
+                continue
+            label, shown = parts if _number(parts[1]) is not None else (parts[1], parts[0])
+            value = _number(shown)
+            if value is not None:
+                bars.append((label, value, shown))
+        top = max([value for _, value, _ in bars] + [0.0])
+        suffix = f" {unit}" if unit else ""
+        for label, value, shown in bars:
+            filled = round(_BAR_WIDTH * max(value, 0.0) / top) if top > 0 else 0
+            out.append(f"{label} {'█' * filled or '▏'} {shown}{suffix}")
+    head = [f"**{title}**"] if title else []
+    return head + out + ([f"*{note}*"] if note else [])
+
+
 def flatten_rich(text: str) -> str:
     """A rich answer's cards and citations, as Markdown a chat renders.
 
     The Mini App draws ``:::card`` and ``:::entity`` blocks as cards, ``:::flow`` as a panel of
-    nodes and arrows, and ``[^](url)`` as a chip named after the site. In Telegram the block markers
+    nodes and arrows, ``:::stats``, ``:::timeline`` and ``:::chart`` as figures, a timeline and bars
+    (:func:`_block_text`), and ``[^](url)`` as a chip named after the site. In Telegram the block markers
     and the key names would be noise, so a card becomes its title as a link with its lines under it,
     a flow its rows one per line with the arrows between them (:func:`_flow_text`), and the citations
     beside a sentence become the sites they name, each a link, in brackets. A mermaid fence is left a
@@ -169,7 +247,8 @@ def flatten_rich(text: str) -> str:
             fenced = not fenced
         opened = None if fenced else _CARD_OPEN_RE.match(line)
         flow = None if fenced or opened else _FLOW_OPEN_RE.match(line)
-        if not opened and not flow:
+        block_open = None if fenced or opened or flow else _BLOCK_OPEN_RE.match(line)
+        if not opened and not flow and not block_open:
             out.append(line)
             index += 1
             continue
@@ -181,6 +260,8 @@ def flatten_rich(text: str) -> str:
         index += 1
         if flow:
             out.extend(_flow_text(flow.group(1), block))
+        elif block_open:
+            out.extend(_block_text(block_open.group(1).lower(), block_open.group(2), block))
         elif opened:
             out.extend(_card_text(opened.group(1).lower(), opened.group(2), block))
         out.append("")
