@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { t } from "./i18n";
 import {
   answeredTitle,
+  ruleReason,
   questionsKey,
   composerKey,
   composerContext,
@@ -277,7 +278,17 @@ describe("the approval dock", () => {
     expect(pendingApproval(history, new Set(["c1", "c2"]), open("a1b2c3d4e5f6"))).toBeNull();
     // A browser action has no command to quote; the dock says what the host asked about instead.
     const said = { tool_calls: [], tool_results: [{ id: "c3", content: "[in the operator's own Chrome «Work»]\nneeds the operator's approval: this would submit a form on example.org (rule browser.sensitive). Approval key: 0123456789ab.", is_error: true }] };
-    expect(pendingApproval([call("c3", "BrowserAct", { action: "click" }), said], new Set(), open("0123456789ab"))?.detail).toBe("this would submit a form on example.org");
+    // The host's English sentence is worded by the app from its rule, and the site it names is the card's own line.
+    expect(pendingApproval([call("c3", "BrowserAct", { action: "click" }), said], new Set(), open("0123456789ab"))).toMatchObject({
+      detail: "example.org", reason: t("approval.rule.browser.sensitive") });
+  });
+
+  it("words a helper's approval in the app's language, with its task as what Allow lets through", () => {
+    const refused = { tool_calls: [], tool_results: [{ id: "h1", content: "needs the operator's approval: start a helper on your machine, in a new folder of its own, to: sort Downloads (rule host.atlas_helper). Approval key: 0123456789ab.", is_error: true }] };
+    expect(pendingApproval([call("h1", "Helper", { task: "Sort the Downloads folder by type", where: "host" }), refused], new Set(), open("0123456789ab"))).toMatchObject({
+      detail: "Sort the Downloads folder by type", reason: t("approval.rule.host.atlas_helper") });
+    // A reason no template covers (the auto-review's, written by a model) is shown as it came.
+    expect(ruleReason("review.network", "the reviewer thinks so")).toBe("the reviewer thinks so");
   });
 
   it("offers the newest refusal", () => {

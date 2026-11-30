@@ -119,6 +119,19 @@ def stale_trim_batch_chars(config: RuntimeConfig, context_window: int) -> int:
     return max(results.trim_batch_chars, by_window)
 
 
+ATLAS_RESULTS = {"tool_result_fresh_count": 4, "tool_result_stale_max_chars": 700, "tool_result_stale_trim_batch_chars": 8_000,
+                 "tool_result_stale_trim_min_share": 0.0}
+"""How the Atlas assistant's old tool results are cut. Its results are lists and pages it has answered from
+by the next turn, and they were most of what every call carried (50 to 110 thousand tokens a call in the
+real conversation). The cuts come in batches of a few results just past the newest four, near the end of the
+request, so a prefix cache loses only that tail; the whole-view share rule the other roles keep is for
+conversations whose results are files read again and again."""
+
+
+def _for_role(role: str, rc: Any) -> Any:
+    return rc.model_copy(update=ATLAS_RESULTS) if role == "atlas" else rc
+
+
 UNCAPPED_TURNS = 1_000_000
 """What the core is given when nothing caps a run's model calls: it insists on a positive cap, and
 this one is never reached by work, only by a loop no other guard caught."""
@@ -333,9 +346,9 @@ def build_engine(
         model_name=model,
         system_prompt_sections=tuple(s for s in sections if s),
         tool_visibility_policy=tool_visibility_policy or ToolVisibilityPolicy(),
-        rc=runtime_constants(
+        rc=_for_role(role, runtime_constants(
             config, context_window=context_window, max_output_tokens=max_output_tokens, thinking=thinking, max_iterations=max_iterations, max_advertised_tools=max_advertised_tools,
-        ),
+        )),
         thinking_enabled=thinking,
         reasoning_effort=reasoning_effort,
         request_manifest_sink=deps.request_manifest_sink,

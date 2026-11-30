@@ -169,3 +169,25 @@ async def test_a_pass_runs_on_his_word_and_says_what_it_did(lived: AtlasService,
     assert row is not None and row["status"] != "running", "its own run row, finished when the tool answered"
     wrong = await _call(atlas_edit.life_run, context, job="everything")
     assert wrong.is_error
+
+
+async def test_a_long_page_is_read_in_parts_and_list_lines_stay_short(lived: AtlasService, store: AtlasStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = lived
+    page = await store.create_node(title="Длинная страница", kind="topic", summary="Очень длинное описание. " * 30, body_md="Строка текста. " * 2000,
+                                   actor="operator", reason="test")
+    context = _context(monkeypatch, service)
+    first = await _call(tools.wiki_read, context, slug=page["slug"])
+    assert f"offset={tools.READ_BODY_CHARS}" in first.content and len(first.content) < tools.READ_BODY_CHARS + 3000
+    found = await _call(tools.wiki_search, context, query="Длинная страница")
+    line = next(line for line in found.content.splitlines() if page["slug"] in line)
+    assert len(line) < tools.LINE_SUMMARY_CHARS + 120, "a list line carries the start of the summary, not all of it"
+
+
+def test_the_assistants_old_results_are_cut_in_small_batches_near_the_end() -> None:
+    from daedalus.config import RuntimeConfig
+    from daedalus.host.engine_factory import ATLAS_RESULTS, _for_role, runtime_constants
+
+    rc = runtime_constants(RuntimeConfig(), context_window=128_000, max_output_tokens=8_000, thinking=False)
+    atlas = _for_role("atlas", rc)
+    assert {key: getattr(atlas, key) for key in ATLAS_RESULTS} == ATLAS_RESULTS
+    assert _for_role("agent", rc) is rc, "every other role keeps the whole-view rule"
