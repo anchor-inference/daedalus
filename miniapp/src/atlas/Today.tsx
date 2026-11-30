@@ -20,7 +20,7 @@ import { errorText } from "../ui";
 import { Button } from "../ui/primitives";
 import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
-import { invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
+import { byId, invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
 import { Helpers } from "./Helpers";
 import { Removals } from "./RemovalCard";
 import { PreviewCard, usePreview } from "./WikiView";
@@ -168,7 +168,23 @@ function BriefList({ brief }: { brief: Brief | null }) {
 }
 
 /** The week: what it added, what the background work settled, the threads left open, whom it was about. */
-function ReviewList({ review }: { review: WeekReview }) {
+function ReviewList({ review, toast }: { review: WeekReview; toast: (text: string) => void }) {
+  const [muted, setMuted] = useState<string[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const mute = async (kind: string) => {
+    setBusy(kind);
+    try {
+      await api.post("/api/atlas/nudges/mutes", { subject: `kind:${kind}`, reason: byId("atlas.nudge.kind", kind, kind) });
+      setMuted((cur) => [...cur, kind]);
+      toast(t("atlas.review.mutedKind", { kind: byId("atlas.nudge.kind", kind, kind) }));
+      invalidate(TODAY_KEY);
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const dismissed = (review.dismissed ?? []).filter((d) => !muted.includes(d.kind));
   const added = [
     review.added.pages ? plural("atlas.review.pages", review.added.pages) : "",
     review.added.episodes ? plural("atlas.review.episodes", review.added.episodes) : "",
@@ -192,6 +208,15 @@ function ReviewList({ review }: { review: WeekReview }) {
           <span className="atlas-brief-t">{t("atlas.brief.thread", { what: th.what || th.title })}</span>{th.what && link(th.slug, th.title)}</li>
       ))}
       {people && <li className="atlas-brief-item" data-section="people"><Icon name="user" size={16} /><span className="atlas-brief-t">{t("atlas.review.people", { names: people })}</span></li>}
+      {dismissed.map((d) => (
+        <li key={d.kind} className="atlas-brief-item atlas-review-dismissed" data-section="dismissed" data-kind={d.kind}>
+          <Icon name="bell" size={16} />
+          <span className="atlas-brief-t">{plural("atlas.review.dismissed", d.n, { kind: byId("atlas.nudge.kind", d.kind, d.kind) })}</span>
+          <Button size="sm" variant="quiet" busy={busy === d.kind} disabled={busy !== null} onClick={() => void mute(d.kind)} data-action="review-mute-kind">
+            {t("atlas.review.muteKind")}
+          </Button>
+        </li>
+      ))}
     </ul>
   );
 }
@@ -337,7 +362,7 @@ function DayParts({ today, view, sessionId, toast }: { today: Today; view: Assis
       {today.review && (
         <section className="atlas-day-sec" data-part="review">
           <h2 className="atlas-day-h">{t("atlas.day.review")}</h2>
-          <ReviewList review={today.review} />
+          <ReviewList review={today.review} toast={toast} />
         </section>
       )}
       {today.nudges.length > 0 && (

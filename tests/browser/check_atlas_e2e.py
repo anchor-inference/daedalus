@@ -30,7 +30,9 @@ The operator's first evening with the mode, asserted on what the page shows:
 
 The parts above live in ``atlas_e2e_parts/base.py``. Every other module in ``atlas_e2e_parts/`` is one
 package's part, named by its module, with ``run(host, browser, word)``: it runs on the first host after the
-base parts, opens its own browser contexts, and raises on a failure. ``PACKAGES`` fixes the order of the ones
+base parts, opens its own browser contexts, and raises on a failure. A part that must outlive a restart also has
+``before_restart(host)``, called on the first host just before it stops, and ``after_restart(host, browser, state,
+word)``, called on the next host with what the first returned. ``PACKAGES`` fixes the order of the ones
 it names (each may lean on what an earlier one built); any other module runs after them, by name. A package
 adds its module and edits nothing here.
 
@@ -115,6 +117,7 @@ def main(then: Callable[[Host, Any], None] | None = None) -> int:
                 part(page, live)
                 print(f"  {name}: ok ({time.monotonic() - started:.1f} s)")
 
+        carried: list[tuple[str, ModuleType, Any]] = []
         with host:
             context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
             page = context.new_page()
@@ -127,6 +130,8 @@ def main(then: Callable[[Host, Any], None] | None = None) -> int:
                 started = time.monotonic()
                 module.run(host, browser, word)
                 print(f"  {name}: ok ({time.monotonic() - started:.1f} s)")
+                if then is None and hasattr(module, "before_restart"):
+                    carried.append((name, module, module.before_restart(host)))
             if then is not None:
                 then(host, browser)
                 context.close()
@@ -150,6 +155,10 @@ def main(then: Callable[[Host, Any], None] | None = None) -> int:
                 started = time.monotonic()
                 after_restart(page, second, cut)
                 print(f"  restart: ok ({time.monotonic() - started:.1f} s)")
+            for name, module, state in carried:
+                started = time.monotonic()
+                module.after_restart(second, browser, state, word)
+                print(f"  {name} after the restart: ok ({time.monotonic() - started:.1f} s)")
             run(page, second, AFTER)
             context.close()
         if not ONLY or "started_off" in ONLY:

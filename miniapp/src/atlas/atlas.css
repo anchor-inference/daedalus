@@ -100,6 +100,8 @@
 /* The model that read a drop and its cost: quiet, as a byline is, and the first thing to give way. */
 .atlas-drop-spend { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font-size: var(--fs-12); }
 /* A drop kept without being read, and a page that is unread or archived: a note, not an alarm. */
+.atlas-drop-revived { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
+.atlas-drop-revived .ic { flex: none; }
 .atlas-unread { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--state-waiting) 10%, var(--card)); color: var(--fg); font-size: var(--fs-13); }
 .atlas-unread .ic { color: var(--state-waiting); }
 .atlas-unread-text { flex: 1; min-width: 12ch; overflow-wrap: anywhere; }
@@ -803,6 +805,8 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-removal-effect .ic { flex: none; margin-top: 2px; color: var(--fg-2); }
 .atlas-removal-choice { display: flex; flex-direction: column; gap: 2px; color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
 .atlas-removal-choice b { color: var(--fg); font-weight: 600; }
+.atlas-removal-expires { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
+.atlas-removal-expires .ic { flex: none; }
 .atlas-removal-actions { flex-wrap: wrap; }
 .atlas-removal-done { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); color: var(--fg); font-size: var(--fs-13); }
 .atlas-removal-done .ic { flex: none; color: var(--fg-2); }
@@ -824,6 +828,25 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-tree-row.picking input { flex: none; width: 16px; height: 16px; margin: 0 var(--space-2) 0 0; accent-color: var(--primary); }
 .atlas-pick-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-top: 1px solid var(--line); background: var(--card); z-index: 1; }
 .atlas-pick-bar .grow { flex: 1; }
+/* Sources → All: one row a source, two lines (its name; where from, when, size, the pages citing it), a state at
+   the end. Fixed height, so the window's estimate is right and thousands of rows scroll without jumping. */
+.atlas-srclist-tools { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-3); }
+.atlas-srclist-search { width: 100%; }
+.atlas-srclist-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.atlas-srclist-count { color: var(--fg-2); font-size: var(--fs-13); }
+.atlas-srclist-rows { display: flex; flex-direction: column; }
+.atlas-srclist-row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--row-h-2); padding: var(--space-2) var(--space-1); border-bottom: 1px solid var(--line); min-width: 0; }
+.atlas-srclist-row.picking { cursor: pointer; }
+.atlas-srclist-row.picking.on { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.atlas-srclist-ico { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg-2); }
+.atlas-srclist-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.atlas-srclist-name { color: var(--fg); font-size: var(--fs-14); }
+.atlas-srclist-meta { display: flex; flex-wrap: nowrap; gap: var(--space-2); min-width: 0; overflow: hidden; color: var(--fg-2); font-size: var(--fs-12); white-space: nowrap; }
+.atlas-srclist-meta > span { flex: none; }
+.atlas-srclist-meta > .atlas-srclist-pages { flex: 1; min-width: 0; display: flex; gap: var(--space-2); overflow: hidden; }
+.atlas-srclist-pages a, .atlas-srclist-pages > span { min-width: 0; max-width: 220px; }
+.atlas-srclist-state { flex: none; font-size: var(--fs-12); color: var(--fg-2); }
+.atlas-srclist-state.unread { color: var(--state-waiting); }
 /* The assistant's helpers under its conversation: ordinary subagent cards, with where each one works marked
    plainly, since one on the operator's machine is a different thing to trust and to stop. */
 .atlas-helpers { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0; min-width: 0; }

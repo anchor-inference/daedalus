@@ -24,7 +24,7 @@ from typing import Any
 
 from daedalus.atlas.model import NodeFilter
 from daedalus.atlas.words import say
-from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound
+from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, raw_name
 
 EXPIRES = timedelta(days=3)
 """How long a proposed removal waits for its answer. Long enough for a question asked at night to be answered the
@@ -297,14 +297,90 @@ async def view(store: Any, removal_id: str) -> dict[str, Any]:
             "bytes": sum(r["size"] for r in raws), "mine": sum(1 for p in pages if p.get("mine")), "effects": effects}
 
 
+EXPIRED_SHOWN = timedelta(days=7)
+"""How long a removal that ran out unanswered stays under the conversation as its quiet line "the proposal expired",
+so a card that waited three days does not simply vanish and leave him wondering whether it was carried out."""
+
+
+GROUP_SQL = """CASE WHEN lower(r.mime) LIKE 'image/%' THEN 'image'
+    WHEN lower(r.mime) LIKE 'audio/%' OR r.source_kind = 'voice' THEN 'voice'
+    WHEN lower(r.mime) LIKE 'video/%' THEN 'video'
+    WHEN r.source_kind = 'web' OR r.path LIKE '%source.md' OR r.path LIKE '%clip.md' THEN 'link'
+    WHEN lower(r.mime) LIKE 'text/%' OR r.path LIKE '%message.txt' THEN 'message'
+    WHEN r.mime != '' THEN 'document' ELSE 'other' END"""
+""":func:`raw_group` in SQL, so the list filters and counts by it over thousands of sources without reading them."""
+STATE_SQL = """CASE WHEN EXISTS (SELECT 1 FROM atlas_dismissals d WHERE d.raw_id = r.id) THEN 'set_aside'
+    WHEN r.status = 'failed' THEN 'unread' WHEN r.status = 'pending' THEN 'waiting' ELSE 'read' END"""
+SOURCES_PAGE = 200
+
+
+def origin_of(source_kind: str, source_ref: str) -> dict[str, str]:
+    """Where a source came from, as the list names it: Telegram (a chat), a site (its host), a helper, a hand drop."""
+    ref = source_ref or ""
+    if ref.startswith("tg:"):
+        return {"kind": "telegram", "where": ref.split(":")[1] if ref.count(":") >= 2 else ""}
+    if ref.startswith(("http://", "https://")):
+        return {"kind": "web", "where": ref.split("/")[2] if ref.count("/") >= 2 else ref}
+    if ref.startswith("helper:"):
+        return {"kind": "helper", "where": ref.split(":")[1]}
+    return {"kind": "drop" if source_kind in ("drop", "voice", "file") or ref.startswith("drop:") else source_kind, "where": ""}
+
+
+async def sources_page(store: Any, *, text: str = "", group: str = "", state: str = "", offset: int = 0, limit: int = SOURCES_PAGE) -> dict[str, Any]:
+    """Every source (raw item) newest first: what it is, where from, when, how big, which pages cite it, and whether
+    it was read; filtered by kind and state and searched by name, address and text; one page of them with the
+    totals by kind for the filter's counts. Sensitive ones are listed too: the list lives in the mode."""
+    clauses, params = ["1 = 1"], []
+    needle = text.strip()
+    if needle:
+        like = "%" + needle.replace("%", "").replace("_", "") + "%"
+        clauses.append("""(r.path LIKE ? OR r.source_ref LIKE ? OR r.extracted_text LIKE ? OR EXISTS (
+            SELECT 1 FROM atlas_nodes n, json_each(n.raw_refs_json) ref WHERE (ref.value = r.id OR ref.value = r.path)
+            AND n.deleted_at IS NULL AND n.title LIKE ?))""")
+        params += [like, like, like, like]
+    where = " AND ".join(clauses)
+    totals = {str(row["g"]): int(row["n"]) for row in await store.db.fetchall(
+        f"SELECT {GROUP_SQL} AS g, count(*) AS n FROM atlas_raw_items r WHERE {where} GROUP BY g", params)}
+    narrowed, narrow_params = where, list(params)
+    if group in RAW_GROUPS:
+        narrowed += f" AND {GROUP_SQL} = ?"
+        narrow_params.append(group)
+    if state in ("read", "unread", "waiting", "set_aside"):
+        narrowed += f" AND {STATE_SQL} = ?"
+        narrow_params.append(state)
+    total = await store.db.fetchone(f"SELECT count(*) AS n FROM atlas_raw_items r WHERE {narrowed}", narrow_params)
+    rows = await store.db.fetchall(
+        f"""SELECT r.id, r.source_kind, r.source_ref, r.path, r.mime, r.size, coalesce(r.occurred_at, r.created_at) AS at,
+                   {GROUP_SQL} AS g, {STATE_SQL} AS state
+            FROM atlas_raw_items r WHERE {narrowed} ORDER BY at DESC, r.id DESC LIMIT ? OFFSET ?""",
+        [*narrow_params, max(1, min(limit, 500)), max(0, offset)])
+    ids = [str(r["id"]) for r in rows]
+    cited: dict[str, list[dict[str, str]]] = {}
+    if ids:
+        marks = ", ".join("?" for _ in ids)
+        for row in await store.db.fetchall(
+                f"""SELECT r.id, n.slug, n.title FROM atlas_raw_items r JOIN atlas_nodes n ON n.deleted_at IS NULL AND n.archived_at IS NULL
+                    JOIN json_each(n.raw_refs_json) ref ON ref.value = r.id OR ref.value = r.path
+                    WHERE r.id IN ({marks}) ORDER BY n.role != '', n.updated_at DESC""", ids):
+            cited.setdefault(str(row["id"]), []).append({"slug": str(row["slug"]), "title": str(row["title"])})
+    items = [{"id": str(r["id"]), "group": str(r["g"]), "name": raw_name(str(r["path"])), "mime": str(r["mime"] or ""), "size": int(r["size"] or 0),
+              "at": str(r["at"] or ""), "origin": origin_of(str(r["source_kind"]), str(r["source_ref"] or "")), "state": str(r["state"]),
+              "pages": cited.get(str(r["id"]), [])[:3], "pages_total": len(cited.get(str(r["id"]), []))} for r in rows]
+    return {"items": items, "total": int(total["n"]) if total else 0, "offset": max(0, offset), "groups": totals,
+            "kept_out": await store.kept_out()}
+
+
 async def pending(store: Any, session_id: str) -> list[dict[str, Any]]:
-    """The removals of a conversation still waiting for an answer, newest first."""
-    rows = await store.db.fetchall("SELECT id FROM atlas_removals WHERE session_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 5",
-                                   (session_id,))
+    """The removals of a conversation still waiting for an answer, newest first, and those that ran out unanswered
+    in the last :data:`EXPIRED_SHOWN` (their status says so; the card draws them as one line)."""
+    since = (_now() - EXPIRED_SHOWN).isoformat()
+    rows = await store.db.fetchall(
+        """SELECT id FROM atlas_removals WHERE session_id = ? AND (status = 'pending' OR (status = 'expired' AND expires_at >= ?))
+           ORDER BY created_at DESC LIMIT 5""", (session_id, since))
     out = []
     for row in rows:
         found = await view(store, str(row["id"]))
-        if found["status"] == "pending":
+        if found["status"] in ("pending", "expired"):
             out.append(found)
     return out
 
@@ -353,6 +429,10 @@ async def answer(service: Any, removal_id: str, action: str, *, keep: Sequence[s
         # No title of what was deleted is kept anywhere: the journal says how many, the removal row forgets the set.
         await store.journal_add({"actor": "operator", "action": "removed", "slugs": [],
                                  "summary": say(lang, "journal.removed.delete", pages=gone["pages"], raws=gone["raws"]), "undo": {}})
+    # A period he unticked on the card stays as it reads: the removal does not rewrite (or archive, once emptied)
+    # what he chose to keep, though the periods above what went are otherwise written again without it.
+    for slug in kept:
+        await store.rewritten(slug)
     await store.db.execute("UPDATE atlas_removals SET result_json = ?, pages_json = '[]', raws_json = '[]', reason = ? WHERE id = ?",
                            (json.dumps(result), reason if action == "archive" else "", removal_id))
     return await view(store, removal_id)
@@ -371,5 +451,5 @@ async def restore_set(store: Any, slugs: Sequence[str], removal_id: str = "") ->
     return back
 
 
-__all__ = ["ACTIONS", "EXPIRES", "MAX_PAGES", "RAW_GROUPS", "RemovalError", "Wanted", "answer", "pending", "propose", "raw_group", "resolve",
-           "restore_set", "view"]
+__all__ = ["ACTIONS", "EXPIRED_SHOWN", "EXPIRES", "MAX_PAGES", "RAW_GROUPS", "RemovalError", "Wanted", "answer", "pending", "propose", "raw_group", "resolve",
+           "restore_set", "sources_page", "view"]

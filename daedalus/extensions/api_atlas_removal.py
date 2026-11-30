@@ -55,6 +55,13 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             return await removal.propose(s, removal.Wanted(slugs=body.slugs, raws=body.raws, sources=body.sources),
                                          reason=body.reason.strip() or "-", suggested=body.suggested, proposed_by="operator")
 
+    @api.get("/api/atlas/sources")
+    async def atlas_sources(q: str = Query("", max_length=200), group: str = Query("", max_length=16), state: str = Query("", max_length=16),
+                            offset: int = Query(0, ge=0), limit: int = Query(removal.SOURCES_PAGE, ge=1, le=500),
+                            _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Every source the wiki keeps, for the Sources list: filtered, searched, one page at a time."""
+        return await removal.sources_page(service().store, text=q, group=group, state=state, offset=offset, limit=limit)
+
     @api.get("/api/atlas/removals/{removal_id}")
     async def atlas_removal(removal_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         with _answering():

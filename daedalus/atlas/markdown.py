@@ -8,6 +8,7 @@ ignore echoes from Daedalus's own writes while picking up manual edits made in O
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import math
@@ -553,7 +554,13 @@ async def reconcile_vault(store: AtlasStore, *, materialize_missing: bool = Fals
             else:
                 skipped += 1
         else:
-            await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)
+            from daedalus.stores.atlas import AtlasRemoved  # Lazy: the store imports this module
+
+            try:
+                await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)
+            except AtlasRemoved:
+                skipped += 1
+                continue
             ingested += 1
 
     missing = [slug for slug in by_slug if slug not in seen_slugs]
@@ -649,4 +656,7 @@ async def _apply_watched_change(store: AtlasStore, change: Change, changed_path:
     if existing is not None:
         await store.apply_external_edit(slug, frontmatter, body_md, disk_hash)
     else:
-        await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)
+        from daedalus.stores.atlas import AtlasRemoved  # Lazy: the store imports this module
+
+        with contextlib.suppress(AtlasRemoved):
+            await store.ingest_external_file(slug, frontmatter, body_md, disk_hash)

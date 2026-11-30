@@ -212,6 +212,9 @@ async def drop_view(service: AtlasService, drop: Mapping[str, Any]) -> dict[str,
     # the calls themselves, the same rows Usage books under ``atlas.*``.
     spent = next((e.get("spend") for e in reversed(drop.get("trace") or []) if isinstance(e, Mapping) and isinstance(e.get("spend"), Mapping)), None)
     out["spend"] = dict(spent) if spent else None
+    # His own drop of something he had deleted for good: filed again, with when he had deleted it for a quiet note.
+    first = (drop.get("trace") or [{}])[0] if drop.get("trace") else {}
+    out["revived"] = str(first.get("revived") or "") if isinstance(first, Mapping) else ""
     out["imported"] = bool((drop.get("trace") or [{}])[0].get("import") or (drop.get("trace") or [{}])[0].get("untrusted")) if drop.get("trace") else False
     return out
 

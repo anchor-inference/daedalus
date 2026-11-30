@@ -65,6 +65,7 @@ from daedalus.atlas.model import NodeFilter
 from daedalus.atlas.words import say
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound, AtlasStore, RawItemResult, without_stored_id
 from daedalus.stores.calendar import CalendarStore
+from daedalus.stores.database import AFTERMATH_KEY
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -198,6 +199,10 @@ class AtlasService:
             logger.info("atlas vault reconciled: %s", stats)
         except Exception:  # noqa: BLE001 — a broken page file must not keep the mode from starting
             logger.warning("atlas vault could not be reconciled at start", exc_info=True)
+        try:
+            await self.settle_aftermath()
+        except Exception:  # noqa: BLE001 — what is left in kv is tried again at the next start
+            logger.warning("atlas: the episodes written again over removed messages were not archived", exc_info=True)
         for _ in range(self.concurrency):
             self._workers.append(asyncio.create_task(self._work(), name="atlas-drop-worker"))
         if self.watch:
@@ -210,6 +215,34 @@ class AtlasService:
         except Exception:  # noqa: BLE001 — they stay waiting, and "file all without asking" still offers the way out
             logger.warning("atlas: imported questions not converted at start", exc_info=True)
         await self.resume_drops()
+
+    async def settle_aftermath(self) -> dict[str, int]:
+        """Archive what the migration found written again over messages the operator had removed (see
+        ``AFTERMATH_KEY`` in the database module), through the store so each page's file, history and the
+        decision are written as for any archive: the weeks first, then the days, and the days the night had
+        moved under those weeks back under no parent. Forgets the list when done; a page he archived or
+        changed meanwhile is passed over."""
+        found = await self.store.kv_get(AFTERMATH_KEY)
+        if not isinstance(found, dict):
+            return {"archived": 0, "unmoved": 0}
+        reason = say(self.language(), "archive.aftermath")
+        done = {"archived": 0, "unmoved": 0}
+        for slug in [str(s) for s in found.get("unmove") or []]:
+            node = await self.store.get_node(slug, include_sensitive=True)
+            if node is not None and not node["archived_at"] and node["parent_slug"] in (found.get("weeks") or []):
+                await self.store.patch_node(slug, parent=None, reason="out from under a week written again over removed messages", actor="agent",
+                                            expected_version=node["version"])
+                done["unmoved"] += 1
+        for slug in [*[str(s) for s in found.get("weeks") or []], *[str(s) for s in found.get("days") or []]]:
+            node = await self.store.get_node(slug, include_sensitive=True)
+            if node is None or node["archived_at"]:
+                continue
+            with contextlib.suppress(AtlasConflict, AtlasNotFound):
+                await self.store.archive_node(slug, reason=reason, actor="operator")
+                done["archived"] += 1
+        await self.store.db.execute("DELETE FROM kv WHERE key = ?", (AFTERMATH_KEY,))
+        logger.info("atlas: episodes written again over removed messages: %s", done)
+        return done
 
     async def stop(self) -> None:
         """Stop the watcher, the workers and the nightly pass. A drop cut off mid-compile is marked failed
@@ -764,7 +797,7 @@ class AtlasService:
             if not clean:
                 raise DropRefused("the drop is empty")
             url = clean if _LONE_URL.match(clean) else ""
-            captured = await self.ingest.submit(text="" if url else clean, url=url, source=Source("drop", source))
+            captured = await self.ingest.submit(text="" if url else clean, url=url, source=Source("drop", source), removed="lift")
             drop_id = str(captured.drop["id"])
         else:
             limit = self.ingest.max_bytes
@@ -777,11 +810,12 @@ class AtlasService:
             raws: list[RawItemResult] = []
             for item in files:
                 kind = "voice" if item.mime.startswith(AUDIO_PREFIX) else "drop"
-                raws.append(await self.store.register_raw(item.data, kind, f"drop:{drop_id}", item.mime, item.name or "file"))
+                raws.append(await self.store.register_raw(item.data, kind, f"drop:{drop_id}", item.mime, item.name or "file", removed="lift", way="drop"))
+            revived = max((r.revived for r in raws), default="")
             await self.store.create_drop(
                 drop_id=drop_id, raw_id=raws[0].id, author_input=clean, status="queued", step="queued",
                 trace=[{"step": "queued", "files": [r.id for r in raws[1:]], "source": source,
-                        "at": datetime.now(UTC).isoformat(timespec="milliseconds")}],
+                        "at": datetime.now(UTC).isoformat(timespec="milliseconds"), **({"revived": revived} if revived else {})}],
             )
         self._enqueue(drop_id)
         return drop_id
@@ -796,7 +830,7 @@ class AtlasService:
         raw_id = files[0].id if files else None
         if raw_id is None:
             note = await self.store.register_raw(text.strip().encode("utf-8"), "tg", source_ref, "text/plain", "message.txt",
-                                                 ocr_json={"form": "text"}, extracted_text=text.strip())
+                                                 ocr_json={"form": "text"}, extracted_text=text.strip(), way="import")
             raw_id = note.id
         drop = await self.store.create_drop(
             raw_id=raw_id, author_input=text.strip() if files else "", status="queued", step="queued",
@@ -1171,7 +1205,7 @@ class AtlasService:
                 with contextlib.suppress(AtlasError, ValueError, OSError):
                     raw = await self.store.register_raw(item.text.encode("utf-8"), item.origin, item.url, "text/markdown", "source.md",
                                                         extracted_text=item.text, ocr_json={"form": "link", "looked_up": item.kind, "url": item.url,
-                                                                                            "title": item.title[:200]}, status="done")
+                                                                                            "title": item.title[:200]}, status="done", way="lookup")
                     item.raw_path = raw.path
         await self._gate_enrich()
         own = Candidate(slug=slug, title=node["title"], kind=node["kind"], sensitivity=node["sensitivity"], aliases=node["aliases"],

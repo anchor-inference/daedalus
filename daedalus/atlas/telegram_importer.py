@@ -47,7 +47,7 @@ from daedalus.atlas.telegram_client import (
     TelegramUnavailable,
     TgMessage,
 )
-from daedalus.stores.atlas import AtlasStore, RawItemResult
+from daedalus.stores.atlas import AtlasRemoved, AtlasStore, RawItemResult
 
 logger = logging.getLogger(__name__)
 
@@ -629,8 +629,13 @@ class TelegramImporter:
                 stats["failed_media"] += 1
                 self._skip(stats, message, exc.code)
                 continue
-            raw = await self.store.register_raw(
-                download.data, "tg", source_ref=f"tg:{message.chat_id}:{message.id}", mime=download.mime, filename=download.file_name)
+            try:
+                raw = await self.store.register_raw(
+                    download.data, "tg", source_ref=f"tg:{message.chat_id}:{message.id}", mime=download.mime, filename=download.file_name, way="import")
+            except AtlasRemoved:
+                # The same picture the operator deleted, sent again in another message: kept out with the rest.
+                stats["skipped_removed"] = int(stats.get("skipped_removed") or 0) + 1
+                continue
             files.append(raw)
             stats["files"] += 1
         text = "\n\n".join(texts).strip()
@@ -646,7 +651,11 @@ class TelegramImporter:
         if first.forward_user:
             # A person's public name: a key for their page, never something a lookup reads.
             forward = {**(forward or {}), "user": first.forward_user}
-        await self._submit(text, files, "tg", source_ref, first.date, job["id"], forward=forward, author=author_of(first))
+        try:
+            await self._submit(text, files, "tg", source_ref, first.date, job["id"], forward=forward, author=author_of(first))
+        except AtlasRemoved:
+            stats["skipped_removed"] = int(stats.get("skipped_removed") or 0) + len(group)
+            return
         stats["drops"] += 1
 
     async def _chat_title(self, bridge: ReadOnlyTelegramBridge, peer: str) -> str:

@@ -46,6 +46,7 @@ async def gather_week(db: Any, *, now: datetime) -> dict[str, Any]:
            WHERE p.kind = 'person' AND p.deleted_at IS NULL AND p.archived_at IS NULL AND o.deleted_at IS NULL AND o.updated_at >= ?
            GROUP BY p.slug ORDER BY n DESC, p.title LIMIT ?""", (since, PEOPLE_MAX))
     return {
+        "dismissed": await dismissed_kinds(db, now=now),
         "from": (now - timedelta(days=DAYS)).date().isoformat(), "to": now.date().isoformat(), "at": now.astimezone(UTC).isoformat(timespec="seconds"),
         "added": {"pages": int((added["pages"] if added else 0) or 0), "episodes": int((added["episodes"] if added else 0) or 0),
                   "drops": int(drops["n"]) if drops else 0},
@@ -56,20 +57,42 @@ async def gather_week(db: Any, *, now: datetime) -> dict[str, Any]:
     }
 
 
+DISMISSED_DAYS = 30
+DISMISSED_AT_LEAST = 2
+
+
+async def dismissed_kinds(db: Any, *, now: datetime) -> list[dict[str, Any]]:
+    """The kinds of suggestion the operator keeps turning away ("Never about this", or put off until it lapsed) at
+    least :data:`DISMISSED_AT_LEAST` times in the last :data:`DISMISSED_DAYS`, and not muted as a kind yet: the
+    review lists them with a button to mute the whole kind, since the weight alone only pushes them down into
+    this review rather than ending them. ``[{kind, n}]``, most dismissed first."""
+    since = (now - timedelta(days=DISMISSED_DAYS)).astimezone(UTC).isoformat()
+    rows = await db.fetchall(
+        """SELECT kind, count(*) AS n FROM atlas_nudges WHERE kind != 'remind' AND decided_at >= ?
+             AND (status = 'never' OR (status = 'expired' AND json_extract(action_json, '$.later_count') >= 3))
+             AND NOT EXISTS (SELECT 1 FROM atlas_nudge_mutes m WHERE m.subject = 'kind:' || atlas_nudges.kind)
+           GROUP BY kind HAVING count(*) >= ? ORDER BY n DESC, kind""", (since, DISMISSED_AT_LEAST))
+    return [{"kind": str(r["kind"]), "n": int(r["n"])} for r in rows]
+
+
 def empty(review: Mapping[str, Any]) -> bool:
-    """A week in which nothing was added, nothing settled and no thread is open: not posted."""
-    return not any(review["added"].values()) and not any(review["settled"].values()) and not review["threads"]
+    """A week in which nothing was added, nothing settled, no thread is open and no kind of suggestion was turned
+    away again and again: not posted."""
+    return not any(review["added"].values()) and not any(review["settled"].values()) and not review["threads"] and not review.get("dismissed")
 
 
-def current(review: Mapping[str, Any] | None, *, now: datetime) -> dict[str, Any] | None:
-    """The stored review while it is this week's, so Today drops last week's once the next is due."""
+def current(review: Mapping[str, Any] | None, *, now: datetime, muted: frozenset[str] = frozenset()) -> dict[str, Any] | None:
+    """The stored review while it is this week's, so Today drops last week's once the next is due; a kind muted
+    since it was written is no longer listed among the dismissed ones."""
     if not isinstance(review, Mapping) or not review.get("to"):
         return None
     try:
         made = datetime.fromisoformat(str(review["at"]))
     except ValueError:
         return None
-    return dict(review) if now - made < timedelta(days=DAYS) else None
+    if now - made >= timedelta(days=DAYS):
+        return None
+    return {**review, "dismissed": [d for d in review.get("dismissed") or [] if f"kind:{d.get('kind')}" not in muted]}
 
 
-__all__ = ["DAYS", "KV_KEY", "current", "empty", "gather_week"]
+__all__ = ["DAYS", "KV_KEY", "current", "dismissed_kinds", "empty", "gather_week"]

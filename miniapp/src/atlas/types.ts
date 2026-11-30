@@ -106,6 +106,8 @@ export type DropSource = "app" | "quick" | "desk";
 export type DropNode = { slug: string; title: string; kind: Kind; action: "created" | "patched"; version: number; deleted?: boolean };
 
 export type Drop = {
+  /** When the operator had deleted for good what this drop of his brings back (his fresh decision files it). */
+  revived?: string;
   id: string;
   raw_id: string | null;
   author_input: string;
@@ -220,7 +222,7 @@ export type AtlasView = (typeof VIEWS)[number];
 /** The tabs of Memory and of Sources, each its own address under the destination. */
 export const MEMORY_TABS = ["pages", "kinds", "graph", "journal"] as const;
 export type MemoryTab = (typeof MEMORY_TABS)[number];
-export const SOURCE_TABS = ["incoming", "telegram", "vault"] as const;
+export const SOURCE_TABS = ["incoming", "all", "telegram", "vault"] as const;
 export type SourceTab = (typeof SOURCE_TABS)[number];
 
 // What the assistant's routes answer (daedalus/extensions/api_atlas.py), field for field.
@@ -246,6 +248,8 @@ export type WeekReview = {
   pages: { slug: string; title: string }[];
   threads: { slug: string; title: string; what: string }[];
   people: { slug: string; title: string; n: number }[];
+  /** Kinds of suggestion turned away again and again in the last month, not muted yet. */
+  dismissed?: { kind: string; n: number }[];
 };
 export type Today = {
   brief: Brief | null;

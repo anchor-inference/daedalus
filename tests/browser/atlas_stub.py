@@ -808,7 +808,12 @@ class AtlasStub:
                  "headline": "даты: 2 · напоминания: 1", "offer_telegram": self.offer_telegram}
         nudges = [n for n in self._nudges().values() if n["status"] in ("shown", "queued")][:3]
         entries = self._journal()[:3]
-        return {"brief": brief, "nudges": nudges, "did": {"run_id": "run-night-1", "at": iso(self.now - timedelta(hours=6)), "summary": "Ночью свёл 12 страниц и связал 5",
+        muted = {m["subject"] for m in self._mutes}
+        review = {"from": (self.now - timedelta(days=7)).date().isoformat(), "to": self.now.date().isoformat(), "at": iso(self.now - timedelta(days=1)),
+                  "added": {"pages": 9, "episodes": 4, "drops": 31}, "settled": {"merged": 2, "linked": 5}, "pages": [self._page_ref(trip), self._page_ref(llm)],
+                  "threads": [], "people": [],
+                  "dismissed": [d for d in [{"kind": "synthesis", "n": 4}, {"kind": "person", "n": 2}] if f"kind:{d['kind']}" not in muted]}
+        return {"brief": brief, "review": review, "nudges": nudges, "did": {"run_id": "run-night-1", "at": iso(self.now - timedelta(hours=6)), "summary": "Ночью свёл 12 страниц и связал 5",
                                                             "entries": [{"id": e["id"], "at": e["at"], "action": e["action"], "summary": e["summary"]} for e in entries]},
                 "state": {"compiling": self.status()["archivist"]["compiling"], "unsettled": 7,
                           "spend": {"compile_today": 0.21, "life_24h": 0.04, "caps": {"compile": 1.0, "life": 0.25}}, "next_run_at": iso(self.now + timedelta(hours=9))}}
@@ -872,6 +877,12 @@ class AtlasStub:
             rows = self._nudges()
             if rest == ["mutes"] and method == "GET":
                 return _ok({"mutes": self._mutes})
+            if rest == ["mutes"] and method == "POST":
+                # As the host: only a whole kind is muted here, from the weekly review's list.
+                if not str(sent.get("subject") or "").startswith("kind:"):
+                    return _err(422, "only a kind is muted here")
+                self._mutes.append({"subject": str(sent["subject"]), "reason": str(sent.get("reason") or ""), "created_at": iso(datetime.now(UTC))})
+                return _ok({"mutes": self._mutes}, 201)
             if rest[:1] == ["mutes"] and len(rest) == 2 and method == "DELETE":
                 if not any(m["subject"] == rest[1] for m in self._mutes):
                     return _err(404, "no such mute")
@@ -942,11 +953,49 @@ class AtlasStub:
             return _ok({"episodes": episodes})
         if head == "removals":
             return self._removals(method, rest, one, sent)
+        if head == "sources" and not rest and method == "GET":
+            return _ok(self._sources(one))
         if head == "vocabulary" and method == "GET":
             counts = self.status()["kinds"]
             return _ok({"kinds": [{"word": k, "label_ru": k, "label_en": k, "count": counts.get(k, 0), "canonical": None, "status": "active"} for k in KINDS],
                         "relations": [{"word": r, "label_ru": r, "label_en": r, "inverse": None, "count": 0} for r in RELATIONS]})
         return None
+
+    def _sources(self, one: dict) -> dict:
+        """Sources → All as the host lists it: every raw, what it is, where from, the pages citing it, read or not."""
+        def group(raw: dict) -> str:
+            mime = raw["mime"]
+            return ("image" if mime.startswith("image/") else "voice" if mime.startswith("audio/") else "link" if raw.get("source_kind") == "web"
+                    else "message" if mime.startswith("text/") else "document")
+
+        def origin(raw: dict) -> dict:
+            ref = str(raw.get("source_ref") or "")
+            if ref.startswith("tg:"):
+                return {"kind": "telegram", "where": ref.split(":")[1]}
+            if ref.startswith("http"):
+                return {"kind": "web", "where": ref.split("/")[2]}
+            return {"kind": "drop", "where": ""}
+
+        rows = [] if self.blank else sorted(self.raws.values(), key=lambda r: r["created_at"], reverse=True)
+        needle = str(one.get("q") or "").casefold()
+        found = [r for r in rows if not needle or needle in (r["name"] + r.get("source_ref", "") + r.get("extracted_text", "")).casefold()]
+        groups: dict[str, int] = {}
+        for raw in found:
+            groups[group(raw)] = groups.get(group(raw), 0) + 1
+        if one.get("group"):
+            found = [r for r in found if group(r) == one["group"]]
+        citing: dict[str, list[dict]] = {}
+        for node in self.live():
+            for ref in node.get("raw_refs") or []:
+                citing.setdefault(str(ref), []).append({"slug": node["slug"], "title": node["title"]})
+        items = [{"id": r["id"], "group": group(r), "name": r["name"], "mime": r["mime"], "size": r["size"], "at": r["created_at"], "origin": origin(r),
+                  "state": "unread" if i % 7 == 3 else "set_aside" if i % 11 == 5 else "read",
+                  "pages": (citing.get(r["id"]) or citing.get(r["path"]) or [])[:3],
+                  "pages_total": len(citing.get(r["id"]) or citing.get(r["path"]) or [])} for i, r in enumerate(found)]
+        if one.get("state"):
+            items = [i for i in items if i["state"] == one["state"]]
+        offset, limit = int(one.get("offset") or 0), int(one.get("limit") or 200)
+        return {"items": items[offset:offset + limit], "total": len(items), "offset": offset, "groups": groups, "kept_out": {"lookup": 2, "import": 5}}
 
     def _removal_of(self, slugs: list[str], raws: list[str], *, rid: str, reason: str, suggested: str, by: str, session: str) -> dict:
         """A removal as the host's view draws it: the frozen pages, the sources by kind and size, what else it touches."""
