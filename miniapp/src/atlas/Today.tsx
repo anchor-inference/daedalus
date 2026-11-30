@@ -21,6 +21,7 @@ import { Button } from "../ui/primitives";
 import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
 import { invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
+import { Removals } from "./RemovalCard";
 import { PreviewCard, usePreview } from "./WikiView";
 import type { AssistantView, Brief, BriefItem, JournalEntry, Nudge, NudgeResult, Today, WeekReview } from "./types";
 
@@ -465,7 +466,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("today"))} toast={toast} embedded headless
                 banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
-                flow={<Offers sessionId={sessionId} toast={toast} />} placeholder={t("atlas.today.composer")} composerSave={save}
+                flow={<><Offers sessionId={sessionId} toast={toast} /><Removals sessionId={sessionId} toast={toast} phone={phone} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
           )}

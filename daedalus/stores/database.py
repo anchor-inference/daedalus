@@ -4858,6 +4858,74 @@ async def _atlas_memory(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _atlas_memory, foreign_keys_off=True))
 
+
+ATLAS_DECISIONS_SQL = """
+CREATE TABLE IF NOT EXISTS atlas_dismissals (
+    raw_id TEXT NOT NULL REFERENCES atlas_raw_items(id) ON DELETE CASCADE,
+    by_key TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (raw_id, by_key)
+);
+CREATE INDEX IF NOT EXISTS atlas_dismissals_by_key ON atlas_dismissals(by_key);
+
+CREATE TABLE IF NOT EXISTS atlas_tombstones (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('sha256', 'source')),
+    occurred_at TEXT,
+    removed_at TEXT NOT NULL,
+    removal_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS atlas_removals (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT '',
+    proposed_by TEXT NOT NULL CHECK (proposed_by IN ('assistant', 'operator')),
+    reason TEXT NOT NULL DEFAULT '',
+    suggested TEXT NOT NULL DEFAULT 'archive' CHECK (suggested IN ('archive', 'delete')),
+    sources INTEGER NOT NULL DEFAULT 0 CHECK (sources IN (0, 1)),
+    pages_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pages_json)),
+    raws_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(raws_json)),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'cancelled', 'expired')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    answered_at TEXT,
+    result_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(result_json))
+);
+CREATE INDEX IF NOT EXISTS atlas_removals_by_session ON atlas_removals(session_id, status, created_at DESC);
+"""
+
+
+async def _atlas_decisions(conn: aiosqlite.Connection) -> None:
+    """What the operator removed stays removed: the tables that remember it, and the pages already archived
+    by then remembered the same way. Before this, archiving a day episode handed its messages back to the
+    night's chronicle, which sealed the day again from them minutes later; the messages under every archived
+    episode, and those only archived pages cited, are dismissed here so the next night leaves them alone.
+    Open hygiene findings about an archived page are closed for the same reason. Every statement is safe to
+    run again: the tables are made only if absent and the rows inserted or ignored."""
+    for statement in _statements(ATLAS_DECISIONS_SQL):
+        await conn.execute(statement)
+    await conn.execute(
+        """INSERT OR IGNORE INTO atlas_dismissals(raw_id, by_key, at)
+           SELECT json_extract(item.value, '$.raw_id'), n.slug, n.archived_at
+           FROM atlas_nodes n, json_each(n.frontmatter_json, '$.unsealed_items') item
+           WHERE n.archived_at IS NOT NULL AND n.deleted_at IS NULL AND n.role = 'episode'
+             AND json_extract(item.value, '$.raw_id') IN (SELECT id FROM atlas_raw_items)""")
+    await conn.execute(
+        """INSERT OR IGNORE INTO atlas_dismissals(raw_id, by_key, at)
+           SELECT r.id, n.slug, n.archived_at
+           FROM atlas_nodes n, json_each(n.raw_refs_json) ref JOIN atlas_raw_items r ON r.id = ref.value OR r.path = ref.value
+           WHERE n.archived_at IS NOT NULL AND n.deleted_at IS NULL AND n.role = ''
+             AND NOT EXISTS (SELECT 1 FROM atlas_nodes o, json_each(o.raw_refs_json) oref
+                             WHERE o.deleted_at IS NULL AND o.archived_at IS NULL AND o.role = ''
+                               AND (oref.value = r.id OR oref.value = r.path))""")
+    await conn.execute(
+        """UPDATE atlas_lint_issues SET status = 'dismissed', resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE status = 'open' AND EXISTS (SELECT 1 FROM atlas_nodes n WHERE n.archived_at IS NOT NULL
+                                             AND n.slug IN (atlas_lint_issues.primary_slug, atlas_lint_issues.secondary_slug))""")
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _atlas_decisions))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

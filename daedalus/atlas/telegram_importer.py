@@ -108,7 +108,7 @@ class _Stopped(Exception):
 
 def empty_stats() -> dict[str, int]:
     return {"messages": 0, "drops": 0, "files": 0, "albums": 0, "skipped_large": 0,
-            "skipped_self_destructing": 0, "skipped_service": 0, "skipped_empty": 0, "failed_media": 0}
+            "skipped_self_destructing": 0, "skipped_service": 0, "skipped_empty": 0, "skipped_removed": 0, "failed_media": 0}
 
 
 def logical_groups(batch: Sequence[TgMessage], *, hold_trailing_album: bool) -> list[list[TgMessage]]:
@@ -587,6 +587,11 @@ class TelegramImporter:
             stats["skipped_service"] += len(group)
             return
         first = real[0]
+        album = f"tg:{first.chat_id}:{first.id}" + (f"-{real[-1].id}" if len(real) > 1 else "")
+        if await self.store.removed_sources([album, *(f"tg:{m.chat_id}:{m.id}" for m in real)]):
+            # The operator removed this message (and what was made of it) before: an import never brings it back.
+            stats["skipped_removed"] = int(stats.get("skipped_removed") or 0) + len(group)
+            return
         texts: list[str] = []
         if first.forwarded_from or first.forwarded_peer:
             origin = first.forwarded_from or await self._chat_title(bridge, first.forwarded_peer)

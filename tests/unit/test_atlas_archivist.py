@@ -43,7 +43,7 @@ from tests.unit.test_tool_surface import _manager
 EXPECTED_SURFACE = {
     "RawStore", "MediaAnalyze", "WebClip", "WikiSearch", "WikiList", "WikiRead", "WikiCreate", "WikiPatch", "WikiMerge", "WikiReshape",
     "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
-    "RemindMe", "Profile", "MemoryLookup", "ChatLookup",
+    "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "HistorySearch", "HistoryExpand",
 }

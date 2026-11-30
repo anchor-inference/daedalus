@@ -380,7 +380,8 @@ h1.atlas-article-title { margin: 0 0 var(--space-2); font-size: var(--fs-22); li
 .atlas-src-num { color: var(--fg-2); font-size: var(--fs-13); }
 .atlas-src-path { padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); background: var(--inset); font-size: var(--fs-12); overflow-wrap: anywhere; }
 .atlas-src-clips { margin: 0; padding: 0; list-style: none; color: var(--fg-3); font-size: var(--fs-12); }
-.atlas-src-clips li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-src-clips li { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.atlas-src-clips li .truncate { flex: 1; min-width: 0; }
 .atlas-src-sec { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--line); }
 .atlas-src-h { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; font-size: var(--fs-14); font-weight: 600; }
 .atlas-src-h .num { color: var(--fg-3); font-size: var(--fs-12); font-weight: 400; }
@@ -775,3 +776,51 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
   .atlas-legend-head { min-width: var(--ctl-h); justify-content: center; }
   .atlas-made { align-items: center; }
 }
+
+/* A removal waiting for the operator's press: the approval card's frame and voice, with what goes counted, the
+   titles to untick in a bounded scrolling list, what else it touches, and the two ways to go. */
+.atlas-removals { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-2) 0; min-width: 0; }
+.atlas-removal { gap: var(--space-3); }
+.atlas-removal .approval-question { font-size: var(--fs-15); font-weight: 600; }
+.atlas-removal-kinds { color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; overflow-wrap: anywhere; }
+.atlas-removal-why { padding-left: var(--space-3); border-left: 2px solid var(--line-strong); color: var(--fg); }
+.atlas-removal-flag { display: flex; align-items: center; gap: var(--space-2); color: var(--attention); font-size: var(--fs-13); }
+.atlas-removal-toggle { display: flex; align-items: center; gap: var(--space-2); min-height: var(--ctl-h); padding: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-14); font-weight: 500; cursor: pointer; text-align: left; }
+.atlas-removal-n { color: var(--fg-2); }
+.atlas-removal-kept { margin-left: auto; color: var(--fg-2); font-size: var(--fs-13); font-weight: 400; }
+.atlas-removal-list { display: flex; flex-direction: column; gap: var(--space-3); max-height: min(320px, 45vh); overflow: auto; padding: var(--space-2) var(--space-3); background: var(--inset); border: 1px solid var(--line); border-radius: var(--radius-md); overscroll-behavior: contain; }
+.atlas-removal-hint { color: var(--fg-2); font-size: var(--fs-12); }
+.atlas-removal-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.atlas-removal-gh { color: var(--fg-2); font-size: var(--fs-12); font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+.atlas-removal-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--ctl-h); min-width: 0; font-size: var(--fs-13); cursor: pointer; }
+.atlas-removal-row input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+.atlas-removal-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-removal-row:has(input:not(:checked)) .atlas-removal-t { color: var(--fg-3); text-decoration: line-through; }
+.atlas-removal-tag { flex: none; padding: 0 6px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--attention) 16%, transparent); color: var(--attention); font-size: var(--fs-12); }
+.atlas-removal-when { flex: none; color: var(--fg-2); font-size: var(--fs-12); }
+.atlas-removal-also { display: flex; flex-direction: column; gap: var(--space-1); }
+.atlas-removal-effect { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--fg); font-size: var(--fs-13); line-height: 1.45; overflow-wrap: anywhere; }
+.atlas-removal-effect .ic { flex: none; margin-top: 2px; color: var(--fg-2); }
+.atlas-removal-choice { display: flex; flex-direction: column; gap: 2px; color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
+.atlas-removal-choice b { color: var(--fg); font-weight: 600; }
+.atlas-removal-actions { flex-wrap: wrap; }
+.atlas-removal-done { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); color: var(--fg); font-size: var(--fs-13); }
+.atlas-removal-done .ic { flex: none; color: var(--fg-2); }
+@media (max-width: 1023px) {
+  .atlas-removal.phone .approval-actions .btn { width: 100%; }
+  /* The suggested way first, as the approval card puts the answer that lets the run go on first; cancel last. */
+  .atlas-removal.phone .atlas-removal-actions > .btn:last-child { order: -2; }
+  .atlas-removal.phone .atlas-removal-actions > .btn:nth-last-child(2) { order: -1; }
+  .atlas-removal.phone .atlas-removal-actions [data-action="removal-cancel"] { order: 3; }
+  .atlas-removal-row { min-height: var(--row-h-touch); }
+}
+/* Picking pages in Memory: a box per row and a bar that removes the picked set. The tools' row wraps, so the
+   fourth control is not cut off in the tree's narrow column. */
+.atlas-tree-tools > .atlas-tree-row { flex-wrap: wrap; height: auto; row-gap: var(--space-2); }
+/* In a sheet the sheet is the frame and names the task: the card's own border and eyebrow would say it twice. */
+.atlas-removal.bare { padding: 0; border: 0; background: none; }
+.atlas-removal.bare > .approval-eyebrow { display: none; }
+.atlas-tree-row.picking { cursor: pointer; }
+.atlas-tree-row.picking input { flex: none; width: 16px; height: 16px; margin: 0 var(--space-2) 0 0; accent-color: var(--primary); }
+.atlas-pick-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-top: 1px solid var(--line); background: var(--card); z-index: 1; }
+.atlas-pick-bar .grow { flex: 1; }

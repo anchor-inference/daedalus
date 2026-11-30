@@ -284,8 +284,12 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             return {"messages": counted, "known": counted is not None, "since_date": since_date.isoformat() if since_date else None,
                     "compiler": None, "usd": 0.0, "tokens": None, "measured": False, "usd_per_drop": 0.0,
                     "minutes": None, "confirm": False, "threshold_usd": 0.0}
+        # What the operator removed before is skipped, and the estimate says how much: a chat named by its number
+        # counts its own messages, Saved Messages (named "saved") every Telegram message removed.
+        prefix = f"tg:{chat_id}:" if chat_id.lstrip("-").isdigit() else "tg:"
+        removed = await service.store.removed_count(prefix, since=since.isoformat() if since else None)
         return {**await service.estimate(messages), "messages": counted, "known": counted is not None,
-                "since_date": since_date.isoformat() if since_date else None}
+                "since_date": since_date.isoformat() if since_date else None, "removed": removed}
 
     @api.get("/api/atlas/telegram/import/{job_id}")
     async def telegram_import_get(job_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

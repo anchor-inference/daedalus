@@ -791,8 +791,12 @@ async def apply_proposal(
     removed — before the error goes on, so the wiki never holds half a drop."""
     for patch in proposal.patches:
         validate_slug(patch.slug)
-        if await store.get_node(patch.slug, include_sensitive=True) is None:
+        found = await store.get_node(patch.slug, include_sensitive=True)
+        if found is None:
             raise ProposalInvalid(f"page {patch.slug} no longer exists")
+        if found.get("archived_at"):
+            # The operator archived it: a new message about the same thing must not write it back to life.
+            raise ProposalInvalid(f"page {patch.slug} is archived; it is restored only on the operator's word")
     why_default = reason or proposal.summary or "drop"
     applied = Applied()
     slugs: dict[str, str] = {}

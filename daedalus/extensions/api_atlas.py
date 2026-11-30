@@ -750,7 +750,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             # the ranked hits.
             seen = {i["slug"] for i in items}
             needle = q.strip().lower().replace("ё", "е")
-            for target in await s.store.link_targets(include_sensitive=True):
+            for target in await s.store.link_targets(include_sensitive=True, with_archived=True):
                 if len(items) >= limit:
                     break
                 if target["slug"] in seen or (kind and target["kind"] not in kind):
@@ -765,7 +765,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.get("/api/atlas/links")
     async def atlas_links(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         s = service()
-        targets = await s.store.link_targets(include_sensitive=True)
+        targets = await s.store.link_targets(include_sensitive=True, with_archived=True)
         newest = max((t["updated_at"] for t in targets), default="")
         version = hashlib.sha1(f"{newest}:{len(targets)}".encode()).hexdigest()[:16]
         return {"items": [{k: t[k] for k in ("slug", "title", "aliases", "kind", "sensitivity")} for t in targets], "version": version}

@@ -133,6 +133,30 @@ def walk(browser: Browser, base: str, query: str, states: list[State], out: Path
     return taken
 
 
+def removal_card(page: Page) -> None:
+    """The assistant's proposal in the conversation, scrolled into view."""
+    page.locator("[data-removal]").first.scroll_into_view_if_needed()
+
+
+def removal_list(page: Page) -> None:
+    page.locator("[data-action='removal-list']").first.click()
+    page.locator("[data-part='removal-list'] [data-slug]").nth(2).locator("input").click()
+    page.locator("[data-removal]").first.scroll_into_view_if_needed()
+
+
+def pick_pages(page: Page) -> None:
+    page.locator("[data-action='wiki-pick']").click()
+    for index in range(4):
+        page.locator(".atlas-tree-row.picking").nth(index).locator("input").click()
+
+
+def remove_picked(page: Page) -> None:
+    pick_pages(page)
+    page.locator("[data-action='wiki-remove']").click()
+    page.locator(".atlas-removal-sheet [data-removal]").wait_for()
+    page.locator(".atlas-removal-sheet [data-action='removal-list']").click()
+
+
 def stub_states() -> list[State]:
     from api_stub import ATLAS
 
@@ -218,7 +242,11 @@ def stub_states() -> list[State]:
         State("today-loading", "/atlas", "today", hold=r"/api/atlas/"),
         State("today-failed", "/atlas", "today", fail=r"/api/atlas/(today|status|brief|nudges)"),
         State("today-empty", "/atlas", "today", before=blank_on, after=blank_off),
+        State("today-removal", "/atlas", "today", wait="[data-removal]", act=removal_card),
+        State("today-removal-list", "/atlas", "today", wait="[data-removal]", act=removal_list),
         State("pages", "/atlas/memory/pages", "pages", main=True),
+        State("pages-pick", "/atlas/memory/pages", "pages", act=pick_pages),
+        State("pages-remove-sheet", "/atlas/memory/pages", "pages", act=remove_picked),
         State("pages-archived-list", "/atlas/memory/pages", "pages", act=lambda p: p.locator("[data-action='wiki-archived']").click()),
         State("pages-empty", "/atlas/memory/pages", "pages", before=blank_on, after=blank_off),
         State("page", "/atlas/memory/pages/tokyo-trip-2027", "page", main=True),

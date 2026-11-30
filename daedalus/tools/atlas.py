@@ -949,7 +949,10 @@ TOOLS = [atlas_ask]
 
 
 def build_archivist() -> list[Tool]:
-    """The Archivist's own tools and the read-only Telegram ones, guarded like every discovered tool."""
-    return [_guarded(t() if isinstance(t, type) else t) for t in (*ATLAS_TOOLS, *ATLAS_TELEGRAM_TOOLS)]
+    """The Archivist's own tools, its one way to remove a set, and the read-only Telegram ones, guarded like every
+    discovered tool."""
+    from daedalus.tools.atlas_removal import ATLAS_REMOVAL_TOOLS  # Lazy: it imports this module
+
+    return [_guarded(t() if isinstance(t, type) else t) for t in (*ATLAS_TOOLS, *ATLAS_REMOVAL_TOOLS, *ATLAS_TELEGRAM_TOOLS)]
 
 __all__ = ["ATLAS_TOOLS", "HOOK", "TOOLS", "WHY_REQUIRED", "build_archivist", "handed_pages", "handover_text", "search", "service_of"]
