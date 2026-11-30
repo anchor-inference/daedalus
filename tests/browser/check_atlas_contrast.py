@@ -149,7 +149,16 @@ AUDIT = r"""
       // What is drawn at the centre of the line: the text's own element, or one inside or around it.
       // An ellipsised line's range runs on past the dots; only what is drawn of it counts.
       // A line scrolled under its list's edge is clipped by the list, not covered by what stands beyond it.
-      const shown = box ? box.getBoundingClientRect() : { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
+      // Every box that clips counts, not only the nearest: a row's ellipsised title inside a scrolling list was
+      // measured against the title's own box, and the rows scrolled out of the list read as covered.
+      const shown = { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
+      for (let e = el; e && e !== document.body; e = e.parentElement) {
+        const st = getComputedStyle(e);
+        if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+        const c = e.getBoundingClientRect();
+        shown.left = Math.max(shown.left, c.left); shown.right = Math.min(shown.right, c.right);
+        shown.top = Math.max(shown.top, c.top); shown.bottom = Math.min(shown.bottom, c.bottom);
+      }
       const left = Math.max(r.left, shown.left), right = Math.min(r.right, shown.right);
       if (right - left < 1 || (r.top + r.bottom) / 2 < shown.top || (r.top + r.bottom) / 2 > shown.bottom) continue;
       const x = Math.min(Math.max((left + right) / 2, 0), innerWidth - 1), y = Math.min(Math.max((r.top + r.bottom) / 2, 0), innerHeight - 1);
