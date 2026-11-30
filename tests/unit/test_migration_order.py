@@ -439,7 +439,8 @@ async def test_the_memory_migration_opens_kinds_and_relations_and_keeps_every_at
         "atlas_journal_by_at", "atlas_journal_by_run", "sqlite_autoindex_atlas_nudges_1", "atlas_nudges_by_status",
         "atlas_nudges_by_subject", "sqlite_autoindex_atlas_nudge_mutes_1",
         "sqlite_autoindex_atlas_dismissals_1", "atlas_dismissals_by_key", "sqlite_autoindex_atlas_tombstones_1",
-        "sqlite_autoindex_atlas_removals_1", "atlas_removals_by_session",
+        "sqlite_autoindex_atlas_removals_1", "atlas_removals_by_session", "sqlite_autoindex_atlas_strikes_1",
+        "atlas_strikes_by_session",
     }
     assert after["triggers"] == before["triggers"]
     assert after["references"] == before["references"]

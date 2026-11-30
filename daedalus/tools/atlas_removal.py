@@ -33,12 +33,9 @@ def _counted(counts: dict[str, int]) -> str:
 @tool(
     name="WikiRemove",
     description=(
-        "Propose removing a SET of pages (and, with sources=true, the raw items they came from: files, messages, links) "
-        "for the operator to approve with one press. Name the set by slugs and/or a filter: kinds, role ('episode', '' for "
-        "ordinary pages), period_from/period_to (YYYY-MM-DD), import_job, cluster, person (slug), text (a search), archived "
-        "('live', 'only', 'also'). suggested='archive' (reversible) or 'delete' (for good). reason: one sentence in the "
-        "operator's language, shown on the card. Nothing is removed until he presses; he may untick pages. Use it for "
-        "every removal he asks for, one call for the whole set, never one page at a time."
+        "Propose removing a SET of whole pages (sources=true: their originals too) for his one press. slugs and/or a "
+        "filter: kinds, role, period_from/period_to, import_job, cluster, person, text, archived (live, only, also). "
+        "suggested archive or delete; reason: one sentence in his language. One call for the whole set."
     ),
 )
 async def wiki_remove(context: ToolContext, reason: str, slugs: list[str] | None = None, kinds: list[str] | None = None,

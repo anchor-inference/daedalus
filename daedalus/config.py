@@ -2054,6 +2054,7 @@ ATLAS_TOOLS = [
     "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
     "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount",
+    "WikiStrike", "WikiBulk", "WikiUndo", "RawRead", "LifeRun",
 ]
 """Everything the assistant of Atlas may call: the wiki's tools, the read-only Telegram ones, reading Daedalus's
 memory (never writing it), and reading back its own conversation. No shell, no file tools, no web beyond

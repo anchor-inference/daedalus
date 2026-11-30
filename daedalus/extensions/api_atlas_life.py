@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from daedalus.atlas.budget import life_spend
 from daedalus.atlas.ingest import CompilerUnavailable
 from daedalus.atlas.life import MANUAL_WAKES
-from daedalus.atlas.settle import UndoRefused
+from daedalus.atlas.settle import UNDOABLE, UndoRefused
 from daedalus.extensions.api_atlas import refusal, refused
 from daedalus.extensions.atlas import AtlasService, atlas_service, journal_row
 from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound
@@ -25,7 +25,6 @@ from daedalus.stores.atlas import AtlasConflict, AtlasError, AtlasNotFound
 if TYPE_CHECKING:
     from daedalus.app import Application
 
-UNDOABLE = ("unmerge", "unlink")
 
 
 class LifeRun(BaseModel):

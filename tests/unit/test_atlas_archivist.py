@@ -45,7 +45,8 @@ EXPECTED_SURFACE = {
     "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount",
+    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount", "WikiStrike", "WikiBulk", "WikiUndo", "RawRead",
+    "LifeRun",
 }
 """Written out rather than read from the config, so widening the allowlist is a change to this test too."""
 
