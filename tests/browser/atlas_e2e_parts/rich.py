@@ -39,7 +39,9 @@ def answer_style(host: Host, style: str) -> None:
 def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     page_ref = page_by_title(host, "MARK-first")
     slug = page_ref["slug"]
-    pictures = ok(host.api.get("/api/atlas/raw", params={"mime": "image"}))["items"]
+    # A picture whose file is still in the vault: the removal part before this one may have deleted some.
+    pictures = [item for item in ok(host.api.get("/api/atlas/raw", params={"mime": "image"}))["items"]
+                if host.api.get(f"/api/atlas/raw/{item['id']}", params={"variant": "thumb"}).status_code == 200]
     assert pictures, "the vault holds no picture to show"
     raw_id = pictures[0]["id"]
     host.model.archivist[:] = [
@@ -64,7 +66,10 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     assert card.inner_text().strip() == page_ref["title"], (card.inner_text(), page_ref["title"])
     expect(talk.locator(".rstat")).to_have_count(2)
     picture = talk.locator(f"button.ans-img[data-img='raw'][data-target='{raw_id}']")
-    expect(picture).to_have_class(re.compile(r"\bready\b"), timeout=15000)
+    try:
+        expect(picture).to_have_class(re.compile(r"\bready\b"), timeout=15000)
+    except AssertionError:
+        raise AssertionError(f"the kept picture {pictures[0]} was not drawn: {picture.evaluate('b => b.outerHTML')}") from None
     assert picture.locator("img").evaluate("img => img.naturalWidth") > 0, "the kept picture was not drawn"
     expect(talk.locator(".math .katex")).to_have_count(1, timeout=15000)
     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"), "a rich answer runs past the phone's screen"
