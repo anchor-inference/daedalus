@@ -1244,6 +1244,9 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         if tail == "messages" and request.method == "POST":
             posted = json.loads(request.post_data or "{}")
             return respond(route, ATLAS.chat_post(sid, str(posted.get("text", ""))))
+        if tail == "subagents" and request.method == "GET":
+            # Its helpers, drawn under the conversation: one at work on the operator's machine, one done in the container.
+            return respond(route, {"subagents": ATLAS.helpers()})
     if request.method != "GET":
         return respond(route, {"ok": True})
     if rel == "/api/events" and getattr(stub, "events", ""):

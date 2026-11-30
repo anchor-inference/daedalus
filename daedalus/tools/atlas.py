@@ -958,9 +958,8 @@ TOOLS = [atlas_ask]
 
 def build_archivist() -> list[Tool]:
     """The Archivist's own tools, its helpers and queries, and the read-only Telegram ones, guarded like every discovered tool."""
-    # Imported here: both modules build on this one's search and hand-over.
-    from daedalus.tools.atlas_helpers import ATLAS_HELPER_TOOLS
-    from daedalus.tools.atlas_query import ATLAS_QUERY_TOOLS
+    from daedalus.tools.atlas_helpers import ATLAS_HELPER_TOOLS  # Lazy: it imports this module's search and hand-over.
+    from daedalus.tools.atlas_query import ATLAS_QUERY_TOOLS  # Lazy: it imports this module's filter and service.
 
     return [_guarded(t() if isinstance(t, type) else t) for t in (*ATLAS_TOOLS, *ATLAS_HELPER_TOOLS, *ATLAS_QUERY_TOOLS, *ATLAS_TELEGRAM_TOOLS)]
 

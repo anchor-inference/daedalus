@@ -361,7 +361,7 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
     <article className="subagent-card" data-subagent={child.session_id} data-phase={phase}>
       <button type="button" className="subagent-card-head" onClick={onOpen} title={t("subagents.open.transcript")}>
         <span className="subagent-name truncate">{name}</span>
-        {place && child.where && <span className="subagent-place" data-where={child.where} title={t(`subagents.place.${child.where}.title`)}><Icon name={child.where === "host" ? "monitor" : "shield"} size={12} />{t(`subagents.place.${child.where}`)}</span>}
+        {place && child.where && <span className="subagent-place" data-where={child.where} title={t(`subagents.place.${child.where}.title`)} aria-label={t(`subagents.place.${child.where}`)}><Icon name={child.where === "host" ? "monitor" : "shield"} size={12} /><span className="subagent-place-word">{t(`subagents.place.${child.where}`)}</span></span>}
         <span className="subagent-chip" data-phase={phase}><span className={`sub-dot ${subagentState(child)}`} aria-hidden="true" /><Icon name={PHASE_ICON[phase]} size={12} />{t(PHASE_WORD[phase])}</span>
         <span className="grow" />
         {when && <span className="subagent-when" title={whenTitle}>{when}</span>}

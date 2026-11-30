@@ -780,4 +780,10 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
    plainly, since one on the operator's machine is a different thing to trust and to stop. */
 .atlas-helpers { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0; min-width: 0; }
 .subagent-place { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 2px 7px 2px 6px; border-radius: var(--radius-xs); font-size: var(--fs-12); font-weight: 500; white-space: nowrap; color: var(--fg-2); background: color-mix(in srgb, var(--fg-2) 12%, transparent); }
-.subagent-place[data-where="host"] { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.subagent-place[data-where="host"] { --tone: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+/* The chips' tones were read on a light page at 4.3:1; here they lean towards the text colour until they read. */
+.atlas-helpers .subagent-chip, .atlas-helpers .subagent-place[data-where="host"] { color: color-mix(in srgb, var(--tone) 70%, var(--fg)); }
+/* The task's two lines unfold on a press, so on a phone they are a control and take a finger's height. */
+.atlas-helpers .subagent-brief { min-height: var(--row-h-touch); }
+/* On a phone the mark keeps only its icon: with the word too, the helper's name was cut to four letters. */
+@media (max-width: 480px) { .atlas-helpers .subagent-place-word { display: none; } .atlas-helpers .subagent-place { gap: 0; padding: 3px 5px; } }
