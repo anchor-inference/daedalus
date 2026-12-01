@@ -368,7 +368,28 @@ def after_restart(page: Any, host: Host) -> None:
 base.AFTER.append(("nudges", after_restart))
 
 
+CLEAR_OF_MIDNIGHT = timedelta(minutes=8)
+"""Longer than the part takes. The host counts "shown today" and the brief's day by the clock, and so do the part's
+own expectations; a run that crossed a midnight (UTC, or the machine's own, at which the host's day turns) counted
+yesterday's suggestions against today's budget and failed."""
+
+
+def clear_of_midnight(now: datetime | None = None) -> float:
+    """Seconds to wait so the part runs inside one day by both clocks: none unless a midnight is near."""
+    moment = now or datetime.now(UTC)
+    wait = 0.0
+    for clock in (moment.astimezone(UTC), moment.astimezone()):
+        midnight = (clock + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        if midnight - clock < CLEAR_OF_MIDNIGHT:
+            wait = max(wait, (midnight - clock).total_seconds() + 5)
+    return wait
+
+
 def run(host: Host, browser: Browser, word: Any) -> None:
+    wait = clear_of_midnight()
+    if wait:
+        print(f"  nudges: a midnight is {wait:.0f} s away; starting after it")
+        time.sleep(wait)
     bot, device, previous = _attach(host)
     try:
         _clear_queue(host)

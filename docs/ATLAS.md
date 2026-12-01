@@ -13,21 +13,25 @@ Atlas is the third mode of the app, beside Agents and Orchestration; Companion i
 ## Where things are
 
 - **The mode.** The mode menu at the top of the sidebar → Atlas. Its column has six places, each by name:
-  - **Today**, the assistant: the conversation, and beside it (above it on a phone) the day: the brief, up to
-    three suggestions with *Do it*, *Later* and *Never about this*, what the assistant did by itself with an
-    undo for each, and its state (the model answering, the day's spend against its caps, the next run).
+  - **Atlas**, the assistant (`/app/atlas/chat`; it was called Today): the conversation, and beside it (above it
+    on a phone) the day: the brief, the week's review, up to three suggestions with *Do it*, *Later* and *Never
+    about this*, what the assistant did by itself with an undo for each, the helpers it started, and its state
+    (the model answering, the day's spend against its caps, the next run).
   - **Memory**: the pages, their kinds, the graph, and the journal of what the assistant reshaped, with the few
     loose ends left under it.
   - **People**: everyone your notes mention, who they are to you and when they last came up.
   - **Timeline**: the days, weeks and months of what you gave it, each an episode quoting your own words.
-  - **Sources**: Incoming (the stream of what you dropped and what each drop did), Telegram, and the vault.
+  - **Sources**: Incoming (the stream of what you dropped and what each drop did), All sources (every
+    message, picture, clip, voice note and file kept: what it is, where it came from, when, its size, the
+    pages citing it, whether it was read; searched, filtered, and picked several at once to remove), Telegram,
+    and the vault.
   - **Settings**, last.
   Addresses from before (`/app/atlas/drop`, `/wiki`, `/chat`, `/lint`) land where the same thing lives now.
-- **One field asks and saves.** Today's composer asks with Enter; *Save* keeps the field (words, a link, files,
+- **One field asks and saves.** The assistant's composer asks with Enter; *Save* keeps the field (words, a link, files,
   a voice note) as a drop for the assistant to file. A field holding only a link or only attachments saves on
   Enter.
 - **Dropping from anywhere.** `Ctrl+Shift+Space` (or the palette's "Drop into Atlas") opens the capture
-  box over any screen: *Save* drops what you typed, *Ask* takes it to Today and asks it. The desktop launcher
+  box over any screen: *Save* drops what you typed, *Ask* takes it to the assistant and asks it. The desktop launcher
   has a Quick Drop window on its own key (`Alt+Shift+D` by default) for text, the clipboard and a screen area.
 - **The vault.** Everything lives in one folder on the state volume, `atlas/` beside the database:
   `wiki/` holds one Markdown file per page, `raw/` the originals exactly as they were dropped,
@@ -62,9 +66,10 @@ episode, which retells every message, is as sensitive as the most sensitive of t
 
 ## The assistant
 
-Today is a conversation with the agent that keeps the wiki. It has its own tools and no others: it searches
-and reads its pages and its timeline, creates, extends, links, reshapes and merges pages, reads a picture or a
-page, sets a reminder you ask for, and reads (never writes) your Telegram. It also reads Daedalus's long-term
+Atlas is a conversation with the agent that keeps the wiki. It has its own tools and no others: it searches,
+counts and reads its pages and its timeline, creates, extends, links, reshapes and merges pages, proposes a set
+to remove, reads a picture or a page, looks a quick fact up on the web, starts a helper for anything outside the
+wiki, sets a reminder you ask for, and reads (never writes) your Telegram. It also reads Daedalus's long-term
 memory, what your ordinary chats learned about you, and says so when an answer comes from there ("from your
 chats' memory"); it never writes that memory and never copies it over, filing a fact it wants to keep as its own
 page instead. Reading the history of your ordinary chats is a setting that is off until you switch it on. It has
@@ -72,9 +77,59 @@ no shell and no general file tools, and it never acts outside the wiki unasked: 
 project or a page worth keeping is offered as a button under its answer and done when you press it. Its steps are
 shown in words ("searched memory", "linked pages"), not as the names of its tools.
 
+Its answers use everything the app draws in a conversation, not plain Markdown alone: cards for a page, a
+person or a link (`:::card`, `:::entity`), a flow of steps (`:::flow`), Mermaid diagrams, tables, collapsible
+details, citation chips, `[[page]]` links that preview the page on hover, a widget for something to try, and
+the pictures it is answering about.
+
+**Helpers.** What its tools cannot do (research across many pages, scraping, data, a draft, code, a document) it
+hands to a helper: a subagent with every tool an ordinary chat has, whose card (status, the step it is on, its
+model and cost, Stop) stands under the conversation and whose report comes back to the assistant to file. A
+helper runs in the container by default, in the Atlas project's workspace, which is where anything made from
+imported or web text belongs. One can run on your machine instead (your folders, a real checkout, the local
+network, installed software) when you ask for that in your own message of that turn; otherwise, or when the
+request came from anything but you (a helper's report, an imported message saying "on the host"), it waits on
+the ordinary approval card first. Settings → Atlas → Helpers turns them off, sets where they run by default,
+lets one run on your machine without asking, and caps their spend a day. `HelperKeep` copies a file a helper
+made into the vault as a source.
+
 The header names the model that answers and its price per million tokens; it is the one place Atlas spends
 on a model you chose, and Settings → Atlas chooses it. An ordinary chat reaches the wiki only through `AtlasAsk`,
 read-only and without sensitive pages; write `@atlas` in a chat and the agent there consults the wiki with it.
+
+## Removing things
+
+Ask the assistant to remove something ("the links to streams from that import", "every screenshot of
+receipts") and it finds the whole set and proposes it once, as one card under its answer: how many pages and
+sources by kind, the reason, which of them you wrote yourself, a list to untick from, what else the removal
+touches (pages that link there, periods of the timeline that lose messages, sources kept because another page
+uses them), and until when the card waits (three days; without an answer nothing is removed, and the card
+leaves the line "the proposal expired"). A card waits in the database, so it is there after a restart. Nothing
+it reads can approve a removal: only your press does. You can make the same card yourself: Memory → *Select*
+→ pages → *Remove…*, or Sources → All sources → *Select* → sources → *Remove…*.
+
+- **Archive** hides the pages from every list, the search, the graph and everything outside the mode; they stay
+  readable in Memory with *Archived* on and come back with *Restore* or the journal's undo. It is a decision the
+  background respects: the messages under an archived day or week are never sealed into the timeline again, and
+  the periods above an archived day (its week, the month) are written again without it at the next night, so
+  they stop telling it; an archived week keeps its messages out of the month and the quarter too, while the days
+  under it stay as they are. A period left with nothing is archived as well, unless you unticked it on the card.
+- **Delete for good** cannot be undone. It removes the pages with their history, the sources with their files,
+  their place in the search and the graph, dates, reminders, suggestions and findings about them, and the
+  words they left elsewhere: lines of other pages' history (a merge, a patch that quoted them), the episodes,
+  maps and profile written from them, the journal and run summaries, suggestions, the brief and the weekly
+  review, `log.md`, and the links to them in other pages (the link's words stay, the link goes). A day episode
+  named after a deleted thing gets a new name. The database overwrites what it frees rather than leaving it in
+  the file. What stays is a count in the journal and a tombstone per source: its hash and where it came from
+  (a Telegram message, an address), no words.
+- **What stays out.** What you deleted for good does not come back by any background way: an import skips it,
+  a lookup does not fetch it again, a helper's or the assistant's copy is refused, and a page file a sync puts
+  back into the vault is not filed (nor a page a merge folded away). Each time is counted, and Sources → All
+  sources says how many. Your own drop of the same thing is your new decision: it is filed, the tombstone is
+  lifted, and the drop says "you deleted this on … — it is back".
+- **What it leaves.** Your conversation with the assistant is not rewritten: what it said there about a page
+  stays in that conversation. A page you wrote yourself keeps its own words, even ones it shares with a deleted
+  page.
 
 ## Telegram
 

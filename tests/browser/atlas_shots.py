@@ -66,7 +66,14 @@ class State:
     sizes: list[tuple[int, int]] = field(default_factory=lambda: [PHONE, WIDE])
 
 
+TALL = int(os.environ.get("TALL", "0") or 0)
+"""A window this tall instead of the usual sizes, phone and wide, dark, Russian: a settings page or a list is then
+seen whole in one picture, where the usual window shows its first screen only."""
+
+
 def shots_for(state: State, first: bool) -> list[tuple[tuple[int, int], str, str]]:
+    if TALL:
+        return [((PHONE[0], TALL), "dark", "ru"), ((WIDE[0], TALL), "dark", "ru")]
     out = [(size, "dark", "ru") for size in state.sizes]
     if state.main:
         out += [(LAPTOP, "dark", "ru"), (WIDE, "dark", "en")]
@@ -138,6 +145,12 @@ def removal_card(page: Page) -> None:
     page.locator("[data-removal]").first.scroll_into_view_if_needed()
 
 
+def strike_list(page: Page) -> None:
+    page.locator("[data-action='strike-list']").first.click()
+    page.locator("[data-part='strike-list'] [data-slug]").nth(1).locator("input").click()
+    page.locator("[data-strike]").first.scroll_into_view_if_needed()
+
+
 def removal_list(page: Page) -> None:
     page.locator("[data-action='removal-list']").first.click()
     page.locator("[data-part='removal-list'] [data-slug]").nth(2).locator("input").click()
@@ -155,6 +168,14 @@ def remove_picked(page: Page) -> None:
     page.locator("[data-action='wiki-remove']").click()
     page.locator(".atlas-removal-sheet [data-removal]").wait_for()
     page.locator(".atlas-removal-sheet [data-action='removal-list']").click()
+
+
+def pick_sources(page: Page) -> None:
+    page.locator("[data-action='sources-pick']").click()
+    for index in range(3):
+        page.locator(".atlas-srclist-row.picking").nth(index).locator("input").click()
+    page.locator("[data-action='sources-remove']").click()
+    page.locator(".atlas-removal-sheet [data-removal]").wait_for()
 
 
 def stub_states() -> list[State]:
@@ -236,6 +257,18 @@ def stub_states() -> list[State]:
 
     blank_on, blank_off = flag("blank")
     rich_on, rich_off = check_atlas_rich.seeded()
+
+    def busy_on() -> None:
+        rich_on()
+        ATLAS.helper_waiting = True
+
+    def busy_off() -> None:
+        rich_off()
+        ATLAS.helper_waiting = False
+
+    def to_end(page: Page) -> None:
+        page.locator("[data-atlas-helpers]").wait_for(timeout=10000)
+        page.locator("[data-removal]").first.scroll_into_view_if_needed()
     empty_on, empty_off = flag("empty")
     arch_on, arch_off = mark(archived, archived=True)
     doubt_on, doubt_off = mark(unsettled, settled=False, doubt={"question": "Это про ремонт кухни или про дачу?"})
@@ -246,7 +279,11 @@ def stub_states() -> list[State]:
         State("today-empty", "/atlas", "today", before=blank_on, after=blank_off),
         State("today-removal", "/atlas", "today", wait="[data-removal]", act=removal_card),
         State("today-removal-list", "/atlas", "today", wait="[data-removal]", act=removal_list),
+        State("today-strike-list", "/atlas", "today", wait="[data-strike]", act=strike_list),
         State("today-rich", "/atlas", "today", before=rich_on, after=rich_off, wait=".atlas-today-talk .rchart"),
+        # Everything at once, as a busy day leaves the conversation: a rich answer, a removal waiting for his
+        # press, a helper on his machine waiting for an approval and one that finished with its report.
+        State("today-busy", "/atlas", "today", before=busy_on, after=busy_off, wait="[data-removal]", act=to_end),
         State("pages", "/atlas/memory/pages", "pages", main=True),
         State("pages-pick", "/atlas/memory/pages", "pages", act=pick_pages),
         State("pages-remove-sheet", "/atlas/memory/pages", "pages", act=remove_picked),
@@ -293,6 +330,8 @@ def stub_states() -> list[State]:
         State("tg-failed", "/atlas/sources/telegram", "telegram", before=importing("failed", 870)),
         State("tg-try-day", "/atlas/sources/telegram", "telegram", before=signed_in, act=try_day),
         State("vault", "/atlas/sources/vault", "vault", main=True),
+        State("sources-all", "/atlas/sources/all", "sources-all", main=True, wait=".atlas-srclist-row"),
+        State("sources-all-remove", "/atlas/sources/all", "sources-all", wait=".atlas-srclist-row", act=pick_sources),
         State("settings", "/atlas/settings", "settings", main=True),
         State("app-settings", "/settings/atlas", "settings"),
         State("capture", "/atlas", "capture", act=capture),
@@ -360,6 +399,7 @@ def host_states(host: Any) -> list[State]:
         State("incoming", "/atlas/sources/incoming", "incoming", main=True),
         State("telegram", "/atlas/sources/telegram", "telegram", main=True),
         State("vault", "/atlas/sources/vault", "vault"),
+        State("sources-all", "/atlas/sources/all", "sources-all"),
         State("settings", "/atlas/settings", "settings"),
         # The host's own refusal for a page that is not there: the page words it, never "Atlas node not found: <slug>".
         State("page-missing", "/atlas/memory/pages/no-such-page", "page"),

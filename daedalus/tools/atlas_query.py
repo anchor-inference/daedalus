@@ -51,12 +51,9 @@ def _any_of(column: str, terms: list[str]) -> tuple[str, list[str]]:
 @tool(
     name="WikiCount",
     description=(
-        "Count exactly instead of searching and adding up. of='pages' counts live pages, grouped by kind, role, month (when "
-        "it happened), sensitivity, settled or parent; the filters are WikiSearch's (kinds, role, period_from/period_to, "
-        "person, episode, import_job, settled, archived=true for the archive). of='raws' counts the originals in raw/, "
-        "grouped by source (tg, web, file, voice, drop), form (picture, text, link, file, recording), month or status, "
-        "within period_from/period_to and source. words narrows either to items whose text holds ANY of the given words "
-        "(page title, aliases, summary and body; a raw's text as read). Each group comes with a few examples to check against."
+        "Count exactly, never by adding up searches. of='pages' by kind, role, month, sensitivity, settled or parent, "
+        "with WikiSearch's filters (archived=true for the archive); of='raws' by source, form, month or status. words: "
+        "items holding ANY of them."
     ),
 )
 async def wiki_count(context: ToolContext, of: str = "pages", by: str = "kind", words: list[str] | None = None, kinds: list[str] | None = None,

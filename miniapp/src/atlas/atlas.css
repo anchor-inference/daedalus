@@ -100,6 +100,8 @@
 /* The model that read a drop and its cost: quiet, as a byline is, and the first thing to give way. */
 .atlas-drop-spend { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font-size: var(--fs-12); }
 /* A drop kept without being read, and a page that is unread or archived: a note, not an alarm. */
+.atlas-drop-revived { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
+.atlas-drop-revived .ic { flex: none; }
 .atlas-unread { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: color-mix(in srgb, var(--state-waiting) 10%, var(--card)); color: var(--fg); font-size: var(--fs-13); }
 .atlas-unread .ic { color: var(--state-waiting); }
 .atlas-unread-text { flex: 1; min-width: 12ch; overflow-wrap: anywhere; }
@@ -587,6 +589,15 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-compile-paused { margin: 0; padding: 0 var(--space-2); color: var(--fg); font-size: var(--fs-13); }
 .atlas-compile > .btn { margin: var(--space-1) var(--space-2) 0; }
 .atlas-set-now { padding: var(--space-2) 0; }
+/* Compact (Settings' "Now" and the Telegram import) the panel is a short list of facts, not a column of buttons: on a
+   phone each line took a touch row's 44 px with muted 13 px words, four lines filled the screen while saying little,
+   and the lines sat a step to the right of the heading and the fields around them. Here a line is a dense row in the
+   reading ink on the same left edge, a long model name wraps rather than being cut, and the icons stay quiet. */
+.atlas-compile.compact { gap: 0; }
+.atlas-compile.compact .atlas-compile-row { min-height: var(--row-h-dense); padding-inline: 0; color: var(--fg); font-size: var(--fs-14); }
+.atlas-compile.compact .atlas-compile-row > span { white-space: normal; overflow-wrap: anywhere; }
+.atlas-compile.compact .atlas-compile-row > svg { flex: none; color: var(--fg-3); }
+.atlas-compile.compact > .btn { margin: var(--space-2) 0 0; }
 
 /* Today: the conversation in the middle, the day beside it where the window is wide (a column of 360 from 1280),
    above it as a card on a phone. The page never scrolls: the conversation scrolls inside itself, so the composer
@@ -803,7 +814,15 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-removal-effect .ic { flex: none; margin-top: 2px; color: var(--fg-2); }
 .atlas-removal-choice { display: flex; flex-direction: column; gap: 2px; color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
 .atlas-removal-choice b { color: var(--fg); font-weight: 600; }
+.atlas-removal-expires { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-2); font-size: var(--fs-13); line-height: 1.45; }
+.atlas-removal-expires .ic { flex: none; }
 .atlas-removal-actions { flex-wrap: wrap; }
+/* A strike lists each page with the changed line as it reads now (struck through) and as it would read after. */
+.atlas-strike-page { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); }
+.atlas-strike-page:last-child { border-bottom: 0; }
+.atlas-strike-diff { display: flex; flex-direction: column; gap: 2px; padding-left: calc(16px + var(--space-2)); font-size: var(--fs-13); line-height: 1.45; overflow-wrap: anywhere; }
+.atlas-strike-before { color: var(--fg-2); text-decoration: line-through; white-space: pre-line; }
+.atlas-strike-after { color: var(--fg); }
 .atlas-removal-done { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); color: var(--fg); font-size: var(--fs-13); }
 .atlas-removal-done .ic { flex: none; color: var(--fg-2); }
 @media (max-width: 1023px) {
@@ -824,6 +843,25 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-tree-row.picking input { flex: none; width: 16px; height: 16px; margin: 0 var(--space-2) 0 0; accent-color: var(--primary); }
 .atlas-pick-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-top: 1px solid var(--line); background: var(--card); z-index: 1; }
 .atlas-pick-bar .grow { flex: 1; }
+/* The mute under the sentence, not beside it: the day column is narrow, and beside it the sentence broke into four lines. */
+.atlas-review-dismissed .btn { grid-column: 2; justify-self: start; margin-top: var(--space-1); }
+/* Sources → All: one row a source, two lines (its name; where from, when, size, the pages citing it), a state at
+   the end. Fixed height, so the window's estimate is right and thousands of rows scroll without jumping. */
+.atlas-srclist-tools { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-3); }
+.atlas-srclist-search { width: 100%; }
+.atlas-srclist-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.atlas-srclist-count { color: var(--fg-2); font-size: var(--fs-13); }
+.atlas-srclist-rows { display: flex; flex-direction: column; }
+.atlas-srclist-row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--row-h-2); padding: var(--space-2) var(--space-1); border-bottom: 1px solid var(--line); min-width: 0; }
+.atlas-srclist-row.picking { cursor: pointer; }
+.atlas-srclist-row.picking.on { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.atlas-srclist-ico { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg-2); }
+.atlas-srclist-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.atlas-srclist-name { color: var(--fg); font-size: var(--fs-14); }
+.atlas-srclist-meta { display: flex; flex-wrap: wrap; column-gap: var(--space-2); row-gap: 0; min-width: 0; color: var(--fg-2); font-size: var(--fs-12); }
+.atlas-srclist-pages { min-width: 0; color: var(--fg-2); font-size: var(--fs-12); }
+.atlas-srclist-state { flex: none; font-size: var(--fs-12); color: var(--fg-2); }
+.atlas-srclist-state.unread { color: var(--state-waiting); }
 /* The assistant's helpers under its conversation: ordinary subagent cards, with where each one works marked
    plainly, since one on the operator's machine is a different thing to trust and to stop. */
 .atlas-helpers { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0; min-width: 0; }
@@ -835,3 +873,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-helpers .subagent-brief { min-height: var(--row-h-touch); }
 /* On a phone the mark keeps only its icon: with the word too, the helper's name was cut to four letters. */
 @media (max-width: 480px) { .atlas-helpers .subagent-place-word { display: none; } .atlas-helpers .subagent-place { gap: 0; padding: 3px 5px; } }
+/* On a phone the head of a helper's card had room for "Папка Downlo…" beside its place, its state and its time: the
+   name takes the first line whole and the marks follow on the second, which costs a line and says what it is. */
+@media (max-width: 480px) {
+  .atlas-helpers .subagent-card-head { flex-wrap: wrap; row-gap: 2px; padding-block: var(--space-2); }
+  .atlas-helpers .subagent-card-head > .subagent-name { flex: 1 1 100%; }
+}

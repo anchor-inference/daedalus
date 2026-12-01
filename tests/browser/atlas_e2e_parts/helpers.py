@@ -48,7 +48,11 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     approval = page.locator(".approval-card")
     expect(approval).to_be_visible(timeout=40000)
     expect(approval).to_contain_text(word("Start a helper on your machine?", "Запустить помощника на вашей машине?"))
-    expect(approval).to_contain_text("start a helper on your machine")
+    # The reason is the app's own sentence in the app's language, and the task is what Allow lets through: the
+    # host's English ("start a helper on your machine, …") is the agent's, never the card's.
+    expect(approval).to_contain_text(word("It would work on your machine", "Он будет работать на вашей машине"))
+    expect(approval).to_contain_text("Сравни поезда Токио–Киото по времени и цене")
+    expect(approval).not_to_contain_text("start a helper on your machine")
     shot(page, "helpers-host-card-phone")
     approval.locator("[data-action='allow']").click()
     card = page.locator(".atlas-helpers [data-subagent]").first

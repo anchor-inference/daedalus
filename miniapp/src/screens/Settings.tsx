@@ -22,6 +22,7 @@ import { FreeModels } from "./FreeModels";
 import { orchestratorPreset } from "../models";
 import { mainPreset } from "../main/model";
 import { Sheet } from "../ui/dialogs";
+import { DiffView } from "../previewparts";
 import { lang, plural, t } from "../i18n";
 import { Select, Segmented, SelectionList, Switch } from "../ui/index";
 import { Button, confirmDialog } from "../ui/primitives";
@@ -60,9 +61,10 @@ import { HitBody, hitCount, moveInList, usePageKeys } from "./settingssearch";
 import { AddProvider, ModelsSection } from "./ModelsSection";
 import { ProjectApprovals } from "./ProjectApprovals";
 
-function RulesEditor({ rules, fallback, onSave }: { rules: string; fallback: string; onSave: (rules: string) => void }) {
+function RulesEditor({ rules, fallback, stale, onSave }: { rules: string; fallback: string; stale?: { proposed: string; diff: string } | null; onSave: (rules: string) => void }) {
   const [text, setText] = useState(rules || fallback);
   const [dirty, setDirty] = useState(false);
+  const [changes, setChanges] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   useMoreBelow(field, text);
   useEffect(() => {
@@ -78,6 +80,23 @@ function RulesEditor({ rules, fallback, onSave }: { rules: string; fallback: str
           <textarea ref={field} className="field rules-editor-field" rows={10} aria-label={t("settings.rules.title")} value={text} onChange={(e) => (setText(e.target.value), setDirty(true))} />
         </div>
       </SetBlock>
+      {/* A saved copy of an earlier default never hears that the default moved on. Said once, quietly, with
+          the way to see the change and to take it; taking it fills the field and waits for Save, and the
+          lines the operator added to the old copy come along after the new default. */}
+      {stale && !dirty && (
+        <SetBlock className="rules-stale" data-rules-stale="">
+          <p className="rules-stale-text">{t("settings.rules.stale")}</p>
+          <div className="rules-stale-actions">
+            <Button size="sm" onClick={() => setChanges(true)}>{t("settings.rules.stale.show")}</Button>
+            <Button size="sm" onClick={() => (setText(stale.proposed), setDirty(true))}>{t("settings.rules.stale.take")}</Button>
+          </div>
+        </SetBlock>
+      )}
+      {stale && changes && (
+        <Sheet title={t("settings.rules.stale.title")} size="xl" className="prompt-review-sheet" onClose={() => setChanges(false)}>
+          <div className="prompt-review-diff"><DiffView text={stale.diff} /></div>
+        </Sheet>
+      )}
       <SetFoot>
         <Button variant="primary" disabled={!dirty} onClick={() => (onSave(text.trim() === fallback.trim() ? "" : text), setDirty(false))}>
           {t("common.save")}
@@ -884,7 +903,7 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
         return (
           <>
             <PromptChange onApplied={(rules) => setS({ ...s, prompt: { ...s.prompt, rules } })} />
-            <RulesEditor rules={s.prompt.rules} fallback={s.prompt.default_rules ?? ""} onSave={(rules) => save({ prompt: { rules } })} />
+            <RulesEditor rules={s.prompt.rules} fallback={s.prompt.default_rules ?? ""} stale={s.prompt.stale_default} onSave={(rules) => save({ prompt: { rules } })} />
           </>
         );
       case "approvals":

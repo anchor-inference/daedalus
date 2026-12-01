@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from daedalus.atlas import brief as atlas_brief
 from daedalus.atlas.nudges import Policy, nudge_dict
@@ -25,6 +25,11 @@ if TYPE_CHECKING:
 
 class ActBody(BaseModel):
     choice: Literal["do", "later", "never"]
+
+
+class MuteBody(BaseModel):
+    subject: str = Field(max_length=64)
+    reason: str = Field("", max_length=300)
 
 
 class OfferBody(BaseModel):
@@ -87,6 +92,16 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     async def atlas_nudge_mutes(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
         """What "Never about this" silenced, newest first, for the mode's Settings to list with an undo."""
         return {"mutes": await running().book.mutes()}
+
+    @api.post("/api/atlas/nudges/mutes", status_code=201)
+    async def atlas_nudge_mute(body: MuteBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Mute a whole kind of suggestion ("kind:<kind>"), from the weekly review's list of the kinds he keeps
+        turning away. Only kinds: a page or a subject is muted by answering its suggestion."""
+        assistant = running()
+        if not body.subject.startswith("kind:") or not body.subject.removeprefix("kind:").replace("_", "").isalnum():
+            raise refusal(422, "atlas.refused", "only a kind is muted here")
+        await assistant.book.mute(body.subject, body.reason or body.subject, datetime.now(UTC))
+        return {"mutes": await assistant.book.mutes()}
 
     @api.delete("/api/atlas/nudges/mutes/{subject:path}")
     async def atlas_nudge_unmute(subject: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

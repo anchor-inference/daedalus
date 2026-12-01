@@ -150,6 +150,10 @@ const APP_PATH_WHOLE = new RegExp(`^${APP_PATH.replace("&amp;", "&")}$`);
 
 function inline(s: string): string {
   const codes: string[] = [];
+  const stash = (html: string) => {
+    codes.push(html);
+    return ` ${STASH}${codes.length - 1}${STASH} `;
+  };
   // The sentinel is a private-use character nothing legitimately writes; text that carries it
   // could otherwise address a stashed element by number, so it is dropped before stashing.
   s = s.split(STASH).join("");
@@ -157,15 +161,17 @@ function inline(s: string): string {
     // A place in the app quoted as code is still a place: models put paths in backticks by habit,
     // and a setting's address the reader cannot click is half an answer.
     const place = APP_PATH_WHOLE.test(c) ? c : null;
-    codes.push(place ? `<a href="${escape(place)}" data-app-link><code>${escape(c)}</code></a>` : `<code>${escape(c)}</code>`);
-    return ` ${STASH}${codes.length - 1}${STASH} `;
+    return stash(place ? `<a href="${escape(place)}" data-app-link><code>${escape(c)}</code></a>` : `<code>${escape(c)}</code>`);
+  });
+  // A formula, after the code (a dollar quoted as code stays code) and before the emphasis, which
+  // would read the underscores and stars of TeX as italics. See INLINE_MATH_RE for what counts.
+  s = s.replace(INLINE_MATH_RE, (_, before: string, a?: string, b?: string) => before + stash(mathHtml((a ?? b) as string, false)));
+  if (!noteCtx) s = s.replace(ANSWER_IMAGE_RE, (whole, label: string, address: string) => {
+    const html = answerImage(unescapeLabel(label), address);
+    return html ? stash(html) : whole;
   });
   if (noteCtx) {
     // A note's own references, before anything else reads the brackets as a plain link.
-    const stash = (html: string) => {
-      codes.push(html);
-      return ` ${STASH}${codes.length - 1}${STASH} `;
-    };
     s = s.replace(NOTE_IMAGE_RE, (_, label: string, a?: string, b?: string) => stash(noteImage(label, (a || b) as string)));
     s = s.replace(NOTE_LINK_RE, (_, label: string, a?: string, b?: string) => stash(noteLink(label, (a || b) as string)));
     // The editor's stand-in while a pasted file is on its way up.
@@ -210,6 +216,46 @@ function inline(s: string): string {
   // A bare address in the text — "open /app/settings/voice#asr.transcriber" — is a link as well.
   s = s.replace(APP_BARE, (_, before: string, path: string) => `${before}<a href="${path}" data-app-link>${path}</a>`);
   return s.replace(/ \uE000(\d+)\uE000 /g, (_, i) => codes[Number(i)]);
+}
+
+// A formula inside a sentence: $…$ the way Pandoc reads it, so a price is never one. The opening
+// dollar is followed by a non-space, the closing one follows a non-space and is not followed by a
+// digit: "$5 and $10" and "$5-$10" stay money. \(…\) is the other spelling models use.
+const INLINE_MATH_RE = /(^|[^\\$\w])(?:\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<![\s\\])\$(?![\d$\w])|\\\(((?:[^\n])+?)\\\))/g;
+// A formula of its own: $$ on its own line (or the whole line), and \[ … \] the same way.
+const DISPLAY_MATH_OPEN_RE = /^\s*(\$\$|\\\[)(.*)$/;
+
+/** A formula as markup the math chunk draws when it arrives (hydrateRich); until then, and wherever
+ *  it never does (a test, a page with no script), the source in monospace, which still reads. */
+function mathHtml(tex: string, display: boolean): string {
+  const source = escape(tex.trim());
+  return display
+    ? `<div class="math math-display" data-tex="${source}" role="math" aria-label="${source}">${source}</div>`
+    : `<span class="math" data-tex="${source}" role="math" aria-label="${source}">${source}</span>`;
+}
+
+// A picture in an answer: ![words](address). The address is the model's, so it is drawn only by a
+// route the app already trusts for it: a web address through the host's card-picture route (the
+// browser never fetches it, see sources.tsx), a file Atlas keeps (raw:<id>) through Atlas's raw route,
+// and a path among the conversation's files through the session's own file route. Anything else (a
+// data: or javascript: address, another scheme) is not a picture and stays the text it was.
+const ANSWER_IMAGE_RE = new RegExp(String.raw`!\[` + NOTE_ESC + String.raw`\]\(\s*<?([^)\s<>]+)>?(?:\s+"[^"\n]*")?\s*\)`, "g");
+const RAW_ADDRESS_RE = /^raw:([0-9a-f]{8,64})$/;
+
+function answerImage(label: string, address: string): string | null {
+  let kind: "web" | "raw" | "file";
+  let target = address;
+  const raw = address.match(RAW_ADDRESS_RE);
+  if (/^https?:\/\//i.test(address)) kind = "web";
+  else if (raw) { kind = "raw"; target = raw[1]; }
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(address) || address.startsWith("//")) return null;
+  else kind = "file";
+  const name = label || (kind === "web" ? siteOf(address) : address.split("/").pop() || address);
+  const open = escape(t("md.image.open", { name }));
+  // A file of the conversation opens the way a cited file does: the session screen's viewer, with
+  // the conversation's other pictures a swipe away. The others open in the app-wide viewer.
+  const evidence = kind === "file" ? ` data-evidence="file" data-path="${escape(target)}"` : "";
+  return `<button type="button" class="ans-img" data-img="${kind}" data-target="${escape(target)}"${evidence} aria-label="${open}" title="${escape(name)}"><img alt="${escape(name)}" decoding="async"/><span class="ans-img-name">${escape(name)}</span></button>`;
 }
 
 /** The site's mark: its first letter until the favicon arrives (rich hydration fills it in). */
@@ -463,6 +509,41 @@ export function renderMarkdown(text: string): string {
         out.push(codeBlock([line, ...buf].join("\n")));
       }
       continue;
+    }
+    const display = line.match(DISPLAY_MATH_OPEN_RE);
+    if (display) {
+      const close = display[1] === "$$" ? "$$" : "\\]";
+      const rest = display[2];
+      const end = rest.lastIndexOf(close);
+      const buf: string[] = [];
+      let closed = false;
+      if (end >= 0 && rest.slice(end + close.length).trim() === "") {
+        buf.push(rest.slice(0, end));
+        closed = true;
+        i++;
+      } else {
+        if (rest.trim()) buf.push(rest);
+        let j = i + 1;
+        while (j < lines.length) {
+          const at = lines[j].lastIndexOf(close);
+          if (at >= 0 && lines[j].slice(at + close.length).trim() === "") {
+            buf.push(lines[j].slice(0, at));
+            closed = true;
+            break;
+          }
+          buf.push(lines[j]);
+          j++;
+        }
+        // A formula still arriving stays a line of text until its closing mark comes: half of one is
+        // an error on every token.
+        if (closed) i = j + 1;
+      }
+      if (closed && buf.join("").trim()) {
+        flush();
+        out.push(mathHtml(buf.join("\n"), true));
+        continue;
+      }
+      if (closed) continue;
     }
     const fence = line.match(/^\s*```([\w+#.-]*)\s*$/);
     if (fence) {

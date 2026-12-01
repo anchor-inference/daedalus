@@ -131,8 +131,12 @@ async def capture(
     url: str = "",
     source: Source = Source(),
     max_bytes: int = 25 * 1024 * 1024,
+    removed: str = "refuse",
 ) -> Captured:
     """Keep the original and open its drop: the only step a caller waits for.
+
+    ``removed="lift"`` is the operator's own hand: what he deleted for good is filed again and its trace says
+    so (see :meth:`AtlasStore.register_raw`); any other caller is kept out of what he deleted.
 
     Exactly one of ``data``, ``path`` and ``url`` may be given; ``text`` alone is a note, beside a
     file it is the operator's words about it. A file over ``max_bytes`` is refused before a byte is
@@ -170,9 +174,11 @@ async def capture(
     # A typed note is marked as one on its raw item: by type and name it is indistinguishable from a
     # dropped .txt file, and a note is a thought while a file is a file.
     raw = await store.register_raw(payload, source.kind, source.ref, mime, filename or "note.txt",
-                                   ocr_json={"form": "text"} if note else None, extracted_text=clean_text if note else "")
+                                   ocr_json={"form": "text"} if note else None, extracted_text=clean_text if note else "",
+                                   removed=removed, way="drop")
     drop = await store.create_drop(raw_id=raw.id, author_input="" if note else clean_text, status="queued", step="queued",
-                                   trace=[_trace("queued", raw=raw.id, deduplicated=raw.deduplicated, mime=mime)])
+                                   trace=[_trace("queued", raw=raw.id, deduplicated=raw.deduplicated, mime=mime,
+                                                 **({"revived": raw.revived} if raw.revived else {}))])
     duplicate_of = await store.earlier_drop_of_raw(raw.id, drop["id"]) if raw.deduplicated else None
     return Captured(raw, drop, duplicate_of)
 
@@ -1005,9 +1011,10 @@ class AtlasIngest:
         return self._locks.setdefault(drop_id, asyncio.Lock())
 
     async def submit(self, *, text: str = "", data: bytes | None = None, path: Path | None = None, filename: str = "",
-                     mime: str = "", url: str = "", source: Source = Source()) -> Captured:
+                     mime: str = "", url: str = "", source: Source = Source(), removed: str = "refuse") -> Captured:
         """Keep the drop and return at once; the caller runs :meth:`process` in the background."""
-        return await capture(self.store, text=text, data=data, path=path, filename=filename, mime=mime, url=url, source=source, max_bytes=self.max_bytes)
+        return await capture(self.store, text=text, data=data, path=path, filename=filename, mime=mime, url=url, source=source, max_bytes=self.max_bytes,
+                             removed=removed)
 
     async def run(self, **kwargs: Any) -> dict[str, Any]:
         """:meth:`submit` and :meth:`process` in one, for an importer that has no one waiting on the drop id."""
@@ -1160,7 +1167,9 @@ class AtlasIngest:
                 copy, title, meta = await self.extractors.fetch_page(url)
             except ExtractionError as exc:
                 return Extracted("", "link", url, {"url": url}, str(exc), exc.reason or "link_unreachable"), [raw.path]
-            clip = await self.store.register_raw(copy.encode("utf-8"), "web", url, "text/markdown", "clip.md", extracted_text=copy, ocr_json=meta, status="done")
+            # Only a hand drop holds a bare link (an import's message is text), so the copy is his decision too.
+            clip = await self.store.register_raw(copy.encode("utf-8"), "web", url, "text/markdown", "clip.md", extracted_text=copy, ocr_json=meta, status="done",
+                                                 removed="lift", way="drop")
             body = copy.split("\n\n", 1)[1] if "\n\n" in copy else copy
             return Extracted(body, "link", title, meta | {"clip": clip.path}), [raw.path, clip.path]
         if raw.ocr_json.get("form") == "text":
@@ -1408,7 +1417,7 @@ class AtlasIngest:
                 with contextlib.suppress(AtlasError, ValueError, OSError):
                     raw = await self.store.register_raw(item.text.encode("utf-8"), item.origin, item.url, "text/markdown", "source.md",
                                                         extracted_text=item.text, ocr_json={"form": "link", "looked_up": item.kind, "url": item.url,
-                                                                                            "title": item.title[:200]}, status="done")
+                                                                                            "title": item.title[:200]}, status="done", way="lookup")
                     item.raw_path = raw.path
         return found
 

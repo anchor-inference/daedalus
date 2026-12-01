@@ -45,7 +45,10 @@ EXPECTED_SURFACE = {
     "Timeline", "GraphLink", "GraphNeighbors", "GraphCommunities", "WikiLint", "BridgeCalendar", "BridgeDelegate", "SuggestNext",
     "RemindMe", "WikiRemove", "Profile", "MemoryLookup", "ChatLookup",
     "TgListChats", "TgReadChat", "TgSearchMessages", "TgDownloadMedia", "TgImportSavedMessages",
-    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount",
+    "HistorySearch", "HistoryExpand", "WebSearch", "Helper", "HelperKeep", "WikiCount", "WikiStrike", "WikiBulk", "WikiUndo", "RawRead",
+    "LifeRun",
+    # A frame drawn in the operator's browser with no network at all: nothing of a sensitive page can leave by it.
+    "Widget",
 }
 """Written out rather than read from the config, so widening the allowlist is a change to this test too."""
 
@@ -104,7 +107,7 @@ async def test_the_archivists_surface_is_exactly_its_list_and_nothing_the_host_a
         assert {"Exec", "Read", "Write", "WebFetch", "WebSearch", "SubAgent", "SpawnAgent", "Remember", "Recall", "ToolSearch", "McpEnable"} <= host
         assert not (host - EXPECTED_SURFACE) & own
         # The wiki's own tools are nobody else's: only the reader for ordinary chats is in the host's registry.
-        assert "AtlasAsk" in host and not (EXPECTED_SURFACE - {"HistorySearch", "HistoryExpand", "WebSearch"}) & host
+        assert "AtlasAsk" in host and not (EXPECTED_SURFACE - {"HistorySearch", "HistoryExpand", "WebSearch", "Widget"}) & host
         # A search on the web reads the world and changes nothing; the shell, the files and the browser a task
         # needs are a helper's, in a session of its own.
         assert not {"Exec", "Read", "Write", "WebFetch", "BrowserOpen", "SubAgent"} & own
@@ -387,7 +390,7 @@ async def test_a_hand_over_refuses_a_sensitive_page_by_name_and_sends_nothing(se
 
 
 async def test_a_shared_session_has_no_atlas_tool_at_all(settings: Settings, db: Database) -> None:
-    every = {"AtlasAsk", *EXPECTED_SURFACE} - {"HistorySearch", "HistoryExpand", "WebSearch"}
+    every = {"AtlasAsk", *EXPECTED_SURFACE} - {"HistorySearch", "HistoryExpand", "WebSearch", "Widget"}
     assert share_tools.withheld_names(every) == every
     assert {share_tools.kind_of(name) for name in every} == {"wiki"}
     manager = await _manager(settings, db)

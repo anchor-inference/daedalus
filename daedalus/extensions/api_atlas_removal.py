@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import Depends, FastAPI, Query
 from pydantic import BaseModel, Field
 
-from daedalus.atlas import removal
+from daedalus.atlas import removal, strike
 from daedalus.extensions.api_atlas import _answering, refusal
 from daedalus.extensions.atlas import AtlasService, atlas_service
 
@@ -30,7 +30,7 @@ class ProposeBody(BaseModel):
 
 
 class AnswerBody(BaseModel):
-    action: Literal["archive", "delete", "cancel"]
+    action: Literal["archive", "delete", "strike", "cancel"]
     keep: list[str] = Field(default_factory=list, max_length=removal.MAX_PAGES)
     keep_raws: list[str] = Field(default_factory=list, max_length=removal.MAX_PAGES)
 
@@ -44,8 +44,10 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     @api.get("/api/atlas/removals")
     async def atlas_removals(session: str = Query("", max_length=64), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """The removals of a conversation still waiting for the operator's answer (the card under the answer)."""
-        return {"removals": await removal.pending(service().store, session)}
+        """The removals of a conversation still waiting for the operator's answer (the card under the answer), and the
+        strikes, which wait on the same card."""
+        store = service().store
+        return {"removals": await removal.pending(store, session), "strikes": await strike.pending(store, session)}
 
     @api.post("/api/atlas/removals", status_code=201)
     async def atlas_removal_propose(body: ProposeBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -54,6 +56,13 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         with _answering():
             return await removal.propose(s, removal.Wanted(slugs=body.slugs, raws=body.raws, sources=body.sources),
                                          reason=body.reason.strip() or "-", suggested=body.suggested, proposed_by="operator")
+
+    @api.get("/api/atlas/sources")
+    async def atlas_sources(q: str = Query("", max_length=200), group: str = Query("", max_length=16), state: str = Query("", max_length=16),
+                            offset: int = Query(0, ge=0), limit: int = Query(removal.SOURCES_PAGE, ge=1, le=500),
+                            _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Every source the wiki keeps, for the Sources list: filtered, searched, one page at a time."""
+        return await removal.sources_page(service().store, text=q, group=group, state=state, offset=offset, limit=limit)
 
     @api.get("/api/atlas/removals/{removal_id}")
     async def atlas_removal(removal_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -65,4 +74,6 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         """The one press: archive, delete for good, or cancel; 409 when it was answered already or expired."""
         s = service()
         with _answering():
+            if strike.is_strike(removal_id):
+                return await strike.answer(s, removal_id, body.action, keep=body.keep, lang=s.language())
             return await removal.answer(s, removal_id, body.action, keep=body.keep, keep_raws=body.keep_raws, lang=s.language())

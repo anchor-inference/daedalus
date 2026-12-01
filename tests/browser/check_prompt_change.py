@@ -91,8 +91,53 @@ def run() -> None:
             assert posts[-1][0] == "approve"
             context.close()
             print(f"{width} {language}: request, progress, diff, discard, reload-safe review and apply passed")
+        stale_copy(browser)
         browser.close()
     assert not UNHANDLED.report()
+
+
+def stale_copy(browser) -> None:  # type: ignore[no-untyped-def]
+    """Saved rules that are a copy of an earlier default: a quiet note under the field, the change in a sheet, and
+    "take the new default" filling the field for Save, never saving by itself."""
+    for width, language in ((390, "ru"), (1440, "en")):
+        settings = copy.deepcopy(SETTINGS)
+        saved = "Working rules:\n- Verify results.\n\nOutput:\n- Use tables.\n\nMine:\n- Use uv."
+        proposed = "Working rules:\n- Verify results.\n- Keep changes focused.\n\nMine:\n- Use uv.\n"
+        diff = "--- Current working rules\n+++ Proposed working rules\n@@ -1,7 +1,5 @@\n Working rules:\n - Verify results.\n-\n-Output:\n-- Use tables.\n+- Keep changes focused.\n \n Mine:\n - Use uv.\n"
+        settings["prompt"] = {"rules": saved, "default_rules": "Working rules:\n- Verify results.\n- Keep changes focused.", "stale_default": {"proposed": proposed, "diff": diff}}
+        puts: list = []
+
+        def route_api(route, *, settings=settings, puts=puts):  # type: ignore[no-untyped-def]
+            path = urlsplit(route.request.url).path
+            if path == "/api/settings" and route.request.method == "GET":
+                return respond(route, settings)
+            if path == "/api/settings":
+                puts.append(route.request.post_data_json)
+                return respond(route, settings)
+            if path == "/api/prompt-change":
+                return respond(route, {"proposal": None, "models": []})
+            return stub(route)
+
+        context = browser.new_context(viewport={"width": width, "height": 900}, color_scheme="dark")
+        page = context.new_page()
+        page.route("**/api/**", route_api)
+        page.goto(f"{BASE}/settings/rules?lang={language}")
+        note = page.locator("[data-rules-stale]")
+        expect(note).to_be_visible(timeout=10000)
+        expect(note).to_contain_text("копия старых правил" if language == "ru" else "copy of an earlier default")
+        if directory := os.environ.get("PROMPT_SCREENSHOTS"):
+            note.scroll_into_view_if_needed()
+            page.screenshot(path=f"{directory}/prompt-stale-{width}-{language}.png")
+        note.get_by_role("button", name="Показать, что изменилось" if language == "ru" else "Show what changed").click()
+        sheet = page.locator(".sheet[role='dialog']").last
+        expect(sheet).to_contain_text("Use tables.")
+        page.keyboard.press("Escape")
+        note.get_by_role("button", name="Взять новые" if language == "ru" else "Take the new default").click()
+        expect(page.locator(".rules-editor-field")).to_have_value(proposed)
+        expect(page.locator("[data-rules-stale]")).to_have_count(0)
+        assert not puts, f"taking the new default saved by itself: {puts}"
+        context.close()
+        print(f"{width} {language}: a stale copy is noted, its change shown, and the new default taken for Save")
 
 
 if __name__ == "__main__":

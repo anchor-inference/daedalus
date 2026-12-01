@@ -91,20 +91,35 @@ async def test_what_the_assistant_archived_on_his_word_stays_archived_through_ev
     weeks = [e for e in before if e["level"] == "week"]
     assert len(days) == 6 and len(weeks) == 3, before
     gone = [d["slug"] for d in days[:4]] + [weeks[0]["slug"], await person(store)]
+    under = {w["slug"]: [c["slug"] for c in await store.episodes(period_from="2026-01-01", period_to="2027-01-01", level="day", include_sensitive=True)
+                         if c["parent_slug"] == w["slug"]] for w in weeks}
     for slug in gone:
         # As the assistant archived them: WikiReshape, outside any background run.
         await store.reshape_node(slug, "archive", actor="agent", reason="the operator asked to remove these")
-    calls = sum(ask.calls.values())
+    episodes_gone = [s for s in gone if s != gone[-1]]
+    removed_raws = {str(r["raw_id"]) for r in await store.db.fetchall(
+        f"SELECT raw_id FROM atlas_dismissals WHERE by_key IN ({','.join('?' for _ in episodes_gone)})", episodes_gone)}
+    calls = ask.calls.copy()
     ran = await every_wake(service)
     assert {"night", "material", "import_done"} <= set(ran)
     after = await episodes(store)
-    assert [e["slug"] for e in after] == [e["slug"] for e in before if e["slug"] not in gone], \
+    # A week every day of which was removed has nothing left to tell and goes to the archive with them; the periods
+    # above a removed day are written again without it, which is the only thing the model is asked.
+    emptied = [w for w, children in under.items() if w not in gone and children and all(c in gone for c in children)]
+    assert emptied, "the scene has a week all of whose days were removed"
+    assert [e["slug"] for e in after] == [e["slug"] for e in before if e["slug"] not in gone and e["slug"] not in emptied], \
         "no day or week came back: the chronicle does not write again from what was removed"
+    asked = ask.calls - calls
+    assert set(asked) <= {"atlas.life.rollup", "atlas.life.episode"}, asked
+    still_quoted = await store.db.fetchall(
+        f"""SELECT i.raw_id FROM atlas_episode_items i JOIN atlas_nodes n ON n.slug = i.episode_slug WHERE n.archived_at IS NULL AND n.deleted_at IS NULL
+            AND n.role = 'episode' AND json_extract(n.frontmatter_json, '$.level') != 'day' AND i.raw_id IN ({','.join('?' for _ in removed_raws)})""",
+        list(removed_raws))
+    assert still_quoted == [], "a live week or month still holds what was removed"
     still = {r["slug"] for r in await store.db.fetchall("SELECT slug FROM atlas_nodes WHERE archived_at IS NOT NULL AND deleted_at IS NULL")}
     assert set(gone) <= still
     people = await store.db.fetchall("SELECT slug FROM atlas_nodes WHERE kind = 'person' AND deleted_at IS NULL AND archived_at IS NULL")
     assert people == [], "the person page was neither restored nor made again"
-    assert sum(ask.calls.values()) == calls, "nothing was asked of the model about what was removed"
     open_issues = await store.db.fetchall(
         f"SELECT 1 FROM atlas_lint_issues WHERE status = 'open' AND (primary_slug IN ({','.join('?' for _ in gone)}) OR secondary_slug IN ({','.join('?' for _ in gone)}))",
         [*gone, *gone])
@@ -184,7 +199,7 @@ async def test_delete_for_good_takes_everything_and_leaves_tombstones(lived: tup
     assert not any(f.exists() for f in files), "the raw files are gone from the vault"
     assert not any((settings.atlas_dir / "wiki").rglob(f"{gone[0]}.md"))
     tombs = await store.db.fetchall("SELECT kind, count(*) n FROM atlas_tombstones GROUP BY kind")
-    assert {r["kind"]: r["n"] for r in tombs} == {"sha256": 18, "source": 18}
+    assert {r["kind"]: r["n"] for r in tombs} == {"sha256": 18, "source": 18, "page": 2}
     dump = json.dumps([dict(r) for r in await store.db.fetchall("SELECT summary, slugs_json FROM atlas_journal")], ensure_ascii=False)
     dump += json.dumps([dict(r) for r in await store.db.fetchall("SELECT * FROM atlas_removals")], ensure_ascii=False)
     assert not any(t in dump for t in titles) and not any(s in dump for s in gone), "no title or address of what was deleted is kept"
@@ -192,10 +207,12 @@ async def test_delete_for_good_takes_everything_and_leaves_tombstones(lived: tup
     refs = [str(r["source_ref"]) for r in await store.db.fetchall("SELECT source_ref FROM atlas_drops d JOIN atlas_raw_items r ON r.id = d.raw_id")]
     assert len(await store.removed_sources([f"tg:777:{n}" for n in range(1, 61)])) == 20, "18 deleted, 2 kept but dismissed"
     assert refs and await store.removed_count("tg:") == 20
-    calls = sum(ask.calls.values())
+    calls = ask.calls.copy()
     await every_wake(service)
     assert len([e for e in await episodes(store) if e["level"] == "day"]) == 4, "the two days are not written again from what stayed"
-    assert sum(ask.calls.values()) == calls
+    # The only call: the period above the deleted days written again without them.
+    assert set(ask.calls - calls) <= {"atlas.life.rollup"}
+    assert await store.episodes_to_rewrite() == []
 
 
 async def test_an_import_skips_what_the_operator_removed_and_counts_it(db: Database, settings: Settings) -> None:

@@ -16,6 +16,7 @@ import { pathFor, sessionPath } from "./router";
 import { peek } from "./store";
 import { fmtUsd, statusWord } from "./ui/components";
 import { ProviderMark } from "./ui/provider-mark";
+import { RichText } from "./sources";
 import { errorText, fmtTok } from "./ui";
 
 /** Several events of one run arrive together; the list is read once for the burst. */
@@ -338,6 +339,7 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
   place?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const phase = subagentPhase(child);
   const active = subagentActive(phase);
   const name = child.name || child.session_id;
@@ -383,7 +385,13 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
       {!report && held && <div className="subagent-note attn">{t("subagents.held")}</div>}
       {report && (report.summary || phase !== "done") && (
         <div className="subagent-report" data-cause={report.cause} data-subagent-report>
-          {report.summary && <p className="clamp-3">{report.summary}</p>}
+          {/* The report is the helper's answer, written in the answer shapes: drawn as the chat draws it, held
+              to a few lines' height until pressed, so a card of figures reads as figures and not as their syntax. */}
+          {report.summary && (
+            <div className={`subagent-report-body ${reportOpen ? "open" : ""}`} onClick={(e) => { if (!(e.target as HTMLElement).closest("a, button")) setReportOpen((v) => !v); }}>
+              <RichText className="answer subagent-report-text" text={report.summary} />
+            </div>
+          )}
           <span className={`subagent-delivery ${report.delivered && !held ? "ok" : "wait"}`}>
             <Icon name={report.delivered && !held ? "check" : "clock"} size={12} />
             {report.delivered && !held ? t("subagents.report.delivered", { when: relTimeLong(report.delivered_at ?? report.at, now) }) : held ? t("subagents.held") : t("subagents.report.waiting")}

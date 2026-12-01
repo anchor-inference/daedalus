@@ -11,6 +11,7 @@ import { plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { renderMarkdown } from "../md";
 import { RawHtml } from "../rawhtml";
+import { hydrateRich } from "../sources";
 import { api } from "../api";
 import { mergeTurns, nextSince } from "./model";
 import { feedEntries, receivedBody, receivedId } from "./agentmessages";
@@ -108,7 +109,7 @@ function FeedTurn({ turn, name }: { turn: StaffTurn; name: string }) {
         {spend && <span className="feed-turn-spend">{spend}</span>}
       </div>
       {turn.role === "assistant" ? (
-        html ? <RawHtml className="answer feed-answer" html={html} /> : null
+        html ? <RawHtml className="answer feed-answer" html={html} onWritten={hydrateRich} /> : null
       ) : (
         turn.text && <div className="feed-prompt">{fromAgent ? receivedBody(turn.text) : turn.text}</div>
       )}

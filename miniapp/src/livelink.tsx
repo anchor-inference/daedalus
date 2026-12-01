@@ -647,6 +647,10 @@ function LimitsBlock({ form, options, link, onChange, onRefuseUnpriced, errorUsd
                 <Icon name={(kind === "usd" ? measure.usd === "all" : measure.pct === "readings") ? "check" : "alert"} size={13} />
                 <span>{kind === "usd"
                   ? (measure.usd === "unpriced" ? t("live.measure.usd.unpriced", { models: measure.unpriced.join(", ") }) : t("live.measure.usd.all"))
+                    // A visitor's voice note is heard by a speech-to-text endpoint that has no price anywhere: under a
+                    // money limit it is the same question as an unpriced model, and the operator was only told when a
+                    // visitor's note was refused.
+                    + " " + t(form.allowUnpriced ? "live.measure.usd.voice.uncounted" : "live.measure.usd.voice")
                   : t(`live.measure.pct.${measure.pct}`)}</span>
               </div>
             )}

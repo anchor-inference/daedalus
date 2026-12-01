@@ -3,6 +3,7 @@
 // here touches the screen, so every state the pill can be in can be read back without a browser.
 
 import type { Question } from "./api";
+import { DICT, t } from "./i18n";
 
 export type ComposerStatus = "idle" | "running" | "waiting" | "failed" | "done" | "compacting";
 
@@ -277,7 +278,29 @@ export type Approval = {
 export const CHROME_ASK_TOOL = "BrowserAskOperatorChrome";
 
 const APPROVAL_RE = /Approval key: ([0-9a-f]{12})/;
-const REASON_RE = /needs (?:the operator's )?approval: (.+?) \(rule /;
+const REASON_RE = /needs (?:the operator's )?approval: (.+?) \(rule ([^)\s]+)\)/;
+const OWN_RULES_RE = /^the operator's rules ask before/;
+
+/** What a reason the app words names (the site, the app): the card's own line, as a command is for a shell call. */
+export function ruleTarget(rule: string, hostWords: string): string {
+  const found = rule === "browser.site" ? /open (\S+) in your own Chrome/.exec(hostWords)
+    : rule === "browser.network" ? /reaches (\S+) \(/.exec(hostWords)
+    : rule === "browser.sensitive" || rule === "computer.sensitive" ? / (?:on|in) (\S+)$/.exec(hostWords) : null;
+  return found?.[1] ?? "";
+}
+
+/**
+ * Why the policy asks, in the app's language. The host words its reasons for the agent, in English, and every
+ * card used to show that sentence in the Russian app too; the reasons are a fixed set of templates keyed by
+ * their rule, so the app words each one itself and the card's target (the command, path or address) stays on
+ * its own line. Only a reason no template covers — the auto-review's, which a model writes — is shown as it came.
+ */
+export function ruleReason(rule: string, hostWords: string): string {
+  if (rule && DICT[`approval.rule.${rule}`]) return t(`approval.rule.${rule}`);
+  if (OWN_RULES_RE.test(hostWords)) return t("approval.rule.own");
+  return hostWords;
+}
+
 const BLOCKED_RE = /Blocked by the auto-review: (.+?) \(rule review\.[a-z_]+\)/s;
 
 /** The reviewer's reason when a tool result is the auto-review's block (``block_text`` on the host), else null. */
@@ -330,11 +353,15 @@ export function pendingApproval(messages: readonly MessageLike[], seen: Readonly
       }
       // A browser action has no command, path or address to quote: the reason the host gave for asking
       // ("this would submit a form on …") is what says what Allow lets through.
-      const said = typeof a.command === "string" ? a.command : typeof a.path === "string" ? a.path : typeof a.url === "string" ? a.url : "";
-      const why = REASON_RE.exec(r.content)?.[1]?.trim() ?? "";
-      const detail = said || why;
+      // A helper's task is what Allow lets through, as a command is for a shell call.
+      const said = typeof a.command === "string" ? a.command : typeof a.path === "string" ? a.path : typeof a.url === "string" ? a.url
+        : call?.name === "Helper" && typeof a.task === "string" ? a.task : "";
+      const found = REASON_RE.exec(r.content);
+      const why = found ? ruleReason(found[2] ?? "", found[1].trim()) : "";
+      const target = said || (found ? ruleTarget(found[2] ?? "", found[1].trim()) : "");
+      const detail = target || why;
       const blocked = blockedReason(r.content);
-      const reason = said && why ? why.slice(0, 300) : "";
+      const reason = target && why ? why.slice(0, 300) : "";
       return { key, callId: r.id, tool: call?.name ?? "", detail: detail.split("\n")[0].slice(0, 160), ...(blocked ? { blocked } : {}), ...(reason ? { reason } : {}) };
     }
   }

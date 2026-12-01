@@ -119,6 +119,19 @@ def stale_trim_batch_chars(config: RuntimeConfig, context_window: int) -> int:
     return max(results.trim_batch_chars, by_window)
 
 
+ATLAS_RESULTS = {"tool_result_fresh_count": 4, "tool_result_stale_max_chars": 700, "tool_result_stale_trim_batch_chars": 8_000,
+                 "tool_result_stale_trim_min_share": 0.0}
+"""How the Atlas assistant's old tool results are cut. Its results are lists and pages it has answered from
+by the next turn, and they were most of what every call carried (50 to 110 thousand tokens a call in the
+real conversation). The cuts come in batches of a few results just past the newest four, near the end of the
+request, so a prefix cache loses only that tail; the whole-view share rule the other roles keep is for
+conversations whose results are files read again and again."""
+
+
+def _for_role(role: str, rc: Any) -> Any:
+    return rc.model_copy(update=ATLAS_RESULTS) if role == "atlas" else rc
+
+
 UNCAPPED_TURNS = 1_000_000
 """What the core is given when nothing caps a run's model calls: it insists on a positive cap, and
 this one is never reached by work, only by a loop no other guard caught."""
@@ -224,7 +237,7 @@ def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path,
     return (
         prompts.PERSONA,
         prompts.rules_section(config.prompt.rules),
-        answer_style_section(config.answer_style, media=bool({"AttachMedia", "Widget"} & set(admitted))),
+        answer_style_section(config.answer_style, tools=admitted),
         prompts.language_section(config.answer_language),
         prompts.governance_section(deps.governance_path),
         *prompts.tool_sections(advertised, admitted=admitted),
@@ -310,15 +323,15 @@ def build_engine(
     primary_provider, primary_model = rungs[0]
     model = model_name or primary_model
     if role == "companion":
-        sections: tuple[str, ...] = prompts.companion_sections(name=config.companion.name, answer_language=config.answer_language, agents=extra_notes)
+        sections: tuple[str, ...] = prompts.companion_sections(name=config.companion.name, answer_language=config.answer_language, agents=extra_notes, style=config.answer_style)
     elif role == "coach":
         sections = prompts.coach_sections(answer_language=config.answer_language, workspace=str(workspace))
     elif role == "btw":
-        sections = prompts.btw_sections(answer_language=config.answer_language, workspace=str(workspace))
+        sections = prompts.btw_sections(answer_language=config.answer_language, workspace=str(workspace), style=config.answer_style)
     elif role == "orchestrator":
-        sections = prompts.orchestrator_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
+        sections = prompts.orchestrator_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path), style=config.answer_style)
     elif role == "dispatcher":
-        sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
+        sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path), style=config.answer_style)
     elif role == "atlas":
         # No governance section: it speaks of folders, commands and repositories the assistant has none of.
         sections = atlas_prompts.assistant_sections(language=prompts.language_section(config.answer_language), style=config.answer_style)
@@ -333,9 +346,9 @@ def build_engine(
         model_name=model,
         system_prompt_sections=tuple(s for s in sections if s),
         tool_visibility_policy=tool_visibility_policy or ToolVisibilityPolicy(),
-        rc=runtime_constants(
+        rc=_for_role(role, runtime_constants(
             config, context_window=context_window, max_output_tokens=max_output_tokens, thinking=thinking, max_iterations=max_iterations, max_advertised_tools=max_advertised_tools,
-        ),
+        )),
         thinking_enabled=thinking,
         reasoning_effort=reasoning_effort,
         request_manifest_sink=deps.request_manifest_sink,

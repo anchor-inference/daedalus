@@ -416,7 +416,8 @@ class Assistant:
             next_run = await next_run()
         return {
             "brief": atlas_brief.brief_dict(made, lang=lang, offer_telegram=await self.offer_telegram()) if made is not None else None,
-            "review": atlas_review.current(await db.kv_get(atlas_review.KV_KEY, None), now=datetime.now(UTC)),
+            "review": atlas_review.current(await db.kv_get(atlas_review.KV_KEY, None), now=datetime.now(UTC),
+                                           muted=frozenset(m["subject"] for m in await self.book.mutes())),
             "nudges": nudges,
             "did": did,
             "state": {

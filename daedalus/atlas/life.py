@@ -249,6 +249,34 @@ class Life:
         self.service.in_background(self._run_all([Wake(name=wake, jobs=jobs, reason="asked")], now, first=first), f"life-{wake}")
         return first
 
+    async def run_job(self, name: str, *, wait: float) -> tuple[str, JobResult | None]:
+        """Run one job now, on the assistant's word ("go over everything and merge"): the same run row, budget and
+        lock as a wake's, so it spends from the caps and never runs beside the night's pass. Waits up to ``wait``
+        seconds for its result; a longer job goes on in the background and its journal tells the rest."""
+        job = self.jobs.get(name)
+        if job is None:
+            raise ValueError(f"no job {name!r} on this installation")
+        now = datetime.now(UTC)
+        run_id = await self.store.run_start("asked", name)
+        wake = Wake(name="asked", jobs=[name], reason="asked")
+
+        async def run() -> JobResult:
+            self._started += 1
+            try:
+                async with self._lock:
+                    return await self._run_one(job, wake, run_id, now)
+            finally:
+                self._started -= 1
+
+        task = asyncio.ensure_future(run())
+        # Held by the service, so a stop cancels it like any background work; the wait below is shielded, so a
+        # tool call that gives up waiting leaves the job running.
+        self.service.in_background(task, f"life-{name}")
+        try:
+            return run_id, await asyncio.wait_for(asyncio.shield(task), wait)
+        except TimeoutError:
+            return run_id, None
+
     async def _mark(self, wakes: list[Wake], now: datetime) -> None:
         clock = dict(await self.store.kv_get(CLOCK_KEY) or {})
         last, day = dict(clock.get("last") or {}), dict(clock.get("day") or {})

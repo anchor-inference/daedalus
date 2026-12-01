@@ -28,6 +28,7 @@ from typing import Any, Protocol
 from daedalus.atlas.ingest import Ask, find_candidates, normalised
 from daedalus.atlas.model import SplitPart
 from daedalus.atlas.removal import restore_set
+from daedalus.atlas.strike import revert_versions, unstrike
 from daedalus.atlas.words import list_names, say
 from daedalus.memory.polarity import differ
 from daedalus.stores.atlas import AtlasError, AtlasStore, page_sections
@@ -433,6 +434,10 @@ class UndoRefused(AtlasError):
         self.later = later
 
 
+UNDOABLE = ("unmerge", "unlink", "restore", "unstrike", "revert")
+"""The journal entries an undo may take back, on the operator's Journal and through the assistant's WikiUndo alike."""
+
+
 async def undo_entry(store: AtlasStore, entry: Mapping[str, Any], *, actor: str = "operator") -> list[str]:
     """Take back what one journal entry did, newest change first; returns the pages brought back or reverted.
 
@@ -474,6 +479,14 @@ async def undo_entry(store: AtlasStore, entry: Mapping[str, Any], *, actor: str 
         reverted = [hub, *[str(p) for p in undo.get("parts") or []]]
     elif undo.get("op") == "restore":
         reverted = await restore_set(store, [str(s) for s in undo.get("slugs") or []], str(undo.get("removal") or ""))
+    elif undo.get("op") == "unstrike":
+        reverted = await unstrike(store, undo, actor=actor)
+    elif undo.get("op") == "revert":
+        reverted = await revert_versions(store, {str(k): int(v) for k, v in dict(undo.get("versions") or {}).items()})
+        for low, high, relation in undo.get("links") or []:
+            if await store.unlink_nodes(str(low), str(high), str(relation)):
+                reverted += [str(low), str(high)]
+        reverted = list(dict.fromkeys(reverted))
     elif undo.get("op") == "unlink":
         for low, high in undo.get("edges") or []:
             if await store.unlink_nodes(str(low), str(high), SAME):
@@ -484,5 +497,5 @@ async def undo_entry(store: AtlasStore, entry: Mapping[str, Any], *, actor: str 
     return reverted
 
 
-__all__ = ["JUDGE_PROMPT", "MERGE_ABOVE", "SPLIT_PROMPT", "Decision", "Group", "Judge", "ModelJudge", "UndoRefused", "group_pages", "settle",
+__all__ = ["JUDGE_PROMPT", "MERGE_ABOVE", "SPLIT_PROMPT", "UNDOABLE", "Decision", "Group", "Judge", "ModelJudge", "UndoRefused", "group_pages", "settle",
            "split_oversized", "undo_entry"]

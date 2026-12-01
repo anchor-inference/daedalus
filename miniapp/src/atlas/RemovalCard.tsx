@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { absDate, bytes } from "../format";
+import { absDate, bytes, clock } from "../format";
 import { DICT, plural, t } from "../i18n";
 import { Icon } from "../icons";
 import { invalidate, useQuery } from "../store";
@@ -15,7 +15,8 @@ import { errorText } from "../ui";
 import { Button, Sheet } from "../ui/primitives";
 import { byId, invalidateAll } from "./api";
 import type { SessionDetail } from "../api";
-import type { Removal, RemovalPage } from "./types";
+import { StrikeCard, StrikeDone } from "./StrikeCard";
+import type { Removal, RemovalPage, Strike } from "./types";
 
 export const removalsKey = (session: string) => `/api/atlas/removals?session=${encodeURIComponent(session)}`;
 
@@ -165,6 +166,12 @@ export function RemovalCard({ removal, toast, phone, bare, onAnswered }: { remov
         <span><b>{t("atlas.remove.choice.archive")}</b> {t("atlas.remove.choice.archiveSub")}</span>
         <span><b>{t("atlas.remove.choice.delete")}</b> {t("atlas.remove.choice.deleteSub")}</span>
       </div>
+      {removal.expires_at && (
+        <div className="atlas-removal-expires" data-part="removal-expires">
+          <Icon name="clock" size={14} />
+          <span>{t("atlas.remove.expires", { date: absDate(removal.expires_at), time: clock(removal.expires_at) })}</span>
+        </div>
+      )}
       <div className="approval-actions atlas-removal-actions">
         <Button variant="quiet" onClick={() => void press("cancel")} busy={busy === "cancel"} disabled={busy !== null} data-action="removal-cancel">{t("common.cancel")}</Button>
         <span className="grow" />
@@ -195,19 +202,25 @@ function RemovalDone({ removal }: { removal: Removal }) {
 
 /** Under the latest answer: the removals the assistant proposed in this conversation and the operator has not
  *  answered, each its own card. Kept in the database, so a restart or a reload shows the same card until it is
- *  answered or expires. */
+ *  answered or expires; one that ran out unanswered stays a week as its quiet line rather than vanishing, since a
+ *  card that simply disappears reads as if it had been carried out. */
 export function Removals({ sessionId, toast, phone }: { sessionId: string; toast: (text: string) => void; phone: boolean }) {
   const { data: session } = useQuery<SessionDetail>(`/api/sessions/${sessionId}?tail=6`, { pollMs: 8000, staleMs: 2000 });
   const busy = session?.status === "running";
-  const { data } = useQuery<{ removals: Removal[] }>(busy ? null : removalsKey(sessionId), { pollMs: 15000, staleMs: 2000 });
+  const { data } = useQuery<{ removals: Removal[]; strikes?: Strike[] }>(busy ? null : removalsKey(sessionId), { pollMs: 15000, staleMs: 2000 });
   // A card answered here stays as its one line until the conversation moves on, rather than vanishing under the press.
   const [answered, setAnswered] = useState<Removal[]>([]);
   const waiting = (data?.removals ?? []).filter((r) => !answered.some((a) => a.id === r.id));
-  if (busy || (waiting.length === 0 && answered.length === 0)) return null;
+  // A strike waits on the same card and route; it is its own card only in what it lists.
+  const [struck, setStruck] = useState<Strike[]>([]);
+  const strikes = (data?.strikes ?? []).filter((s) => !struck.some((a) => a.id === s.id));
+  if (busy || (waiting.length === 0 && answered.length === 0 && strikes.length === 0 && struck.length === 0)) return null;
   return (
     <div className="atlas-removals">
       {answered.map((r) => <RemovalDone key={r.id} removal={r} />)}
       {waiting.map((r) => <RemovalCard key={r.id} removal={r} toast={toast} phone={phone} onAnswered={(after) => setAnswered((cur) => [...cur, after])} />)}
+      {struck.map((s) => <StrikeDone key={s.id} strike={s} />)}
+      {strikes.map((s) => <StrikeCard key={s.id} strike={s} toast={toast} phone={phone} onAnswered={(after) => setStruck((cur) => [...cur, after])} />)}
     </div>
   );
 }

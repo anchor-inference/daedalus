@@ -205,6 +205,7 @@ PRIMARY = {
     "/atlas/timeline": ".atlas-month, .atlas-hero[data-state]",
     "/atlas/sources/telegram": ".atlas-sources .btn, .atlas-sources button",
     "/atlas/sources/vault": ".atlas-sources .btn, .atlas-sources button",
+    "/atlas/sources/all": ".atlas-srclist-search",
 }
 """Each screen's primary control: what a phone must show without the page being scrolled."""
 

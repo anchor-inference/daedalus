@@ -2134,7 +2134,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
       <div ref={body} className="chat-body">
         <div className="chat-main">
           {!phone && panel.state.tab !== "browser" && !(panel.state.expanded && panel.state.tab) && <BrowserPip groups={browsers.groups} onOpen={openBrowser} />}
-          <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
+          <div className="chat-scroll" ref={scroller} onScroll={onScroll} data-files-base={visit ? undefined : sessionBase(id)} data-workspace={detail?.workspace ?? ""}>
             <div className="timeline">
               {!detail && <TurnSkeleton />}
               {/* An imported chat begins with where it came from, above whatever older pages load. */}
