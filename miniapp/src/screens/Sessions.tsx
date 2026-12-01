@@ -332,10 +332,11 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
         )}
         {(!searching || projectCount > 0) && (
           <>
-            {/* The label is the way to every project, archived ones included; the + makes one. */}
+            {/* The label is the way to every project, archived ones included; "New project" beside it
+                makes one, in a new folder or in one already on the host or in the container. */}
             <div className="sb-sec sb-sec-projects">
               {onProjects ? <button type="button" className="sb-sec-link" data-action="all-projects" onClick={onProjects} title={t("side.allprojects.title")}>{t("side.projects")}</button> : <span>{t("side.projects")}</span>}
-              {!searching && <button type="button" className="iconbtn sb-sec-add" onClick={() => openNewProject()} aria-label={t("np.title")} title={t("np.title")}><Icon name="plus" size={14} /></button>}
+              {!searching && <button type="button" className="sb-sec-new" data-action="new-project" onClick={() => openNewProject("agents")} title={t("side.newproject.title")}><Icon name="plus" size={14} /><span>{t("side.newproject")}</span></button>}
             </div>
             {sections.projects.map((f) => (
               <ProjectGroup key={f.key} folder={f} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />

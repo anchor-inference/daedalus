@@ -44,7 +44,7 @@ def run(playwright, language: str, phone: bool) -> None:  # type: ignore[no-unty
     sheet = page.locator(".sheet.np-sheet")
     page.locator("#project-name").fill("Cafe menu")
     h.existing(words)
-    sheet.locator(".fb-place.fav", has_text="projects").click()
+    sheet.locator(".fb-place.fb-fav", has_text="projects").click()
     row = sheet.locator(".fb-row", has_text="landing-cafe")
     # The row is offered like any other folder, with the project that has it as a badge.
     expect(row).not_to_have_class("dim")
@@ -73,7 +73,7 @@ def run(playwright, language: str, phone: bool) -> None:  # type: ignore[no-unty
     h.open(language)
     page.locator("#project-name").fill("Another")
     h.existing(words)
-    sheet.locator(".fb-place.fav", has_text="projects").click()
+    sheet.locator(".fb-place.fb-fav", has_text="projects").click()
     sheet.locator(".fb-row", has_text="landing-cafe").click()
     sheet.locator(".fb-shared").get_by_role("button", name=words["open"]).click()
     expect(sheet).to_have_count(0)

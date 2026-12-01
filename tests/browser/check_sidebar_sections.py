@@ -48,9 +48,12 @@ def main() -> int:
 
             width = side.evaluate("el => Math.round(el.getBoundingClientRect().width)")
             check(width == 300, f"{lang}: the column is 300 px wide ({width})")
-            labels = side.locator(".sb-sec").evaluate_all("els => els.map((e) => e.textContent)")
+            labels = side.locator(".sb-sec").evaluate_all("els => els.map((e) => e.firstElementChild.textContent)")
             check(labels == (["Projects", "Chats"] if lang == "en" else ["Проекты", "Чаты"]), f"{lang}: the list's labels are {labels}")
-            check(side.locator(".sb-sec-projects [data-action='all-projects']").count() == 1 and side.locator(".sb-sec-projects .sb-sec-add").count() == 1, f"{lang}: the Projects label leads to every project and carries the +")
+            # "New project" is named beside the label: a bare + there was not found.
+            made = side.locator(".sb-sec-projects [data-action='new-project']")
+            check(side.locator(".sb-sec-projects [data-action='all-projects']").count() == 1 and made.count() == 1
+                  and made.inner_text().strip() == ("New project" if lang == "en" else "Новый проект"), f"{lang}: the Projects label leads to every project and carries New project")
             # Every row one 32 px line: a project's folder and a chat's slot 12 px in from the row's edge,
             # inside a project or not, and a chat's title 36 px in, where a project's chats always began.
             rows = side.evaluate("""el => [...el.querySelectorAll('.sb-list .sb-row')].map((r) => { const b = r.getBoundingClientRect(); const t = r.querySelector('.sb-t').getBoundingClientRect(); const lead = r.querySelector(':scope > .sb-tile, :scope > .sb-gut'); return { h: Math.round(b.height), x: Math.round(b.left), pad: lead ? Math.round(lead.getBoundingClientRect().left - b.left) : -1, title: Math.round(t.left - b.left), chat: !!r.querySelector(':scope > .sb-gut') }; })""")

@@ -1,7 +1,8 @@
 // The left column on a desktop, the whole of the frame's navigation: there is no strip of icons beside
 // it. Every mode draws the same frame around its own list — the head (the mark, the mode menu, search
-// and the fold), the pinned block (New chat, the operator's daily destinations, More) and the foot (the
-// account and Settings) — and only the list between them changes: the projects and chats in Agents
+// and the fold), the pinned block (New chat and More) and the foot (the account and Settings) — and
+// only the list between them changes; the operator's daily destinations lead that list and scroll
+// with it. The list is the projects and chats in Agents
 // mode (screens/Sessions.tsx), the orchestrated projects in orchestration mode (orchestration.tsx), a
 // project's own column in its focus mode (project/ProjectSidebar.tsx).
 //
@@ -23,6 +24,7 @@ import { useQuery } from "./store";
 import { openUpdate, releaseVersion, useUpdates } from "./updates";
 import { type MenuItem, Menu, OverflowMenu, Tooltip, useContextActions } from "./ui/primitives";
 import { openImport } from "./imports/ImportExplorer";
+import { openNewProject } from "./project/NewProject";
 import { Mascot } from "./ui/mascot";
 
 const SessionsScreen = lazy(retried(() => import("./screens/Sessions"), (m) => ({ default: m.SessionsScreen })));
@@ -150,7 +152,9 @@ function PinnedRow({ item, on, nav }: { item: NavItem; on: boolean; nav: Resolve
   );
 }
 
-/** New chat, the operator's pinned destinations, and More with everything else. */
+/** The two rows that never scroll away: New chat and More. The operator's pinned destinations are
+ *  SidebarPlaces, at the top of the list under them, and scroll with it: held fixed they took half a
+ *  phone's drawer and a third of a laptop's column above a list that scrolled in what was left. */
 export function SidebarPinned() {
   const f = useFrame();
   const here = currentId(f.screen, f.detail);
@@ -165,6 +169,7 @@ export function SidebarPinned() {
     { label: t("ph.newchat"), icon: "compose", kbd: KEYS.newChat, onSelect: () => navigate(newChat) },
     { label: t("shell.search.newagent"), icon: "user", onSelect: () => navigate(newAgentPath()) },
     { label: t("side.import"), icon: "import", hint: t("imp.entry.hint"), onSelect: () => openImport() },
+    { label: t("side.newproject"), icon: "folder", onSelect: () => openNewProject("agents") },
   ], [newChat]);
   useContextActions(newSplit, newChatItems);
   return (
@@ -177,13 +182,25 @@ export function SidebarPinned() {
         </a>
         <OverflowMenu className="sb-new-more" icon="chevron" label={t("side.newchat.more")} items={newChatItems} />
       </div>
-      {f.nav.pinned.map((it) => <PinnedRow key={it.id} item={it} on={here === it.id} nav={f.nav} />)}
       <button ref={f.menuButton} type="button" className={`sb-nav sb-more-nav ${f.menuOpen || inMore ? "on" : ""}`} onClick={f.onMenu} data-nav="menu"
         aria-label={t("nav.more")} aria-haspopup="dialog" aria-expanded={f.menuOpen}>
         <Icon name="apps" size={16} />
         <span className="sb-nav-t">{t("nav.more")}</span>
         {!f.drawer && <kbd className="sb-nav-kbd">{KEYS.menu}</kbd>}
       </button>
+    </div>
+  );
+}
+
+/** The operator's pinned destinations (Settings → Navigation), the first rows of the scrolling list.
+ *  They keep the pinned block's class, so they read and measure as its rows wherever they sit. */
+export function SidebarPlaces() {
+  const f = useFrame();
+  const here = currentId(f.screen, f.detail);
+  if (!f.nav.pinned.length) return null;
+  return (
+    <div className="sb-pinned-nav sb-places" role="group" aria-label={t("side.places")}>
+      {f.nav.pinned.map((it) => <PinnedRow key={it.id} item={it} on={here === it.id} nav={f.nav} />)}
     </div>
   );
 }
@@ -248,6 +265,7 @@ export function Sidebar(p: SidebarProps) {
       <SidebarHead onSearch={toggleSearch} searching={searchOpen} />
       <SidebarPinned />
       <div className="sidebar-body">
+        <SidebarPlaces />
         <Suspense fallback={null}>
           <SessionsScreen onOpen={p.onOpen} toast={p.toast} current={p.session ?? undefined} project={p.project} projects={p.projects} onProjects={p.onProjects} onClearProject={p.onClearProject}
             searchOpen={searchOpen} onSearchOpen={setSearchOpen} />

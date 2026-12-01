@@ -1772,18 +1772,18 @@ def open_new_project(page: Page) -> None:
     page.wait_for_selector(".sheet.np-sheet", timeout=5000)
     page.locator("#project-name").fill(word("project.name"))
     page.locator(".np-card").nth(1).click()
-    page.locator(".fb-place.fav").first.click()
+    page.locator(".fb-place.fb-fav").first.click()
     page.locator(".fb-row", has_text="esp32-door").click()
     page.wait_for_selector(".fb-foot[data-chosen]", timeout=5000)
 
 
 def open_phone_new_project(page: Page) -> None:
     """The same dialog on a phone, where it fills the screen and the places are a row of chips."""
-    page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: 'agents' }))")
+    page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: { kind: 'agents' } }))")
     page.wait_for_selector(".sheet.np-sheet", timeout=5000)
     page.locator("#project-name").fill(word("project.name"))
     page.locator(".np-card").nth(1).click()
-    page.locator(".fb-place.fav").first.click()
+    page.locator(".fb-place.fb-fav").first.click()
     page.locator(".fb-row", has_text="esp32-door").click()
 
 

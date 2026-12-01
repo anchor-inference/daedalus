@@ -34,7 +34,9 @@ BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 PID = "b4k3ry20f0c5"
 
-ORDER = ["new", "inbox", "board", "calendar", "changes", "terminals", "menu"]
+# New chat and More are the fixed pair under the head; the pinned destinations follow them at the top
+# of the list and scroll away with it.
+ORDER = ["new", "menu", "inbox", "board", "calendar", "changes", "terminals"]
 WORDS = {
     "en": {"new": "New chat", "agents": "Agents", "orchestration": "Orchestration", "terminals": "Terminals", "board": "Board", "inbox": "Inbox",
            "calendar": "Calendar", "changes": "Changes", "menu": "More", "settings": "Settings", "account": "Account", "unfold": "Show the sidebar", "mode": "Mode"},

@@ -62,6 +62,11 @@
 
 /* The pinned block: New chat, the operator's destinations, More. */
 .sb-pinned-nav { display: flex; flex-direction: column; gap: 2px; flex: none; padding: 0 var(--space-2); }
+/* The operator's destinations lead the scrolling list, right under the fixed rows and on their pitch:
+   at rest the column reads as it always did, and scrolled they leave with the list. */
+.sb-places { padding-top: 2px; }
+.sidebar .orch-body:has(> .sb-places), .sidebar .focus-body:has(> .sb-places) { padding-top: 0; }
+.sidebar .sb-places + .sb-list { margin-top: var(--space-4); }
 .sb-nav { position: relative; display: flex; align-items: center; gap: 10px; height: var(--row-h); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit; font-size: var(--fs-14); text-align: left; text-decoration: none; cursor: pointer; }
 .sb-nav:hover { background: var(--hover); }
 .sb-nav.on { background: var(--selected); }
@@ -79,6 +84,10 @@
 /* The list: the mode's own, the one part of the column that scrolls. The windowed rows look for
    this scroller. */
 .sidebar-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+/* A hairline under More once the list has scrolled: the destinations and chats then pass under the
+   fixed rows, and without an edge they read as one block with them. At rest a strip of the column's
+   own colour, scrolling with the content, covers the line. */
+.sidebar-body { background: linear-gradient(var(--bg), var(--bg)) local top / 100% 2px no-repeat, linear-gradient(var(--line), var(--line)) scroll top / 100% 1px no-repeat; }
 .sidebar .screen { flex: 1; padding: var(--space-4) var(--space-2) var(--space-3); }
 .sidebar .sb-tools + .screen { padding-top: var(--space-2); }
 .sidebar .sb-list { display: flex; flex-direction: column; gap: 2px; }
@@ -135,6 +144,11 @@
 .sb-sec-filter::before { content: "·"; margin-right: var(--space-1); color: var(--fg-3); }
 .sb-sec .iconbtn.sb-sec-add { width: 24px; height: 24px; min-width: 0; min-height: 0; border-radius: var(--radius-xs); background: transparent; color: var(--fg-3); }
 .sb-sec .iconbtn.sb-sec-add:hover { background: var(--hover); color: var(--fg); }
+/* "New project" says its name: a bare + at the end of the label was missed, and without it there was
+   no telling how to start work in a folder of one's own. */
+.sb-sec-new { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; height: 22px; padding: 0 6px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--fg-2); font: inherit; cursor: pointer; }
+.sb-sec-new:hover { background: var(--hover); color: var(--fg); }
+.sb-sec-new:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
 
 /* A row: one line of 32 px, its text 12 px in. A chat is its title and, at its right edge, its state
    in a word or when it last moved; a project is a folder icon, its name, its count or state. */
@@ -307,6 +321,8 @@
   .sb-sec-link { height: var(--row-h-touch); }
   .sb-sec .iconbtn.sb-sec-add { width: var(--row-h-touch); height: var(--row-h-touch); border-radius: 12px; }
   .sb-sec .iconbtn.sb-sec-add > .ic { width: 20px; height: 20px; }
+  .sb-places { padding-top: 0; }
+  .sb-sec-new { height: var(--row-h-touch); padding: 0 var(--space-3); border-radius: 12px; font-size: var(--fs-14); }
   .sidebar { --sb-slot: 20px; }
   .sb-chat, .sb-sub { gap: 10px; }
   .sb-more { padding-left: calc(var(--sb-indent) + var(--sb-slot) + 10px); }

@@ -202,7 +202,7 @@ def phone(browser, lang: str, problems: list[str]) -> None:  # type: ignore[no-u
     rows_at.first.wait_for(timeout=5000)
     rows = rows_at.evaluate_all("els => els.map(e => e.dataset.nav)")
     print(f"[{lang}] drawer: {rows}")
-    if rows != ["new", "page:dosing", "board", "inbox", "calendar", "changes", "terminals", "menu"]:
+    if rows != ["new", "menu", "page:dosing", "board", "inbox", "calendar", "changes", "terminals"]:
         say(f"the drawer reads {rows}")
     expect(page.locator(".ph-drawer-root.open [data-nav='page:dosing']")).to_contain_text(words["page"])
     page.locator(".ph-drawer-root.open [data-nav='menu']").tap()

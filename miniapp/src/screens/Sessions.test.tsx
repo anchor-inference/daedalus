@@ -93,7 +93,7 @@ const key = (target: Element, init: KeyboardEventInit) => act(async () => { targ
 describe("the sidebar", { timeout: 30_000 }, () => {
   it("lists projects and chats apart by the project rule, and the chats by day", async () => {
     await render();
-    const sections = Array.from(host.querySelectorAll(".sb-sec")).map((s) => s.textContent);
+    const sections = Array.from(host.querySelectorAll(".sb-sec")).map((s) => s.firstElementChild?.textContent);
     expect(sections).toEqual(["Projects", "Chats"]);
     // A project made by hand is a project with one chat in it; Voice is one whatever it holds.
     expect(Array.from(host.querySelectorAll("[data-project]")).map((s) => (s as HTMLElement).dataset.project).sort()).toEqual(["esp", "home", "voice"]);
@@ -166,12 +166,15 @@ describe("the sidebar", { timeout: 30_000 }, () => {
     expect(host.querySelector('[data-session="c1"]')?.getAttribute("aria-label")).toContain("On the host");
   });
 
-  it("leads to every project from the Projects label, and makes one with its +", async () => {
+  it("leads to every project from the Projects label, and makes one with a named New project beside it", async () => {
     await render();
     await act(async () => host.querySelector<HTMLButtonElement>(".sb-sec-projects .sb-sec-link")!.click());
     expect(onProjects).toHaveBeenCalled();
-    await act(async () => host.querySelector<HTMLButtonElement>(".sb-sec-projects .sb-sec-add")!.click());
-    expect(newProject.open).toHaveBeenCalledWith();
+    // Named, not a bare +: the operator could not find how to start work in a folder of his own.
+    const make = host.querySelector<HTMLButtonElement>(".sb-sec-projects [data-action='new-project']")!;
+    expect(make.textContent).toBe("New project");
+    await act(async () => make.click());
+    expect(newProject.open).toHaveBeenCalledWith("agents");
   });
 
   it("holds the filters in one menu on the Chats label, and says on the label which is on", async () => {
@@ -320,7 +323,7 @@ describe("the sidebar", { timeout: 30_000 }, () => {
   it("lists what is pinned in a block above both sections, and not again below it", async () => {
     listing.data.projects = listing.data.projects.map((p) => p.id === "esp" ? { ...p, pinned_at: "2026-10-01T09:00:00Z" } : p.id === "c2" ? { ...p, pinned_at: "2026-10-02T09:00:00Z" } : p);
     await render();
-    expect(Array.from(host.querySelectorAll(".sb-sec")).map((s) => s.textContent)).toEqual(["Pinned", "Projects", "Chats"]);
+    expect(Array.from(host.querySelectorAll(".sb-sec")).map((s) => s.firstElementChild?.textContent)).toEqual(["Pinned", "Projects", "Chats"]);
     const block = host.querySelector("[data-pinned]")!;
     // Newest pin first: the chat, then the project, which keeps its fold.
     expect(Array.from(block.querySelectorAll("[data-session], [data-project-head]")).map((r) => (r as HTMLElement).dataset.session ?? (r.closest("[data-project]") as HTMLElement).dataset.project)).toEqual(["c2", "esp"]);

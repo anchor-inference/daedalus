@@ -123,7 +123,7 @@ def main() -> int:
             for start in ("", shots.P1):
                 if start:
                     lens_on()
-                page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: 'agents' }))")
+                page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: { kind: 'agents' } }))")
                 sheet = page.locator(".sheet.np-sheet")
                 expect(sheet).to_be_visible()
                 page.locator("#project-name").fill("Greenhouse" if not start else "Greenhouse two")
