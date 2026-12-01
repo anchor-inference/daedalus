@@ -25,14 +25,14 @@ BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 
 WORDS = {
-    "en": {"existing": "Existing folder", "new": "New folder", "create": "Create project", "host": "Host", "container": "Container",
+    "en": {"existing": "Folder in the container", "existing_one": "Existing folder", "hostcard": "Folder on the host", "new": "New folder", "create": "Create project", "host": "Host", "container": "Container",
            "taken": "already uses this folder", "share": "Use the same folder", "shared": "shared with “Cafe landing”", "open": "Open the project", "retry": "Try again", "kept": "your draft is kept",
            "name_missing": "Name the project", "chats": "Chat folders", "chat_hint": "Keep as a project", "down": "The machine is not answering",
            "check": "Check again", "type": "Type a path", "old": "The host daemon needs updating", "missing": "There is no such folder in the container",
            "onhost": "exists on the machine", "howto": "Show the line", "use": "Use it", "more": "More", "snapshots": "File snapshots",
            "readonly": "Read-only", "rename": "Rename the folder", "orch": "New orchestration project", "orch_create": "Create project and first task",
            "chosen": "Chosen", "writable": "writable", "hosttag": "HOST", "service": "Service"},
-    "ru": {"existing": "Существующая папка", "new": "Новая папка", "create": "Создать проект", "host": "Хост", "container": "Контейнер",
+    "ru": {"existing": "Папка в контейнере", "existing_one": "Существующая папка", "hostcard": "Папка на хосте", "new": "Новая папка", "create": "Создать проект", "host": "Хост", "container": "Контейнер",
            "taken": "уже использует проект", "share": "Использовать эту же папку", "shared": "общая с «Cafe landing»", "open": "Открыть проект", "retry": "Ещё раз", "kept": "черновик сохранён",
            "name_missing": "Назовите проект", "chats": "Папки чатов", "chat_hint": "Оставить как проект", "down": "Машина не отвечает",
            "check": "Проверить снова", "type": "Ввести путь", "old": "Демон на хосте нужно обновить", "missing": "В контейнере такой папки нет",
@@ -96,11 +96,11 @@ class Harness:
     def open(self, language: str, kind: str = "agents", screen: str = "agents") -> None:
         self.page.goto(f"{BASE}/{screen}?token=t&lang={language}")
         self.page.wait_for_selector(".app")
-        self.page.evaluate(f"window.dispatchEvent(new CustomEvent('daedalus:new-project', {{ detail: '{kind}' }}))")
+        self.page.evaluate(f"window.dispatchEvent(new CustomEvent('daedalus:new-project', {{ detail: {{ kind: '{kind}' }} }}))")
         expect(self.page.locator(".sheet.np-sheet")).to_be_visible()
 
-    def existing(self, words: dict[str, str]) -> None:
-        self.page.locator(".np-card", has_text=words["existing"]).click()
+    def existing(self, words: dict[str, str], card: str = "existing") -> None:
+        self.page.locator(".np-card", has_text=words[card]).click()
         expect(self.page.locator(".fb")).to_be_visible()
 
 
@@ -148,7 +148,7 @@ def existing_folders(playwright, language: str) -> None:  # type: ignore[no-unty
     sheet = page.locator(".sheet.np-sheet")
     page.locator("#project-name").fill("ESP32 firmware")
     h.existing(words)
-    sheet.locator(".fb-place.fav", has_text="projects").click()
+    sheet.locator(".fb-place.fb-fav", has_text="projects").click()
     expect(sheet.locator(".fb-crumbs")).to_contain_text("projects")
     row = sheet.locator(".fb-row", has_text="esp32-door")
     expect(row).to_contain_text("Git")
@@ -181,9 +181,9 @@ def existing_folders(playwright, language: str) -> None:  # type: ignore[no-unty
     # The folder in view is a favourite already: the pin takes it off the places and puts it back first.
     expect(sheet.locator(".fb-pin")).to_have_attribute("aria-pressed", "true")
     sheet.locator(".fb-pin").click()
-    expect(sheet.locator(".fb-place.fav", has_text="projects")).to_have_count(0)
+    expect(sheet.locator(".fb-place.fb-fav", has_text="projects")).to_have_count(0)
     sheet.locator(".fb-pin").click()
-    expect(sheet.locator(".fb-place.fav").first).to_have_text("projects")
+    expect(sheet.locator(".fb-place.fb-fav").first).to_have_text("projects")
     sheet.locator(".np-extras-h").click()
     sheet.locator(".np-toggle", has_text=words["readonly"]).click()
     sheet.locator("#np-label").fill("garden")
@@ -227,8 +227,10 @@ def host_side(playwright, language: str) -> None:  # type: ignore[no-untyped-def
     h.open(language)
     sheet = page.locator(".sheet.np-sheet")
     page.locator("#project-name").fill("Thesis")
-    h.existing(words)
-    sheet.locator(".fb-seg").get_by_role("radio", name=words["host"]).click()
+    # The host is a card of its own, beside the new folder and the container: it was a switch inside
+    # "Existing folder" that opened on the container, and it went unfound.
+    h.existing(words, "hostcard")
+    expect(sheet.locator(".fb-seg")).to_have_count(0)
     expect(sheet.locator(".fb-crumb").first).to_have_text("~")
     sheet.locator(".fb-row", has_text="projects").dblclick()
     sheet.locator(".fb-row", has_text="thesis-latex").click()
@@ -252,14 +254,12 @@ def host_trouble(playwright, language: str) -> None:  # type: ignore[no-untyped-
     h.open(language)
     sheet = page.locator(".sheet.np-sheet")
     page.locator("#project-name").fill("Thesis")
-    h.existing(words)
-    sheet.locator(".fb-seg").get_by_role("radio", name=words["host"]).click()
+    h.existing(words, "hostcard")
     panel = sheet.locator(".fb-empty")
     expect(panel).to_contain_text(words["down"])
     expect(panel).to_contain_text("systemctl --user start daedalus-ptyd")
     expect(panel).to_contain_text("bash deploy/host-terminal.sh install")
-    expect(sheet.locator(".fb-down")).to_be_visible()
-    expect(sheet.locator(".fb-place.fav", has_text="Documents")).to_be_visible()
+    expect(sheet.locator(".fb-place.fb-fav", has_text="Documents")).to_be_visible()
     expect(sheet.get_by_role("button", name=words["create"])).to_be_disabled()
     # Checking again reaches a daemon that came back, but one too old for browsing.
     stub.host = "outdated"
@@ -323,7 +323,7 @@ def errors(playwright, language: str) -> None:  # type: ignore[no-untyped-def]
     # The draft survives a reload: the dialog opens again on what was typed.
     page.reload()
     page.wait_for_selector(".app")
-    page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: 'agents' }))")
+    page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: { kind: 'agents' } }))")
     expect(page.locator("#project-name")).to_have_value("Bakery")
     h.fail_next = 1
     page.locator(".sheet.np-sheet").get_by_role("button", name=words["create"]).click()
@@ -345,7 +345,8 @@ def native(playwright, language: str) -> None:  # type: ignore[no-untyped-def]
     sheet = page.locator(".sheet.np-sheet")
     page.locator("#project-name").fill("Native")
     expect(sheet.locator(".np-newpath")).to_contain_text("~/.daedalus/workspaces/native")
-    h.existing(words)
+    expect(sheet.locator(".np-card", has_text=words["hostcard"])).to_have_count(0)
+    h.existing(words, "existing_one")
     expect(sheet.locator(".fb-seg")).to_have_count(0)
     expect(sheet.locator(".fb-crumb").first).to_have_text("~")
     browser.close()
@@ -395,7 +396,7 @@ def phone(playwright, language: str) -> None:  # type: ignore[no-untyped-def]
     page.locator("#project-name").fill("Phone project")
     assert fits(page), "the new folder overflows a phone"
     h.existing(words)
-    sheet.locator(".fb-place.fav", has_text="projects").click()
+    sheet.locator(".fb-place.fb-fav", has_text="projects").click()
     sheet.locator(".fb-row", has_text="esp32-door").click()
     assert fits(page), "the browser overflows a phone"
     box = sheet.locator(".fb-row", has_text="esp32-door").bounding_box()

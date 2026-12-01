@@ -15,6 +15,8 @@
 .np-error { display: flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--bad); }
 
 .np-choice { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+/* A Docker installation offers the host and the container as cards of their own beside the new folder. */
+.np-choice.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .np-card { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-md); background: var(--card); border: 0; box-shadow: inset 0 0 0 1px var(--line); color: var(--fg); text-align: left; font: inherit; cursor: pointer; min-width: 0; }
 .np-card:hover { background: var(--surface-2); }
 .np-card.on { box-shadow: inset 0 0 0 1px var(--fg); }
@@ -82,7 +84,9 @@
 .fb-place:hover { background: var(--hover); }
 .fb-place.on { background: var(--surface-3); color: var(--fg); }
 .fb-place .ic, .fb-place > svg { color: var(--fg-3); flex: none; }
-.fb-place.fav > svg { color: var(--warn); }
+/* Not "fav": that is the favicon's class (chat-parts.css), a 14 px square, and it shrank every
+   favourite here to its flag with the name clipped away. */
+.fb-place.fb-fav > svg { color: var(--warn); }
 .fb-list { overflow-y: auto; padding: 4px 6px; display: flex; flex-direction: column; min-width: 0; }
 .fb-row { height: var(--row-h-dense); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); font: inherit; font-size: var(--fs-13); text-align: left; cursor: pointer; min-width: 0; }
 .fb-row:hover { background: var(--hover); }
@@ -143,7 +147,7 @@
   .sheet.np-sheet .np-foot { flex-wrap: wrap; }
   .sheet.np-sheet .np-hint { flex-basis: 100%; }
   .sheet.np-sheet .np-foot .btn { flex: 1; min-height: var(--row-h-touch); border-radius: 12px; }
-  .np-choice, .np-two, .np-extras-body { grid-template-columns: 1fr; }
+  .np-choice, .np-choice.three, .np-two, .np-extras-body { grid-template-columns: 1fr; }
   .np-extras-body { padding-left: 0; }
   .np-card { padding: var(--space-3); }
   .np-newpath { flex-wrap: wrap; padding: var(--space-2) var(--space-3); }

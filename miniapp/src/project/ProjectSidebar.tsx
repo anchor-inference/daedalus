@@ -12,7 +12,7 @@ import { useStreamUp } from "../events";
 import { plural, t } from "../i18n";
 import { EnvPill } from "../envpill";
 import { Icon, type IconName } from "../icons";
-import { SidebarFoot, SidebarHead, SidebarPinned } from "../sidebar";
+import { SidebarFoot, SidebarHead, SidebarPinned, SidebarPlaces } from "../sidebar";
 import { IconButton } from "../ui/primitives";
 import { relTime } from "../format";
 import { ORCHESTRATION, navigate, projectHome, projectPagePath, projectSessionPath, projectStaffPath } from "../router";
@@ -82,6 +82,7 @@ export function ProjectSidebar(p: ProjectSidebarProps) {
       <SidebarPinned />
       {p.pinned && <div className="sidebar-pinned" aria-label={t("focus.pinned")}>{p.pinned}</div>}
       <div className="sidebar-body focus-body">
+        <SidebarPlaces />
         <div className="sb-list">
           <a className="sb-row focus-back" href={allProjects} onClick={(e) => go(e, allProjects)}>
             <span className="sb-tile"><Icon name="back" size={16} /></span>

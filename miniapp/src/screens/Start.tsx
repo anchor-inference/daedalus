@@ -41,6 +41,7 @@ import { ProjectsPage } from "./Projects";
 import { resumeNote, resumeOrder } from "./resume";
 import { PhoneImportCard, StartImportCard } from "../imports/ImportedChat";
 import { ProjectPickList } from "../projectpick";
+import { openNewProject } from "../project/NewProject";
 import { type ChatKind, type KindOffers, KindMark, KindSelect, kindIcon, kindPlate, requestComputerSheet, useKindOffers, useNewChatKind } from "../chatkind";
 import { USER_STATUS } from "../browser/yourchrome";
 import { confirmAsync } from "../ui";
@@ -115,7 +116,7 @@ function DesktopStart({ onOpen, toast, project, projects, model }: { onOpen: (id
       <div className="start-hero">
         <h1 className="start-greeting">{t(agent ? "start.greeting.agent" : "start.greeting")}</h1>
         <StartComposer phone={false} project={known ? target : ""} toast={toast} model={model} run={run} kind={kind} onKind={setKind} offers={offers} agent={agent} onAgent={setAgent}
-          where={choosable.length > 0 ? { projects: choosable, onPick: setTarget } : undefined} />
+          where={{ projects: choosable, onPick: setTarget }} />
         <ResumeList listing={listing} project={project} onOpen={onOpen} />
         <StartImportCard />
       </div>
@@ -123,8 +124,23 @@ function DesktopStart({ onOpen, toast, project, projects, model }: { onOpen: (id
   );
 }
 
+/** The picker's "New project…": the dialog, and the project it answers with (made, or the one that
+ *  has the chosen folder already) is where the chat starts. The answer goes into the address as `in`,
+ *  where a new agent asked for in a project carries it (router.ts, newAgentPath), rather than into
+ *  this screen's choice alone:
+ *  making a project lifts the column's lens (App.tsx), and the screen follows the lens's change by
+ *  resetting its choice to the address's, which dropped a choice held only in its state. */
+export function createProjectToStart(name: string): void {
+  openNewProject("agents", { name: name || undefined, onPicked: (id) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("in", id);
+    navigate(url.pathname + url.search, { replace: true });
+  } });
+}
+
 /** The project the new chat starts in: a chip in the composer's row that opens every project, searchable,
- *  with "No project" (a chat of its own) first. */
+ *  with "No project" (a chat of its own) first and "New project…" last. It is there with no project
+ *  yet too: making the first one is what it is then for. */
 function ProjectChip({ projects, target, onPick }: { projects: Project[]; target: string; onPick: (id: string) => void }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -140,7 +156,8 @@ function ProjectChip({ projects, target, onPick }: { projects: Project[]; target
       </button>
       {open && (
         <Popover anchor={button.current} onClose={() => setOpen(false)} className="project-menu" label={t("start.where.label")}>
-          <ProjectPickList projects={projects} target={target} onPick={(id) => { setOpen(false); onPick(id); }} />
+          <ProjectPickList projects={projects} target={target} onPick={(id) => { setOpen(false); onPick(id); }}
+            onCreate={(name) => { setOpen(false); createProjectToStart(name); }} />
         </Popover>
       )}
     </>
@@ -272,7 +289,8 @@ function PhoneHome({ onOpen, toast, project, projects, model }: { onOpen: (id: s
       <StartComposer phone project={picked ? target : ""} toast={toast} model={model} run={run} kind={kind} onKind={setKind} offers={offers} agent={agent} onAgent={setAgent} />
       {picking && (
         <Sheet title={t("start.pick")} onClose={() => setPicking(false)} size="sm">
-          <ProjectPickList projects={choosable} target={picked ? target : ""} onPick={(id) => { setTarget(id); setPicking(false); }} />
+          <ProjectPickList projects={choosable} target={picked ? target : ""} onPick={(id) => { setTarget(id); setPicking(false); }}
+            onCreate={(name) => { setPicking(false); createProjectToStart(name); }} />
         </Sheet>
       )}
       {settingsOf && <ProjectSettingsSheet project={settingsOf} onClose={() => setSettingsOf(null)} onRemoved={() => { setSettingsOf(null); setTarget(""); }} toast={toast} />}

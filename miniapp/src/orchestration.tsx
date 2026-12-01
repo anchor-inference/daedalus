@@ -16,7 +16,7 @@ import { Button, IconButton } from "./ui/primitives";
 import { useMain } from "./main/data";
 import { orchestratedProjects, waitingInOrchestration } from "./mode";
 import { navigate, projectHome } from "./router";
-import { SidebarFoot, SidebarHead, SidebarPinned } from "./sidebar";
+import { SidebarFoot, SidebarHead, SidebarPinned, SidebarPlaces } from "./sidebar";
 import { go, useMedia } from "./shell";
 import { useQuery } from "./store";
 import { useStreamUp } from "./events";
@@ -111,6 +111,7 @@ export function OrchestrationSidebar(p: OrchestrationSidebarProps) {
       <SidebarHead />
       <SidebarPinned />
       <div className="sidebar-body orch-body">
+        <SidebarPlaces />
         <OrchestrationRows onMain={p.onMain} />
       </div>
       <SidebarFoot />

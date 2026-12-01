@@ -132,10 +132,20 @@ export type FolderBrowserProps = {
   only?: Env;
   /** The project a folder is being added to, whose own folders are said to be its already. */
   current?: string;
+  /** What the button on a folder other projects have says: opening the project, or, from the start
+   *  screen, starting the chat in it. */
+  openLabel?: string;
+  /** With `only`, the side is the caller's to change: a container folder that is not mounted but
+   *  exists on the machine moves the caller to its host side, at that path. */
+  onSide?: (env: Env, path: string) => void;
 };
 
-export function FolderBrowser({ environments, choice, onChoice, onOpenProject, toast, launcher = false, only, current: currentProject }: FolderBrowserProps) {
-  const docker = !!environments?.docker && !only;
+export function FolderBrowser({ environments, choice, onChoice, onOpenProject, toast, launcher = false, only, current: currentProject, openLabel, onSide }: FolderBrowserProps) {
+  // The switch between the sides is drawn only when the caller has not chosen the side; whether this
+  // is a Docker installation, where a container folder can be missing but mountable, is not the same
+  // question, and asking it of the switch refused every unmounted folder under "Folder in the container".
+  const docker = !!environments?.docker;
+  const switchable = docker && !only;
   const local: Env = only ?? environments?.local ?? "container";
   const [env, setEnv] = useState<Env>(choice?.env ?? local);
   // A choice kept from a draft opens on that folder; otherwise where this browser was last left.
@@ -151,6 +161,10 @@ export function FolderBrowser({ environments, choice, onChoice, onOpenProject, t
   const [serviceOpen, setServiceOpen] = useState(false);
   const [favourites, setFavourites] = useState<Place[] | null>(null);
   const request = useRef(0);
+  // Read by `load`, which stays one function for the browser's life so a refreshed answer about the
+  // environments does not read the folder again.
+  const sides = useRef<Env[]>([]);
+  sides.current = environments?.available ?? [];
 
   const load = useCallback(async (nextEnv: Env, nextPath: string) => {
     const mine = ++request.current;
@@ -172,6 +186,18 @@ export function FolderBrowser({ environments, choice, onChoice, onOpenProject, t
       if (mine !== request.current) return;
       setFailure(failureOf(error));
       setListing((previous) => previous && previous.env === nextEnv ? previous : null);
+      // The machine's favourites came with a container listing read before it. Opened on the host
+      // straight away (the dialog's "Folder on the host"), nothing had been read, and a machine that
+      // did not answer left the places empty where the paths to type were most wanted.
+      const other: Env = nextEnv === "host" ? "container" : "host";
+      if (!lastPlaces.get(nextEnv)?.favourites.length && sides.current.includes(other)) {
+        try {
+          const elsewhere = await api.get<Listing>(`/api/folders?env=${other}&path=`);
+          if (mine !== request.current) return;
+          lastPlaces.set(nextEnv, { recent: lastPlaces.get(nextEnv)?.recent ?? [], roots: lastPlaces.get(nextEnv)?.roots ?? [], favourites: elsewhere.favourites });
+          setFavourites(elsewhere.favourites);
+        } catch { /* the places stay empty; the path can still be typed */ }
+      }
     } finally {
       if (mine === request.current) setLoading(false);
     }
@@ -301,7 +327,7 @@ export function FolderBrowser({ environments, choice, onChoice, onOpenProject, t
   return (
     <div className="fb" data-env={env}>
       <div className="fb-bar">
-        {docker && (
+        {switchable && (
           <Segmented className="fb-seg" label={t("fb.where")} value={env} onChange={(next) => go(remembered(next), next)}
             options={[
               { id: "container", label: <><Icon name="bots" size={13} />{t("fb.container")}</> },
@@ -336,7 +362,7 @@ export function FolderBrowser({ environments, choice, onChoice, onOpenProject, t
         {showPlaces && (
           <nav className="fb-places" aria-label={t("fb.places")}>
             {!!places?.recent.length && <><div className="fb-places-h">{t("fb.recent")}</div>{places.recent.map((place) => placeRow(place, "clock", "recent"))}</>}
-            {!!mine.length && <><div className="fb-places-h">{t("fb.favourites")}</div>{mine.map((place) => placeRow(place, "flag", "fav"))}</>}
+            {!!mine.length && <><div className="fb-places-h">{t("fb.favourites")}</div>{mine.map((place) => placeRow(place, "flag", "fb-fav"))}</>}
             {!!places?.roots.length && <><div className="fb-places-h">{t("fb.roots")}</div>{places.roots.map((place) => placeRow({ ...place, name: rootName(place) }, ROOT_ICON[place.kind ?? ""] ?? "folder", "root"))}</>}
           </nav>
         )}
@@ -375,8 +401,8 @@ export function FolderBrowser({ environments, choice, onChoice, onOpenProject, t
           )}
         </div>
       </div>
-      <ChoiceLine choice={choice} env={env} failure={failure} launcher={launcher} environments={environments} onOpenProject={onOpenProject}
-        onAccept={(next) => onChoice(next)} onHost={() => choice && go(choice.path, "host")} />
+      <ChoiceLine choice={choice} env={env} failure={failure} launcher={launcher} environments={environments} onOpenProject={onOpenProject} openLabel={openLabel}
+        onAccept={(next) => onChoice(next)} onHost={() => { if (!choice) return; if (onSide) onSide("host", choice.path); else go(choice.path, "host"); }} />
     </div>
   );
 }
@@ -437,8 +463,8 @@ function FailurePanel({ failure, env, typed, onRetry, onType }: { failure: Failu
 }
 
 /** The line under the list: what is chosen and what was found about it, or why it cannot be chosen. */
-function ChoiceLine({ choice, env, failure, launcher, environments, onOpenProject, onAccept, onHost }: { choice: FolderChoice | null; env: Env; failure: Failure | null;
-  launcher: boolean; environments?: ProjectEnvironments; onOpenProject?: (id: string) => void; onAccept: (choice: FolderChoice) => void; onHost: () => void }) {
+function ChoiceLine({ choice, env, failure, launcher, environments, onOpenProject, openLabel, onAccept, onHost }: { choice: FolderChoice | null; env: Env; failure: Failure | null;
+  launcher: boolean; environments?: ProjectEnvironments; onOpenProject?: (id: string) => void; openLabel?: string; onAccept: (choice: FolderChoice) => void; onHost: () => void }) {
   const [composeShown, setComposeShown] = useState(false);
   const compose = useMemo(() => choice ? `- ${choice.path}:${choice.path}` : "", [choice]);
   if (!choice || choice.env !== env) {
@@ -452,7 +478,7 @@ function ChoiceLine({ choice, env, failure, launcher, environments, onOpenProjec
         <Icon name="folder" size={15} />
         <span className="grow">{ownersText(owners, "fb.shared.ask", "fb.shared.ask.more")} {t("fb.shared.why")}</span>
         <button type="button" className="btn small" data-action="share" onClick={() => onAccept({ ...choice, problem: "", shared: true, projects: owners })}>{t("fb.shared.use")}</button>
-        {onOpenProject && <button type="button" className="btn small" data-action="open-project" onClick={() => onOpenProject(owners[0].id)}>{t("fb.taken.open")}</button>}
+        {onOpenProject && <button type="button" className="btn small" data-action="open-project" onClick={() => onOpenProject(owners[0].id)}>{openLabel ?? t("fb.taken.open")}</button>}
       </div>
     );
   }

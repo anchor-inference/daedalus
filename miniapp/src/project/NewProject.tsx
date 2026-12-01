@@ -12,7 +12,10 @@
 // command makes about a reply that was lost.
 //
 // Either dialog is opened from anywhere by `openNewProject()`, so a button in the sidebar, the
-// projects list, the palette or a phone's page needs nothing passed down to it.
+// projects list, the palette or a phone's page needs nothing passed down to it. The start screen's
+// project picker opens it with `onPicked`, and gets back the project the chat is to start in: the one
+// made, or the one that already has the folder chosen, so a folder is never made a second project by
+// an operator who only wanted to start a chat in it.
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError, type Project, type ProjectEnvironments } from "../api";
@@ -32,24 +35,38 @@ export type NewProjectKind = "agents" | "orchestration";
 
 const OPEN_EVENT = "daedalus:new-project";
 
+export type NewProjectOptions = {
+  /** The name to start from: what was typed in a search that found no project. */
+  name?: string;
+  /** The project a chat is about to start in, once the dialog has one: made, or already there. */
+  onPicked?: (projectId: string) => void;
+};
+
+type OpenRequest = { kind?: NewProjectKind } & NewProjectOptions;
+
 /** Open the new-project dialog from anywhere. Without a kind it is the dialog of the mode on screen:
  *  a plain project in Agents mode, an orchestrated one in orchestration mode. */
-export function openNewProject(kind?: NewProjectKind): void {
-  window.dispatchEvent(new CustomEvent<NewProjectKind | undefined>(OPEN_EVENT, { detail: kind }));
+export function openNewProject(kind?: NewProjectKind, options?: NewProjectOptions): void {
+  window.dispatchEvent(new CustomEvent<OpenRequest>(OPEN_EVENT, { detail: { kind, ...options } }));
 }
 
 /** Where the dialogs live: mounted once by the app, listening for `openNewProject`. */
 export function NewProjectHost({ mode, toast, onCreated }: { mode: NewProjectKind; toast: (text: string) => void; onCreated: (project: Project) => void }) {
-  const [open, setOpen] = useState<{ kind: NewProjectKind; name?: string } | null>(null);
+  const [open, setOpen] = useState<({ kind: NewProjectKind } & NewProjectOptions) | null>(null);
   useEffect(() => {
-    const listen = (event: Event) => setOpen({ kind: (event as CustomEvent<NewProjectKind | undefined>).detail ?? mode });
+    const listen = (event: Event) => {
+      const asked = (event as CustomEvent<OpenRequest | undefined>).detail;
+      setOpen({ ...asked, kind: asked?.kind ?? mode });
+    };
     window.addEventListener(OPEN_EVENT, listen);
     return () => window.removeEventListener(OPEN_EVENT, listen);
   }, [mode]);
   if (!open) return null;
   const close = () => setOpen(null);
   if (open.kind === "orchestration") return <OrchestrationProjectDialog onClose={close} toast={toast} initialName={open.name} />;
-  return <NewProjectDialog onClose={close} toast={toast} onCreated={(project) => { close(); onCreated(project); }}
+  const picked = open.onPicked;
+  return <NewProjectDialog onClose={close} toast={toast} initialName={open.name} onCreated={(project) => { close(); onCreated(project); picked?.(project.id); }}
+    onExisting={picked ? (id) => { close(); picked(id); } : undefined}
     onOrchestration={(name) => { navigate(ORCHESTRATION); setOpen({ kind: "orchestration", name }); }} />;
 }
 
@@ -132,7 +149,7 @@ function useNewFolder(name: string, environments: ProjectEnvironments | undefine
     edit: (next: string) => { setEdited(true); setValue(next); }, value, setValue };
 }
 
-type Draft = { name: string; mode: "new" | "existing"; folder: string; folderEdited: boolean; choice: FolderChoice | null;
+type Draft = { name: string; mode: "new" | "existing"; side?: Env; folder: string; folderEdited: boolean; choice: FolderChoice | null;
   snapshots: boolean | null; readonly: boolean; label: string; defaultEnv: Env | "" };
 type Body = { name: string; folder_name?: string; folders?: { path: string; env?: Env; label?: string; readonly?: boolean }[]; snapshots: boolean; default_env?: Env };
 
@@ -156,13 +173,15 @@ function uncertain(error: unknown): boolean {
   return true;
 }
 
-export function NewProjectDialog({ onClose, onCreated, onOrchestration, toast }: { onClose: () => void; onCreated: (project: Project) => void;
-  onOrchestration: (name: string) => void; toast: (text: string) => void }) {
+/** The dialog. `onExisting` is the start screen's: a folder another project already has is then
+ *  offered as that project, to start the chat in, rather than as a page to open. */
+export function NewProjectDialog({ onClose, onCreated, onOrchestration, onExisting, initialName, toast }: { onClose: () => void; onCreated: (project: Project) => void;
+  onOrchestration: (name: string) => void; onExisting?: (projectId: string) => void; initialName?: string; toast: (text: string) => void }) {
   const environments = useEnvironments().data;
   const wide = useMedia("(min-width: 1024px)");
   const offline = useOffline();
   const [initial] = useState(() => readStored<Draft>(DRAFT));
-  const [name, setName] = useState(initial?.name ?? "");
+  const [name, setName] = useState(initialName ?? initial?.name ?? "");
   const [mode, setMode] = useState<"new" | "existing">(initial?.mode ?? "new");
   const [choice, setChoice] = useState<FolderChoice | null>(initial?.choice ?? null);
   const [extras, setExtras] = useState(false);
@@ -178,10 +197,23 @@ export function NewProjectDialog({ onClose, onCreated, onOrchestration, toast }:
   const folder = useNewFolder(name, environments, initial ? { value: initial.folder, edited: initial.folderEdited } : null);
   const launcher = !!window.daedalus?.window;
   const local: Env = environments?.local ?? "container";
+  // Which side an existing folder is looked for on. In a Docker installation the host and the
+  // container are two cards of their own: the host was a switch inside "Existing folder" that opened
+  // on the container, and the operator, asking how to start a session in a folder of the machine,
+  // never found it.
+  const [side, setSide] = useState<Env | null>(initial?.side ?? initial?.choice?.env ?? null);
+  const sides = !!environments?.docker;
+  const existingSide: Env = side ?? local;
   const snapshotsOn = snapshots ?? mode === "new";
 
-  useEffect(() => keepStored(DRAFT, { name, mode, folder: folder.value || folder.folder, folderEdited: folder.edited, choice, snapshots, readonly, label, defaultEnv }),
-    [name, mode, folder.value, folder.folder, folder.edited, choice, snapshots, readonly, label, defaultEnv]);
+  useEffect(() => keepStored(DRAFT, { name, mode, side, folder: folder.value || folder.folder, folderEdited: folder.edited, choice, snapshots, readonly, label, defaultEnv }),
+    [name, mode, side, folder.value, folder.folder, folder.edited, choice, snapshots, readonly, label, defaultEnv]);
+
+  function pickExisting(next: Env) {
+    if (choice && choice.env !== next) setChoice(null);
+    setSide(next);
+    setMode("existing");
+  }
 
   const nameProblem = touched && !name.trim();
   const folderProblem = mode === "new" ? folder.problem || folder.taken : !choice || !!choice.problem;
@@ -246,9 +278,12 @@ export function NewProjectDialog({ onClose, onCreated, onOrchestration, toast }:
       </div>
       <div className="np-field">
         <div className="np-label">{t("np.folder")}</div>
-        <div className="np-choice" role="radiogroup" aria-label={t("np.folder")}>
-          <ChoiceCard on={mode === "new"} title={t("np.folder.new")} sub={t("np.folder.new.sub")} onPick={() => setMode("new")} />
-          <ChoiceCard on={mode === "existing"} title={t("np.folder.existing")} sub={t(envs.length > 1 || environments?.host_configured ? "np.folder.existing.sub" : "np.folder.existing.sub.one")} onPick={() => setMode("existing")} />
+        <div className={`np-choice ${sides ? "three" : ""}`} role="radiogroup" aria-label={t("np.folder")}>
+          <ChoiceCard on={mode === "new"} title={t("np.folder.new")} sub={t("np.folder.new.sub")} onPick={() => setMode("new")} place="new" />
+          {sides ? <>
+            <ChoiceCard on={mode === "existing" && existingSide === "host"} title={t("np.folder.host")} sub={t("np.folder.host.sub")} onPick={() => pickExisting("host")} place="host" />
+            <ChoiceCard on={mode === "existing" && existingSide === "container"} title={t("np.folder.container")} sub={t("np.folder.container.sub")} onPick={() => pickExisting("container")} place="container" />
+          </> : <ChoiceCard on={mode === "existing"} title={t("np.folder.existing")} sub={t("np.folder.existing.sub.one")} onPick={() => setMode("existing")} place="existing" />}
         </div>
       </div>
       {mode === "new" ? (
@@ -270,8 +305,12 @@ export function NewProjectDialog({ onClose, onCreated, onOrchestration, toast }:
           {!renaming && <button type="button" className="linkbtn" onClick={() => setRenaming(true)}>{t("np.folder.rename")}</button>}
         </div>
       ) : (
-        <FolderBrowser environments={environments} choice={choice} onChoice={setChoice} toast={toast} launcher={launcher}
-          onOpenProject={(id) => { onClose(); navigate(projectPagePath(id, "team")); }} />
+        // Keyed by its side: each card opens its own browser, at the place that side was last left.
+        <FolderBrowser key={sides ? existingSide : "one"} environments={environments} choice={choice} onChoice={setChoice} toast={toast} launcher={launcher}
+          only={sides ? existingSide : undefined}
+          openLabel={onExisting ? t("fb.taken.use") : undefined}
+          onSide={sides ? (next, path) => { setChoice({ env: next, path, isGit: false, writable: null, project: null, problem: "" }); setSide(next); } : undefined}
+          onOpenProject={onExisting ?? ((id) => { onClose(); navigate(projectPagePath(id, "team")); })} />
       )}
       {mode === "new" && folder.taken && <div className="np-error" role="alert"><Icon name="alert" size={13} />{t("np.folder.taken")}</div>}
       {mode === "new" && folder.problem && name.trim() && <div className="np-error" role="alert"><Icon name="alert" size={13} />{t("np.folder.bad")}</div>}
@@ -326,9 +365,9 @@ export function NewProjectDialog({ onClose, onCreated, onOrchestration, toast }:
   );
 }
 
-function ChoiceCard({ on, title, sub, onPick }: { on: boolean; title: string; sub: string; onPick: () => void }) {
+function ChoiceCard({ on, title, sub, onPick, place }: { on: boolean; title: string; sub: string; onPick: () => void; place: string }) {
   return (
-    <button type="button" role="radio" aria-checked={on} className={`np-card ${on ? "on" : ""}`} onClick={onPick}>
+    <button type="button" role="radio" aria-checked={on} className={`np-card ${on ? "on" : ""}`} data-place={place} onClick={onPick}>
       <span className="np-radio" aria-hidden />
       <span className="np-card-text"><b>{title}</b><span className="sub">{sub}</span></span>
     </button>
