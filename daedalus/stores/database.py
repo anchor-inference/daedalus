@@ -4926,6 +4926,29 @@ async def _atlas_decisions(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _atlas_decisions))
 
+
+ATLAS_STRIKES_SQL = """
+CREATE TABLE IF NOT EXISTS atlas_strikes (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT '',
+    what TEXT NOT NULL DEFAULT '',
+    pages_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pages_json)),
+    raws_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(raws_json)),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'cancelled', 'expired')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    answered_at TEXT,
+    result_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(result_json))
+);
+CREATE INDEX IF NOT EXISTS atlas_strikes_by_session ON atlas_strikes(session_id, status, created_at DESC);
+"""
+"""A passage the assistant proposes to strike out of several pages, frozen with each page's new text until the
+operator answers it on the removal's card. Its own table and not a third kind of removal: a removal's rows are
+whole pages and sources, a strike's are the words that go and the words that stay."""
+
+
+MIGRATIONS.append(ATLAS_STRIKES_SQL)
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

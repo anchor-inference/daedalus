@@ -87,9 +87,8 @@ def _fence(body: str, origin: str) -> str:
 @tool(
     name="TgListChats",
     description=(
-        "List the operator's Telegram chats by name: kind all, saved, private, groups or channels; query filters by title. "
-        "Each line says whether Atlas may read the chat (Saved Messages and the chats the operator allowed). "
-        "Reading any other chat is refused; ask the operator to allow it in Atlas's Telegram settings."
+        "List his Telegram chats (kind: all, saved, private, groups, channels; query filters), each saying whether Atlas "
+        "may read it."
     ),
 )
 async def tg_list_chats(context: ToolContext, query: str = "", kind: str = "all", limit: int = 30) -> ToolResult:
@@ -114,9 +113,8 @@ async def tg_list_chats(context: ToolContext, query: str = "", kind: str = "all"
 @tool(
     name="TgReadChat",
     description=(
-        "Read messages of one readable Telegram chat (chat_id from TgListChats, or 'saved'), newest first: limit up to 200, "
-        "before_id pages back, since_date (YYYY-MM-DD) stops at that day. Gives each message's id, date, sender, text and "
-        "attachment. Reading marks nothing as read."
+        "Read a readable Telegram chat (chat_id or 'saved'), newest first: limit up to 200, before_id pages back, "
+        "since_date stops."
     ),
 )
 async def tg_read_chat(context: ToolContext, chat_id: str, limit: int = 50, before_id: int | None = None, since_date: str | None = None) -> ToolResult:
@@ -139,10 +137,7 @@ async def tg_read_chat(context: ToolContext, chat_id: str, limit: int = 50, befo
 @search_hint("telegram search messages find in chats поиск по телеграму найти сообщение в чатах избранном")
 @tool(
     name="TgSearchMessages",
-    description=(
-        "Search Telegram messages for query: in one readable chat (chat_id), or without chat_id in Saved Messages and every "
-        "allowed chat (never in chats the operator has not allowed). limit up to 100."
-    ),
+    description="Search Telegram messages: in chat_id, or without it in Saved Messages and every allowed chat. limit up to 100.",
 )
 async def tg_search_messages(context: ToolContext, query: str, chat_id: str | None = None, limit: int = 30) -> ToolResult:
     services = _services(context)
@@ -170,9 +165,8 @@ async def tg_search_messages(context: ToolContext, query: str, chat_id: str | No
 @tool(
     name="TgDownloadMedia",
     description=(
-        "Download the photo, voice note, video or file of one Telegram message (chat_id, message_id) into the Atlas vault's "
-        "raw store and return its raw_id for MediaAnalyze or WikiCreate. Refused over max_file_mb (default 25) and for "
-        "self-destructing media."
+        "Download one Telegram message's media (chat_id, message_id) into raw/; returns its raw_id. Refused over "
+        "max_file_mb."
     ),
 )
 async def tg_download_media(context: ToolContext, chat_id: str, message_id: int, max_file_mb: float = DEFAULT_MAX_FILE_MB) -> ToolResult:
@@ -197,9 +191,8 @@ async def tg_download_media(context: ToolContext, chat_id: str, message_id: int,
 @tool(
     name="TgImportSavedMessages",
     description=(
-        "Start the background import of Saved Messages (or of a readable chat_id) into Atlas: every message, albums as one "
-        "drop, media up to max_file_mb. Picks up where the last import of that chat stopped; since_date (YYYY-MM-DD) "
-        "skips older messages. Returns the job; the operator sees its progress in Atlas."
+        "Start the background import of Saved Messages (or a readable chat_id) into Atlas, from where the last one "
+        "stopped; since_date skips older ones."
     ),
 )
 async def tg_import_saved_messages(

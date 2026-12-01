@@ -15,7 +15,8 @@ import { errorText } from "../ui";
 import { Button, Sheet } from "../ui/primitives";
 import { byId, invalidateAll } from "./api";
 import type { SessionDetail } from "../api";
-import type { Removal, RemovalPage } from "./types";
+import { StrikeCard, StrikeDone } from "./StrikeCard";
+import type { Removal, RemovalPage, Strike } from "./types";
 
 export const removalsKey = (session: string) => `/api/atlas/removals?session=${encodeURIComponent(session)}`;
 
@@ -199,15 +200,20 @@ function RemovalDone({ removal }: { removal: Removal }) {
 export function Removals({ sessionId, toast, phone }: { sessionId: string; toast: (text: string) => void; phone: boolean }) {
   const { data: session } = useQuery<SessionDetail>(`/api/sessions/${sessionId}?tail=6`, { pollMs: 8000, staleMs: 2000 });
   const busy = session?.status === "running";
-  const { data } = useQuery<{ removals: Removal[] }>(busy ? null : removalsKey(sessionId), { pollMs: 15000, staleMs: 2000 });
+  const { data } = useQuery<{ removals: Removal[]; strikes?: Strike[] }>(busy ? null : removalsKey(sessionId), { pollMs: 15000, staleMs: 2000 });
   // A card answered here stays as its one line until the conversation moves on, rather than vanishing under the press.
   const [answered, setAnswered] = useState<Removal[]>([]);
   const waiting = (data?.removals ?? []).filter((r) => !answered.some((a) => a.id === r.id));
-  if (busy || (waiting.length === 0 && answered.length === 0)) return null;
+  // A strike waits on the same card and route; it is its own card only in what it lists.
+  const [struck, setStruck] = useState<Strike[]>([]);
+  const strikes = (data?.strikes ?? []).filter((s) => !struck.some((a) => a.id === s.id));
+  if (busy || (waiting.length === 0 && answered.length === 0 && strikes.length === 0 && struck.length === 0)) return null;
   return (
     <div className="atlas-removals">
       {answered.map((r) => <RemovalDone key={r.id} removal={r} />)}
       {waiting.map((r) => <RemovalCard key={r.id} removal={r} toast={toast} phone={phone} onAnswered={(after) => setAnswered((cur) => [...cur, after])} />)}
+      {struck.map((s) => <StrikeDone key={s.id} strike={s} />)}
+      {strikes.map((s) => <StrikeCard key={s.id} strike={s} toast={toast} phone={phone} onAnswered={(after) => setStruck((cur) => [...cur, after])} />)}
     </div>
   );
 }

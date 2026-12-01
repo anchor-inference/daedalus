@@ -14,6 +14,7 @@ const FAMILY: Record<string, "find" | "read" | "write" | "link" | "act"> = {
   GraphLink: "link",
   WikiLint: "act", BridgeCalendar: "act", BridgeDelegate: "act", SuggestNext: "act", RemindMe: "act", TgImportSavedMessages: "act",
   WikiCount: "find", WebSearch: "find", HelperKeep: "write", Helper: "act",
+  WikiStrike: "write", WikiBulk: "write", WikiUndo: "write", RawRead: "read", LifeRun: "act",
 };
 
 /** The names the host's registry gives the assistant's tools; a check asserts none of them reaches a screen. */
@@ -27,6 +28,7 @@ const SUBJECT: Record<string, string[]> = {
   BridgeDelegate: ["title"], SuggestNext: [], RemindMe: ["text", "at"], Profile: ["section"], TgListChats: ["query"], TgReadChat: [], TgSearchMessages: ["query"],
   TgDownloadMedia: [], TgImportSavedMessages: ["since_date"],
   WikiCount: ["of", "by"], WebSearch: ["query"], HelperKeep: ["path"], Helper: ["title"],
+  WikiStrike: ["what", "match"], WikiBulk: ["op", "value"], WikiUndo: [], RawRead: ["raw_id", "slug"], LifeRun: ["job"],
 };
 
 export function isAtlasTool(name: string): boolean {
