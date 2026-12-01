@@ -71,6 +71,13 @@ def in_agent_mode(page: Page, project: str | None) -> bool:
     page.wait_for_selector(".start-composer[data-agent]", timeout=10000)
     query = page.evaluate("() => location.search")
     picked = page.locator(".composer-project") if project else None
+    if picked is not None:
+        # The chip is drawn before the projects have loaded, with no project yet: it names the one
+        # asked for once the list says the project is there to start in.
+        try:
+            page.wait_for_selector(f".composer-project[data-project='{project}']", timeout=10000)
+        except Exception:  # noqa: BLE001 — judged below
+            pass
     return "agent=1" in query and (project is None or f"in={project}" in query) and (picked is None or picked.count() == 0 or picked.get_attribute("data-project") == project)
 
 

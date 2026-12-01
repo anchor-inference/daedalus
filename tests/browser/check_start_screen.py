@@ -121,8 +121,10 @@ def desktop(browser, lang: str, check) -> None:  # type: ignore[no-untyped-def]
     chip.click()
     search = page.locator(".project-menu input[type='search']")
     check(search.count() == 1 and search.evaluate("el => el === document.activeElement"), f"{where}: the chooser opens on its search")
-    rows = page.locator(".project-menu .project-pick-row")
+    # The projects themselves: "New project…" under the list is a row of the chooser, not of the list.
+    rows = page.locator(".project-menu .project-pick-list .project-pick-row")
     check(rows.first.get_attribute("data-project") is None and rows.count() >= 4, f"{where}: No project first, then every project ({rows.count()})")
+    check(page.locator(".project-menu .project-pick > [data-action='new-project']").count() == 1, f"{where}: New project ends the chooser")
     search.fill("supp")
     check(rows.count() == 1, f"{where}: the search narrows the list ({rows.count()})")
     pick = rows.first.get_attribute("data-project")

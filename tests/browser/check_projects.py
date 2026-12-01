@@ -255,7 +255,7 @@ def run() -> int:
         expect(page.locator(".projects-row")).to_have_count(1)
         page.locator(".projects-new").click()
         page.locator("#project-name").fill("Existing")
-        page.locator(".np-card", has_text="Existing folder").click()
+        page.locator(".np-card[data-place='container']").click()
         page.locator(".fb-place.fb-fav", has_text="projects").click()
         page.locator(".fb-row", has_text="esp32-door").click()
         expect(page.locator(".fb-foot")).to_contain_text("/srv/projects/esp32-door")
