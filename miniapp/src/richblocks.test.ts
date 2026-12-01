@@ -102,3 +102,31 @@ describe("a card about a page of the app", () => {
     expect(root.querySelector("a.rcard-title")).toBeNull();
   });
 });
+
+describe("a block its writer did not close", () => {
+  const prose = "**The gate** is what turns these figures over: without it five lines come out in the wrong language, and the weak spots that remain are very short exclamations.";
+
+  it("ends at a line of colons that is not three of them", () => {
+    const root = dom(renderMarkdown(`:::stats\n12 / 15 — lines\n0.205 — CER\n::\n\n${prose}\n\nSecond paragraph.`));
+    expect(root.querySelectorAll(".rstat").length).toBe(2);
+    expect(root.querySelector(".rstats")?.textContent).not.toContain("gate");
+    expect(root.textContent).toContain("Second paragraph.");
+    expect(root.textContent).not.toContain("::");
+  });
+
+  it("ends before the prose that follows it, which is drawn as prose", () => {
+    const root = dom(renderMarkdown(`:::stats\n12 / 15 — lines\n0.205 — CER\n\n${prose}\n\n## Code\n\ntext`));
+    expect(root.querySelectorAll(".rstat").length).toBe(2);
+    expect(root.querySelector(".rstats")?.textContent).not.toContain("gate");
+    expect(root.querySelector("strong, b")?.textContent).toBe("The gate");
+    expect(root.querySelector(".rstats")?.textContent).not.toContain("Code");
+    expect(root.textContent).toContain("Code");
+  });
+
+  it("keeps a chart's and a timeline's rows and lets the next block open", () => {
+    const root = dom(renderMarkdown(":::chart\nSep — 10\nOct — 40\n\n:::timeline\n2026-03 — Moved\n2026-05 — New job\n\nAfter that nothing changed for a year."));
+    expect(root.querySelectorAll(".rchart").length).toBe(1);
+    expect(root.querySelectorAll(".rmoment").length).toBe(2);
+    expect(root.textContent).toContain("After that nothing changed");
+  });
+});

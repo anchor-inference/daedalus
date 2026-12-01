@@ -86,6 +86,25 @@ function bar(line: string): Bar | null {
   return { label: leftIsValue ? right : left, value, shown: leftIsValue ? left : right, mark };
 }
 
+/** A line of colons alone ends a block: `:::` as documented, and the `::` or `::::` a model writes for it. */
+export const BLOCK_CLOSE_RE = /^\s*:{2,}\s*$/;
+const ROW_MAX = 90;
+
+/** Whether `line` can be a row of the block, as opposed to the prose that follows a block its writer never
+ *  closed (or closed with something that is not a line of colons). Without this the rest of the answer was
+ *  taken for rows: every paragraph became a tile of a `:::stats` strip a hand wide. A number tile or a bar is
+ *  a short line with a figure in it or a line short enough to be a label; a moment has its dash. A heading, a
+ *  table row, a fence or another block's opening is never a row. */
+export function blockRow(kind: string, line: string, afterBlank: boolean): boolean {
+  if (/^\s*(#{1,6}\s|\||```|:::\s*\w|>\s)/.test(line)) return false;
+  if (KEY_RE.test(line)) return true;
+  const text = line.replace(BULLET_RE, "").trim();
+  if (kind.toLowerCase() === "timeline") return !afterBlank || SPLIT_RE.test(text);
+  if (text.length > ROW_MAX) return false;
+  const parts = halves(marked(text).text);
+  return parts ? figure(parts[0]) !== null || figure(parts[1]) !== null || !afterBlank : !afterBlank && text.length <= 40;
+}
+
 /** The lines between `:::stats|timeline|chart` and `:::` as a block. Never throws: a block still streaming
  *  is the items that have arrived, and a chart line without a number is left out rather than drawn as 0. */
 export function parseBlock(kind: string, rest: string, lines: readonly string[]): RichBlock {
