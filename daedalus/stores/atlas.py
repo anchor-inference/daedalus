@@ -27,7 +27,7 @@ import struct
 import time
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,7 @@ from daedalus.atlas.markdown import (
     SENSITIVITY_RANK,
     VALID_KINDS,
     VALID_SENSITIVITIES,
+    WIKILINK_RE,
     MarkdownError,
     VaultPaths,
     append_log_entry,
@@ -53,6 +54,8 @@ from daedalus.atlas.markdown import (
     write_node_file,
 )
 from daedalus.atlas.model import LEVELS, ROLES, EpisodeItem, JobResult, Level, NodeFilter, ReshapeOp, SplitPart
+from daedalus.atlas.scrub import GONE, Traces
+from daedalus.atlas.scrub import words as scrub_words
 from daedalus.host.filesystem import write_atomically, write_untranslated
 from daedalus.slugs import is_page_slug
 from daedalus.stores.database import Database
@@ -196,6 +199,17 @@ class AtlasConflict(AtlasError):
     code = "atlas.conflict"
 
 
+class AtlasRemoved(AtlasConflict):
+    """What is being stored is what the operator deleted for good, and the way in is not his own hand: a
+    background path (an import, a lookup, the vault's watcher) keeps it out. ``removed_at`` says when."""
+
+    code = "atlas.removed"
+
+    def __init__(self, message: str, removed_at: str) -> None:
+        super().__init__(message)
+        self.removed_at = removed_at
+
+
 @dataclass(frozen=True, slots=True)
 class RawItemResult:
     id: str
@@ -210,6 +224,8 @@ class RawItemResult:
     status: str
     created_at: str
     deduplicated: bool
+    revived: str = ""
+    """When the operator had deleted these bytes for good, if his own drop just brought them back."""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -396,17 +412,32 @@ def _revision_from_row(row: aiosqlite.Row) -> dict[str, Any]:
 _STORED_ID = re.compile(r"^[0-9a-f]{24}-")
 
 
+REWRITE_KEY = "atlas.episodes.rewrite"
+"""kv: the live episodes that lost messages to a removal and wait for the roll-up to write them again."""
+KEPT_OUT_KEY = "atlas.removed.kept_out"
+"""kv: how many times each background path brought back something deleted for good, ``{way: n}``."""
+REMEMBERED_REF = re.compile(r"^(tg:|https?://|helper:)")
+"""A source ref that names one thing (a Telegram message, an address, a helper's file) and so is remembered when
+its source is deleted. A hand drop's ref says only where it was dropped from ("app"), which every drop shares."""
+
+
 def source_keys(source_ref: str) -> list[str]:
     """The keys a removed source is remembered by: its ref, and for an album (``tg:<chat>:<first>-<last>``) each
     end as a message of its own, since a later import may read the album's messages one by one."""
     ref = source_ref.strip()
-    if not ref:
+    if not ref or not REMEMBERED_REF.match(ref):
         return []
     keys = [ref]
     head, _, ids = ref.rpartition(":")
     if head and "-" in ids:
         keys += [f"{head}:{part}" for part in ids.split("-") if part]
     return keys
+
+
+def page_key(slug: str) -> str:
+    """A deleted page's tombstone key: a hash of its slug, so the vault's file of that name coming back (a sync
+    restoring it) is known for what it is, while the slug itself, words of its title, is kept nowhere."""
+    return "page:" + hashlib.sha256(slug.encode("utf-8")).hexdigest()
 
 
 def raw_name(path: str) -> str:
@@ -884,7 +915,16 @@ class AtlasStore:
         extracted_text: str = "",
         ocr_json: dict[str, Any] | None = None,
         status: str = "pending",
+        removed: str = "refuse",
+        way: str = "background",
     ) -> RawItemResult:
+        """Keep the bytes as a raw item (the same bytes once: a second call returns the first item).
+
+        Bytes or a source the operator deleted for good meet his decision here, whichever way they come in.
+        ``removed="refuse"`` (every background path: an import, a lookup, a helper's result) raises
+        :class:`AtlasRemoved` and counts it under ``way``; ``removed="lift"`` is his own hand dropping it again,
+        a fresh decision: it is stored, the tombstone is lifted, and the result's ``revived`` says when he had
+        deleted it, for the drop's quiet note."""
         if source_kind not in VALID_RAW_SOURCES:
             raise AtlasError(f"Unsupported raw source_kind: {source_kind!r}")
         if status not in VALID_RAW_STATUSES:
@@ -909,6 +949,15 @@ class AtlasStore:
             ext_part = f".{ext}"
 
         self.ensure_ready()
+        try:
+            return await self._register_raw(data, sha256, source_kind, source_ref, inferred_mime, stem, ext_part, extracted_text, ocr_json,
+                                            status, removed, way)
+        except AtlasRemoved:
+            await self.count_kept_out(way)
+            raise
+
+    async def _register_raw(self, data: bytes, sha256: str, source_kind: str, source_ref: str, inferred_mime: str, stem: str, ext_part: str,
+                            extracted_text: str, ocr_json: dict[str, Any] | None, status: str, removed: str, way: str) -> RawItemResult:
         async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 existing = await (
@@ -922,6 +971,17 @@ class AtlasStore:
                         write_atomically(disk_path, data)
                     return result
 
+                revived = ""
+                keys = [sha256, *source_keys(source_ref)]
+                stone = await (await conn.execute(
+                    f"SELECT removed_at FROM atlas_tombstones WHERE kind IN ('sha256', 'source') AND key IN ({', '.join('?' for _ in keys)}) ORDER BY removed_at DESC LIMIT 1",
+                    keys)).fetchone()
+                if stone is not None:
+                    if removed != "lift":
+                        raise AtlasRemoved(f"the operator deleted this for good on {str(stone['removed_at'])[:10]}; it is kept out unless he drops it in himself",
+                                           str(stone["removed_at"]))
+                    revived = str(stone["removed_at"])
+                    await conn.execute(f"DELETE FROM atlas_tombstones WHERE kind IN ('sha256', 'source') AND key IN ({', '.join('?' for _ in keys)})", keys)
                 raw_id = _new_id()
                 created_at = _now_iso()
                 rel_path = f"raw/{_today_ymd()}/{raw_id}-{stem[:64]}{ext_part}"
@@ -953,7 +1013,18 @@ class AtlasStore:
                     await conn.execute("SELECT * FROM atlas_raw_items WHERE id = ?", (raw_id,))
                 ).fetchone()
                 assert row is not None
-                return _raw_from_row(row, deduplicated=False)
+                return replace(_raw_from_row(row, deduplicated=False), revived=revived)
+
+    async def count_kept_out(self, way: str) -> None:
+        """One more thing a background path brought that the operator had deleted, counted by the way it came."""
+        counts = await self.kept_out()
+        counts[way] = counts.get(way, 0) + 1
+        await self.kv_set(KEPT_OUT_KEY, counts)
+
+    async def kept_out(self) -> dict[str, int]:
+        """How many times each background path came back with something deleted for good and was kept out."""
+        found = await self.kv_get(KEPT_OUT_KEY)
+        return {str(k): int(v) for k, v in found.items()} if isinstance(found, dict) else {}
 
     async def get_raw_item(self, raw_id: str, *, include_sensitive: bool = False) -> RawItemResult | None:
         shield = "" if include_sensitive else f" AND NOT ({_SENSITIVE_RAW_SQL})"
@@ -1739,6 +1810,8 @@ class AtlasStore:
         if decided:
             sealed = [str(r["raw_id"]) for r in await self.db.fetchall("SELECT raw_id FROM atlas_episode_items WHERE episode_slug = ?", (slug,))]
             await self.dismiss_for(current, sealed=sealed)
+            if current.get("role") == "episode":
+                await self.above_lose(str((current.get("frontmatter") or {}).get("level") or ""), sealed)
 
         await self._announce(
             "atlas.node.changed",
@@ -3010,7 +3083,14 @@ class AtlasStore:
         body_md: str,
         disk_hash: str,
     ) -> dict[str, Any]:
+        """A page file the store did not write: a new page, or a page brought back. Not a page the operator
+        deleted for good or one a merge folded away: a sync restoring its file is not him writing it, so it is
+        kept out (:class:`AtlasRemoved`, counted under ``watcher``) and the stale file left alone."""
         validate_slug(slug)
+        removed_at = await self.page_kept_out(slug)
+        if removed_at is not None:
+            await self.count_kept_out("watcher")
+            raise AtlasRemoved(f"{slug} was removed on {removed_at[:10]}; its file came back and is not filed", removed_at)
         now = _now_iso()
         clean_body = body_md.replace("\r\n", "\n").strip("\n")
         title = str(frontmatter.get("title") or slug.replace("-", " ").title()).strip() or slug
@@ -3185,6 +3265,17 @@ class AtlasStore:
                 parent = current["parent_slug"] if current else None
         return {"role": role, "parent_slug": parent, "settled": bool(columns["settled"]),
                 "archived_at": columns["archived_at"], "archive_reason": columns["archive_reason"]}
+
+    async def page_kept_out(self, slug: str) -> str | None:
+        """When the page of this slug was deleted for good or folded into another by a merge, or None: either way
+        a decision, which a file reappearing in the vault does not undo."""
+        stone = await self.db.fetchone("SELECT removed_at FROM atlas_tombstones WHERE kind = 'page' AND key = ?", (page_key(slug),))
+        if stone is not None:
+            return str(stone["removed_at"])
+        merged = await self.db.fetchone(
+            """SELECT n.deleted_at FROM atlas_nodes n WHERE n.slug = ? AND n.deleted_at IS NOT NULL
+               AND EXISTS (SELECT 1 FROM atlas_revisions v WHERE v.reason LIKE ? AND v.node_slug != n.slug)""", (slug, f"merge:{slug}:%"))
+        return str(merged["deleted_at"]) if merged is not None else None
 
     async def delete_from_watcher(self, slug: str) -> bool:
         validate_slug(slug)
@@ -4280,7 +4371,78 @@ class AtlasStore:
         if run_id is not None:
             await self.stamp(slug, changed["version"], run_id=run_id)
         else:
-            await self.dismiss_for(node, sealed=[str(r["raw_id"]) for r in header.get("unsealed_items") or []])
+            sealed_ids = [str(r["raw_id"]) for r in header.get("unsealed_items") or []]
+            await self.dismiss_for(node, sealed=sealed_ids)
+            if node["role"] == "episode":
+                await self.above_lose(str(node["frontmatter"].get("level") or ""), sealed_ids)
+        return changed
+
+    async def above_lose(self, level: str, raw_ids: Sequence[str]) -> list[str]:
+        """An episode the operator removed takes its messages out of the live periods above it: the week over a
+        removed day, the month over a removed week. Those lose the messages and are written again without them
+        by the next roll-up (:data:`REWRITE_KEY`), so the week's text stops telling the removed day. The days
+        under a removed week are left as they are: he removed the week, not them. Returns the episodes marked."""
+        if level not in LEVELS or not raw_ids:
+            return []
+        above = list(LEVELS[LEVELS.index(level) + 1:])
+        if not above:
+            return []
+        ids = list(dict.fromkeys(str(r) for r in raw_ids))
+        marked: set[str] = set()
+        async with self.db.transaction() as conn:
+            for start in range(0, len(ids), 400):
+                part = ids[start:start + 400]
+                marks = ", ".join("?" for _ in part)
+                rows = await (await conn.execute(
+                    f"""SELECT DISTINCT i.episode_slug FROM atlas_episode_items i JOIN atlas_nodes n ON n.slug = i.episode_slug
+                        WHERE i.raw_id IN ({marks}) AND i.level IN ({', '.join('?' for _ in above)})
+                          AND n.deleted_at IS NULL AND n.archived_at IS NULL""", [*part, *above])).fetchall()
+                found = [str(r["episode_slug"]) for r in rows]
+                if found:
+                    await conn.execute(
+                        f"DELETE FROM atlas_episode_items WHERE raw_id IN ({marks}) AND episode_slug IN ({', '.join('?' for _ in found)})", [*part, *found])
+                    marked |= set(found)
+            if marked:
+                row = await (await conn.execute("SELECT value FROM kv WHERE key = ?", (REWRITE_KEY,))).fetchone()
+                waiting = [str(x) for x in (_json_loads(row["value"], []) if row is not None else [])]
+                await conn.execute("INSERT OR REPLACE INTO kv(key, value) VALUES (?, ?)",
+                                   (REWRITE_KEY, json.dumps(list(dict.fromkeys([*waiting, *sorted(marked)])))))
+        return sorted(marked)
+
+    async def episodes_to_rewrite(self) -> list[str]:
+        """The live episodes that lost messages to a removal and wait to be written again."""
+        found = await self.kv_get(REWRITE_KEY)
+        return [str(s) for s in found] if isinstance(found, list) else []
+
+    async def rewritten(self, slug: str) -> None:
+        await self.kv_set(REWRITE_KEY, [s for s in await self.episodes_to_rewrite() if s != slug])
+
+    async def reseal_episode(self, slug: str, *, title: str, summary_md: str, items: Sequence[EpisodeItem], run_id: str | None) -> dict[str, Any]:
+        """Write an episode again in place over ``items`` (what it still holds after a removal): its title, its
+        text and its quotes, so the same page, with its place in the timeline and its children, stops telling
+        what was removed."""
+        node = await self.get_node(slug, include_sensitive=True)
+        if node is None or node["role"] != "episode":
+            raise AtlasNotFound(f"no episode {slug}")
+        level = str(node["frontmatter"].get("level") or "")
+        raw_ids = list(dict.fromkeys(item.raw_id for item in items))
+        rows = {str(r["id"]): r for r in await self.db.fetchall(
+            f"SELECT * FROM atlas_raw_items WHERE id IN ({', '.join('?' for _ in raw_ids) or 'NULL'})", raw_ids)} if raw_ids else {}
+        kept = [item for item in items if item.raw_id in rows]
+        for item in kept:
+            if item.quote and _squash(item.quote) not in _squash(str(rows[item.raw_id]["extracted_text"])):
+                raise QuoteNotFound(f"{item.quote[:80]!r} is not in raw {item.raw_id}")
+        quotes = [f"> {item.quote.strip()}\n> — {str(rows[item.raw_id]['occurred_at'] or rows[item.raw_id]['created_at'])[:10]}"
+                  for item in kept if item.quote.strip()]
+        body = summary_md.strip() + (("\n\n## Quotes\n\n" + "\n\n".join(quotes)) if quotes else "")
+        changed = await self.patch_node(slug, title=title, body_md=body, summary=_lead(summary_md)[:300], raw_refs=[i.raw_id for i in kept],
+                                        reason=f"rewritten without what was removed ({level})", actor="agent", run_id=run_id,
+                                        expected_version=node["version"])
+        async with self.db.transaction() as conn:
+            await conn.execute("DELETE FROM atlas_episode_items WHERE episode_slug = ?", (slug,))
+            for position, item in enumerate(kept):
+                await conn.execute("INSERT OR IGNORE INTO atlas_episode_items(episode_slug, raw_id, level, quote, position) VALUES (?, ?, ?, ?, ?)",
+                                   (slug, item.raw_id, level, item.quote.strip(), position))
         return changed
 
     async def restore_node(self, slug: str, *, actor: str, expected_version: int | None = None) -> dict[str, Any]:
@@ -4627,10 +4789,29 @@ class AtlasStore:
         now = _now_iso()
         key = f"removal:{removal_id}"
         gone = {"pages": 0, "raws": 0, "bytes": 0}
+        rewritten: set[str] = set()
+        # The live periods that told what goes are written again without it: the ones above a deleted episode,
+        # and every one that sealed a deleted source (the cascade takes the source out from under it).
+        for start in range(0, len(pages), 400):
+            part = pages[start:start + 400]
+            by_level: dict[str, list[str]] = {}
+            for row in await self.db.fetchall(f"SELECT level, raw_id FROM atlas_episode_items WHERE episode_slug IN ({', '.join('?' for _ in part)})", part):
+                by_level.setdefault(str(row["level"]), []).append(str(row["raw_id"]))
+            for level, ids in by_level.items():
+                await self.above_lose(level, ids)
+        if raws:
+            sealing = {str(r["episode_slug"]) for start in range(0, len(raws), 400) for r in await self.db.fetchall(
+                f"SELECT DISTINCT episode_slug FROM atlas_episode_items WHERE raw_id IN ({', '.join('?' for _ in raws[start:start + 400])})", raws[start:start + 400])}
+            if sealing - set(pages):
+                await self.kv_set(REWRITE_KEY, list(dict.fromkeys([*await self.episodes_to_rewrite(), *sorted(sealing - set(pages))])))
         async with self._vault_write() as journal:
             async with self.db.transaction() as conn:
                 async def rows(sql: str, params: Sequence[Any]) -> list[aiosqlite.Row]:
                     return list(await (await conn.execute(sql, tuple(params))).fetchall())
+
+                # What the deleted text looks like, read before it goes: the words it left in other rows are
+                # found by it afterwards (see :mod:`daedalus.atlas.scrub`).
+                traces = await self._traces_conn(conn, pages, raws)
 
                 for start in range(0, len(pages), 400):
                     part = pages[start:start + 400]
@@ -4700,10 +4881,178 @@ class AtlasStore:
                             await conn.execute("DELETE FROM atlas_drops WHERE id = ?", (drop["id"],))
                     await conn.execute(f"DELETE FROM atlas_raw_items WHERE id IN ({marks})", part)
                     gone["raws"] += len(found)
+                for slug in pages:
+                    await conn.execute(
+                        "INSERT OR IGNORE INTO atlas_tombstones(key, kind, occurred_at, removed_at, removal_id) VALUES (?, 'page', NULL, ?, ?)",
+                        (page_key(slug), now, removal_id))
+                rewritten = await self._scrub_conn(conn, traces, journal)
                 await self._refresh_index_conn(conn, journal)
                 self._log(journal, "removal", f"{gone['pages']} pages and {gone['raws']} sources deleted for good")
+        await self._settle_deleted_text(rewritten)
         await self._announce("atlas.node.changed", {"slug": "", "action": "deleted", "version": 0, "kind": ""})
         return gone
+
+    async def _traces_conn(self, conn: aiosqlite.Connection, pages: Sequence[str], raws: Sequence[str]) -> Traces:
+        """The marks of what is about to be deleted: the pages' titles, slugs, every version of their text, and
+        the sources' text (read from the file for a text source, since a message's words live there too). Its
+        rare words are the ones nothing that stays uses: the pages left (episodes, maps and the profile aside,
+        which are written from the rest and are cleaned themselves) and the sources left."""
+        traces = Traces(slugs=set(pages))
+        deleted: list[str] = []
+        gone = set(pages)
+        for start in range(0, len(pages), 400):
+            part = list(pages[start:start + 400])
+            marks = ", ".join("?" for _ in part)
+            for row in await (await conn.execute(f"SELECT title, summary, body_md, aliases_json FROM atlas_nodes WHERE slug IN ({marks})", part)).fetchall():
+                traces.add_name(str(row["title"]))
+                for alias in _json_loads(row["aliases_json"], []):
+                    traces.add_name(str(alias))
+                deleted += [str(row["title"]), str(row["summary"] or ""), str(row["body_md"] or "")]
+            for row in await (await conn.execute(
+                    f"SELECT prev_title, prev_summary, prev_body_md FROM atlas_revisions WHERE node_slug IN ({marks})", part)).fetchall():
+                deleted += [str(row["prev_title"] or ""), str(row["prev_summary"] or ""), str(row["prev_body_md"] or "")]
+        for start in range(0, len(raws), 400):
+            part = list(raws[start:start + 400])
+            marks = ", ".join("?" for _ in part)
+            for row in await (await conn.execute(f"SELECT id, path, mime, extracted_text, ocr_json FROM atlas_raw_items WHERE id IN ({marks})", part)).fetchall():
+                deleted += [str(row["extracted_text"] or ""), json.dumps(_json_loads(row["ocr_json"], {}), ensure_ascii=False)]
+                path = self.vault_dir / str(row["path"])
+                if str(row["mime"] or "").startswith("text/") and path.is_file() and path.stat().st_size <= 2_000_000:
+                    deleted.append(path.read_text(encoding="utf-8", errors="replace"))
+            for row in await (await conn.execute(f"SELECT author_input FROM atlas_drops WHERE raw_id IN ({marks})", part)).fetchall():
+                deleted.append(str(row["author_input"] or ""))
+        for text in deleted:
+            traces.add_text(text)
+        surviving: set[str] = set()
+        kept_lines = Traces()
+        for row in await (await conn.execute(
+                "SELECT slug, title, summary, body_md, aliases_json FROM atlas_nodes WHERE deleted_at IS NULL AND role = ''")).fetchall():
+            if str(row["slug"]) not in gone:
+                # A link to a deleted page names it by its slug, which are the deleted title's words: not the
+                # surviving page's own, and the link goes below anyway.
+                body = WIKILINK_RE.sub(lambda m: "" if m.group(1).strip() in gone else m.group(0), str(row["body_md"] or ""))
+                own = " ".join((str(row["title"]), str(row["summary"] or ""), str(row["aliases_json"] or "")))
+                surviving |= scrub_words(own + " " + body)
+                kept_lines.add_text(body)
+        deleted_raws = set(raws)
+        for row in await (await conn.execute("SELECT id, extracted_text FROM atlas_raw_items")).fetchall():
+            if str(row["id"]) not in deleted_raws:
+                surviving |= scrub_words(str(row["extracted_text"] or ""))
+                kept_lines.add_text(str(row["extracted_text"] or ""))
+        traces.keep_rare(deleted, surviving)
+        # A line a page or source that stays also holds word for word is that one's too, and its history keeps it.
+        traces.lines -= kept_lines.lines
+        return traces
+
+    async def _scrub_conn(self, conn: aiosqlite.Connection, traces: Traces, journal: _VaultJournal) -> set[str]:
+        """Take the deleted text out of every row that copied it, and out of ``log.md``. Returns the pages whose own
+        text changed, to be written to the vault and embedded again.
+
+        Where the text can live, found by reading every writer of these tables: other pages' history (a merge's
+        diff, a split, a patch that quoted it), the pages written from others (episodes, the two maps, the
+        profile), wikilinks in ordinary pages, the journal and the runs' summaries, suggestions, hygiene
+        findings, drops' traces and questions, clusters' names, dates, links' reasons, episode quotes, import
+        stats, removals, the brief and the weekly review (kv), the notifications Atlas posted, and the log."""
+        if traces.empty():
+            return set()
+        changed: set[str] = set()
+        derived = ("episode", "overview", "filing", "profile")
+
+        def unlink(body: str) -> str:
+            def plain(match: re.Match[str]) -> str:
+                target = match.group(1).strip()
+                if target not in traces.slugs:
+                    return match.group(0)
+                return (match.group(3) or GONE).strip()
+            return WIKILINK_RE.sub(plain, body)
+
+        # A page that stays but is named by the deleted words (a day episode titled after the deleted thing, a dead
+        # row of it) gets a new slug first; ON UPDATE CASCADE carries its revisions, items and links, and every text
+        # naming the old slug is pointed at the new one before the cleaning below.
+        for row in await (await conn.execute("SELECT id, slug, title, role, deleted_at FROM atlas_nodes")).fetchall():
+            slug = str(row["slug"])
+            if slug in traces.slugs or not (row["role"] in derived or row["deleted_at"]) or not traces.hits(slug.replace("-", " ")):
+                continue
+            title = traces.text(str(row["title"])).replace(GONE, "").strip() or str(row["role"] or "page")
+            fresh = await self._unique_slug_conn(conn, title)
+            if traces.hits(fresh.replace("-", " ")):
+                fresh = await self._unique_slug_conn(conn, f"{row['role'] or 'page'} {str(row['id'])[:8]}")
+            await conn.execute("UPDATE atlas_nodes SET slug = ? WHERE id = ?", (fresh, row["id"]))
+            await conn.execute("UPDATE atlas_nodes_fts SET slug = ? WHERE slug = ?", (fresh, slug))
+            await conn.execute("UPDATE atlas_dismissals SET by_key = ? WHERE by_key = ?", (fresh, slug))
+            traces.renamed[slug] = fresh
+            if row["deleted_at"] is None:
+                self._unlink_node(journal, slug)
+        for row in await (await conn.execute("SELECT * FROM atlas_nodes")).fetchall():
+            node = dict(row)
+            body = str(node["body_md"] or "")
+            if node["role"] in derived or node["deleted_at"]:
+                fixed = {"title": traces.text(str(node["title"])), "summary": traces.text(str(node["summary"] or "")), "body_md": traces.text(body),
+                         "aliases_json": traces.json_text(node["aliases_json"]), "frontmatter_json": traces.json_text(node["frontmatter_json"]),
+                         "archive_reason": traces.text(str(node["archive_reason"] or ""))}
+                fixed["title"] = fixed["title"].strip() or GONE
+            else:
+                fixed = {"body_md": unlink(traces.rename(body))}
+            fixed = {k: v for k, v in fixed.items() if (v or "") != (node[k] or "")}
+            if not fixed:
+                continue
+            await conn.execute(f"UPDATE atlas_nodes SET {', '.join(f'{k} = ?' for k in fixed)} WHERE slug = ?", (*fixed.values(), node["slug"]))
+            if node["deleted_at"] is None:
+                changed.add(str(node["slug"]))
+                merged = {**node, **fixed}
+                await self._upsert_fts_conn(conn, slug=str(node["slug"]), title=str(merged["title"]), aliases=_json_loads(merged["aliases_json"], []),
+                                            summary=str(merged["summary"] or ""), body_md=str(merged["body_md"] or ""))
+                await conn.execute("DELETE FROM atlas_embeddings WHERE node_slug = ?", (node["slug"],))
+        columns = {
+            "atlas_revisions": ("id", ["diff_unified", "prev_body_md", "prev_title", "prev_summary", "reason"], ["prev_aliases_json", "prev_frontmatter_json"]),
+            "atlas_journal": ("id", ["summary"], ["undo_json"]),
+            "atlas_runs": ("id", ["summary", "error"], []),
+            "atlas_nudges": ("id", ["title", "body"], ["pages_json", "action_json", "delivered_json"]),
+            "atlas_nudge_mutes": ("subject", ["reason"], []),
+            "atlas_lint_issues": ("id", [], ["payload_json"]),
+            "atlas_drops": ("id", ["author_input", "error"], ["trace_json", "clarification_json"]),
+            "atlas_clusters": ("id", ["name", "summary"], []),
+            "atlas_dates": ("id", ["what"], []),
+            "atlas_edges": ("id", ["why"], []),
+            "atlas_import_jobs": ("id", ["error"], ["stats_json"]),
+            "atlas_removals": ("id", ["reason"], ["pages_json", "result_json"]),
+        }
+        for table, (key, texts, jsons) in columns.items():
+            for row in await (await conn.execute(f"SELECT {', '.join([key, *texts, *jsons])} FROM {table}")).fetchall():
+                fixed = {c: traces.text(str(row[c])) for c in texts if row[c] is not None}
+                fixed |= {c: traces.json_text(row[c]) for c in jsons if row[c] is not None}
+                fixed = {c: v for c, v in fixed.items() if v != row[c]}
+                if fixed:
+                    await conn.execute(f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in fixed)} WHERE {key} = ?", (*fixed.values(), row[key]))
+        for row in await (await conn.execute("SELECT rowid, quote FROM atlas_episode_items")).fetchall():
+            if traces.hits(str(row["quote"])):
+                await conn.execute("UPDATE atlas_episode_items SET quote = '' WHERE rowid = ?", (row["rowid"],))
+        for row in await (await conn.execute("SELECT key, value FROM kv WHERE key LIKE 'atlas.%'")).fetchall():
+            fixed_value = traces.json_text(row["value"])
+            if fixed_value != row["value"]:
+                await conn.execute("UPDATE kv SET value = ? WHERE key = ?", (fixed_value, row["key"]))
+        for row in await (await conn.execute("SELECT id, title, body, actions_json FROM notifications WHERE source = 'atlas'")).fetchall():
+            fixed = {"title": traces.text(str(row["title"])), "body": traces.text(str(row["body"])), "actions_json": traces.json_text(row["actions_json"])}
+            fixed = {c: v for c, v in fixed.items() if v != row[c]}
+            if fixed:
+                await conn.execute(f"UPDATE notifications SET {', '.join(f'{c} = ?' for c in fixed)} WHERE id = ?", (*fixed.values(), row["id"]))
+        log = self.vault_dir / "log.md"
+        if log.is_file():
+            before = log.read_text(encoding="utf-8")
+            after = traces.text(before)
+            if after != before:
+                journal.remember(log)
+                write_atomically(log, after.encode("utf-8"))
+        return changed
+
+    async def _settle_deleted_text(self, slugs: set[str]) -> None:
+        """After a delete for good: the pages cleaned of its words are written to the vault again (their old file
+        still held them) and the search index's leftovers of the deleted rows are merged away. ``secure_delete``
+        for the purge's own writes would come too late for pages the index had already written."""
+        for slug in sorted(slugs):
+            with contextlib.suppress(AtlasNotFound):
+                await self.materialize_node_file(slug)
+        await self.db.execute("INSERT INTO atlas_nodes_fts(atlas_nodes_fts) VALUES ('optimize')")
 
     async def removed_count(self, prefix: str, *, since: str | None = None) -> int:
         """How many messages under ``prefix`` (``tg:<chat>:``, or ``tg:`` for every chat) an import would skip as

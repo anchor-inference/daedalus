@@ -176,7 +176,7 @@ async def raw_store(context: ToolContext, content: str, source: str = "drop", mi
         return error(context, f"{len(payload)} bytes is past the {RAW_MAX_BYTES} a raw item takes")
     try:
         raw = await service.store.register_raw(payload, source, source_ref, mime or "application/octet-stream", filename or "note.txt",
-                                               extracted_text=payload.decode("utf-8", errors="replace") if encoding == "text" else "")
+                                               extracted_text=payload.decode("utf-8", errors="replace") if encoding == "text" else "", way="assistant")
     except (AtlasError, MarkdownError, ValueError) as exc:
         return _refused(context, exc)
     again = " (the same bytes were already kept; this is that item)" if raw.deduplicated else ""
@@ -243,7 +243,7 @@ async def web_clip(context: ToolContext, url: str, extract_code: bool = True) ->
     try:
         copy, title, meta = await service.ingest.extractors.fetch_page(url.strip())
         clip = await service.store.register_raw(copy.encode("utf-8"), "web", url.strip(), "text/markdown", "clip.md",
-                                                extracted_text=copy, ocr_json=meta, status="done")
+                                                extracted_text=copy, ocr_json=meta, status="done", way="assistant")
     except (ExtractionError, AtlasError, ValueError, OSError) as exc:
         return _refused(context, exc)
     shown = copy if extract_code else CODE_BLOCK.sub("[code block left out]", copy)

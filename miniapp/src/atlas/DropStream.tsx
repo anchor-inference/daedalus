@@ -455,6 +455,11 @@ function DropCard({ drop, focused, toast }: { drop: Drop; focused: boolean; toas
         </div>
       )}
       {drop.nodes.length > 0 && <div className="atlas-made-list">{drop.nodes.map((n) => <NodeLink key={n.slug} node={n} />)}</div>}
+      {drop.revived && (
+        <div className="atlas-drop-revived" role="note" data-part="drop-revived">
+          <Icon name="reload" size={14} /><span>{t("atlas.drop.revived", { date: absDate(drop.revived) })}</span>
+        </div>
+      )}
       {drop.unread && (
         <div className="atlas-unread" role="status" data-unread={drop.unread.reason}>
           <Icon name="alert" size={16} />

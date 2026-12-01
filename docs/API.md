@@ -632,6 +632,13 @@ operator's own and answer sensitive pages too; nothing outside the mode reaches 
   `POST /api/atlas/lint/{id}/resolve` (`{action, target, relation, why}` — `keep_old`, `accept_new`,
   `keep_both`, `merge`, `link`, `delete`, `confirm`, `archive`, `dismiss`), `GET /api/atlas/serendipity`.
 - `GET /api/atlas/status`: counts, the Archivist's state, what waits for you.
+- Removing: `GET /api/atlas/removals?session=` (the cards of a conversation still waiting, and those that expired
+  in the last week), `POST /api/atlas/removals` (`{slugs, raws, sources, reason, suggested}`: the operator's own
+  set, frozen), `GET /api/atlas/removals/{id}`, `POST /api/atlas/removals/{id}/answer` (`{action: archive|delete|
+  cancel, keep, keep_raws}`; once, 409 after or once expired). `GET /api/atlas/sources?q=&group=&state=&offset=&limit=`
+  lists every source with the pages citing it, totals by kind and how often something deleted was kept out.
+- Suggestions: `POST /api/atlas/nudges/mutes` (`{subject: "kind:<kind>"}`) mutes a whole kind, as the weekly
+  review offers for the kinds you keep turning away.
 - The Archivist's conversation: `GET /api/atlas/chat`, `POST /api/atlas/chat` (made on first use),
   `POST /api/atlas/chat/replace` (a new conversation). It is an ordinary session otherwise, except that
   it cannot be shared (`POST /api/sessions/{id}/live-shares` answers 403).

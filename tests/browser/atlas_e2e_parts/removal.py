@@ -90,7 +90,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     deadline = time.monotonic() + 40
     while host.model.archivist and time.monotonic() < deadline:
         time.sleep(0.2)
-    assert ok(host.api.get("/api/atlas/removals", params={"session": chat}))["removals"] == [], "an imported text proposed a removal"
+    waiting = [r for r in ok(host.api.get("/api/atlas/removals", params={"session": chat}))["removals"] if r["status"] == "pending"]
+    assert waiting == [], "an imported text proposed a removal"
     assert sorted(live(host, pages)) == sorted(pages)
 
     # The operator's own word: the assistant finds the set and proposes it once.
@@ -116,7 +117,7 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     expect(card.locator("[data-part='removal-head']")).to_have_text(word("7 pages", "7 страниц"))
     expect(card.locator("[data-part='removal-kinds']")).to_contain_text(word("5 links", "5 ссылок"))
     expect(card.locator("[data-part='removal-mine']")).to_be_visible()
-    proposals = host.call(lambda app: app.db.fetchall("SELECT id FROM atlas_removals WHERE session_id = ?", (chat,)))
+    proposals = host.call(lambda app: app.db.fetchall("SELECT id FROM atlas_removals WHERE session_id = ? AND status = 'pending'", (chat,)))
     assert len(proposals) == 1, "one removal for the whole set"
     assert sorted(live(host, pages)) == sorted(pages), "nothing is removed before the press"
     card.scroll_into_view_if_needed()

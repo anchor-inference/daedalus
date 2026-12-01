@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from daedalus.atlas import budget as life_budget
 from daedalus.atlas.model import EpisodeItem, JobResult, RunContext
 from daedalus.atlas.words import period_title, say, waiting
+from daedalus.slugs import is_page_slug
 from daedalus.stores.atlas import AtlasConflict, RawItemResult
 
 if TYPE_CHECKING:
@@ -228,15 +229,83 @@ async def write_days(ctx: RunContext, *, today: date | None = None, minimum: int
     return JobResult(status="done", summary=say(ctx.lang, "episodes.done", n=written_days), journal=journal)
 
 
+async def rewrite_lost(ctx: RunContext) -> tuple[int, list[dict[str, Any]], str | None]:
+    """The live episodes that lost messages to the operator's removal (a day archived inside a live week, a
+    source deleted for good), written again in place over what they still hold, lowest level first so a week is
+    written from its days as they now read. An episode left with nothing is archived: there is nothing left for
+    it to tell. Returns how many were written, their journal entries, and why it stopped early (a cap), if it did."""
+    store = ctx.service.store
+    waiting_slugs = await store.episodes_to_rewrite()
+    if not waiting_slugs:
+        return 0, [], None
+    found = []
+    for slug in waiting_slugs:
+        node = await store.get_node(slug, include_sensitive=True) if is_page_slug(slug) else None
+        if node is None or node["archived_at"] or node["role"] != "episode":
+            await store.rewritten(slug)
+            continue
+        found.append(node)
+    levels = ("day", "week", "month", "quarter", "arc")
+    found.sort(key=lambda n: levels.index(str(n["frontmatter"].get("level") or "day")) if n["frontmatter"].get("level") in levels else 0)
+    ask = ctx.service.background_ask()
+    written_n, journal = 0, []
+    for node in found:
+        slug, level = str(node["slug"]), str(node["frontmatter"].get("level") or "day")
+        held = await store.episode_items(slug, include_sensitive=True)
+        child_level = parent_level_of(level)
+        children = [c for c in await store.episodes(period_from=str(node["occurred_from"] or "")[:10], period_to=str(node["occurred_to"] or "")[:10],
+                                                    level=child_level, include_sensitive=True) if c.get("parent_slug") == slug] if child_level else []
+        if not held and not children:
+            await store.archive_node(slug, reason="nothing left after the operator removed what it told", actor="agent", run_id=ctx.run_id)
+            await store.rewritten(slug)
+            journal.append({"actor": "agent", "action": "episode", "summary": say(ctx.lang, "journal.episode.emptied", title=node["title"]), "slugs": [slug]})
+            continue
+        raws = [r for r in [await store.get_raw_item(i["raw_id"], include_sensitive=True) for i in held] if r is not None]
+        when = await times(store, raws)
+        if level == "day" or not children:
+            material: dict[str, Any] = {"level": level, "period": [str(node["occurred_from"] or "")[:10], str(node["occurred_to"] or "")[:10]],
+                                        "items": [_excerpt(r, when[r.id]) for r in raws]}
+        else:
+            sealed_in = {c["slug"]: await store.episode_items(c["slug"], include_sensitive=True) for c in children}
+            inside = {i["raw_id"] for items in sealed_in.values() for i in items}
+            material = {"level": level, "period": [str(node["occurred_from"] or "")[:10], str(node["occurred_to"] or "")[:10]],
+                        "parts": [{"title": c.get("title"), "summary": c.get("summary") or "",
+                                   "quotes": [{"raw": i["raw_id"], "quote": i["quote"]} for i in sealed_in[c["slug"]] if i["quote"]][:12]} for c in children],
+                        "loose_items": [_excerpt(r, when[r.id]) for r in raws if r.id not in inside][:40]}
+        purpose = life_budget.PURPOSE_EPISODE if level == "day" else life_budget.PURPOSE_ROLLUP
+        with ctx.budget.booked(purpose):
+            if ask is None or not await ctx.budget.allow(purpose, estimate_usd(ctx.budget.model(), len(json.dumps(material)))):
+                return written_n, journal, waiting(ctx.lang, ctx.budget.refused or "no model")
+            written = await write(ask, material)
+        proposed = written.quotes if written is not None else {}
+        items = [EpisodeItem(raw_id=r.id, quote=checked_quote(r, proposed.get(r.id, "")) if r.id in proposed else "")
+                 for r in sorted(raws, key=lambda r: when[r.id])]
+        start = date.fromisoformat(str(node["occurred_from"])[:10]) if node["occurred_from"] else ctx.now.date()
+        title = (written.title if written is not None and written.title else "") or period_title(level, start, ctx.lang)
+        await store.reseal_episode(slug, title=title, summary_md=written.summary_md if written is not None else "", items=items, run_id=ctx.run_id)
+        await store.rewritten(slug)
+        written_n += 1
+        journal.append({"actor": "agent", "action": "episode", "summary": say(ctx.lang, "journal.episode.rewritten", title=title), "slugs": [slug]})
+    return written_n, journal, None
+
+
+def parent_level_of(level: str) -> str | None:
+    """The level an episode's children are at: a week's are days."""
+    return next((child for parent, child in ROLLUPS if parent == level), None)
+
+
 async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None = None) -> JobResult:
     """Weeks from days, months from weeks, quarters from months: each period that is over and has raw items
     not yet sealed at its level gets one episode, written from its children's summaries and quotes (and the
-    loose items no child holds), and becomes its children's parent."""
+    loose items no child holds), and becomes its children's parent. First, the periods a removal took messages
+    from are written again without them (:func:`rewrite_lost`)."""
     store = ctx.service.store
     tz = getattr(ctx.service, "timezone", None)
     day_now = today or (ctx.now.astimezone(tz) if tz is not None else ctx.now.astimezone()).date()
     ask = ctx.service.background_ask()
-    sealed, journal = 0, []
+    sealed, journal, stopped = await rewrite_lost(ctx)
+    if stopped is not None:
+        return JobResult(status="capped", summary=say(ctx.lang, "rollup.capped", n=sealed, why=stopped), journal=journal)
     for level, child_level in ROLLUPS:
         current_start, _ = period_of(level, day_now)
         before = datetime.combine(current_start, datetime.min.time(), tzinfo=tz or ctx.now.astimezone().tzinfo).astimezone(UTC).isoformat()
@@ -281,7 +350,7 @@ async def rollup(ctx: RunContext, *, today: date | None = None, job: str | None 
             sealed += 1
             journal.append({"actor": "agent", "action": "episode", "summary": say(ctx.lang, "journal.episode", period=period_title(level, start, ctx.lang), title=node["title"]),
                             "slugs": [node["slug"], *[c["slug"] for c in children]]})
-    if not sealed:
+    if not sealed and not journal:
         return JobResult(status="idle", summary=say(ctx.lang, "run.idle"), journal=[])
     return JobResult(status="done", summary=say(ctx.lang, "rollup.done", n=sealed), journal=journal)
 

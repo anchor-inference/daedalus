@@ -287,7 +287,7 @@ async def helper_keep(context: ToolContext, helper: str, path: str) -> ToolResul
         text = ""
     mime = "text/markdown" if name.endswith(".md") else "text/plain" if text else "application/octet-stream"
     try:
-        raw = await service.store.register_raw(data, "file", f"helper:{helper.strip()}:{path}", mime, name, extracted_text=text)
+        raw = await service.store.register_raw(data, "file", f"helper:{helper.strip()}:{path}", mime, name, extracted_text=text, way="helper")
     except Exception as exc:  # noqa: BLE001 — the store's refusals (size, path) are said, not raised
         return error(context, str(exc) or type(exc).__name__)
     return ok(context, f"kept {name} from helper {helper.strip()} as raw item {raw.id} ({raw.path})", raw_id=raw.id)

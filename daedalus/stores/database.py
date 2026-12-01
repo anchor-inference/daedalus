@@ -4949,6 +4949,69 @@ whole pages and sources, a strike's are the words that go and the words that sta
 
 MIGRATIONS.append(ATLAS_STRIKES_SQL)
 
+
+AFTERMATH_KEY = "atlas.aftermath"
+"""kv: the episodes the night wrote again over what the operator had just removed, for the Atlas service to archive
+at its next start through the store (which writes their files and history), then forgets."""
+
+
+async def _atlas_kept_out(conn: aiosqlite.Connection) -> None:
+    """Two things, both safe to run again.
+
+    A page deleted for good is remembered by a tombstone of its own kind, so its file coming back into the vault
+    (a sync restoring it) is not filed again: the table's kinds gain ``page``.
+
+    And the night of 2026-11-30: minutes after the operator had the assistant archive fourteen days and five weeks,
+    the chronicle wrote ten days and five weeks again over the same messages (the defect the decisions migration
+    before this one closed). They are found exactly, not by guess: episodes the background wrote (their first
+    revision is an ``episodes_day`` or ``rollup`` run) between 15:18 and 15:21 UTC that day, never touched by the
+    operator, every message of which is dismissed because the episode it had been in was archived on his word. They
+    are handed to the service to archive (not delete) at start, weeks first, and the days the night had moved under
+    them from no parent go back to no parent. Any other installation finds none."""
+    found = await (await conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'atlas_tombstones'")).fetchone()
+    if found is not None and "'page'" not in str(found[0]):
+        await conn.execute("""CREATE TABLE atlas_tombstones_new (
+            key TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CHECK (kind IN ('sha256', 'source', 'page')),
+            occurred_at TEXT,
+            removed_at TEXT NOT NULL,
+            removal_id TEXT NOT NULL DEFAULT ''
+        )""")
+        await conn.execute("INSERT INTO atlas_tombstones_new(key, kind, occurred_at, removed_at, removal_id) SELECT key, kind, occurred_at, removed_at, removal_id FROM atlas_tombstones")
+        await conn.execute("DROP TABLE atlas_tombstones")
+        await conn.execute("ALTER TABLE atlas_tombstones_new RENAME TO atlas_tombstones")
+    if await (await conn.execute("SELECT 1 FROM kv WHERE key = ?", (AFTERMATH_KEY,))).fetchone() is not None:
+        return
+    rows = await (await conn.execute(
+        """SELECT n.slug, json_extract(n.frontmatter_json, '$.level') AS level, v.run_id FROM atlas_nodes n
+           JOIN atlas_revisions v ON v.node_slug = n.slug AND v.version = 1
+           JOIN atlas_runs r ON r.id = v.run_id AND r.job IN ('episodes_day', 'rollup')
+           WHERE n.role = 'episode' AND n.deleted_at IS NULL AND n.archived_at IS NULL
+             AND n.created_at >= '2026-11-30T15:18' AND n.created_at < '2026-11-30T15:21'
+             AND json_extract(n.frontmatter_json, '$.level') IN ('day', 'week')
+             AND NOT EXISTS (SELECT 1 FROM atlas_revisions o WHERE o.node_slug = n.slug AND o.actor IN ('operator', 'watcher'))
+             AND EXISTS (SELECT 1 FROM atlas_episode_items i WHERE i.episode_slug = n.slug)
+             AND NOT EXISTS (SELECT 1 FROM atlas_episode_items i WHERE i.episode_slug = n.slug
+                             AND NOT EXISTS (SELECT 1 FROM atlas_dismissals d WHERE d.raw_id = i.raw_id))
+           ORDER BY level DESC, n.slug""")).fetchall()
+    if not rows:
+        return
+    weeks = [str(r["slug"]) for r in rows if r["level"] == "week"]
+    days = [str(r["slug"]) for r in rows if r["level"] == "day"]
+    unmove: list[str] = []
+    if weeks:
+        marks = ", ".join("?" for _ in weeks)
+        moved = await (await conn.execute(
+            f"""SELECT c.slug FROM atlas_nodes c JOIN atlas_revisions v ON v.node_slug = c.slug AND v.reason LIKE 'reshape:move:%'
+                WHERE c.parent_slug IN ({marks}) AND c.role = 'episode' AND c.deleted_at IS NULL AND c.archived_at IS NULL
+                  AND v.run_id IN (SELECT run_id FROM atlas_revisions WHERE version = 1 AND node_slug IN ({marks}))
+                  AND json_extract(v.prev_frontmatter_json, '$.parent_slug') IS NULL""", [*weeks, *weeks])).fetchall()
+        unmove = sorted({str(r["slug"]) for r in moved} - set(days))
+    await conn.execute("INSERT INTO kv(key, value) VALUES (?, ?)", (AFTERMATH_KEY, json.dumps({"weeks": weeks, "days": days, "unmove": unmove})))
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _atlas_kept_out))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""
@@ -4990,6 +5053,11 @@ class Database:
             await self._conn.execute("PRAGMA busy_timeout=5000")
             await self._conn.execute("PRAGMA synchronous=NORMAL")
             await self._conn.execute("PRAGMA foreign_keys=ON")
+            # What is deleted is overwritten, not left in the file's free space: an Atlas page or source the
+            # operator deletes for good must not be readable from the file afterwards. The container's SQLite
+            # was built with this on and the host's Python's without, so the file kept old text on one and not
+            # the other; said here, it is the same everywhere.
+            await self._conn.execute("PRAGMA secure_delete=ON")
             # Takes effect for a database created here; an existing one keeps whatever it was made
             # with until a full VACUUM rewrites it (``daedalus-server db vacuum``).
             await self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")

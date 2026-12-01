@@ -28,7 +28,7 @@ export const ATLAS = `${BASE}/atlas`;
  *  Memory and Sources under theirs. */
 export const ATLAS_PLACES = {
   chat: "chat", pages: "memory/pages", kinds: "memory/kinds", graph: "memory/graph", journal: "memory/journal",
-  people: "people", timeline: "timeline", incoming: "sources/incoming", telegram: "sources/telegram", vault: "sources/vault", settings: "settings",
+  people: "people", timeline: "timeline", incoming: "sources/incoming", all: "sources/all", telegram: "sources/telegram", vault: "sources/vault", settings: "settings",
 } as const;
 export type AtlasPlace = keyof typeof ATLAS_PLACES;
 

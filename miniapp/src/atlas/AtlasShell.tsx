@@ -19,6 +19,7 @@ import "./atlas.css";
 
 const TodayScreen = lazy(retried(() => import("./Today"), (m) => ({ default: m.TodayScreen })));
 const DropStream = lazy(retried(() => import("./DropStream"), (m) => ({ default: m.DropStream })));
+const SourcesList = lazy(retried(() => import("./SourcesList"), (m) => ({ default: m.SourcesList })));
 const WikiView = lazy(retried(() => import("./WikiView"), (m) => ({ default: m.WikiView })));
 const EntityGallery = lazy(retried(() => import("./EntityGallery"), (m) => ({ default: m.EntityGallery })));
 const KnowledgeGraph = lazy(retried(() => import("./KnowledgeGraph"), (m) => ({ default: m.KnowledgeGraph })));
@@ -181,7 +182,9 @@ export function AtlasScreen({ route, toast }: { route: Route; toast: (text: stri
       {view === "timeline" && <TimelineScreen slug={rest} query={route.query} />}
       {view === "sources" && (
         <Tabbed view="sources" tab={tab}>
-          {(tab as SourceTab) === "incoming" ? <DropStream focus={rest} toast={toast} /> : <SourcesView part={tab as "telegram" | "vault"} toast={toast} />}
+          {(tab as SourceTab) === "incoming" ? <DropStream focus={rest} toast={toast} />
+            : (tab as SourceTab) === "all" ? <SourcesList toast={toast} />
+            : <SourcesView part={tab as "telegram" | "vault"} toast={toast} />}
         </Tabbed>
       )}
       {view === "settings" && <AtlasSettingsScreen toast={toast} />}

@@ -24,6 +24,7 @@ from protocore.tools.decorator import tool
 from daedalus.atlas.telegram_client import SEARCH_CHATS_MAX, TelegramError, TgMessage
 from daedalus.atlas.telegram_importer import DEFAULT_MAX_FILE_MB, AtlasTelegram
 from daedalus.security.untrusted import fenced
+from daedalus.stores.atlas import AtlasRemoved
 from daedalus.tools import search_hint
 from daedalus.tools._common import error, ok, services_for
 
@@ -180,8 +181,11 @@ async def tg_download_media(context: ToolContext, chat_id: str, message_id: int,
         download = await bridge.download_media(chat.id, int(message_id), max_bytes=limit)
     except (TelegramError, ValueError) as exc:
         return error(context, str(exc))
-    raw = await services.store.register_raw(download.data, "tg", source_ref=f"tg:{chat.id}:{int(message_id)}",
-                                            mime=download.mime, filename=download.file_name)
+    try:
+        raw = await services.store.register_raw(download.data, "tg", source_ref=f"tg:{chat.id}:{int(message_id)}",
+                                                mime=download.mime, filename=download.file_name, way="assistant")
+    except AtlasRemoved as exc:
+        return error(context, str(exc))
     again = " (already in the vault)" if raw.deduplicated else ""
     return ok(context, f"saved {download.kind} as raw {raw.id}{again}: {raw.path}, {raw.size} bytes, {raw.mime or 'unknown type'}, sha256 {raw.sha256}",
               raw_id=raw.id, sha256=raw.sha256)
