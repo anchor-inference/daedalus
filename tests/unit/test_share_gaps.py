@@ -439,7 +439,32 @@ async def test_claude_s_weekly_window_with_no_length_prices_the_charge_and_its_m
                          ("claude", name, at.isoformat(), used, None, "keyproxy"))
     await db.execute("INSERT INTO usage_events(at, provider_id, model, purpose, session_id, input_tokens, output_tokens, account, raw) VALUES (?,?,?,?,?,?,?,?,'{}')",
                      ((now - timedelta(minutes=90)).isoformat(), "plan", "m", "stream", "other", 1500, 500, ""))
-    assert await share_spend.weekly_price(db, plans, "claude", "") == pytest.approx(0.001)
+    assert await share_spend.weekly_price(db, plans, "claude", "") == pytest.approx(0.0005)
+
+
+async def test_a_rounded_point_is_laid_on_the_window_s_work_and_not_on_the_minute_it_ticked_over(db: Database) -> None:
+    # The provider rounds to whole points. Read from the last pair of readings that grew, the point that took
+    # six hours to earn was laid on the one call of the minute it ticked over, and a visitor's next dozen
+    # calls were charged fifteen points.
+    now = datetime.now(UTC)
+    plans = _plans()
+    readings = ((now - timedelta(days=9), 99.0), (now - timedelta(hours=12), 0.0), (now - timedelta(hours=10), 1.0),
+                (now - timedelta(hours=6), 2.0), (now - timedelta(minutes=31), 2.0), (now - timedelta(minutes=30), 3.0),
+                (now - timedelta(minutes=20), 2.0), (now - timedelta(minutes=10), 3.0), (now - timedelta(minutes=5), 3.0))
+    for at, used in readings:
+        await db.execute("INSERT INTO quota_samples(account, window_name, sampled_at, used_percent, window_seconds, source) VALUES (?,?,?,?,?,?)",
+                         ("claude", "weekly", at.isoformat(), used, None, "keyproxy"))
+    work = ((timedelta(hours=11), 10_000_000, 9_000_000), (timedelta(hours=8), 10_000_000, 9_000_000), (timedelta(hours=3), 10_000_000, 9_000_000),
+            (timedelta(minutes=30, seconds=30), 300_000, 290_000))
+    for ago, taken, cached in work:
+        await db.execute("INSERT INTO usage_events(at, provider_id, model, purpose, session_id, input_tokens, output_tokens, cache_read_tokens, account, raw)"
+                         " VALUES (?,?,?,?,?,?,?,?,?,'{}')", ((now - ago).isoformat(), "plan", "m", "stream", "other", taken, 0, cached, "default"))
+    # Three points since the window began again, over everything the account did in it; a cached read weighs a tenth.
+    weighed = 3 * (1_000_000 + 900_000) + 10_000 + 29_000
+    assert await share_spend.weekly_price(db, plans, "claude", "default") == pytest.approx(3 / weighed)
+    # Twelve calls resending a 300 000 token history from the cache are a small part of a point, not several.
+    call = {"input_tokens": 300_000, "output_tokens": 500, "cache_read_tokens": 298_000}
+    assert 12 * share_spend.weighed(call) * 3 / weighed < 0.25
 
 
 async def test_a_visitor_is_given_no_guess_of_the_operator_s_next_message(rig: Rig) -> None:  # noqa: F811

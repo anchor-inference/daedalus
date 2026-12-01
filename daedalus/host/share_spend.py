@@ -9,20 +9,25 @@ never counted.
 The weekly share is an estimate, and how it is made matters to anyone trusting the limit. The key proxy
 reports a window's used percentage for the whole account; other sessions spend the same account at the
 same time, so the window's growth over a visitor's turn is not the visitor's. What is known per call is
-its tokens. So the account's recent price of a token in window points is read from the last two readings
-of the window between which the account did any work: the growth between them divided by every token
-that went through the account in that interval, all sessions together. A call is charged its tokens at
-that price. It is wrong where:
+its tokens. So the account's price of a token in window points is read from the whole of its current
+window: how far the percentage has grown since the window last reset, divided by every token that went
+through the account in that time, all sessions together. A call is charged its tokens at that price, and
+the charge is kept per account (``spent_weekly``): a link moved to another subscription starts that
+subscription's share from nothing, since a point of one plan is not a point of another.
 
-- readings are taken while something polls the key proxy (the Usage screen, the sampler) and at the start
-  and end of every visitor's turn of a link with a weekly limit (at most once a minute); with no two
-  readings in the retained week no price is known and the call is charged at the declared, deliberately
-  dear :data:`FALLBACK_POINTS_PER_TOKEN`;
-- the provider weighs tokens unequally (output against input, cached reads, a dearer model on the same
-  plan): a token is a token here, so a visitor on output-heavy work is undercharged against a cache-heavy
-  neighbour and the other way round;
-- the price comes from the interval before the call, not the call's own; a provider that rounds its
-  percentage to whole points makes a short interval's growth coarse.
+The price was first read from the last two readings between which the percentage grew. The provider rounds
+the percentage to whole points, so that pair is where a point that took hours to earn ticked over, and the
+whole point was laid on the tokens of the minute or two between the readings: a visitor's dozen calls were
+charged fifteen points on an account whose week showed a third of a point for them.
+
+It is still wrong where:
+
+- the account is spent outside this installation (the provider's own app or command line on the same
+  login): that growth is laid on the tokens counted here, so the price errs dear;
+- a window has grown less than a point since it reset and no earlier window is retained: no price is known
+  and the call is charged at the declared, deliberately dear :data:`FALLBACK_POINTS_PER_TOKEN`;
+- the provider weighs a dearer model on the same plan more: tokens are weighed by kind (a cached read a
+  tenth of fresh input, output five times) but not by model.
 """
 
 from __future__ import annotations
@@ -50,13 +55,30 @@ STOPPED = {
 
 WEEK_SECONDS = 7 * 24 * 3600
 FALLBACK_POINTS_PER_TOKEN = 1 / 400_000
-"""Weekly points a token costs when no readings price it: one point per 400 000 tokens (input, cache reads
-and output alike, as everything here counts them). Measured on this installation's own week of readings, a
+"""Weekly points a weighed token (:func:`weighed`) costs when no readings price it: one point per 400 000. Measured on this installation's own week of readings, a
 point of Claude's weekly window bought 12–14 million such tokens on average and 1.6–2.1 million in the
 median interval between two readings; the dearest tenth of the intervals was 360–520 thousand (OpenCode's
 200 thousand). So the rate overcharges nearly every turn several times over, which is the side a limit the
 operator set has to err on: a visitor stopped early can be given more, one let past cannot be undone."""
 SAMPLES_LOOKED_AT = 50
+CACHE_READ_WEIGHT = 0.1
+OUTPUT_WEIGHT = 5.0
+"""What a cached read and an output token weigh beside a fresh input token, as the providers price them. A
+conversation with a long history sends it again cached on every call: counted as fresh input, twelve short
+tool calls weighed like four million tokens of work."""
+ENOUGH_GROWTH = 3.0
+"""Window points the price is read over at least, reaching into the window before when the current one has
+grown less: over one whole point the rounding alone is half the answer."""
+RESET_DROP = 2.0
+"""A fall of the percentage by this much is the window starting again; a reading wavers by one point."""
+WEIGHED_SQL = (f"max(input_tokens - coalesce(cache_read_tokens, 0), 0) + {CACHE_READ_WEIGHT} * coalesce(cache_read_tokens, 0)"
+               f" + {OUTPUT_WEIGHT} * output_tokens")
+
+
+def weighed(normalized: dict[str, Any]) -> float:
+    """A call's tokens as one number a window's points are divided over (the same sum as :data:`WEIGHED_SQL`)."""
+    taken, cached = int(normalized.get("input_tokens", 0) or 0), int(normalized.get("cache_read_tokens", 0) or 0)
+    return max(taken - cached, 0) + CACHE_READ_WEIGHT * cached + OUTPUT_WEIGHT * int(normalized.get("output_tokens", 0) or 0)
 
 
 def billing_of(config: Any, provider_id: str) -> str:
@@ -102,10 +124,10 @@ def weekly_window(rows: Any) -> str | None:
 
 
 async def weekly_price(db: Database, config: Any, upstream: str, account: str | None) -> float | None:
-    """Window points per token on this account lately, or None when no two readings say.
+    """Window points per weighed token on this account, or None when its readings do not say.
 
-    The longest window the account reports is its weekly one. Pairs of readings are walked from the
-    newest; a pair across a reset (the share fell) or with no work between them says nothing."""
+    Read over the account's current window, from its reset to the last reading that moved, and over the
+    window before as well while that is under :data:`ENOUGH_GROWTH` points."""
     name = quota_account(upstream, account)
     rows = await db.fetchall(
         "SELECT window_name, sampled_at, used_percent, window_seconds FROM quota_samples WHERE account = ?"
@@ -115,54 +137,113 @@ async def weekly_price(db: Database, config: Any, upstream: str, account: str | 
     weekly = weekly_window(rows)
     if weekly is None:
         return None
-    samples = [r for r in rows if r["window_name"] == weekly][:SAMPLES_LOOKED_AT]
     providers = [pid for pid, conf in config.providers.items() if keyproxy_upstream(conf.base_url) == upstream]
     if not providers:
         return None
+    # Only the readings where the percentage moved: a week holds thousands of readings and a few dozen moves.
+    moves = await db.fetchall(
+        "SELECT sampled_at, used_percent FROM (SELECT sampled_at, used_percent, lag(used_percent) OVER (ORDER BY sampled_at) earlier"
+        " FROM quota_samples WHERE account = ? AND window_name = ?) WHERE earlier IS NULL OR used_percent != earlier ORDER BY sampled_at",
+        (name, weekly))
+    windows: list[list[Any]] = []
+    for move in moves:
+        if windows and float(move["used_percent"]) > float(windows[-1][-1]["used_percent"]) - RESET_DROP:
+            windows[-1].append(move)
+        else:
+            windows.append([move])
     marks = ",".join("?" for _ in providers)
     accounts = ("", "default") if not account or account == "default" else (account,)
     account_marks = ",".join("?" for _ in accounts)
-    for newer, older in zip(samples, samples[1:], strict=False):
-        grown = float(newer["used_percent"]) - float(older["used_percent"])
-        if grown <= 0:
-            continue
-        row = await db.fetchone(
-            f"SELECT coalesce(sum(input_tokens + output_tokens), 0) t FROM usage_events WHERE provider_id IN ({marks})"
-            f" AND coalesce(account, '') IN ({account_marks}) AND at > ? AND at <= ?",
-            (*providers, *accounts, older["sampled_at"], newer["sampled_at"]))
-        tokens = int(row["t"] or 0) if row is not None else 0
-        if tokens > 0:
-            return grown / tokens
-    return None
+    grown = work = 0.0
+    for window in reversed(windows):
+        first, last = window[0], window[-1]
+        growth = float(last["used_percent"]) - float(first["used_percent"])
+        if growth > 0:
+            row = await db.fetchone(
+                f"SELECT coalesce(sum({WEIGHED_SQL}), 0) t FROM usage_events WHERE provider_id IN ({marks})"
+                f" AND coalesce(account, '') IN ({account_marks}) AND at > ? AND at <= ?",
+                (*providers, *accounts, first["sampled_at"], last["sampled_at"]))
+            grown += growth
+            work += float(row["t"] or 0) if row is not None else 0.0
+        if grown >= ENOUGH_GROWTH:
+            break
+    return grown / work if grown > 0 and work > 0 else None
+
+
+def _path(account: str) -> str:
+    return '$."' + account.replace('"', "") + '"'
 
 
 async def charge(db: Database, config: Any, share_id: str, record: UsageRecord) -> tuple[float, float]:
     """Add one call to the link's spend; ``(dollars, weekly points)`` it was charged."""
     usd = pct = 0.0
+    name = ""
     if billing_of(config, record.provider_id) == "subscription":
         conf = config.providers.get(record.provider_id)
         upstream = keyproxy_upstream(conf.base_url) if conf is not None else ""
         price = await weekly_price(db, config, upstream, record.account) if upstream else None
-        tokens = int(record.normalized.get("input_tokens", 0)) + int(record.normalized.get("output_tokens", 0))
+        tokens = weighed(record.normalized)
+        name = quota_account(upstream, record.account) if upstream else record.provider_id
         if price is None:
-            # No two readings to price it from: counted at the declared rate rather than at nothing, which is
+            # No readings to price it from: counted at the declared rate rather than at nothing, which is
             # what this did before, and a weekly limit then did not hold at all.
             price = FALLBACK_POINTS_PER_TOKEN
-            logger.info("live link %s: no weekly readings for %s, so a call of %d tokens is counted at the declared rate",
-                        share_id, quota_account(upstream, record.account), tokens)
+            logger.info("live link %s: no weekly readings for %s, so a call of %d weighed tokens is counted at the declared rate",
+                        share_id, name, tokens)
         pct = tokens * price
     elif record.cost_usd is not None:
         usd = float(record.cost_usd)
-    if usd or pct:
-        await db.execute("UPDATE session_shares SET spent_usd = spent_usd + ?, spent_weekly_pct = spent_weekly_pct + ? WHERE id = ?",
-                         (usd, pct, share_id))
+    if pct:
+        await db.execute(
+            "UPDATE session_shares SET spent_weekly = json_set(spent_weekly, ?, coalesce(json_extract(spent_weekly, ?), 0) + ?) WHERE id = ?",
+            (_path(name), _path(name), pct, share_id))
+    if usd:
+        await db.execute("UPDATE session_shares SET spent_usd = spent_usd + ? WHERE id = ?", (usd, share_id))
     return usd, pct
 
 
-async def spent_of(db: Database, share_id: str) -> tuple[dict[str, Any], float, float] | None:
-    """``(policy, dollars, weekly points)`` of the link, None when it is gone or not yet able to say."""
+def link_account(config: Any, policy: dict[str, Any]) -> str | None:
+    """The subscription account a link's turns run on by its policy, as the readings name it; None when the
+    policy names no model or the model is not a plan's."""
+    roles = policy.get("roles")
+    rule = roles.get("main") if isinstance(roles, dict) else None
+    if not isinstance(rule, dict) or config is None:
+        return None
+    preset = getattr(config, "presets", {}).get(str(rule.get("preset") or ""))
+    conf = config.providers.get(preset.provider) if preset is not None else None
+    upstream = keyproxy_upstream(conf.base_url) if conf is not None else ""
+    return quota_account(upstream, str(rule.get("account") or "")) if upstream else None
+
+
+def weekly_on(spent: dict[str, float], account: str | None) -> float:
+    """The weekly points a link has spent on ``account``; with no account known, the most it has spent on
+    any, so that a limit never reads as unspent for want of a name."""
+    return spent.get(account, 0.0) if account is not None else max(spent.values(), default=0.0)
+
+
+def weekly_shown(config: Any, policy: Any, raw: Any) -> float:
+    """The one number a link's screens show against its weekly limit: what it has spent on the subscription
+    its policy names now."""
+    if not isinstance(policy, dict):
+        try:
+            policy = json.loads(policy or "{}")
+        except (TypeError, ValueError):
+            policy = {}
+    return weekly_on(weekly_spent(raw), link_account(config, policy if isinstance(policy, dict) else {}))
+
+
+def weekly_spent(raw: Any) -> dict[str, float]:
     try:
-        row = await db.fetchone("SELECT policy, spent_usd, spent_weekly_pct FROM session_shares WHERE id = ?", (share_id,))
+        found = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return {str(name): float(value) for name, value in found.items() if isinstance(value, int | float)} if isinstance(found, dict) else {}
+
+
+async def spent_of(db: Database, share_id: str) -> tuple[dict[str, Any], float, dict[str, float]] | None:
+    """``(policy, dollars, weekly points by account)`` of the link, None when it is gone or not yet able to say."""
+    try:
+        row = await db.fetchone("SELECT policy, spent_usd, spent_weekly FROM session_shares WHERE id = ?", (share_id,))
     except Exception:  # noqa: BLE001 — a database without the columns has links with no limits
         return None
     if row is None:
@@ -171,22 +252,37 @@ async def spent_of(db: Database, share_id: str) -> tuple[dict[str, Any], float, 
         policy = json.loads(row["policy"] or "{}")
     except ValueError:
         policy = {}
-    return (policy if isinstance(policy, dict) else {}), float(row["spent_usd"] or 0), float(row["spent_weekly_pct"] or 0)
+    return (policy if isinstance(policy, dict) else {}), float(row["spent_usd"] or 0), weekly_spent(row["spent_weekly"])
 
 
-async def exhausted(app: Application, share_id: str) -> str | None:
-    """Which limit of the link is spent: ``usd``, ``weekly_pct``, or None while there is room."""
+async def exhausted(app: Application, share_id: str, account: str | None = None) -> str | None:
+    """Which limit of the link is spent: ``usd``, ``weekly_pct``, or None while there is room.
+
+    The weekly limit is a share of one subscription, so it is read against ``account``, the one the call goes
+    out on, or else the one the link's policy names."""
     db = app.db if hasattr(app, "db") else app
     found = await spent_of(db, share_id)
     if found is None:
         return None
-    policy, usd, pct = found
+    policy, usd, spent = found
     money, weekly = policy.get("budget_usd"), policy.get("budget_weekly_pct")
     if isinstance(money, int | float) and not isinstance(money, bool) and usd >= float(money):
         return "usd"
-    if isinstance(weekly, int | float) and not isinstance(weekly, bool) and pct >= float(weekly):
-        return "weekly_pct"
+    if isinstance(weekly, int | float) and not isinstance(weekly, bool):
+        account = account if account is not None else link_account(getattr(app, "config", None), policy)
+        if weekly_on(spent, account) >= float(weekly):
+            return "weekly_pct"
     return None
+
+
+def call_account(manager: Any, endpoint: Any, model: str, session_id: str | None) -> tuple[str, str] | None:
+    """``(upstream, account)`` a call is about to go out on, None for an endpoint behind no key proxy."""
+    upstream = keyproxy_upstream(getattr(endpoint, "base_url", "") or "")
+    if not upstream:
+        return None
+    router = getattr(getattr(manager, "providers", None), "accounts", None)
+    chain = router.chain(endpoint, model, session_id) if router is not None else []
+    return upstream, (chain[0] if chain else "")
 
 
 HOLD_SECONDS = 600.0
@@ -243,27 +339,27 @@ def _request_tokens(request: Any) -> int:
         return 0
 
 
-async def bound(db: Database, config: Any, endpoint: Any, request: Any) -> tuple[float, float]:
+async def bound(db: Database, config: Any, endpoint: Any, request: Any, account: str = "") -> tuple[float, float]:
     """The most one call may spend before it is made: its input (guessed dear) and every output token it
     may write, at the model's price in dollars or at the weekly share's price in points. Unpriced and free
     calls bound nothing a limit counts."""
-    tokens = _request_tokens(request) + int(getattr(request, "max_tokens", 0) or 0)
+    output = int(getattr(request, "max_tokens", 0) or 0)
+    tokens = _request_tokens(request) + output
     provider = str(getattr(endpoint, "id", "") or "")
     if provider and billing_of(config, provider) == "subscription":
         conf = config.providers.get(provider)
         upstream = keyproxy_upstream(conf.base_url) if conf is not None else ""
-        price = await weekly_price(db, config, upstream, "") if upstream else None
-        return 0.0, tokens * (price if price is not None else FALLBACK_POINTS_PER_TOKEN)
+        price = await weekly_price(db, config, upstream, account) if upstream else None
+        return 0.0, (tokens - output + OUTPUT_WEIGHT * output) * (price if price is not None else FALLBACK_POINTS_PER_TOKEN)
     if endpoint.kind == "llamacpp" or endpoint.plan_for(request.model):
         return 0.0, 0.0
     price = endpoint.pricing_for(request.model)
     if price is None or price.input is None or price.output is None:
         return 0.0, 0.0
-    output = int(getattr(request, "max_tokens", 0) or 0)
     return ((tokens - output) * price.input + output * price.output) / 1_000_000, 0.0
 
 
-async def reserve(app: Any, share_id: str, usd: float, pct: float) -> str | None:
+async def reserve(app: Any, share_id: str, usd: float, pct: float, account: str | None = None) -> str | None:
     """Admit one call of a link and hold what it may spend, or say why not.
 
     The limit is checked before every call, but spend is known only after one, so calls running side by
@@ -276,9 +372,10 @@ async def reserve(app: Any, share_id: str, usd: float, pct: float) -> str | None
     found = await spent_of(db, share_id)
     if found is None:
         return None
-    policy, spent_usd, spent_pct = found
+    policy, spent_usd, spent = found
     held_usd, held_pct = held(app, share_id)
     money, weekly = policy.get("budget_usd"), policy.get("budget_weekly_pct")
+    spent_pct = weekly_on(spent, account if account is not None else link_account(getattr(app, "config", None), policy))
     if held_usd and isinstance(money, int | float) and not isinstance(money, bool) and spent_usd + held_usd >= float(money):
         return HELD
     if held_pct and isinstance(weekly, int | float) and not isinstance(weekly, bool) and spent_pct + held_pct >= float(weekly):
@@ -347,4 +444,4 @@ class LinkUsageSink(UsageSink):
             release(self.manager, share)
 
 
-__all__ = ["FALLBACK_POINTS_PER_TOKEN", "HELD", "STOPPED", "UNPRICED", "LinkUsageSink", "billing_of", "bound", "charge", "exhausted", "held", "release", "reserve", "quota_account", "spent_of", "unpriced", "weekly_window", "unpriced_refused", "weekly_price"]
+__all__ = ["FALLBACK_POINTS_PER_TOKEN", "HELD", "STOPPED", "UNPRICED", "LinkUsageSink", "billing_of", "bound", "call_account", "charge", "exhausted", "link_account", "held", "release", "reserve", "quota_account", "spent_of", "unpriced", "weekly_on", "weekly_shown", "weekly_spent", "weekly_window", "weighed", "unpriced_refused", "weekly_price"]

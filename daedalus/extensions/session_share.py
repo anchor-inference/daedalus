@@ -41,6 +41,7 @@ from urllib.parse import urlsplit
 
 from daedalus import public_address
 from daedalus.extensions import share_policy
+from daedalus.host import share_spend
 from daedalus.host.share_tools import live, parse_time
 
 if TYPE_CHECKING:
@@ -282,7 +283,7 @@ class SessionShares:
                 "label": str(row.get("label") or ""),
                 "has_password": bool(row.get("password_hash")),
                 "policy": share_policy.parse(row.get("policy")),
-                "spent": {"usd": float(row.get("spent_usd") or 0), "weekly_pct": float(row.get("spent_weekly_pct") or 0)},
+                "spent": {"usd": float(row.get("spent_usd") or 0), "weekly_pct": share_spend.weekly_shown(getattr(self.app, "config", None), row.get("policy"), row.get("spent_weekly"))},
                 "connections": len(self._cuts.get(row["id"], ())),
                 "visitors": [{"name": str(v["name"] or ""), "first_seen_at": v["first_seen_at"], "last_seen_at": v["last_seen_at"]} for v in visitors],
             })

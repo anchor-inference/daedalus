@@ -29,7 +29,7 @@ from tests.unit.test_session_runner import ScriptedProvider, _wait_finished
 
 async def _link(db: Database, session_id: str, share_id: str, policy: dict[str, Any], *, spent_usd: float = 0.0) -> None:
     present = {row[1] for row in await db.fetchall("PRAGMA table_info(session_shares)")}
-    for name, kind in (("policy", "TEXT NOT NULL DEFAULT '{}'"), ("spent_usd", "REAL NOT NULL DEFAULT 0"), ("spent_weekly_pct", "REAL NOT NULL DEFAULT 0")):
+    for name, kind in (("policy", "TEXT NOT NULL DEFAULT '{}'"), ("spent_usd", "REAL NOT NULL DEFAULT 0"), ("spent_weekly", "TEXT NOT NULL DEFAULT '{}'")):
         if name not in present:
             await db.execute(f"ALTER TABLE session_shares ADD COLUMN {name} {kind}")
     await db.execute("INSERT INTO session_shares(id, session_id, token, created_at, policy, spent_usd) VALUES (?,?,?,?,?,?)",
@@ -170,7 +170,7 @@ async def test_the_admission_refuses_a_call_of_a_spent_link_and_only_that(db: Da
     sid = "sess"
     await _session(db, sid)
     await _link(db, sid, "s1", {"budget_weekly_pct": 2.0})
-    await db.execute("UPDATE session_shares SET spent_weekly_pct = 2.5 WHERE id = 's1'")
+    await db.execute("UPDATE session_shares SET spent_weekly = '{\"claude\": 2.5}' WHERE id = 's1'")
     manager = SimpleNamespace(db=db, link_of=lambda session_id: "s1" if session_id == "visited" else "")
     admission = HostInferenceAdmission.__new__(HostInferenceAdmission)
     admission.manager = manager  # type: ignore[assignment]
@@ -216,22 +216,29 @@ async def test_a_subscription_call_is_charged_its_tokens_share_of_the_window(db:
     plans = _plans()
     # No readings yet: the call is counted at the declared rate, never at nothing (150 tokens / 400 000).
     usd, pct = await share_spend.charge(db, plans, "s1", _record("plan", cost=None))
-    assert usd == 0.0 and pct == pytest.approx(150 * share_spend.FALLBACK_POINTS_PER_TOKEN) and pct > 0
-    await db.execute("UPDATE session_shares SET spent_weekly_pct = 0 WHERE id = 's1'")
+    assert usd == 0.0 and pct == pytest.approx(share_spend.weighed(_record("plan", cost=None).normalized) * share_spend.FALLBACK_POINTS_PER_TOKEN) and pct > 0
+    await db.execute("UPDATE session_shares SET spent_weekly = '{}' WHERE id = 's1'")
     older, newer = now - timedelta(hours=2), now - timedelta(hours=1)
     for at, used in ((older, 10.0), (newer, 12.0)):
         await db.execute("INSERT INTO quota_samples(account, window_name, sampled_at, used_percent, window_seconds, source) VALUES (?,?,?,?,?,?)",
                          ("claude", "7d", at.isoformat(), used, 7 * 86400, "keyproxy"))
-    # Between the readings the account served 2000 tokens, ours and everyone else's: 2 points over 2000 tokens.
+    # Between the readings the account served 1500 tokens of input and 500 of output, ours and everyone
+    # else's, an output token weighing five: 2 points over 4000 weighed tokens.
     await db.execute("INSERT INTO usage_events(at, provider_id, model, purpose, session_id, input_tokens, output_tokens, account, raw) VALUES (?,?,?,?,?,?,?,?,'{}')",
                      ((older + timedelta(minutes=30)).isoformat(), "plan", "m", "stream", "other", 1500, 500, ""))
-    assert await share_spend.weekly_price(db, plans, "claude", "") == pytest.approx(0.001)
-    usd, pct = await share_spend.charge(db, plans, "s1", _record("plan", cost=None, tokens=(400, 100)))
+    assert await share_spend.weekly_price(db, plans, "claude", "") == pytest.approx(0.0005)
+    usd, pct = await share_spend.charge(db, plans, "s1", _record("plan", cost=None, tokens=(500, 100)))
     assert usd == 0.0 and pct == pytest.approx(0.5)
     assert await share_spend.exhausted(SimpleNamespace(db=db), "s1") is None
-    await share_spend.charge(db, plans, "s1", _record("plan", cost=None, tokens=(400, 100)))
+    await share_spend.charge(db, plans, "s1", _record("plan", cost=None, tokens=(500, 100)))
     assert await share_spend.exhausted(SimpleNamespace(db=db), "s1") == "weekly_pct"
-    # A second account's windows are its own.
+    # A second account's windows are its own, and so is what the link has spent on it: moved to another
+    # subscription, the link starts that one's share from nothing.
+    assert await share_spend.exhausted(SimpleNamespace(db=db), "s1", "claude@abc") is None
+    assert await share_spend.exhausted(SimpleNamespace(db=db), "s1", "claude") == "weekly_pct"
+    usd, pct = await share_spend.charge(db, plans, "s1", _record("plan", cost=None, tokens=(400, 0), account="abc"))
+    assert share_spend.weekly_spent((await db.fetchone("SELECT spent_weekly FROM session_shares WHERE id = 's1'"))["spent_weekly"]) == {
+        "claude": pytest.approx(1.0), "claude@abc": pytest.approx(400 * share_spend.FALLBACK_POINTS_PER_TOKEN)}
     assert share_spend.quota_account("claude", "abc") == "claude@abc" and share_spend.quota_account("claude", "default") == "claude"
 
 
