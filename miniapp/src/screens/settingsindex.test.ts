@@ -102,3 +102,12 @@ describe("the settings index", () => {
     }
   });
 });
+
+describe("the answer style row", () => {
+  // The row's own control reads "Насыщенное / Простое" (Rich / Plain); a reader types what they see there.
+  it("is found by the words on its control, in both languages", () => {
+    for (const word of ["Насыщенное", "простое", "Rich", "plain", "оформление ответов", "Answer style"]) {
+      expect(matchFields(word).map((field) => field.anchor), word).toContain("answer_style");
+    }
+  });
+});

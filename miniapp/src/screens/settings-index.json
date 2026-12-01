@@ -1062,7 +1062,7 @@
       "section": "chat", "anchor": "answer_style", "config": "answer_style",
       "title": { "en": "Answer style", "ru": "Оформление ответов" },
       "about": { "en": "Rich answers use the blocks the app draws (cards, figures, a timeline, a chart, a flow) wherever they fit; Plain keeps to ordinary Markdown.", "ru": "Насыщенные ответы используют блоки, которые рисует приложение (карточки, цифры, хронологию, график, схему), где они подходят; «Простые» — обычный Markdown." },
-      "synonyms": ["answer style", "rich answers", "plain answers", "cards", "formatting", "rich", "оформление", "оформление ответов", "насыщенные ответы", "карточки", "простые ответы", "форматирование"]
+      "synonyms": ["answer style", "rich answers", "plain answers", "cards", "formatting", "rich", "plain", "formulas", "pictures in answers", "оформление", "оформление ответов", "насыщенное", "насыщенные ответы", "карточки", "простое", "простые ответы", "форматирование", "формулы"]
     },
     {
       "section": "chat", "anchor": "autopilot.enabled", "config": "autopilot.enabled",

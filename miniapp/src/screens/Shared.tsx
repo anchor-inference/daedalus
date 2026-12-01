@@ -9,6 +9,7 @@ import { Icon, type IconName } from "../icons";
 import { t, useLang } from "../i18n";
 import { renderMarkdown } from "../md";
 import { RawHtml } from "../rawhtml";
+import { hydrateRich } from "../sources";
 import { splitMediaAnswer, type AnswerPart } from "../mediaformat";
 import { bytes } from "../format";
 import "../widget.css";
@@ -22,7 +23,7 @@ const REFRESH_MS = 20_000;
 
 function Md({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
-  return <RawHtml className={className} html={html} />;
+  return <RawHtml className={className} html={html} onWritten={hydrateRich} />;
 }
 
 function albumRatio(items: MediaPresentation["items"]): string | undefined {

@@ -237,7 +237,7 @@ def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path,
     return (
         prompts.PERSONA,
         prompts.rules_section(config.prompt.rules),
-        answer_style_section(config.answer_style, media=bool({"AttachMedia", "Widget"} & set(admitted))),
+        answer_style_section(config.answer_style, tools=admitted),
         prompts.language_section(config.answer_language),
         prompts.governance_section(deps.governance_path),
         *prompts.tool_sections(advertised, admitted=admitted),
@@ -323,15 +323,15 @@ def build_engine(
     primary_provider, primary_model = rungs[0]
     model = model_name or primary_model
     if role == "companion":
-        sections: tuple[str, ...] = prompts.companion_sections(name=config.companion.name, answer_language=config.answer_language, agents=extra_notes)
+        sections: tuple[str, ...] = prompts.companion_sections(name=config.companion.name, answer_language=config.answer_language, agents=extra_notes, style=config.answer_style)
     elif role == "coach":
         sections = prompts.coach_sections(answer_language=config.answer_language, workspace=str(workspace))
     elif role == "btw":
-        sections = prompts.btw_sections(answer_language=config.answer_language, workspace=str(workspace))
+        sections = prompts.btw_sections(answer_language=config.answer_language, workspace=str(workspace), style=config.answer_style)
     elif role == "orchestrator":
-        sections = prompts.orchestrator_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
+        sections = prompts.orchestrator_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path), style=config.answer_style)
     elif role == "dispatcher":
-        sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path))
+        sections = prompts.dispatcher_sections(answer_language=config.answer_language, governance=prompts.governance_section(deps.governance_path), style=config.answer_style)
     elif role == "atlas":
         # No governance section: it speaks of folders, commands and repositories the assistant has none of.
         sections = atlas_prompts.assistant_sections(language=prompts.language_section(config.answer_language), style=config.answer_style)

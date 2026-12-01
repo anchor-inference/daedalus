@@ -213,6 +213,9 @@ const BOX_ALLOWED = [
   ".fullscreen-",
   // The page header's one row is 52 px on a desktop, as tall as the surface it heads.
   ".pagehead-row",
+  // A picture an answer shows holds a picture's room while it loads, so the answer does not jump twice; it is a
+  // picture, not a row.
+  ".ans-img",
   // The open Inbox entry is a page of its own beside the list: the room above its first line and
   // below its last is the room a page has.
   ".inbox-pane",

@@ -54,3 +54,22 @@
    should see at a glance which words open a page and which are prose. */
 .atlas-today-talk .answer a[href^="/app/atlas/memory/pages/"]:not(.rcard-title):not(.rcard-media) { padding: 0 3px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--fg); text-decoration: none; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .atlas-today-talk .answer a[href^="/app/atlas/memory/pages?create="] { color: var(--fg-3); text-decoration: underline dashed; }
+
+/* A picture an answer shows (md.ts, answerImage): sized to the column and never taller than a phone's
+   half screen, its words under it, a press opening it full size. Until it arrives it is a quiet box of
+   its own height, so the answer does not jump twice; one that never comes becomes a link or a tile. */
+.ans-img { display: block; width: fit-content; max-width: min(100%, 520px); min-width: min(100%, 160px); margin: 8px 0 12px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--inset); color: inherit; text-align: left; cursor: zoom-in; }
+.ans-img img { display: none; max-width: 100%; max-height: min(360px, 50vh); width: auto; height: auto; margin: 0 auto; object-fit: contain; }
+.ans-img.ready img { display: block; }
+.ans-img:not(.ready):not(.ans-file) { min-height: 96px; }
+.ans-img-name { display: block; padding: 6px 10px; border-top: 1px solid var(--line); color: var(--fg-2); font-size: var(--fs-12); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+.ans-img:not(.ready) .ans-img-name { border-top: 0; }
+.ans-img:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.ans-img.ans-file { display: inline-flex; align-items: center; gap: 6px; width: auto; min-width: 0; min-height: 0; margin: 2px 0; padding: 4px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.ans-img.ans-file .ans-file-name { color: var(--fg); font-size: var(--fs-13); overflow-wrap: anywhere; }
+
+/* A formula: its TeX source in the mono face until the math chunk draws it; one of its own is centred
+   and scrolls sideways inside itself rather than widening the answer on a phone. */
+.math { font-family: var(--mono); font-size: var(--fs-mono); }
+.math[data-drawn] { font-family: inherit; font-size: inherit; }
+.math-display { display: block; margin: 8px 0 12px; overflow-x: auto; overflow-y: hidden; text-align: center; }

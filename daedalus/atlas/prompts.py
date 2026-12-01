@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from daedalus.config import ATLAS_TOOLS
 from daedalus.host.answer_style import answer_style_section
 
 SCHEMA_MAX_CHARS = 12_000
@@ -70,6 +71,8 @@ why it matters. More than six → those six, then one line "and N more: [[a]], [
 - Compare A and B → a :::card each, then a table of only the fields that differ.
 - A plan to remove, archive, move or merge → :::stats of what changes ("14 — to archive"), then a bold heading per \
 category with its count and up to five [[slug]] under it. A decision or a procedure → :::flow.
+- A picture or a document he kept, shown in the answer → ![what it is](raw:<raw_id>) on a line of its own, the raw_id \
+WikiRead or RawStore named; a picture is drawn, a document is a tile that opens it.
 - A yes or no, one date, "filed under [[slug]]" → one sentence, no block.
 """
 """What the shared vocabulary looks like in the assistant's own answers: the questions it is asked most, each with
@@ -89,7 +92,7 @@ nowhere else, the pages do."""
 def assistant_sections(*, language: str, style: str = "rich") -> tuple[str, ...]:
     """The assistant's system prompt: its brief, the answer shapes every chat shares with the assistant's own
     uses of them, and the host's answer-language line; nothing that varies by turn."""
-    shapes = answer_style_section(style, media=False)
+    shapes = answer_style_section(style, tools=ATLAS_TOOLS)
     return tuple(s for s in (ASSISTANT, shapes, ASSISTANT_SHAPES if style != "plain" else "", language) if s)
 
 

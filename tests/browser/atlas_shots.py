@@ -66,7 +66,14 @@ class State:
     sizes: list[tuple[int, int]] = field(default_factory=lambda: [PHONE, WIDE])
 
 
+TALL = int(os.environ.get("TALL", "0") or 0)
+"""A window this tall instead of the usual sizes, phone and wide, dark, Russian: a settings page or a list is then
+seen whole in one picture, where the usual window shows its first screen only."""
+
+
 def shots_for(state: State, first: bool) -> list[tuple[tuple[int, int], str, str]]:
+    if TALL:
+        return [((PHONE[0], TALL), "dark", "ru"), ((WIDE[0], TALL), "dark", "ru")]
     out = [(size, "dark", "ru") for size in state.sizes]
     if state.main:
         out += [(LAPTOP, "dark", "ru"), (WIDE, "dark", "en")]
@@ -250,6 +257,18 @@ def stub_states() -> list[State]:
 
     blank_on, blank_off = flag("blank")
     rich_on, rich_off = check_atlas_rich.seeded()
+
+    def busy_on() -> None:
+        rich_on()
+        ATLAS.helper_waiting = True
+
+    def busy_off() -> None:
+        rich_off()
+        ATLAS.helper_waiting = False
+
+    def to_end(page: Page) -> None:
+        page.locator("[data-atlas-helpers]").wait_for(timeout=10000)
+        page.locator("[data-removal]").first.scroll_into_view_if_needed()
     empty_on, empty_off = flag("empty")
     arch_on, arch_off = mark(archived, archived=True)
     doubt_on, doubt_off = mark(unsettled, settled=False, doubt={"question": "Это про ремонт кухни или про дачу?"})
@@ -262,6 +281,9 @@ def stub_states() -> list[State]:
         State("today-removal-list", "/atlas", "today", wait="[data-removal]", act=removal_list),
         State("today-strike-list", "/atlas", "today", wait="[data-strike]", act=strike_list),
         State("today-rich", "/atlas", "today", before=rich_on, after=rich_off, wait=".atlas-today-talk .rchart"),
+        # Everything at once, as a busy day leaves the conversation: a rich answer, a removal waiting for his
+        # press, a helper on his machine waiting for an approval and one that finished with its report.
+        State("today-busy", "/atlas", "today", before=busy_on, after=busy_off, wait="[data-removal]", act=to_end),
         State("pages", "/atlas/memory/pages", "pages", main=True),
         State("pages-pick", "/atlas/memory/pages", "pages", act=pick_pages),
         State("pages-remove-sheet", "/atlas/memory/pages", "pages", act=remove_picked),

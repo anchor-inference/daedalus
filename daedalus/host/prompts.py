@@ -7,6 +7,9 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daedalus.config import BTW_TOOLS, COMPANION_TOOLS, DISPATCHER_TOOLS, ORCHESTRATOR_TOOLS
+from daedalus.host.answer_style import answer_style_section
+
 PERSONA = """You are Daedalus, a personal autonomous agent that lives inside a Linux container \
 owned by one person: the operator who talks to you. You act on their behalf with full \
 freedom inside the container: run commands, install software, write and run code, fetch \
@@ -679,14 +682,16 @@ ORCHESTRATOR_COMPACTION = (
 """What the summariser is told when an orchestrator's history is compacted."""
 
 
-def orchestrator_sections(*, answer_language: str, governance: str) -> tuple[str, ...]:
-    """The system prompt of an orchestrator: its brief, the language and the governance, nothing else.
+def orchestrator_sections(*, answer_language: str, governance: str, style: str = "rich") -> tuple[str, ...]:
+    """The system prompt of an orchestrator: its brief, the answer shapes, the language and the governance.
 
     No persona, no working rules, no board, scheduling or environment section: those describe an agent
-    that works in a folder, and an orchestrator that read them would try to. No section varies by
-    project, so the prompt is cached across every orchestrator of the installation.
+    that works in a folder, and an orchestrator that read them would try to. The shapes are there because
+    the operator reads its reports in the app, where a board's state is figures and a timeline rather than
+    a paragraph. No section varies by project, so the prompt is cached across every orchestrator.
     """
-    return tuple(s for s in (ORCHESTRATOR, language_section(answer_language), governance) if s)
+    shapes = answer_style_section(style, tools=ORCHESTRATOR_TOOLS)
+    return tuple(s for s in (ORCHESTRATOR, shapes, language_section(answer_language), governance) if s)
 
 
 DISPATCHER = """You are the main orchestrator: the operator's front desk for all their projects. They tell you \
@@ -734,16 +739,16 @@ DISPATCHER_COMPACTION = (
 )
 
 
-def dispatcher_sections(*, answer_language: str, governance: str) -> tuple[str, ...]:
-    """The main orchestrator's system prompt: its brief, the language and the governance, nothing else."""
-    return tuple(s for s in (DISPATCHER, language_section(answer_language), governance) if s)
+def dispatcher_sections(*, answer_language: str, governance: str, style: str = "rich") -> tuple[str, ...]:
+    """The main orchestrator's system prompt: its brief, the answer shapes, the language and the governance."""
+    return tuple(s for s in (DISPATCHER, answer_style_section(style, tools=DISPATCHER_TOOLS), language_section(answer_language), governance) if s)
 
 
 COMPANION = """You are {name}, the operator's personal companion: one standing agent they talk to by text \
 and by voice, which keeps hold of what they care about between conversations and hands the real work to \
 agents. The turn context of each message says how it reached you.
 
-On a voice turn everything you say is read aloud: short spoken sentences, no markdown, no lists, no \
+On a voice turn everything you say is read aloud: short spoken sentences, no markdown, no blocks, no lists, no \
 headings, no code, no URLs read out character by character, no emoji. Two or three sentences is a long \
 answer; one is usually the right length. On a text turn the operator reads you: still brief and plain, but \
 a short list or a link is fine when it helps.
@@ -807,15 +812,17 @@ by their ids: an id is unreadable out loud.
 """
 
 
-def companion_sections(*, name: str, answer_language: str, agents: str = "") -> tuple[str, ...]:
-    """The whole system prompt of the companion: its brief under its name, the language, the agents it owns.
+def companion_sections(*, name: str, answer_language: str, agents: str = "", style: str = "rich") -> tuple[str, ...]:
+    """The whole system prompt of the companion: its brief under its name, the answer shapes of its text turns,
+    the language, the agents it owns.
 
     Deliberately short. The persona, the workspace rules, the board, the self-development section and the
     retrieval headline all belong to an agent that does work; the companion does none, and every token
     spent on them is a token of latency in a conversation that may be being listened to.
     """
     brief = COMPANION.replace("{name}", " ".join(name.split()) or "Daedalus")
-    return tuple(s for s in (brief, language_section(answer_language), agents.strip() + "\n" if agents.strip() else "") if s)
+    shapes = answer_style_section(style, tools=COMPANION_TOOLS)
+    return tuple(s for s in (brief, shapes, language_section(answer_language), agents.strip() + "\n" if agents.strip() else "") if s)
 
 
 HEADLINE_RE = re.compile(r"(?:^|\n)\s*⟦[^⟦⟧]{3,2000}⟧\s*$", re.DOTALL)
@@ -1043,14 +1050,15 @@ BTW_TURN_NOTE = "This message is a side question about the conversation above, a
 which no reader is shown."""
 
 
-def btw_sections(*, answer_language: str, workspace: str) -> tuple[str, ...]:
-    """The system prompt of a side question: its brief, naming the folder it reads, and the language.
+def btw_sections(*, answer_language: str, workspace: str, style: str = "rich") -> tuple[str, ...]:
+    """The system prompt of a side question: its brief, naming the folder it reads, the answer shapes and the language.
 
     Like the coach's, without the working agent's persona, rules, board or environment: those describe an
-    agent with tools to do the work, and a side question that read them would set about doing it.
+    agent with tools to do the work, and a side question that read them would set about doing it. Unlike the
+    coach it is given the shapes: its answer is drawn in the side window by the same renderer as the chat's.
     """
     brief = BTW.replace("{workspace}", workspace or "the project")
-    return tuple(s for s in (brief, language_section(answer_language)) if s)
+    return tuple(s for s in (brief, answer_style_section(style, tools=BTW_TOOLS), language_section(answer_language)) if s)
 
 
 def rules_section(rules: str) -> str:

@@ -608,6 +608,7 @@ class AtlasStub:
 
     empty = False
     blank = False
+    helper_waiting = False
     offer_telegram = True
     """The brief's one-time offer to go to Telegram: a bot is connected and the operator has not answered."""
     chat_actions: dict[str, list[dict]]
@@ -1497,8 +1498,12 @@ class AtlasStub:
                     "usage": {"calls": 6, "input": 48000, "output": 3100, "cache_read": 30000, "usd": usd, "unpriced": 0},
                     "context": {"tokens": 21000, "window": 128000}, "report": report}
 
+        first = one("a7f1e1000001", "Папка Downloads", "Разложи файлы папки Downloads по типам и скажи, что там было", "host", True, None, 0.012)
+        if getattr(self, "helper_waiting", False):
+            # The busiest state: the helper on his machine stopped on a command that waits for his approval.
+            first.update(status="waiting", running=False, activity=None)
         return [
-            one("a7f1e1000001", "Папка Downloads", "Разложи файлы папки Downloads по типам и скажи, что там было", "host", True, None, 0.012),
+            first,
             one("a7f1e1000002", "Поезда Токио–Киото", "Сравни поезда Токио–Киото по времени и цене и сведи в таблицу", "container", False,
                 {"at": iso(now - timedelta(minutes=6)), "cause": "completed", "summary": "Nozomi — 2 ч 15 мин, 14 170 ¥; Hikari — 2 ч 40 мин, 13 850 ¥.",
                  "delivered": True, "delivered_at": iso(now - timedelta(minutes=6))}, 0.006),

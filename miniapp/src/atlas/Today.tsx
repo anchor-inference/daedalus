@@ -491,9 +491,12 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
         }}>
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
+              {/* Under the conversation, what waits for his press comes first: a removal decides nothing until he
+                  chooses, a helper may be stopped on an approval, and the offers are only suggestions. They were in
+                  the opposite order, and on a busy day the removal card sat below two helpers and the offers. */}
               <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("chat"))} toast={toast} embedded headless
                 banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
-                flow={<><Offers sessionId={sessionId} toast={toast} /><Helpers sessionId={sessionId} toast={toast} /><Removals sessionId={sessionId} toast={toast} phone={phone} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
+                flow={<><Removals sessionId={sessionId} toast={toast} phone={phone} /><Helpers sessionId={sessionId} toast={toast} /><Offers sessionId={sessionId} toast={toast} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
           )}

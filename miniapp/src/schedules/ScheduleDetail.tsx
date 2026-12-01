@@ -9,6 +9,7 @@ import { t } from "../i18n";
 import { Icon } from "../icons";
 import { renderMarkdown } from "../md";
 import { RawHtml } from "../rawhtml";
+import { hydrateRich } from "../sources";
 import { useQuery } from "../store";
 import { confirmAsync, errorText } from "../ui";
 import { Button, IconButton, OverflowMenu, Switch, useLayer, type MenuItem } from "../ui/primitives";
@@ -192,7 +193,7 @@ function Prompt({ text, title }: { text: string; title: string }) {
     <section className="sched-block">
       <h3>{title}</h3>
       <div className={`sched-prompt ${long && !open ? "folded" : ""} ${open ? "open" : ""}`}>
-        <RawHtml className="answer" html={html} />
+        <RawHtml className="answer" html={html} onWritten={hydrateRich} />
       </div>
       {long && (
         <button type="button" className="linkbtn sched-more" aria-expanded={open} onClick={() => setOpen(!open)}>
