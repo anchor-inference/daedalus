@@ -11,7 +11,7 @@ import { HIGHLIGHT_MAX_LINES, highlight, langOfLabel } from "./highlight";
 import { fileTileIcon } from "./filetile";
 import { iconSvg } from "./icons";
 import { CARD_CLOSE_RE, CARD_OPEN_RE, CITE_RUN_RE, type Card, type Citation, citationsIn, parseCard, siteOf, webUrl } from "./rich";
-import { BLOCK_OPEN_RE, blockHtml, parseBlock } from "./richblocks";
+import { BLOCK_CLOSE_RE, BLOCK_OPEN_RE, blockHtml, blockRow, parseBlock } from "./richblocks";
 
 function escape(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -484,10 +484,18 @@ export function renderMarkdown(text: string): string {
     if (blockOpen) {
       flush();
       // Unclosed runs to the end, as a card and a flow do: that is the block still streaming.
+      // It also ends before the first line that cannot be one of its rows: a block its writer did not close
+      // must not take the rest of the answer for rows.
       const buf: string[] = [];
       i++;
-      while (i < lines.length && !CARD_CLOSE_RE.test(lines[i])) buf.push(lines[i++]);
-      i++;
+      let afterBlank = false;
+      while (i < lines.length && !BLOCK_CLOSE_RE.test(lines[i])) {
+        if (!lines[i].trim()) afterBlank = true;
+        else if (!blockRow(blockOpen[1], lines[i], afterBlank)) break;
+        else afterBlank = false;
+        buf.push(lines[i++]);
+      }
+      if (i < lines.length && BLOCK_CLOSE_RE.test(lines[i])) i++;
       const block = parseBlock(blockOpen[1], blockOpen[2], buf);
       if (block.items.length || block.title) out.push(blockHtml(block, inline));
       continue;
