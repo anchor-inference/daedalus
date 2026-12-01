@@ -5012,6 +5012,22 @@ async def _atlas_kept_out(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _atlas_kept_out))
 
+
+# A live link's weekly spend is kept per subscription account (``spent_weekly``, a JSON object of the
+# readings' account name to window points) in place of one number for the link. One number followed the link
+# from one subscription to another, so a link moved to a plan with ten times the allowance arrived already
+# near its limit on points of the plan it left. What the old column held is not carried over: it was counted
+# at the price of the minute a rounded percentage ticked over, tens of times too dear, and names no account.
+async def _share_weekly_by_account(conn: aiosqlite.Connection) -> None:
+    present = {row[1] for row in await (await conn.execute("PRAGMA table_info(session_shares)")).fetchall()}
+    if "spent_weekly" not in present:
+        await conn.execute("ALTER TABLE session_shares ADD COLUMN spent_weekly TEXT NOT NULL DEFAULT '{}'")
+    if "spent_weekly_pct" in present:
+        await conn.execute("ALTER TABLE session_shares DROP COLUMN spent_weekly_pct")
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _share_weekly_by_account))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

@@ -262,7 +262,9 @@ class HostInferenceAdmission:
             share = link_of(session_id) if link_of is not None and session_id else ""
         if not share:
             return
-        spent = await share_spend.exhausted(self.manager, share)
+        route = share_spend.call_account(self.manager, endpoint, request.model, session_id)
+        account = share_spend.quota_account(*route) if route is not None else None
+        spent = await share_spend.exhausted(self.manager, share, account)
         if spent is not None:
             note = share_spend.STOPPED[spent]
             raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
@@ -270,8 +272,8 @@ class HostInferenceAdmission:
         if (note := await share_spend.unpriced_refused(self.manager, share, endpoint, request.model)) is not None:
             raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
                 reason=ProviderFailureReason.budget, retryable=False, provider_message=note))
-        usd, pct = await share_spend.bound(self.manager.db, self.manager.config, endpoint, request)
-        if (note := await share_spend.reserve(self.manager, share, usd, pct)) is not None:
+        usd, pct = await share_spend.bound(self.manager.db, self.manager.config, endpoint, request, route[1] if route is not None else "")
+        if (note := await share_spend.reserve(self.manager, share, usd, pct, account)) is not None:
             raise LLMProviderError(f"inference budget: {note}", classified=ProviderFailure(
                 reason=ProviderFailureReason.budget, retryable=False, provider_message=note))
 

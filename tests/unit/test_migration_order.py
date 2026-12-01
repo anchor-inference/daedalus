@@ -102,8 +102,8 @@ async def test_a_live_link_made_before_its_limits_keeps_working_with_none(tmp_pa
         db = Database(path, local_env="container")
         await db.open()
         try:
-            row = await db.fetchone("SELECT label, password_hash, policy, spent_usd, spent_weekly_pct FROM session_shares WHERE id = 'shr_1'")
-            assert tuple(row) == ("", None, "{}", 0.0, 0.0)
+            row = await db.fetchone("SELECT label, password_hash, policy, spent_usd, spent_weekly FROM session_shares WHERE id = 'shr_1'")
+            assert tuple(row) == ("", None, "{}", 0.0, "{}")
             assert [r[0] for r in await db.fetchall("PRAGMA integrity_check")] == ["ok"]
         finally:
             await db.close()
