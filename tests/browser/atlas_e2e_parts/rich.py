@@ -89,7 +89,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     open_app(page, host, "/atlas")
     page.locator(".atlas-today .composer-field").fill(word("And now?", "А теперь?"))
     page.locator(".atlas-today .composer .roundbtn.primary").click()
-    expect(page.locator(".atlas-today-talk .answer").last).to_contain_text(word("Plain.", "Просто."), timeout=40000)
+    # The conversation's own answer: a helper's report under it is drawn by the same renderer and comes later in the page.
+    expect(page.locator(".atlas-today-talk .answer:not(.subagent-report-text)").last).to_contain_text(word("Plain.", "Просто."), timeout=40000)
     seen = system_of(host.model.seen[-1])
     assert PLAIN.strip() in seen and ":::stats" not in seen, "Plain did not reach the assistant's prompt"
     context.close()
