@@ -1056,6 +1056,11 @@ class AtlasStub:
                                                                      suggested="delete", by="assistant", session=self.chat_session or "a71a5a000001")
         if not rest and method == "GET":
             session = one.get("session") or ""
+            seeded = self.removal_rows.get("rm-assistant")
+            if seeded is not None and session:
+                # The seeded proposal belongs to whichever conversation the stub is showing: a state that seeds its
+                # own conversation (a rich answer) once left the card behind in the first one.
+                seeded["session_id"] = session
             return _ok({"removals": [r for r in self.removal_rows.values() if r["session_id"] == session and r["status"] == "pending"],
                         "strikes": [r for r in self._strike_rows().values() if r["session_id"] == session and r["status"] == "pending"]})
         if not rest and method == "POST":
