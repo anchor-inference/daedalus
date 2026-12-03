@@ -290,6 +290,21 @@ def no_network() -> object:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def shared_route_schemas() -> object:
+    """The app's routes are built from schemas that are built once, not once for every test that builds the app.
+
+    See ``tests/support/route_schemas.py``: about a third of the suite's time went to generating the same
+    few hundred pydantic schemas for the same routes."""
+    from tests.support.route_schemas import restore, share_type_adapters
+
+    shared = share_type_adapters()
+    try:
+        yield None
+    finally:
+        restore(shared)
+
+
+@pytest.fixture(scope="session", autouse=True)
 def no_price_refresh() -> object:
     """A session manager started by a test does not go to models.dev for prices.
 
