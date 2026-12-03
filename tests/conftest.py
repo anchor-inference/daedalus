@@ -305,6 +305,38 @@ def shared_route_schemas() -> object:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def no_disk_flush() -> object:
+    """Nothing the suite writes waits for the disk to confirm it.
+
+    Every durable write in the host (an atomic file replace, a blob, a secret, a key) ends in ``os.fsync``,
+    and a test that imports a few hundred pages made fifteen hundred of them, each one waiting for the
+    drive: a second on a quiet machine and far more on one that is building something. A database a test
+    builds by hand to be migrated flushes four times for every row it commits, the same way. All of it
+    lives in a temporary folder that goes with the test, so there is nothing for a flush to protect: a
+    connection opened here does not flush (a process dying still leaves everything it wrote, which is all a
+    test can ask), and ``os.fsync`` does nothing. A test of what a write does around its flush replaces
+    ``os.fsync`` itself and is not affected."""
+    import sqlite3
+
+    real_fsync = os.fsync
+    real_connect = sqlite3.connect
+
+    def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        connection = real_connect(*args, **kwargs)  # type: ignore[call-overload]
+        with contextlib.suppress(sqlite3.Error):
+            connection.execute("PRAGMA synchronous=OFF")
+        return connection
+
+    os.fsync = lambda fd: None  # type: ignore[assignment]
+    sqlite3.connect = connect  # type: ignore[assignment]
+    try:
+        yield None
+    finally:
+        os.fsync = real_fsync
+        sqlite3.connect = real_connect
+
+
+@pytest.fixture(scope="session", autouse=True)
 def no_price_refresh() -> object:
     """A session manager started by a test does not go to models.dev for prices.
 
