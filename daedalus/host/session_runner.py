@@ -1230,6 +1230,18 @@ class SessionManager:
 
     async def close(self) -> None:
         """Shut down keeping every active run resumable (snapshots stay in place)."""
+        try:
+            await self._shut_down()
+        finally:
+            # The locator outlives the manager, and every session's services hold the manager (and through
+            # it the registries, the provider clients and the tools). Left in place they kept all of it alive
+            # for as long as the process ran, one whole manager per start; and a step of the shutdown that
+            # failed must not be the reason they stay.
+            for state in self._states.values():
+                if state.services is not None:
+                    locator.release(state.services)
+
+    async def _shut_down(self) -> None:
         self.shutting_down = True
         await self.secrets.settle()
         if operator_secrets.shared() is self.secrets:
@@ -1281,12 +1293,6 @@ class SessionManager:
         # Last, once the runs are drained, so their final events are written; and it ends every open
         # event stream, which a shutdown would otherwise wait on.
         await self.bus.close()
-        # The locator outlives the manager, and every session's services hold the manager (and through
-        # it the registries, the provider clients and the tools). Left in place they kept all of it alive
-        # for as long as the process ran, one whole manager per start.
-        for state in self._states.values():
-            if state.services is not None:
-                locator.release(state.services)
 
     # -- what the bus is told --------------------------------------------------------
 

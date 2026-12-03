@@ -43,3 +43,19 @@ def test_a_registration_made_since_is_not_released_by_the_old_owner(tmp_path: Pa
     places.release(new)
     with pytest.raises(RuntimeError):
         places.get("s1")
+
+
+async def test_a_shutdown_that_fails_still_releases_the_sessions(settings: Settings, db: Database) -> None:
+    manager = await _manager(settings, db, ScriptedProvider([]))
+    state = await manager.create_session("t")
+    session_id = state.session.id
+    assert locator.get(session_id).session_id == session_id
+
+    async def refuse() -> None:
+        raise OSError("the presence channel would not close")
+
+    manager.presence.close = refuse  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        await manager.close()
+    with pytest.raises(RuntimeError):
+        locator.get(session_id)
