@@ -1281,6 +1281,12 @@ class SessionManager:
         # Last, once the runs are drained, so their final events are written; and it ends every open
         # event stream, which a shutdown would otherwise wait on.
         await self.bus.close()
+        # The locator outlives the manager, and every session's services hold the manager (and through
+        # it the registries, the provider clients and the tools). Left in place they kept all of it alive
+        # for as long as the process ran, one whole manager per start.
+        for state in self._states.values():
+            if state.services is not None:
+                locator.release(state.services)
 
     # -- what the bus is told --------------------------------------------------------
 
