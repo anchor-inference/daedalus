@@ -34,6 +34,21 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     gc.freeze()
 
 
+LONGEST_TESTS = (
+    "tests/unit/test_public_text.py::test_the_public_audit_refuses_a_committed_binary_and_a_machine_path",
+    "tests/unit/test_atlas_pipeline.py::test_a_compiler_that_wants_to_ask_about_every_drop_leaves_at_most_the_budget_open",
+)
+"""The tests that take longest on their own (the audit of the whole history, five hundred drops through the
+pipeline), by the order of their cost and nothing else. Run in parallel, a test that is picked up last holds
+the end of the suite for as long as it takes while every other worker is done, so these are started first."""
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Start the longest tests first. The order of the others, and so every worker's collection, is unchanged."""
+    rank = {nodeid: place for place, nodeid in enumerate(LONGEST_TESTS)}
+    items.sort(key=lambda item: rank.get(item.nodeid, len(rank)))
+
+
 TEST_TIMEOUT_SECONDS = float(os.environ.get("DAEDALUS_TEST_TIMEOUT", "300"))
 """How long one phase of one test (setup, the test, teardown) may run before it is failed with every
 thread's stack. A run of the Telegram tests once sat for two hours and forty-five minutes with nothing on
