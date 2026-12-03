@@ -329,7 +329,7 @@ def no_disk_flush() -> object:
     builds by hand to be migrated flushes four times for every row it commits, the same way. All of it
     lives in a temporary folder that goes with the test, so there is nothing for a flush to protect: a
     connection opened here does not flush (a process dying still leaves everything it wrote, which is all a
-    test can ask), and ``os.fsync`` does nothing. A test of what a write does around its flush replaces
+    test can ask), and ``os.fsync`` only checks that it was given an open descriptor. A test of what a write does around its flush replaces
     ``os.fsync`` itself and is not affected."""
     import sqlite3
 
@@ -342,7 +342,7 @@ def no_disk_flush() -> object:
             connection.execute("PRAGMA synchronous=OFF")
         return connection
 
-    os.fsync = lambda fd: None  # type: ignore[assignment]
+    os.fsync = os.fstat  # type: ignore[assignment]  # still refuses a closed descriptor or a path, as a flush would
     sqlite3.connect = connect  # type: ignore[assignment]
     try:
         yield None
