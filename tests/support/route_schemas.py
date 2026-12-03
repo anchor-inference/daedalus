@@ -32,17 +32,19 @@ def share_type_adapters() -> object | None:
         return None
     built: dict[Any, Any] = {}
 
-    def type_adapter(annotated: Any, *, config: Any = None) -> Any:
+    def type_adapter(annotated: Any, *args: Any, **kwargs: Any) -> Any:
         metadata = getattr(annotated, "__metadata__", None)
-        if metadata is None:
-            return real(annotated, config=config)
+        # FastAPI makes a new ``Body_*`` model class for every route that takes a form or a file: that
+        # one never matches again, and holding on to it would keep every app the suite builds alive.
+        if metadata is None or args or getattr(annotated.__origin__, "__name__", "").startswith("Body_"):
+            return real(annotated, *args, **kwargs)
         try:
-            key = (annotated.__origin__, tuple(repr(item) for item in metadata), repr(config))
+            key = (annotated.__origin__, tuple(repr(item) for item in metadata), tuple(sorted((name, repr(value)) for name, value in kwargs.items())))
             known = built.get(key)
         except TypeError:  # an annotation that cannot be hashed is built each time, as before
-            return real(annotated, config=config)
+            return real(annotated, *args, **kwargs)
         if known is None:
-            known = built[key] = real(annotated, config=config)
+            known = built[key] = real(annotated, *args, **kwargs)
         return known
 
     v2.TypeAdapter = type_adapter
