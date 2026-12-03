@@ -23,7 +23,7 @@ from daedalus.remote.hands import DeviceExecBackend
 from daedalus.stores.database import Database
 from daedalus.tools.shell import Job, RemoteJob, _foreground_seconds, _run, exec_command, job_kill, job_output
 from tests.support.waiting import until, until_await
-from tests.unit.test_job_wake import capture, context, ended, host_session, watch_for
+from tests.unit.test_job_wake import capture, context, ended, host_session, quick_watch, watch_for  # noqa: F401
 from tests.unit.test_remote_relay import DEVICE, _tool_results, rig
 from tests.unit.test_session_runner import ScriptedProvider, _manager
 
