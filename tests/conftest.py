@@ -34,6 +34,21 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     gc.freeze()
 
 
+LONGEST_TESTS = (
+    "tests/unit/test_public_text.py::test_the_public_audit_refuses_a_committed_binary_and_a_machine_path",
+    "tests/unit/test_atlas_pipeline.py::test_a_compiler_that_wants_to_ask_about_every_drop_leaves_at_most_the_budget_open",
+)
+"""The tests that take longest on their own (the audit of the whole history, five hundred drops through the
+pipeline), by the order of their cost and nothing else. Run in parallel, a test that is picked up last holds
+the end of the suite for as long as it takes while every other worker is done, so these are started first."""
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Start the longest tests first. The order of the others, and so every worker's collection, is unchanged."""
+    rank = {nodeid: place for place, nodeid in enumerate(LONGEST_TESTS)}
+    items.sort(key=lambda item: rank.get(item.nodeid, len(rank)))
+
+
 TEST_TIMEOUT_SECONDS = float(os.environ.get("DAEDALUS_TEST_TIMEOUT", "300"))
 """How long one phase of one test (setup, the test, teardown) may run before it is failed with every
 thread's stack. A run of the Telegram tests once sat for two hours and forty-five minutes with nothing on
@@ -287,6 +302,53 @@ def no_network() -> object:
     finally:
         socket.socket.connect = real_connect  # type: ignore[method-assign]
         socket.socket.connect_ex = real_connect_ex  # type: ignore[method-assign]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def shared_route_schemas() -> object:
+    """The app's routes are built from schemas that are built once, not once for every test that builds the app.
+
+    See ``tests/support/route_schemas.py``: about a third of the suite's time went to generating the same
+    few hundred pydantic schemas for the same routes."""
+    from tests.support.route_schemas import restore, share_type_adapters
+
+    shared = share_type_adapters()
+    try:
+        yield None
+    finally:
+        restore(shared)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_disk_flush() -> object:
+    """Nothing the suite writes waits for the disk to confirm it.
+
+    Every durable write in the host (an atomic file replace, a blob, a secret, a key) ends in ``os.fsync``,
+    and a test that imports a few hundred pages made fifteen hundred of them, each one waiting for the
+    drive: a second on a quiet machine and far more on one that is building something. A database a test
+    builds by hand to be migrated flushes four times for every row it commits, the same way. All of it
+    lives in a temporary folder that goes with the test, so there is nothing for a flush to protect: a
+    connection opened here does not flush (a process dying still leaves everything it wrote, which is all a
+    test can ask), and ``os.fsync`` only checks that it was given an open descriptor. A test of what a write does around its flush replaces
+    ``os.fsync`` itself and is not affected."""
+    import sqlite3
+
+    real_fsync = os.fsync
+    real_connect = sqlite3.connect
+
+    def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        connection = real_connect(*args, **kwargs)  # type: ignore[call-overload]
+        with contextlib.suppress(sqlite3.Error):
+            connection.execute("PRAGMA synchronous=OFF")
+        return connection
+
+    os.fsync = os.fstat  # type: ignore[assignment]  # still refuses a closed descriptor or a path, as a flush would
+    sqlite3.connect = connect  # type: ignore[assignment]
+    try:
+        yield None
+    finally:
+        os.fsync = real_fsync
+        sqlite3.connect = real_connect
 
 
 @pytest.fixture(scope="session", autouse=True)

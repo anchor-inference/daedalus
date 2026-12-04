@@ -856,9 +856,13 @@ async def test_learning_keeps_no_record_of_a_touched_run(rig_for: Any) -> None:
     assert (await rig.db.fetchone("SELECT count(*) AS n FROM learning_records"))["n"] == before
 
 
-async def test_autopilot_does_not_carry_a_touched_run_on(rig_for: Any) -> None:
+async def test_autopilot_does_not_carry_a_touched_run_on(rig_for: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daedalus.extensions import autopilot  # noqa: PLC0415
     from daedalus.extensions.autopilot import Autopilot  # noqa: PLC0415
 
+    # The rig's provider has no answer for the judge, so the control's judgement ends only when its
+    # time does: the test does not depend on how long that is, only on the task having been started.
+    monkeypatch.setattr(autopilot, "JUDGE_TIMEOUT_SECONDS", 0.05)
     rig = await rig_for([], "hello")
     state, _ = await touched_chat(rig)
     assert "operator" in JUDGED_ORIGINS

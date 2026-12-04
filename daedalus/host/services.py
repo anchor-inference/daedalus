@@ -239,6 +239,15 @@ class ServiceLocator:
     def unregister(self, session_id: str) -> None:
         self._by_session.pop(session_id, None)
 
+    def release(self, services: SessionServices) -> None:
+        """Forget these services, unless the session has been given others since.
+
+        A manager that shuts down lets go of what it registered, and a restarted manager in the same
+        process may already have registered the same session again: that registration is not the old
+        manager's to remove."""
+        if self._by_session.get(services.session_id) is services:
+            del self._by_session[services.session_id]
+
     def get(self, session_id: str) -> SessionServices:
         services = self._by_session.get(session_id) or self.default
         if services is None:

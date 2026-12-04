@@ -7,6 +7,8 @@ the agent gets.
 
 1. Fork, branch, change. Keep the hand-written style: long lines are fine, formatters are not run.
 2. `uv run pytest -q` must pass; `uv run ruff check daedalus tests launcher` must be clean; `cd miniapp && npm run build` for app changes.
+   `uv run pytest -q -n 8 --dist worksteal tests/unit tests/smoke` runs the unit suite on eight processes (pytest-xdist, in the `dev` extra), several times faster than one;
+   every test builds its own state in its own temporary folder, so the processes share only the read-only source tree.
 3. A change to the host must sit on an execution path: a module nothing imports is refused by the preflight
    (`tests/unit/test_reachability.py`). Say in the pull request which tool, hook, extension or startup step runs the code.
 4. Describe the change on its own terms. No session ids, no tool trailers, no references to private planning.
