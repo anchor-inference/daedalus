@@ -16,7 +16,7 @@
 
 ```
 daedalus/
-├── pyproject.toml            uv, python ≥3.12, зависимости: protocore (git: protocore-exp), aiogram, fastapi,
+├── pyproject.toml            uv, python ≥3.12, зависимости: protocore (сейчас — колесо `protocore-rust`, версия в `uv.lock`), aiogram, fastapi,
 │                             uvicorn, httpx, aiosqlite, pydantic-settings, croniter, watchfiles
 ├── daedalus/
 │   ├── __main__.py           `python -m daedalus` — единственная точка входа приложения
@@ -120,7 +120,7 @@ follow-up, отправленный во время работы, попадае
 - запускает `python -m daedalus`, перезапускает при падении с backoff;
 - unix socket `/run/daedalus.sock` с командами `rebuild`, `rollback <n>`, `panic`, `status`;
 - `rebuild`: сообщает боту «сохрани снапшоты» → `git fetch && git checkout origin/main` в
-  `/srv/daedalus` и `/srv/protocore-exp` → если изменились `Dockerfile`/`pyproject`/`uv.lock` —
+  `/srv/daedalus` → если изменились `Dockerfile`/`pyproject`/`uv.lock` —
   `docker build` + пересоздание контейнера через docker API хоста (socket смонтирован
   **только** в супервизор-контейнер, не в контейнер агента) — иначе `uv sync` + preflight
   (`compileall`, `import daedalus`, парсинг конфига, `pytest tests/smoke`) → exec;
@@ -164,18 +164,18 @@ aiogram 3, long polling через local Bot API server. Модули:
 
 ## 6. Self-develop через PR
 
-`selfdev/git.py`: агент работает в ветке `agent/<slug>` в `/srv/daedalus` или `/srv/protocore-exp`;
+`selfdev/git.py`: агент работает в ветке `agent/<slug>` в `/srv/daedalus`;
 `self.propose(title, body)` → push ветки, `gh pr create` → карточка одобрения в General.
 Режим `self_change.approval = manual | auto` (auto: merge сразу после зелёных проверок PR).
-Одобрение → `gh pr merge --squash` → `self.rebuild` → супервизор (§4). Ядро обновляется
-merge'ем `upstream/main` в ветку тем же путём. `GITHUB_TOKEN` — из `/srv/state/secrets`.
-Branch protection на `main` обоих репо — единственный путь в main лежит через PR.
+Одобрение → `gh pr merge --squash` → `self.rebuild` → супервизор (§4). Ядро — фиксированная
+зависимость (колесо `protocore-rust`), агент его не правит. `GITHUB_TOKEN` — из `/srv/state/secrets`.
+Branch protection на `main` — единственный путь в main лежит через PR.
 
-Системная секция промпта `self-develop rules`: где лежит какой репо, что тесты обязательны,
+Системная секция промпта `self-develop rules`: где лежит репо, что тесты обязательны,
 что `GOVERNANCE.md` и супервизор неприкосновенны, что после merge нужно вызвать `self.rebuild`.
 
 **Критерий:** задача из бота «добавь тул `uptime`» → PR → кнопка → merge → rebuild → тул виден
-в следующей сессии. Второй сценарий — «обнови ядро из апстрима».
+в следующей сессии. Сценарий «обнови ядро из апстрима» в этом виде больше не существует: ядро агент не правит.
 
 ## 7. Планировщик
 
