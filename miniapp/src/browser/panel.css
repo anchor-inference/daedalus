@@ -49,7 +49,7 @@
 
 .bp-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 /* Everything above the actions, sized by the panel and never by what it holds. It was `flex: none`:
-   once a wide panel put the log beside it, it took the width of its longest unbroken line (a request
+   while a wide panel still put the log beside it, it took the width of its longest unbroken line (a request
    of the agent's, a sign-in reason), ran past the panel's edge, and the picture centred in that
    width showed a dark band and the page's left half. It shrinks instead, the picture first (down to
    a frame a page can still be read in), and scrolls when the cards above the picture leave no room. */
@@ -152,9 +152,11 @@
 .bp-dialog-text b { font-weight: 500; }
 .bp-dialog-actions { flex: none; display: flex; gap: 6px; }
 
-/* The action log: a list of 32 px rows under the picture. Folded it is the one row that opens it; a
-   wide page of its own shows it as a column beside the picture. A phone's sheet keeps it under the
-   picture (`.page`) and does not fold it. */
+/* The action log: a list of 32 px rows under the picture, at every width. Folded it is the one row
+   that opens it; a phone's sheet (`.page`) does not fold it. A panel or page 900 px wide used to put
+   the opened log in a 280 px column beside the picture, and since the log starts open in the panel, a
+   wide or expanded panel showed it there from the first look, narrowing the page the operator came
+   to watch; the picture keeps the whole width instead. */
 .bp-log { flex: 1; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); }
 /* Open under the picture, the log keeps its head and a few rows however tall the cards above are. */
 .bp:not(.phone) .bp-log.open:not(.page) { min-height: calc(var(--row-h-2) + 3 * var(--row-h)); }
@@ -187,14 +189,6 @@
 .bp-log-empty { padding: 8px 12px; font-size: var(--fs-13); }
 .bp-log.page { flex: 1; max-height: none; border-top: 0; }
 .bp-log-frame { flex: none; color: var(--fg-3); display: inline-flex; }
-@container (min-width: 900px) {
-  .bp.log-open:not(.phone) .bp-main { flex-direction: row; }
-  /* Beside the log the stage takes what the log leaves, from a basis of nothing: its content's own
-     width must never be what decides it. */
-  .bp.log-open:not(.phone) .bp-stage-wrap { flex: 1 1 0; }
-  .bp.log-open:not(.phone) .bp-log { flex: none; width: 280px; min-height: 0; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
-  .bp.log-open:not(.phone) .bp-log .bp-log-rows { display: block; }
-}
 
 .bp-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: var(--space-8) var(--space-5); color: var(--fg-2); font-size: var(--fs-13); text-align: center; }
 .bp-empty .ic { color: var(--fg-3); margin-bottom: 4px; }
