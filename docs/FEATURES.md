@@ -137,6 +137,9 @@ goal to an accepted result: [ORCHESTRATION.md](ORCHESTRATION.md).
 
 ## Atlas, a wiki that keeps itself
 
+> **Alpha.** Atlas works and is used every day, but it changes fast and its data formats may change
+> between releases. Keep an export (Memory → Pages → Export); the pages themselves are Markdown files.
+
 Drop a thought, a link, a screenshot, a PDF, a voice note or a whole Telegram chat into Atlas, the
 app's third mode, and a model files it: pages written or extended, linked with a sentence saying why,
 a question in the drop's card when it is not sure, a date offered to the calendar. The pages are

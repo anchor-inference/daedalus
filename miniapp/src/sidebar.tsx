@@ -26,6 +26,7 @@ import { type MenuItem, Menu, OverflowMenu, Tooltip, useContextActions } from ".
 import { openImport } from "./imports/ImportExplorer";
 import { openNewProject } from "./project/NewProject";
 import { Mascot } from "./ui/mascot";
+import { AlphaTag } from "./alphatag";
 
 const SessionsScreen = lazy(retried(() => import("./screens/Sessions"), (m) => ({ default: m.SessionsScreen })));
 
@@ -96,7 +97,8 @@ export function SidebarHead({ onSearch, searching = false }: { onSearch?: () => 
     icon: m === "agents" ? "bots" : m === "atlas" ? "atlas" : "compass",
     // The current mode carries the check; the other says how much waits in it. A checkbox item would
     // keep the menu open, and choosing a mode is a move, not a setting.
-    aside: m === f.mode ? <Icon name="check" size={16} /> : m === "orchestration" && f.waiting > 0 ? <span className="sb-mode-wait num" aria-label={plural("mode.waiting", f.waiting)}>{f.waiting}</span> : undefined,
+    // Atlas is in alpha, and the menu is where a person first chooses it, so the label stands there too.
+    aside: m === f.mode ? <>{m === "atlas" && <AlphaTag />}<Icon name="check" size={16} /></> : m === "orchestration" && f.waiting > 0 ? <span className="sb-mode-wait num" aria-label={plural("mode.waiting", f.waiting)}>{f.waiting}</span> : m === "atlas" ? <AlphaTag /> : undefined,
     onSelect: () => navigate(modeHome(m, !f.drawer)),
   }));
   const search = onSearch ?? f.onPalette;
@@ -108,6 +110,7 @@ export function SidebarHead({ onSearch, searching = false }: { onSearch?: () => 
       <Menu label={t("side.mode.label")} side="bottom" align="start" items={modes} trigger={
         <button type="button" className="sb-mode" data-mode={f.mode} aria-label={t("side.mode.current", { mode: t(`mode.${f.mode}`) })}>
           <span className="truncate">{t(`mode.${f.mode}`)}</span>
+          {f.mode === "atlas" && <AlphaTag />}
           {f.mode === "agents" && f.waiting > 0 && <span className="sb-mode-pip" aria-hidden />}
           <Icon name="chevron" size={14} />
         </button>

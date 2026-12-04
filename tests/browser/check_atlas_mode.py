@@ -2,17 +2,35 @@
 column names its six places (Today first, its own Settings last), an old address lands where the same thing
 lives now, the palette and the capture key find it from any screen, Companion
 is still where it was, and a phone draws the same column in its drawer with nothing wider than the
-screen."""
+screen. Atlas is in alpha, and says so wherever a person enters it: the mode button and the mode menu,
+the mode's own header and both settings, at 1920 and on a 390 phone, the mark never pushing the title
+onto a second line."""
 from __future__ import annotations
 
 import os
 
 from api_stub import DEFAULT_APP, drawer_go, expect_app, open_drawer, switch_mode
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Page, sync_playwright
 from screenshots import UNHANDLED, stub
 
 BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
+
+
+def assert_alpha(page: Page, scope: str, where: str) -> None:
+    """The Alpha mark is drawn in `scope`, reads Альфа, and leaves its line whole: the mark on the
+    title's own row and nothing cut."""
+    mark = page.locator(f"{scope} [data-alpha]").first
+    mark.wait_for(state="visible", timeout=10000)
+    assert mark.inner_text().strip() == "Альфа", f"{where}: the mark reads {mark.inner_text()!r}"
+    assert "экспорт" in (mark.get_attribute("title") or ""), f"{where}: the mark does not say what alpha means"
+    box = mark.bounding_box()
+    assert box and box["height"] < 26, f"{where}: the mark wraps ({box})"
+    whole = page.locator(scope).first.evaluate("""(e, m) => {
+      const own = e.getBoundingClientRect(), mark = e.querySelector('[data-alpha]').getBoundingClientRect();
+      return { fits: e.scrollWidth <= e.clientWidth + 1, inside: mark.right <= own.right + 1 && mark.top >= own.top - 1 && mark.bottom <= own.bottom + 1 };
+    }""", None)
+    assert whole["fits"] and whole["inside"], f"{where}: the mark crowds its line ({whole})"
 
 
 def main() -> int:
@@ -27,6 +45,7 @@ def main() -> int:
         switch_mode(page, "atlas")
         page.wait_for_selector(".atlas-sidebar [data-nav='atlas-memory']")
         assert page.url.split("?")[0].endswith("/app/atlas"), page.url
+        assert_alpha(page, "nav.sidebar .sidebar-head .sb-mode", "the mode button at 1440")
         names = page.locator(".atlas-nav .sb-nav-t").all_inner_texts()
         assert names[:6] == ["Атлас", "Память", "Люди", "Хроника", "Источники", "Настройки"], names
         assert names[6:] == ["Быстрый захват"], "Quick capture is the column's action, not a seventh place"
@@ -85,12 +104,42 @@ def main() -> int:
         page.wait_for_url("**/app/atlas**")
         context.close()
 
+        # The Alpha mark at 1920, where a person enters the mode and where it is set up.
+        wide = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
+        page = wide.new_page()
+        page.route("**/api/**", stub)
+        page.goto(f"{BASE}/agents?token=t&lang=ru")
+        page.wait_for_selector("nav.sidebar .sb-mode")
+        assert page.locator("nav.sidebar .sidebar-head .sb-mode [data-alpha]").count() == 0, "Agents is not in alpha"
+        page.locator("nav.sidebar .sidebar-head .sb-mode").click()
+        rows = page.locator(".menu [role=menuitem]")
+        rows.nth(2).wait_for()
+        assert rows.nth(2).locator("[data-alpha]").count() == 1, "the mode menu's Atlas row carries no mark"
+        assert rows.nth(0).locator("[data-alpha]").count() == 0 and rows.nth(1).locator("[data-alpha]").count() == 0
+        rows.nth(2).click()
+        page.wait_for_selector(".atlas-today")
+        assert_alpha(page, "nav.sidebar .sidebar-head .sb-mode", "the mode button at 1920")
+        assert_alpha(page, ".pagehead h1", "Atlas's header at 1920")
+        page.locator("nav.sidebar .sidebar-head .sb-mode").click()
+        assert page.locator(".menu [role=menuitem]").nth(2).locator("[data-alpha]").count() == 1, "the current mode's row lost its mark"
+        page.keyboard.press("Escape")
+        page.goto(f"{BASE}/atlas/settings?token=t&lang=ru")
+        page.wait_for_selector(".atlas-settings [data-alpha-note]")
+        assert "Экспорт" in page.locator(".atlas-settings [data-alpha-note]").inner_text()
+        page.goto(f"{BASE}/settings/atlas?token=t&lang=ru")
+        page.wait_for_selector("[data-alpha-note]")
+        assert_alpha(page, ".settings-link[data-section='atlas'] b", "the Settings section's name")
+        assert page.locator(".settings-link[data-section]:not([data-section='atlas']) [data-alpha]").count() == 0
+        wide.close()
+
         phone = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
         page.route("**/api/**", stub)
         page.goto(f"{BASE}/atlas?token=t&lang=ru")
         page.wait_for_selector(".atlas-today .composer-field")
+        assert_alpha(page, ".pagehead h1", "Atlas's header on a phone")
         open_drawer(page)
+        assert_alpha(page, ".ph-drawer-root.open .sidebar-head .sb-mode", "the drawer's mode button")
         page.wait_for_selector(".ph-drawer-root.open .atlas-nav [data-nav='atlas-people']")
         assert page.locator(".ph-drawer-root.open .atlas-nav .sb-nav-t").all_inner_texts()[:6] == ["Атлас", "Память", "Люди", "Хроника", "Источники", "Настройки"]
         page.locator(".ph-drawer-root.open [data-nav='atlas-people']").click()
@@ -112,7 +161,7 @@ def main() -> int:
         page.wait_for_selector(".atlas-tree")
         phone.close()
         browser.close()
-    print("Atlas mode: reached and left from the mode menu, its six places named with its own Settings last, old addresses redirected, the palette and the capture key find it, Companion intact, a phone's drawer and pages fit 390 px")
+    print("Atlas mode: reached and left from the mode menu, its six places named with its own Settings last, old addresses redirected, the palette and the capture key find it, Companion intact, a phone's drawer and pages fit 390 px; the Alpha mark where the mode is entered and set up, at 1920 and 390")
     return UNHANDLED.report()
 
 

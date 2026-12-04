@@ -191,6 +191,16 @@ a.iconbtn { text-decoration: none; }
 .badge.live { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); }
 .badge.attention { color: var(--attention); background: color-mix(in srgb, var(--attention) 14%, transparent); }
 .badge.accent { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* Atlas's alpha mark (alphatag.tsx) is the launcher's beta tag. It sits beside a title in a bold
+   heading, a menu row and the mode button, so it keeps its own weight and never breaks or shrinks:
+   a "Альфа" squeezed onto two lines read as part of the title. */
+.alpha-tag { flex: none; display: inline-block; font-weight: 500; letter-spacing: 0; line-height: 1.4; white-space: nowrap; vertical-align: 0.1em; }
+.atlas-alpha-note { max-width: 72ch; margin: 0 0 var(--space-3); }
+.atlas-alpha-note .alpha-tag { margin: 0 4px 0 0; }
+/* In the mode menu the mark shares the row's end with the current mode's tick; the end is capped at
+   40% of the row and cut the tick to a dot. */
+.menu-row-aside:has(> .alpha-tag) { display: inline-flex; align-items: center; gap: 6px; max-width: none; overflow: visible; }
+.menu-row-aside > .alpha-tag { margin: 0; }
 /* The three tones a dot has: live, needing the operator, idle. The status words below map onto them. */
 .dot.live { background: var(--live); }
 .dot.attention { background: var(--attention); }

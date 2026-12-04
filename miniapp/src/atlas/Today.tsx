@@ -20,6 +20,7 @@ import { errorText } from "../ui";
 import { Button } from "../ui/primitives";
 import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
+import { AlphaTag } from "../alphatag";
 import { byId, invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
 import { Helpers } from "./Helpers";
 import { Removals } from "./RemovalCard";
@@ -463,7 +464,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   };
   const day = new Date().toLocaleDateString(lang() === "ru" ? "ru-RU" : "en-GB", { weekday: "long", day: "numeric", month: "long" });
   const header = (
-    <PageHeader title={t("atlas.view.chat")} subtitle={phone ? undefined : day}
+    <PageHeader title={<>{t("atlas.view.chat")} <AlphaTag /></>} subtitle={phone ? undefined : day}
       actions={<>{!phone && <ModelChip view={view} />}{phone
         ? <button type="button" className="iconbtn" onClick={() => void fresh()} data-action="chat-new" aria-label={t("atlas.chat.new")} title={t("atlas.chat.new")}><Icon name="compose" /></button>
         : <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>}</>} />

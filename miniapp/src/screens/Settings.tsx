@@ -24,6 +24,7 @@ import { mainPreset } from "../main/model";
 import { Sheet } from "../ui/dialogs";
 import { DiffView } from "../previewparts";
 import { lang, plural, t } from "../i18n";
+import { AlphaTag } from "../alphatag";
 import { Select, Segmented, SelectionList, Switch } from "../ui/index";
 import { Button, confirmDialog } from "../ui/primitives";
 import { type Changed, NumInput, NumRow, Row, SetBlock, SetFoot, SetGroup, TextBlock } from "../settingsrow";
@@ -691,7 +692,7 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
       <a key={sec.id} href={href} className={`settings-link ${here ? "active" : ""}`} aria-current={here ? "page" : undefined} data-section={sec.id} onClick={(e) => leave(e, href)}>
         <Icon name={sec.icon} size={wide ? 16 : 18} />
         <span className="settings-link-text">
-          <b>{sectionLabel(sec.id)}</b>
+          <b>{sectionLabel(sec.id)}{sec.id === "atlas" && <> <AlphaTag /></>}</b>
           <span className="sub">{t(`settings.sec.${sec.id}.hint`)}</span>
         </span>
         {/* A mark, not a count: the one thing worth interrupting a reader for is a feature they have

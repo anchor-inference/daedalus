@@ -1,5 +1,9 @@
 # Atlas
 
+> **Alpha.** Atlas works and is used every day, but it changes fast and its data formats may change
+> between releases. Keep an export (Memory → Pages → Export). The app marks it the same way: an
+> "Alpha" label beside the mode's name and at the top of its settings.
+
 Atlas is your personal assistant: you give it everything worth remembering (a thought, a link, a screenshot, a
 PDF, a voice note, a whole Telegram chat) and ask it about any of it later. It keeps all of it in a wiki of its
 own: it files each thing itself, finds the pages it is about, writes or extends pages and links them with a
