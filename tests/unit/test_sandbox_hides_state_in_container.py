@@ -63,7 +63,6 @@ def container(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     (checkout / "skills" / "a-skill" / "SKILL.md").write_text("a skill")
     (checkout / ".env").write_text(f"TELEGRAM_BOT_TOKEN={TELEGRAM}\n")
     monkeypatch.setenv("BOT_REPO_DIR", str(checkout))
-    monkeypatch.setenv("CORE_REPO_DIR", str(root / "protocore-exp"))
     (root / "workspaces" / SESSION).mkdir(parents=True)
     for name in ("DAEDALUS_LOCAL", "DAEDALUS_SECRETS", "DAEDALUS_ENV_FILE"):
         monkeypatch.delenv(name, raising=False)

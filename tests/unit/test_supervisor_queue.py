@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load(tmp_path: Path):  # type: ignore[no-untyped-def]
-    for key in ("DAEDALUS_BOT_REPO", "DAEDALUS_CORE_REPO", "DAEDALUS_STATE", "DAEDALUS_WORKSPACES", "DAEDALUS_SUPERVISOR_SOCKET", "DAEDALUS_REBUILD_TRIGGER_DIR"):
+    for key in ("DAEDALUS_BOT_REPO", "DAEDALUS_STATE", "DAEDALUS_WORKSPACES", "DAEDALUS_SUPERVISOR_SOCKET", "DAEDALUS_REBUILD_TRIGGER_DIR"):
         os.environ[key] = str(tmp_path / key.lower())
     spec = importlib.util.spec_from_file_location("supervisor_queue_under_test", REPO_ROOT / "launcher" / "supervisor.py")
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]

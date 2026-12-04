@@ -2,7 +2,7 @@
 
 **Daedalus** is a desktop application for Windows, macOS and Linux: install it like any other, open
 it from the Start menu, Launchpad or the application menu, and it sets itself up in its own window —
-it lays out the two repositories it came with, asks the handful of questions the installation needs,
+it lays out the repository it came with, asks the handful of questions the installation needs,
 writes the environment files — and then runs the agent one of two ways and shows the app in that same
 window.
 
@@ -134,11 +134,12 @@ same move, and refuses the same way.
    looked for in the places the installers put it — a program started from Finder inherits a PATH
    with none of them in it — and without it the launcher says what to install and waits there. In
    native mode nothing is checked, because nothing is expected.
-2. The two repositories are unpacked into the folder from the copy the application carries — the
+2. The repository is unpacked into the folder from the copy the application carries — the
    tree of the release's own commit ([the seed](#the-seed)) — or, by a launcher with no such copy,
-   fetched as GitHub tarballs of `main`, and committed there — with `git` running inside the agent's
-   own image in Docker mode, and with the runtime's own git in native mode. Each checkout is a real local history with
-   no remote — an update is the next commit on top of it.
+   fetched as a GitHub tarball of `main`, and committed there — with `git` running inside the agent's
+   own image in Docker mode, and with the runtime's own git in native mode. The checkout is a real local history with
+   no remote — an update is the next commit on top of it. The agent core is not a checkout: it is a
+   versioned wheel pinned in the checkout's `uv.lock`, installed with the other dependencies.
 3. The application's window shows the launcher's page (`http://127.0.0.1:8770`, or any free port):
    a short wizard with Daedalus beside it — how it runs, a model, Telegram
    (optional; without it you use the app in that window), speech, search, the advanced settings, a
@@ -294,7 +295,6 @@ agent's back. `--data DIR` names another folder for a terminal command.
 ```
 data/
   daedalus/               the bot checkout; deploy/compose.yaml runs from here
-  protocore-exp/          the core checkout
   daedalus-secrets/
     keyproxy.env          provider keys (0600) — outside every checkout; who can read it is below
     ssh/                  keys and config for hosts the agent may reach; may stay empty
@@ -349,13 +349,16 @@ This is the layout a server install has, which is why the repository's compose f
 unchanged. Provider keys are deliberately not in `.env`: that file is mounted into the agent
 container, and the key proxy's file is not.
 
-To use a fork, set `DAEDALUS_GIT_REMOTE` and `DAEDALUS_CORE_GIT_REMOTE` before the first run: the
-image is pulled from the fork owner's namespace as well, so a fork's code never runs upstream's
-image. A fork that publishes no image has nothing to pull, and the first start builds it locally
-instead. Both remotes must be GitHub repositories — the checkouts are fetched from
-`codeload.github.com`, not cloned.
+An installation made before the core became a wheel also has a `protocore-exp/` folder, the core's
+old checkout. Nothing reads or updates it any more; it is left in place on purpose, since it may hold
+work of your own, and can be deleted by hand once you have no use for it.
 
-### The launcher runs the Python from the published branch, so releases go core first
+To use a fork, set `DAEDALUS_GIT_REMOTE` before the first run: the image is pulled from the fork
+owner's namespace as well, so a fork's code never runs upstream's image. A fork that publishes no
+image has nothing to pull, and the first start builds it locally instead. The remote must be a GitHub
+repository — the checkout is fetched from `codeload.github.com`, not cloned.
+
+### The launcher runs the Python from the published branch, so releases go Python first
 
 The launcher is a binary; the supervisor and the key proxy it starts are `launcher/supervisor.py` and
 `deploy/keyproxy/proxy.py` **out of the checkout it fetched**, which is the published branch and not
@@ -364,11 +367,10 @@ published yet pairs with code that does not have that branch's fixes, and the tw
 the launcher passes `KEYPROXY_HOST=127.0.0.1` and a proxy that predates that variable binds every
 interface anyway.
 
-A first run from the seed is the exception: its checkouts are the commit the launcher was built
-from, and the core's `main` of the same moment, so the two agree from the start. The next update moves
-them to `main` like any other.
+A first run from the seed is the exception: its checkout is the commit the launcher was built from,
+so the two agree from the start. The next update moves it to `main` like any other.
 
-Release in the order **core → checkout → launcher**: publish the Python to the branch the launcher
+Release in the order **checkout → launcher**: publish the Python to the branch the launcher
 fetches first, and cut the `desktop-v*` tag afterwards. Where the two must be able to disagree —
 they always can, since the checkout moves on `update` — the Python side is written to fail safe on
 its own: the key proxy binds the loopback interface unless something asks it for more, and a base URL
@@ -689,7 +691,7 @@ code that reaches for anything. `all` stays unavailable to a guest where no sand
 | `daedalus-desktop status` | what is configured, what is running |
 | `daedalus-desktop stop` | stop the containers; they stay down until started again |
 | `daedalus-desktop logs -f` | the stack's logs |
-| `daedalus-desktop update` | move both checkouts to what is published and restart, after a checked backup of the data; a failed start puts the data back. Native mode only for now; see [UPDATES.md](UPDATES.md) |
+| `daedalus-desktop update` | move the checkout to what is published and restart, after a checked backup of the data; a failed start puts the data back. Native mode only for now; see [UPDATES.md](UPDATES.md) |
 | `daedalus-desktop check-update` | say whether a newer launcher release is published; installs nothing |
 | `daedalus-desktop upgrade [--yes]` | move to a newer launcher release: asks, stops the stack, backs up and verifies the data, swaps the launcher, updates and starts, and rolls both back on failure. Native mode only for now; see [UPDATES.md](UPDATES.md) |
 | `daedalus-desktop open` | open the app (in the browser, for a launcher on its own) |
@@ -732,7 +734,7 @@ the app, extra providers and the search APIs — are edited in `data/.env` and
 
 ## Self-development on a desktop install
 
-A desktop install has the two checkouts and usually no GitHub token, so the capability probe resolves
+A desktop install has the checkout and usually no GitHub token, so the capability probe resolves
 `[self_change] mode` to **`local`**: the agent gets `SelfWorkspace` and `SelfApply` and improves its own
 code in the checkout the stack runs from, with no fork, no remote and no pull request. The app marks the
 Changes screen `local`.
@@ -795,7 +797,7 @@ the seed was made of.
 
 **Measured, Linux x86-64, from an empty folder to the app answering: 103 MB over the wire, 26
 seconds.** On disk that is 245 MB of runtime (73 MB of it uv's wheel cache, deletable at any
-time) and 390 MB for the whole installation including both checkouts. A warm start — everything
+time) and 390 MB for the whole installation including the checkout. A warm start — everything
 already downloaded — is **4.3 seconds** from launching the binary to `/app/` answering 200. macOS is
 smaller (CPython is about half the size there) and Windows larger by MinGit.
 
@@ -807,7 +809,7 @@ application) with what a first run would otherwise download:
 
 | | Windows x86-64 | What it is |
 |---|---|---|
-| `code/` | 13.7 MB | both checkouts at the release's commit: `git archive` of the release's own commit and of the core's `main` when the release was built — the tree codeload serves, `export-ignore` and all |
+| `code/` | 13.7 MB | the checkout at the release's commit: `git archive` of the release's own commit — the tree codeload serves, `export-ignore` and all |
 | `<system>/runtime/` | 58 MB | uv, ripgrep and (Windows) MinGit, the publishers' own archives |
 | `<system>/python/` | 22 MB | the interpreter uv installs, laid out as a uv mirror |
 | `<system>/wheels.tar.gz` | 26 MB | uv's cache holding every package of the release's `uv.lock`, for every variant of the system (C library, macOS version) |
@@ -823,7 +825,7 @@ the seed as a mirror, and uv checks it against its own hash as well. The environ
 from the package cache; a package the cache does not have (cbor2 and cryptography publish no wheel for an
 Intel Mac, so one builds them, as it always did) sends the build online, from the same cache.
 
-The checkouts a seed makes are the release's commit, not `main`: **Update** moves them to `main`
+The checkout a seed makes is the release's commit, not `main`: **Update** moves it to `main`
 whenever it is pressed, exactly as before, and a new release's package cache is laid over the old one
 on the start after the upgrade. A fork named by `DAEDALUS_GIT_REMOTE` is never given the release's code.
 
@@ -892,7 +894,7 @@ not in the container at all:
 | | |
 |---|---|
 | **The installation's own files are refused, to read as well as to write** | `data/daedalus-secrets/` (the provider keys), `data/state/daedalus.sqlite` and its journals, `data/state/supervisor.token`, the launcher's executable and the whole of the runtime and the local state folders. Through `Exec` too — `cat`, `cp`, a redirection, a `tar -C` — because the rule reads the paths in the command, not only the tool that was called. A denial is final: no approval lifts it. |
-| **A path in your home folder, outside every project, asks** | Anything under `$HOME` that is not a project root, a session workspace, one of the two checkouts or part of the installation is a question with an approval key. *Allow once* in the app, or `/allow <key>` in the chat, lets that exact call through one time. |
+| **A path in your home folder, outside every project, asks** | Anything under `$HOME` that is not a project root, a session workspace, the checkout or part of the installation is a question with an approval key. *Allow once* in the app, or `/allow <key>` in the chat, lets that exact call through one time. |
 
 Everything else is where it was: the egress allowlist still escalates a host it does not know, the
 spend caps are still the supervisor's and not the agent's to edit, and `GOVERNANCE.md` is still the
@@ -1158,7 +1160,7 @@ limitation, not a choice, and it is stated here rather than hidden.
 
 In **native mode** there are no images at all: the runtime is 245 MB after a first start (73 MB
 of it uv's wheel cache, safe to delete at any time) and the whole installation is about 390 MB with
-both checkouts in it. `install node` adds 58 MB of download, `install browser` 316 MB (656 MB on disk).
+the checkout in it. `install node` adds 58 MB of download, `install browser` 316 MB (656 MB on disk).
 
 In **Docker mode**, one image, and the key proxy is a second container from it:
 
@@ -1170,9 +1172,8 @@ In **Docker mode**, one image, and the key proxy is a second container from it:
 Budget **about half a gigabyte for the image**, plus the volumes: the database and the agent's
 memory are megabytes, but the per-session workspaces grow with what the agent downloads and builds.
 `uninstall` without `--keep-data` removes the volumes; images are removed with `docker image prune -a`.
-Token estimation runs on the core's pure-Python estimator in this image — its optional compiled
-extension has no published wheel yet, so there is nothing to install; `daedalus-server doctor` reports
-which one is active under "token counter".
+The agent core in this image is the compiled wheel the lock pins, installed with the rest of the
+environment; `daedalus-server doctor` reports which token counter is active under "token counter".
 
 What is not in it, and what it costs to add:
 

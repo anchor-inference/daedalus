@@ -181,7 +181,6 @@ def _runtime_paths() -> list[str]:
     named = [
         os.environ.get("STATE_DIR", "/srv/state"),
         os.environ.get("BOT_REPO_DIR", "/srv/daedalus"),
-        os.environ.get("CORE_REPO_DIR", "/srv/protocore-exp"),
     ]
     if runtime_dir := os.environ.get("DAEDALUS_RUNTIME", "").strip():
         named.append(runtime_dir)
@@ -278,7 +277,6 @@ class Settings(BaseSettings):
     state_dir: Path = Path("/srv/state")
     workspaces_dir: Path = Path("/srv/workspaces")
     bot_repo_dir: Path = _REPO_ROOT
-    core_repo_dir: Path = _REPO_ROOT.parent / "protocore-exp"
     supervisor_socket: Path = Path("/run/daedalus/supervisor.sock")
     supervisor_tcp: str = ""
     """``host:port`` the supervisor listens on where a unix socket will not do — Windows, and a socket
@@ -416,7 +414,7 @@ class Settings(BaseSettings):
     @property
     def sandbox_never_writable(self) -> frozenset[str]:
         """This installation's own directories, which a sandbox is never opened onto."""
-        return frozenset(SYSTEM_NEVER_WRITABLE) | {str(self.state_dir), str(self.bot_repo_dir), str(self.core_repo_dir)}
+        return frozenset(SYSTEM_NEVER_WRITABLE) | {str(self.state_dir), str(self.bot_repo_dir)}
 
     @property
     def config_path(self) -> Path:
@@ -884,10 +882,10 @@ class WebToolsConfig(BaseModel):
     search: WebSearchConfig = Field(default_factory=WebSearchConfig)
 
 
-SANDBOX_NEVER_WRITABLE = frozenset({"/srv/state", "/srv/daedalus", "/srv/protocore-exp"}) | frozenset(SYSTEM_NEVER_WRITABLE)
+SANDBOX_NEVER_WRITABLE = frozenset({"/srv/state", "/srv/daedalus"}) | frozenset(SYSTEM_NEVER_WRITABLE)
 """The container's version of the list, kept as the name the rest of the code and the tests know.
 The one the validator really asks is :func:`sandbox_never_writable`, which adds this installation's
-own directories — in a container they are the same three."""
+own directories — in a container they are the same two."""
 
 
 class ExecToolsConfig(BaseModel):

@@ -137,7 +137,6 @@ def test_builtin_rules_deny_the_machine_and_the_operators_paths() -> None:
     assert policy.evaluate("Exec", {"command": "cp key.pem /srv/state/secrets/k"}).action == DENY
     assert policy.evaluate("Exec", {"command": "sed -i s/a/b/ /opt/launcher/x.py"}).action == DENY
     assert policy.evaluate("Exec", {"command": "git push origin main", "cwd": "/srv/daedalus"}).action == DENY
-    assert policy.evaluate("Exec", {"command": "cd /srv/protocore-exp && git push"}).action == DENY
     assert policy.evaluate("Exec", {"command": "git push --force origin feature"}).action == ASK
     assert policy.evaluate("Exec", {"command": "git push --force-with-lease origin feature"}).action == "allow"
     assert policy.evaluate("Exec", {"command": "mkfs.ext4 /dev/sda1"}).action == DENY

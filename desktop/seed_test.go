@@ -17,8 +17,10 @@ import (
 	"testing"
 )
 
-// seedFixture writes a seed into a folder of its own: the two code archives, one runtime archive and
-// a package cache, with the manifest naming them. What each test then breaks is the thing it is about.
+// seedFixture writes a seed into a folder of its own: the code archive, one runtime archive and a
+// package cache, with the manifest naming them. It also lists the core's archive the way a seed made
+// before the core became a wheel did, so every test runs against a manifest holding an entry no
+// checkout asks for any more. What each test then breaks is the thing it is about.
 type seedFixture struct {
 	dir     string
 	tool    download
@@ -32,7 +34,7 @@ func newSeedFixture(t *testing.T) *seedFixture {
 	dir := t.TempDir()
 	f := &seedFixture{dir: dir}
 	f.code = tarGz(t, "daedalus-0123456789ab", map[string]string{"README.md": "from the release", "uv.lock": "lock", "pyproject.toml": "project"})
-	core := tarGz(t, "protocore-exp-ba9876543210", map[string]string{"README.md": "the core"})
+	oldCore := tarGz(t, "protocore-exp-ba9876543210", map[string]string{"README.md": "the core"})
 	f.toolRaw = tarGzOf(t, map[string]string{"wrap/rg": "a pinned binary"})
 	sum := sha256.Sum256(f.toolRaw)
 	f.tool = download{name: "rg", version: "1", url: "https://example.invalid/rg-1.tar.gz", sha256: hex.EncodeToString(sum[:]), size: int64(len(f.toolRaw)), kind: "tar.gz", strip: 1, only: []string{"rg"}}
@@ -40,7 +42,7 @@ func newSeedFixture(t *testing.T) *seedFixture {
 	platform := strings.ReplaceAll(platformKey(runtime.GOOS, runtime.GOARCH), "/", "-")
 	files := map[string][]byte{
 		"code/daedalus.tar.gz":            f.code,
-		"code/protocore-exp.tar.gz":       core,
+		"code/protocore-exp.tar.gz":       oldCore,
 		platform + "/runtime/rg-1.tar.gz": f.toolRaw,
 		platform + "/wheels.tar.gz":       f.cache,
 	}
@@ -61,8 +63,8 @@ func newSeedFixture(t *testing.T) *seedFixture {
 	entry := seedEntry("code/daedalus.tar.gz", f.code)
 	entry.Remote, entry.Commit = defaultBotRemote, "0123456789abcdef"
 	manifest.Repos["daedalus"] = entry
-	entry = seedEntry("code/protocore-exp.tar.gz", core)
-	entry.Remote, entry.Commit = defaultCoreRemote, "ba9876543210fedc"
+	entry = seedEntry("code/protocore-exp.tar.gz", oldCore)
+	entry.Remote, entry.Commit = "https://github.com/anchor-inference/protocore-exp", "ba9876543210fedc"
 	manifest.Repos["protocore-exp"] = entry
 	wheels := seedEntry(platform+"/wheels.tar.gz", f.cache)
 	wheels.Lock = digest
@@ -208,14 +210,13 @@ func TestTheSeedsCodeIsOnlyForItsOwnRemote(t *testing.T) {
 	}
 }
 
-// A first run from a seed makes both checkouts without the network, as real histories that record
-// which commit of the release they are.
+// A first run from a seed makes the checkout without the network, as a real history that records
+// which commit of the release it is. The core's archive an older seed still lists is not unpacked.
 func TestAFirstRunTakesTheCodeFromTheSeed(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git here")
 	}
 	t.Setenv("DAEDALUS_GIT_REMOTE", "")
-	t.Setenv("DAEDALUS_CORE_GIT_REMOTE", "")
 	seed := newSeedFixture(t).open(t)
 	paths := setupTempInstall(t)
 	if err := os.RemoveAll(paths.Bot); err != nil {
@@ -244,6 +245,9 @@ func TestAFirstRunTakesTheCodeFromTheSeed(t *testing.T) {
 		if a.Kind == "download" {
 			t.Fatalf("a checkout carried by the installation was downloaded: %+v", a)
 		}
+	}
+	if exists(filepath.Join(paths.Data, "protocore-exp")) {
+		t.Fatal("the core's archive from an older seed was unpacked into the data folder")
 	}
 }
 

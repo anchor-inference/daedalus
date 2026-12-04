@@ -145,7 +145,6 @@ func TestTheSupervisorIsGivenThisInstallationsPaths(t *testing.T) {
 	for key, want := range map[string]string{
 		"DAEDALUS_NATIVE":        "1",
 		"DAEDALUS_BOT_REPO":      paths.Bot,
-		"DAEDALUS_CORE_REPO":     paths.Core,
 		"DAEDALUS_STATE":         paths.State,
 		"DAEDALUS_WORKSPACES":    paths.Workspaces,
 		"UV_PROJECT_ENVIRONMENT": paths.RuntimeVenv,
@@ -270,7 +269,6 @@ func TestACommandRunForTheInstallationSeesBothSpellings(t *testing.T) {
 		"STATE_DIR":      paths.State,
 		"WORKSPACES_DIR": paths.Workspaces,
 		"BOT_REPO_DIR":   paths.Bot,
-		"CORE_REPO_DIR":  paths.Core,
 	} {
 		if env[key] != want {
 			t.Errorf("%s = %q, want %q", key, env[key], want)

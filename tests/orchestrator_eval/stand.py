@@ -63,7 +63,6 @@ def _settings(root: Path) -> Settings:
         state_dir=root / "state",
         workspaces_dir=root / "workspaces",
         bot_repo_dir=REPO_ROOT,
-        core_repo_dir=REPO_ROOT.parent / "protocore-exp",
         owner_user_id=1,
         telegram_bot_token="123:abc",
         rebuild_trigger_dir=trigger,

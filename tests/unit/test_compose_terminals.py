@@ -100,7 +100,7 @@ def test_the_terminals_see_the_workspaces_at_the_agents_paths_and_nothing_of_the
     assert shared and all(terminals.get(target) == source for target, source in shared.items())
     # Staff worktrees live inside the project folders, which are mounted at their own paths; the
     # self-development worktrees, the state, the repositories and the virtualenv are the agent's.
-    for target in ("/srv/worktrees", "/srv/state", "/srv/daedalus", "/srv/protocore-exp", "/srv/venv", "/srv/ssh", "/run/daedalus-rebuild"):
+    for target in ("/srv/worktrees", "/srv/state", "/srv/daedalus", "/srv/venv", "/srv/ssh", "/run/daedalus-rebuild"):
         assert target not in terminals, target
     assert "daedalus-worktrees" not in terminals.values()
     # Both reach the daemon's run directory; the agent is told where it is.

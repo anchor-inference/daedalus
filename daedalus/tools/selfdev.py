@@ -18,28 +18,25 @@ from daedalus.tools._common import error, ok, services_for
 @tool_group("self_development")
 @search_hint(
     "worktree own code self development repository branch edit your own source "
-    "свой код ворктри ветку создать самоулучшение исходники бота ядро поправить себя доработать"
+    "свой код ворктри ветку создать самоулучшение исходники бота поправить себя доработать"
 )
 @tool(
     name="SelfWorkspace",
     description=(
-        "Create a git worktree for editing one of your own repositories ('bot' = this "
-        "agent's host code, 'core' = the agent core library). Returns the directory to "
-        "work in, on a fresh branch agent/<branch> based on origin/main. Edit, test and "
-        "commit there; never edit the running checkout directly."
+        "Create a git worktree for editing your own code, the agent host's repository. "
+        "Returns the directory to work in, on a fresh branch agent/<branch> based on "
+        "origin/main. Edit, test and commit there; never edit the running checkout directly."
     ),
 )
-async def self_workspace(context: ToolContext, repo: str, branch: str) -> ToolResult:
+async def self_workspace(context: ToolContext, branch: str) -> ToolResult:
     services = services_for(context)
     hook = services.extra.get("manager").service_hooks.get("self_workspace") if services.extra.get("manager") else None
     if hook is None:
         return error(context, "self-development is not available in this session")
-    if repo not in ("bot", "core"):
-        return error(context, "repo must be 'bot' or 'core'")
     try:
         # The hook opens the worktree to this session's sandboxed commands as well; it knows the path, the tool
         # only sees the message.
-        return ok(context, await hook(repo=repo, branch=branch, session_id=context.session_id))
+        return ok(context, await hook(branch=branch, session_id=context.session_id))
     except Exception as exc:  # noqa: BLE001
         return error(context, f"could not create the worktree: {exc}")
 
@@ -52,11 +49,10 @@ async def self_workspace(context: ToolContext, repo: str, branch: str) -> ToolRe
 @tool(
     name="SelfPropose",
     description=(
-        "Open a pull request from a worktree branch of one of your repositories ('bot' or "
-        "'core'). Commit your work first and run the tests with Verify so the receipts are on "
+        "Open a pull request from a worktree branch of your repository. Commit your work first and run the tests with Verify so the receipts are on "
         "the card. The owner reviews the change in chat; on approval it is merged and, if "
         "configured, the agent rebuilds itself. branch defaults to the most recently used "
-        "worktree of that repo. The summary describes the change and what you checked — no "
+        "worktree. The summary describes the change and what you checked — no "
         "session ids, no operator details, nothing about the machine it runs on. execution_path names "
         "the code that runs the change ('pkg.module' or 'pkg.module:symbol' — a tool, a hook, an "
         "extension's install, a startup step); a host-module change without one is refused, as is one "
@@ -65,16 +61,14 @@ async def self_workspace(context: ToolContext, repo: str, branch: str) -> ToolRe
     ),
 )
 async def self_propose(
-    context: ToolContext, repo: str, title: str, summary: str, branch: str | None = None, execution_path: str | None = None
+    context: ToolContext, title: str, summary: str, branch: str | None = None, execution_path: str | None = None
 ) -> ToolResult:
     services = services_for(context)
     if services.self_propose is None:
         return error(context, "self-development is not available in this session")
-    if repo not in ("bot", "core"):
-        return error(context, "repo must be 'bot' or 'core'")
     try:
         result = await services.self_propose(
-            repo=repo, title=title, summary=summary, session_id=context.session_id, branch=branch, execution_path=execution_path
+            title=title, summary=summary, session_id=context.session_id, branch=branch, execution_path=execution_path
         )
     except RuntimeError as exc:
         hint = " The token cannot push: the operator must grant the GitHub token write access to this repository (Contents: read and write)." if "denied" in str(exc) or "403" in str(exc) else ""
@@ -90,26 +84,24 @@ async def self_propose(
 @tool(
     name="SelfApply",
     description=(
-        "Apply a worktree branch of one of your repositories ('bot' or 'core') to the checkout this "
+        "Apply a worktree branch of your repository to the checkout this "
         "installation runs from. There is no remote and no pull request here: the commits go onto the "
         "checkout's own branch and the app tells the operator to restart to run them. Commit your work "
         "first and run the tests with Verify, because the same receipt rule applies as to a proposal: a "
         "host-module change with no passing Verify receipt that exercises the changed code is refused, as "
         "is one with no execution_path ('pkg.module' or 'pkg.module:symbol' — the tool, hook, extension or "
         "startup step that runs the changed code) or a large change whose summary does not say what it "
-        "replaces. branch defaults to the most recently used worktree of that repo. The summary is one "
+        "replaces. branch defaults to the most recently used worktree. The summary is one "
         "sentence the operator reads on the restart banner. The restart checks the commit before it "
         "applies it and keeps the running version if the checks fail."
     ),
 )
-async def self_apply(context: ToolContext, repo: str, summary: str, branch: str | None = None, execution_path: str | None = None) -> ToolResult:
+async def self_apply(context: ToolContext, summary: str, branch: str | None = None, execution_path: str | None = None) -> ToolResult:
     services = services_for(context)
     if services.self_apply is None:
         return error(context, "applying a change locally is not available in this session")
-    if repo not in ("bot", "core"):
-        return error(context, "repo must be 'bot' or 'core'")
     try:
-        result = await services.self_apply(repo=repo, summary=summary, session_id=context.session_id, branch=branch, execution_path=execution_path)
+        result = await services.self_apply(summary=summary, session_id=context.session_id, branch=branch, execution_path=execution_path)
     except RuntimeError as exc:
         return error(context, str(exc))
     return ok(context, result)
@@ -123,7 +115,7 @@ async def self_apply(context: ToolContext, repo: str, summary: str, branch: str 
 @tool(
     name="SelfRebuild",
     description=(
-        "Ask the supervisor to pull the merged main branches, rebuild if the Dockerfile "
+        "Ask the supervisor to pull the merged main branch, rebuild if the Dockerfile "
         "changed, run preflight checks and restart the agent. Active sessions are "
         "snapshotted and resumed afterwards. Call it after a merge."
     ),

@@ -81,7 +81,6 @@ refuse() { if grep -q "$1" "$log"; then grep "$1" "$log" | head -5; fail "the fi
 expect "uv .* comes with the installation"
 expect "rg .* comes with the installation"
 expect "daedalus comes with the installation"
-expect "protocore-exp comes with the installation"
 expect "installing python .* from the copy that came with the installation"
 expect "building the environment from the packages that came with the installation"
 expect "the app's port $api is taken by another program; it moves to $moved"

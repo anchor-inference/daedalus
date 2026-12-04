@@ -1,6 +1,6 @@
 ---
 name: self-develop
-description: How to change your own code (host or core) safely: worktree, tests, then a pull request or an apply-and-restart.
+description: How to change your own code safely: worktree, tests, then a pull request or an apply-and-restart.
 requires: self_development
 ---
 # Self-development workflow
@@ -14,9 +14,12 @@ and by the doctor). The tools you actually have say which one you are in:
 - **off** — no `Self*` tool exists. This installation does not change its own code; do not look for
   a way around that.
 
-1. `SelfWorkspace(repo, branch)` — get a worktree on `agent/<branch>`, from `origin/main` in server mode
+1. `SelfWorkspace(branch)` — get a worktree on `agent/<branch>`, from `origin/main` in server mode
    and from the branch the checkout has open in local mode (there is no remote to branch from there).
-   `repo` is `bot` (host: tools, providers, transport, Mini App, skills) or `core` (agent loop).
+   The worktree is of the Daedalus repository, the only one you change. The agent loop, `protocore`,
+   is not yours to edit: it is a compiled dependency (`protocore-rust`) pinned in `pyproject.toml` and
+   `uv.lock`. Moving it to another version is an ordinary dependency change in this repository, and the
+   restart's preflight syncs its own virtualenv to the new lock before it trusts the change.
 2. Edit inside the worktree only. Layout of the host repository:
    - `daedalus/tools/<name>.py` — one tool per module, exported in `TOOLS`; use `@tool` from the core.
    - `daedalus/providers/` — OpenAI-compatible adapter; a new endpoint is usually just config.
@@ -24,8 +27,7 @@ and by the doctor). The tools you actually have say which one you are in:
    - `skills/<id>/SKILL.md` — skills (front matter: name, description).
    - `tests/unit`, `tests/smoke` — smoke tests are the supervisor's preflight gate; keep them fast.
 3. Run the gates in the worktree **through Verify**, so the receipts land on the proposal card:
-   `Verify("unit suite passes", "uv sync --extra dev && uv run pytest -q", cwd=<worktree>)` (host) or
-   `uv run pytest -q` (core, ~3k tests; run the subset you touched first, then the whole suite).
+   `Verify("unit suite passes", "uv sync --extra dev && uv run pytest -q", cwd=<worktree>)`.
    A proposal whose card says "nothing was checked with Verify" is asking the operator to trust prose.
    Before proposing, walk this checklist and say in the summary what you found:
    - every reader of a field or threshold you changed (`grep` the name across the repo) agrees with
@@ -33,16 +35,16 @@ and by the doctor). The tools you actually have say which one you are in:
    - the new path behaves when the object is missing, not linked, expired, or restarted mid-way;
    - a fast path you add does not repeat work already done by the slow path it precedes;
    - the full suite and `ruff check` pass, not only the tests you wrote.
-4. Commit with a message that describes the change on its own terms. In server mode the repositories are
+4. Commit with a message that describes the change on its own terms. In server mode the repository is
    public:
    no session or run ids, no board-thread, review-round or defect-catalogue references (SelfPropose
    refuses a branch whose commits carry them), no model or tool names as authors — your own
    `Co-authored-by: Daedalus <daedalus@localhost>` trailer is fine — and
    nothing about the operator (addresses, hostnames, paths, accounts, workloads, circumstances) in
    commits, pull requests, code comments or docs. What you know about the operator stays in the session.
-5. `SelfPropose(repo, title, summary)` — opens the pull request and a decision card for the operator.
+5. `SelfPropose(title, summary)` — opens the pull request and a decision card for the operator.
    Server mode only.
-5L. `SelfApply(repo, summary, execution_path)` — local mode. It runs the same gates as a proposal (the
+5L. `SelfApply(summary, execution_path)` — local mode. It runs the same gates as a proposal (the
    Verify receipts, the execution path, the size rule), fast-forwards your commits onto the checkout's own
    branch, and puts "Changes are ready — restart to apply" in front of the operator with your summary on
    it. Write that summary as one sentence they can act on. What happens next is not yours to do: the

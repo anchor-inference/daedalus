@@ -14,8 +14,8 @@ func TestTheWorkIsFoundWithoutFollowingALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
-		// A checkout folder that is a link to a project elsewhere is not walked into.
-		os.Symlink(outside, filepath.Join(p.Data, "protocore-exp"))
+		// A folder in the checkout that is a link to a project elsewhere is not walked into.
+		os.Symlink(outside, filepath.Join(p.Bot, "linked"))
 	}
 	found, err := findWork(p.Data)
 	if err != nil {

@@ -856,7 +856,7 @@ func (a *App) Status(ctx context.Context) Status {
 		Mode:       string(a.mode),
 		ModeDetail: a.mode.Describe(),
 		Configured: a.paths.Configured(),
-		Repos:      exists(a.paths.Bot) && exists(a.paths.Core),
+		Repos:      exists(a.paths.Bot),
 		AppURL:     AppURL(APIPort(a.paths), a.Lang()),
 		Telegram:   a.Telegram(),
 		Busy:       a.busy,

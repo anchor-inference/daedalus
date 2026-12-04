@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daedalus import CORE_DISTRIBUTION, core_version
 from daedalus.config import NO_MODEL_MESSAGE, RuntimeConfig, Settings
 
 
@@ -53,7 +54,8 @@ async def cmd_check(args: argparse.Namespace) -> int:
             tools = sorted(t.name for t in manager.tools.list_all())
             print(f"state: {settings.state_dir}")
             print(f"config: {settings.config_path}")
-            print(f"repos: bot={settings.bot_repo_dir} core={settings.core_repo_dir}")
+            print(f"repo: {settings.bot_repo_dir}")
+            print(f"core: {CORE_DISTRIBUTION} {core_version() or '(not installed as a distribution)'}")
             print(f"providers: {', '.join(manager.providers.available()) or '(none configured)'}")
             found = config.default_preset()
             if found is None:

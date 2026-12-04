@@ -519,7 +519,7 @@ async def _git_probe(ctx: DoctorContext) -> list[Check]:
         return []  # nothing here changes its own code: the state of the checkouts is not a health question
     if shutil.which("git") is None:
         return [Check("git", False, "git is not installed in this environment", "warn", "install git; the supervisor rebuild and the self-development tools need it")]
-    for label, repo in (("bot repo", ctx.settings.bot_repo_dir), ("core repo", ctx.settings.core_repo_dir)):
+    for label, repo in (("bot repo", ctx.settings.bot_repo_dir),):
         if not (repo / ".git").exists():
             out.append(Check(label, False, f"{repo} is not a git checkout", "warn", "the supervisor rebuild needs a git checkout"))
             continue
@@ -555,7 +555,7 @@ async def _supervisor(ctx: DoctorContext) -> list[Check]:
         return [Check("supervisor", False, f"status call failed: {type(exc).__name__}: {exc}", "fail", hint)]
     if not status:
         return [Check("supervisor", False, "no answer", "fail")]
-    out = [Check("supervisor", True, f"bot {str(status.get('bot'))[:10]} core {str(status.get('core'))[:10]}, child {'running' if status.get('child_running') else 'stopped'}", "ok")]
+    out = [Check("supervisor", True, f"bot {str(status.get('bot'))[:10]} core {status.get('core_version') or 'unknown'}, child {'running' if status.get('child_running') else 'stopped'}", "ok")]
     if status.get("failed"):
         out.append(Check("last rebuild", False, str(status["failed"])[:200], "warn", "fix the failing preflight step and /rebuild again"))
     return out

@@ -397,9 +397,9 @@ jobs:
 
   # The seed: what a first run used to download, made once here for every system and put in each
   # package. The code is this commit's tree as git archive makes it — the tree codeload serves, the
-  # export-ignore rules and all — and the core's main as it is now; the runtime archives are fetched
-  # through the launcher's own pinned table and refused on a wrong hash; the package caches are
-  # filled from the lock with every wheel checked against it. make-seed ends with a first run on this
+  # export-ignore rules and all; the runtime archives are fetched through the launcher's own pinned
+  # table and refused on a wrong hash; the package caches are filled from the lock with every wheel
+  # checked against it. make-seed ends with a first run on this
   # runner from its own output, offline, and each system's package job does one more on its own.
   seed:
     needs: [test]
@@ -413,14 +413,10 @@ jobs:
         run: |
           mkdir -p seed-src
           git archive --format=tar.gz --prefix="daedalus-$GITHUB_SHA/" -o seed-src/daedalus.tar.gz "$GITHUB_SHA"
-          git clone --quiet --depth 1 https://github.com/anchor-inference/protocore-exp seed-src/core
-          core=$(git -C seed-src/core rev-parse HEAD)
-          git -C seed-src/core archive --format=tar.gz --prefix="protocore-exp-$core/" -o "$PWD/seed-src/protocore-exp.tar.gz" HEAD
           cd desktop
           go run . make-seed --out "$GITHUB_WORKSPACE/seed" \
             --platforms windows/amd64,darwin/arm64,darwin/amd64,linux/amd64,linux/arm64 \
-            --code ../seed-src/daedalus.tar.gz --code-commit "$GITHUB_SHA" \
-            --core ../seed-src/protocore-exp.tar.gz --core-commit "$core"
+            --code ../seed-src/daedalus.tar.gz --code-commit "$GITHUB_SHA"
           du -sh ../seed/*
           cat ../seed/manifest.json
       - uses: actions/upload-artifact@v4

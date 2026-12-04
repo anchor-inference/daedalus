@@ -20,6 +20,11 @@ if TYPE_CHECKING:
     from daedalus.stores.executions import ExecutionStore
 
 
+CORE_VERSION_PATTERN = r'[0-9][0-9A-Za-z.+!_-]{0,63}'
+"""The candidate's core, named by the version its lock pins: the core is a dependency of the bot, not a
+checkout of its own, so a version is the whole of its identity. The same shape the supervisor sends."""
+
+
 class UpdateDrainActive(ControlDenied):
     """New work is fenced by a durable drain, including after its original host exited."""
 
@@ -43,13 +48,13 @@ class UpdateDrains:
         self.control = ControlStore(db)
 
     async def begin(self, principal: Principal, *, policy: str, candidate_bot_sha: str,
-                    candidate_core_sha: str, candidate_compatibility_digest: str,
+                    candidate_core_version: str, candidate_compatibility_digest: str,
                     expected_host_generation: int,
                     expected_collection_revision: int, client_operation_id: str) -> dict[str, Any]:
         if policy not in ('checkpoint_supported', 'stop_all'):
             raise ValueError('an explicit checkpoint or stop policy is required')
         if (not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', candidate_bot_sha)
-                or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', candidate_core_sha)
+                or not re.fullmatch(CORE_VERSION_PATTERN, candidate_core_version)
                 or not re.fullmatch(r'[0-9a-f]{64}', candidate_compatibility_digest)):
             raise ValueError('an exact candidate and compatibility digest are required')
 
@@ -71,15 +76,15 @@ class UpdateDrains:
                 receipts = [dict(row) for row in await cursor.fetchall()]
             at = datetime.now(UTC).isoformat()
             await conn.execute("INSERT INTO update_drains(id,host_generation,policy,"
-                               "candidate_bot_sha,candidate_core_sha,candidate_compatibility_digest,"
+                               "candidate_bot_sha,candidate_core_version,candidate_compatibility_digest,"
                                "state,admission_closed_at,"
                                "active_attempts_json,active_runs_json,active_receipts_json,receipt_id,created_at,updated_at)"
                                " VALUES (?,?,?,?,?,?,'draining',?,?,?,?,?,?,?)",
                                (mutation.object_id, generation, policy, candidate_bot_sha,
-                                candidate_core_sha, candidate_compatibility_digest, at, json.dumps(attempts),
+                                candidate_core_version, candidate_compatibility_digest, at, json.dumps(attempts),
                                 json.dumps(runs), json.dumps(receipts), mutation.receipt_id, at, at))
             return {'drain_id': mutation.object_id, 'state': 'draining', 'host_generation': generation,
-                    'candidate_bot_sha': candidate_bot_sha, 'candidate_core_sha': candidate_core_sha,
+                    'candidate_bot_sha': candidate_bot_sha, 'candidate_core_version': candidate_core_version,
                     'candidate_compatibility_digest': candidate_compatibility_digest,
                     'active_attempts': attempts, 'active_runs': runs, 'active_receipts': receipts, 'checkpoint_refs': [],
                     'admission_open': False}
@@ -88,7 +93,7 @@ class UpdateDrains:
             principal, Scope('global', 'global'), 'runtime.update.drain', client_operation_id,
             expected_collection_revision, Entity('collection', 'global'),
             {'policy': policy, 'expected_host_generation': expected_host_generation,
-             'candidate_bot_sha': candidate_bot_sha, 'candidate_core_sha': candidate_core_sha,
+             'candidate_bot_sha': candidate_bot_sha, 'candidate_core_version': candidate_core_version,
              'candidate_compatibility_digest': candidate_compatibility_digest}, effect,
         )
 
@@ -206,7 +211,7 @@ class UpdateDrains:
         )
 
     async def decide(self, principal: Principal, *, drain_id: str, decision: str,
-                     candidate_bot_sha: str, candidate_core_sha: str,
+                     candidate_bot_sha: str, candidate_core_version: str,
                      candidate_compatibility_digest: str, checkpoint_refs_digest: str,
                      expected_host_generation: int, expected_collection_revision: int,
                      client_operation_id: str) -> dict[str, Any]:
@@ -225,7 +230,7 @@ class UpdateDrains:
                 raise KeyError(drain_id)
             if generation != expected_host_generation or generation != drain['host_generation']:
                 raise ControlConflict('the draining host changed; explicit recovery is required')
-            if (candidate_bot_sha != drain['candidate_bot_sha'] or candidate_core_sha != drain['candidate_core_sha']
+            if (candidate_bot_sha != drain['candidate_bot_sha'] or candidate_core_version != drain['candidate_core_version']
                     or candidate_compatibility_digest != drain['candidate_compatibility_digest']):
                 raise ControlConflict('the candidate changed after update preparation')
             references = json.loads(drain['checkpoint_refs_json'])
@@ -267,7 +272,7 @@ class UpdateDrains:
                                (state, mutation.receipt_id if state == 'committed' else None,
                                 datetime.now(UTC).isoformat(), drain_id))
             return {'drain_id': drain_id, 'state': state, 'host_generation': generation,
-                    'candidate_bot_sha': candidate_bot_sha, 'candidate_core_sha': candidate_core_sha,
+                    'candidate_bot_sha': candidate_bot_sha, 'candidate_core_version': candidate_core_version,
                     'candidate_compatibility_digest': candidate_compatibility_digest,
                     'commit_receipt_id': mutation.receipt_id if state == 'committed' else None,
                     'admission_open': state == 'aborted'}
@@ -276,13 +281,13 @@ class UpdateDrains:
             principal, Scope('global', 'global'), 'runtime.update.' + decision, client_operation_id,
             expected_collection_revision, Entity('collection', 'global'),
             {'drain_id': drain_id, 'decision': decision, 'expected_host_generation': expected_host_generation,
-             'candidate_bot_sha': candidate_bot_sha, 'candidate_core_sha': candidate_core_sha,
+             'candidate_bot_sha': candidate_bot_sha, 'candidate_core_version': candidate_core_version,
              'candidate_compatibility_digest': candidate_compatibility_digest,
              'checkpoint_refs_digest': checkpoint_refs_digest}, effect,
         )
 
     async def recover(self, principal: Principal, *, drain_id: str, commit_receipt_id: str,
-                      installed_bot_sha: str, installed_core_sha: str, expected_host_generation: int,
+                      installed_bot_sha: str, installed_core_version: str, expected_host_generation: int,
                       expected_collection_revision: int, client_operation_id: str) -> dict[str, Any]:
         """Open a committed drain only on its installed successor and intact parked work."""
         async def effect(conn: aiosqlite.Connection, mutation: Any) -> dict[str, Any]:
@@ -295,7 +300,7 @@ class UpdateDrains:
                 raise ControlConflict('the committed drain has no current successor')
             if (commit_receipt_id != drain['commit_receipt_id'] or not commit_receipt_id
                     or installed_bot_sha != drain['candidate_bot_sha']
-                    or installed_core_sha != drain['candidate_core_sha']):
+                    or installed_core_version != drain['candidate_core_version']):
                 raise ControlConflict('the installed revision does not match the committed update')
             try:
                 references = json.loads(drain['checkpoint_refs_json'])
@@ -354,7 +359,7 @@ class UpdateDrains:
             principal, Scope('global', 'global'), 'runtime.update.recover', client_operation_id,
             expected_collection_revision, Entity('collection', 'global'),
             {'drain_id': drain_id, 'commit_receipt_id': commit_receipt_id,
-             'installed_bot_sha': installed_bot_sha, 'installed_core_sha': installed_core_sha,
+             'installed_bot_sha': installed_bot_sha, 'installed_core_version': installed_core_version,
              'expected_host_generation': expected_host_generation}, effect,
         )
 

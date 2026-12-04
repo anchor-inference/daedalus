@@ -228,9 +228,9 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
         "auto",
     ),
     "self_development": ToolGroupSpec(
-        "Any change to yourself, your code, prompts or skills (repositories 'bot' and 'core'): a worktree "
+        "Any change to yourself, your code, prompts or skills (the host repository): a worktree "
         "(SelfWorkspace), then a pull request (SelfPropose) or an applied change, a rebuild, a rollback. Never git "
-        "clone or push, or gh pr, for your own repositories yourself",
+        "clone or push, or gh pr, for your own repository yourself",
         "lazy",
     ),
     "services": ToolGroupSpec(

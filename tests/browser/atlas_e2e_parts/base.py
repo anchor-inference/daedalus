@@ -286,7 +286,7 @@ class Host:
 
     def settings(self) -> Settings:
         return Settings(_env_file=None, state_dir=self.root / "state", workspaces_dir=self.root / "workspaces", bot_repo_dir=ROOT,  # type: ignore[call-arg]
-                        core_repo_dir=ROOT.parent / "protocore-exp", owner_user_id=1, telegram_bot_token="", native=True,
+                        owner_user_id=1, telegram_bot_token="", native=True,
                         api_port=self.port, services_door_port=self.door, api_host="127.0.0.1", services_public_host="localhost",
                         DAEDALUS_TG_API_ID="123456", DAEDALUS_TG_API_HASH="0123456789abcdef0123456789abcdef")
 

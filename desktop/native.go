@@ -570,11 +570,10 @@ func lastLine(out string) string {
 
 // prepareEnv builds the environment a checkout at project would run in — a staged release, say —
 // beside the one in use, before anything of the installation is switched. Only the third-party
-// dependencies are installed: the project itself and its ../protocore-exp are installed as
-// pointers to where they are, and where they are now is the staging folder, not the data folder
-// they will run from. The pointers are made by the next start's syncVenv, which is quick because
-// everything heavy is already here. The environment in use is not touched, so a switch that is
-// refused or rolled back leaves the installation exactly as it was, down to its interpreter.
+// dependencies are installed: the project itself is installed as a pointer to where it is, and
+// where it is now is the staging folder, not the data folder it will run from. The pointer is made
+// by the next start's syncVenv, which is quick because everything heavy is already here. The
+// environment in use is not touched, so a switch that is refused or rolled back leaves the installation exactly as it was, down to its interpreter.
 func (n *Native) prepareEnv(ctx context.Context, project string) (string, error) {
 	digest, err := dependencyDigest(project)
 	if err != nil {
@@ -772,7 +771,6 @@ func supervisorEnv(p Paths, base []string, settings map[string]string) []string 
 	// The local state holds the daemons' tokens and the browser profiles; sealed like the runtime.
 	add("DAEDALUS_LOCAL", p.Local)
 	add("DAEDALUS_BOT_REPO", p.Bot)
-	add("DAEDALUS_CORE_REPO", p.Core)
 	add("DAEDALUS_STATE", p.State)
 	add("DAEDALUS_WORKSPACES", p.Workspaces)
 	// The provider keys are beside the checkouts rather than under the state directory, and the
@@ -1200,7 +1198,6 @@ func botEnv(p Paths, env []string) []string {
 		"STATE_DIR="+p.State,
 		"WORKSPACES_DIR="+p.Workspaces,
 		"BOT_REPO_DIR="+p.Bot,
-		"CORE_REPO_DIR="+p.Core,
 	)
 	// The same rule the supervisor is started with: a command pointed at a socket the supervisor
 	// does not listen on reads the defaults of a container that is not here.

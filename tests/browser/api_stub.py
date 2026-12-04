@@ -729,7 +729,7 @@ GATES: dict[str, object] = {
     # The sidebar's account row opens Settings' security section, whose first card is two-factor
     # sign-in: off here. check_two_factor.py keeps a host of its own that enrols.
     "/api/auth/totp": {"enabled": False, "enrolling": False, "recovery_left": 0, "enabled_at": None},
-    "/api/status": {"ok": True},
+    "/api/status": {"ok": True, "core_version": "2.0.0b9"},
     # The desktop application beside the server, up to date: the sidebar has no update button.
     "/api/system/launcher": launcher_state(),
     # The count on the Inbox row of the navigation.

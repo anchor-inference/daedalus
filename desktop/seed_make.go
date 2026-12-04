@@ -91,7 +91,7 @@ type seedMaker struct {
 	out      string
 	work     string
 	uv       string
-	tree     string // the two checkouts side by side, as a first run lays them out
+	tree     string // the checkout, as a first run lays it out
 	lock     string
 	manifest seedManifest
 	log      func(string, ...any)
@@ -103,13 +103,11 @@ func makeSeedCommand(ctx context.Context, argv []string) error {
 	platforms := flags.String("platforms", "", "the systems to make it for, comma-separated: windows/amd64,linux/arm64")
 	code := flags.String("code", "", "the daedalus tree: a gzipped git archive of the release's commit")
 	codeCommit := flags.String("code-commit", "", "the commit that archive is of")
-	core := flags.String("core", "", "the protocore-exp tree, the same way")
-	coreCommit := flags.String("core-commit", "", "the commit that archive is of")
 	if err := flags.Parse(argv); err != nil {
 		return err
 	}
-	if *out == "" || *platforms == "" || *code == "" || *core == "" || *codeCommit == "" || *coreCommit == "" {
-		return errors.New("make-seed needs --out, --platforms, --code, --code-commit, --core and --core-commit")
+	if *out == "" || *platforms == "" || *code == "" || *codeCommit == "" {
+		return errors.New("make-seed needs --out, --platforms, --code and --code-commit")
 	}
 	work, err := os.MkdirTemp("", "daedalus-seed-")
 	if err != nil {
@@ -127,9 +125,6 @@ func makeSeedCommand(ctx context.Context, argv []string) error {
 		return err
 	}
 	if err := maker.code("daedalus", *code, defaultBotRemote, *codeCommit); err != nil {
-		return err
-	}
-	if err := maker.code("protocore-exp", *core, defaultCoreRemote, *coreCommit); err != nil {
 		return err
 	}
 	if maker.lock, err = dependencyDigest(filepath.Join(maker.tree, "daedalus")); err != nil {
@@ -178,8 +173,8 @@ func (m *seedMaker) hostUV(ctx context.Context) error {
 	return nil
 }
 
-// code copies one checkout's archive into the seed and lays it out beside the other, where the lock
-// file is read from.
+// code copies one checkout's archive into the seed and lays it out in the tree, where the lock file
+// is read from.
 func (m *seedMaker) code(name, archive, remote, commit string) error {
 	body, err := os.ReadFile(archive)
 	if err != nil {
@@ -300,14 +295,14 @@ func (m *seedMaker) uvPicks(ctx context.Context, platform string, python downloa
 }
 
 // wheels fills uv's cache with every package of the lock for one system, in each of its variants,
-// with the build backend the two local projects are installed with, and packs it.
+// with the build backend the local project is installed with, and packs it.
 func (m *seedMaker) wheels(ctx context.Context, platform, dir string) error {
 	targets, ok := wheelPlatforms[platform]
 	if !ok {
 		return fmt.Errorf("no wheel platforms are listed for %s", platform)
 	}
 	cache := filepath.Join(m.work, "cache-"+dir)
-	backends, err := buildBackends(filepath.Join(m.tree, "daedalus"), filepath.Join(m.tree, "protocore-exp"))
+	backends, err := buildBackends(filepath.Join(m.tree, "daedalus"))
 	if err != nil {
 		return err
 	}
@@ -420,28 +415,25 @@ func normalizeName(name string) string {
 	return strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(strings.TrimSpace(name)))
 }
 
-// buildBackends is what the two local projects are built with, read from their own pyproject.toml,
-// plus editables, which hatchling asks for when it builds an editable install.
-func buildBackends(projects ...string) ([]string, error) {
-	seen := map[string]bool{"editables": true}
+// buildBackends is what the local project is built with, read from its own pyproject.toml, plus
+// editables, which hatchling asks for when it builds an editable install. The agent core is a
+// prebuilt wheel in the lock, so it brings no build backend of its own.
+func buildBackends(project string) ([]string, error) {
+	body, err := os.ReadFile(filepath.Join(project, "pyproject.toml"))
+	if err != nil {
+		return nil, err
+	}
 	out := []string{"editables"}
-	for _, project := range projects {
-		body, err := os.ReadFile(filepath.Join(project, "pyproject.toml"))
-		if err != nil {
-			return nil, err
-		}
-		for _, requirement := range buildRequires(string(body)) {
-			if !seen[requirement] {
-				seen[requirement] = true
-				out = append(out, requirement)
-			}
+	for _, requirement := range buildRequires(string(body)) {
+		if requirement != "editables" {
+			out = append(out, requirement)
 		}
 	}
 	return out, nil
 }
 
-// buildRequires reads `requires = [...]` under [build-system] — a single line, as both projects
-// write it; anything else is refused rather than guessed at.
+// buildRequires reads `requires = [...]` under [build-system] — a single line, as the project
+// writes it; anything else is refused rather than guessed at.
 func buildRequires(pyproject string) []string {
 	section := false
 	for _, line := range strings.Split(pyproject, "\n") {

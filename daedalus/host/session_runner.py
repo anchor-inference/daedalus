@@ -5591,7 +5591,6 @@ class SessionManager:
             skill_store=self.skills_for(state),
             hook_manager=self.hooks,
             bot_repo=self.settings.bot_repo_dir,
-            core_repo=self.settings.core_repo_dir,
             governance_path=self.governance_path,
             github_org=self.settings.daedalus_github_org,
             ssh_config=Path.home() / ".ssh" / "config",
@@ -8232,7 +8231,7 @@ class SessionManager:
         return Policy(
             protected_paths=self.protected_paths(),
             egress_allow=cfg.egress_allow, rules=rules, workspace_roots=(self.settings.workspaces_dir,),
-            operator_checkouts=(self.settings.bot_repo_dir, self.settings.core_repo_dir),
+            operator_checkouts=(self.settings.bot_repo_dir,),
             selfdev_mode=self.capabilities.selfdev.mode,
             native=self.settings.native,
             # The home folder is the operator's, and only a native installation is inside it.

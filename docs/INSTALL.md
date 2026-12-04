@@ -57,7 +57,7 @@ Or have a coding agent do it: [`docs/AGENT-SETUP.md`](AGENT-SETUP.md) is written
 step a command with the output it must see. [Let your agent install it](#let-your-agent-install-it)
 below has the paragraph to paste.
 
-By hand instead: clone `protocore-exp` next to this repository, copy `deploy/env.example` to `.env` and
+By hand instead: copy `deploy/env.example` to `.env` and
 `deploy/keyproxy.env.example` to `../daedalus-secrets/keyproxy.env` (provider keys go there, outside the
 checkout, `chmod 600`), then `docker compose -f deploy/compose.yaml --env-file .env up -d --build`.
 

@@ -55,7 +55,6 @@ def _settings(tmp_path: Path, repo: Path) -> Settings:
         state_dir=tmp_path / "state",
         workspaces_dir=tmp_path / "workspaces",
         bot_repo_dir=repo,
-        core_repo_dir=repo,
         telegram_bot_token="",
         owner_user_id=0,
         api_port=0,
@@ -77,7 +76,7 @@ async def _receipt(db: Database, session_id: str, command: str, *, tests_run: in
 
 async def _worktree_with_a_change(selfdev: SelfDevelopment, repo: Path) -> Path:
     """The agent's worktree, one commit ahead, changing a host module and its test."""
-    worktree = await selfdev.workspace("bot", "greeting")
+    worktree = await selfdev.workspace("greeting")
     (worktree / "daedalus" / "host" / "greeting.py").write_text("def greet() -> str:\n    return 'hello there'\n")
     (worktree / "tests" / "unit" / "test_greeting.py").write_text("from daedalus.host import greeting\n\n\ndef test_greet():\n    assert greeting.greet()\n")
     _git(worktree, "add", "-A")
@@ -97,14 +96,14 @@ def local(tmp_path: Path, db: Database) -> tuple[SelfDevelopment, Path]:
 async def test_the_worktree_is_cut_from_the_running_branch_not_a_remote(local: tuple[SelfDevelopment, Path]) -> None:
     """There is no origin to fetch here; asking for one is the failure this mode exists to avoid."""
     selfdev, repo = local
-    worktree = await selfdev.workspace("bot", "greeting")
+    worktree = await selfdev.workspace("greeting")
     assert (worktree / "daedalus" / "app.py").is_file()
     # The running branch as the agent's own repository last fetched it from the checkout.
-    assert await selfdev.base_ref(selfdev.repo("bot")) == "checkout/main"
+    assert await selfdev.base_ref(selfdev.spec) == "checkout/main"
     assert _git(worktree, "rev-parse", "HEAD").strip() == _git(repo, "rev-parse", "main").strip()
     # And the worktree belongs to that repository: the checkout's .git did not gain an entry for it.
     assert not (repo / ".git" / "worktrees").exists()
-    assert selfdev.repo("bot").repository in Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip()).parents
+    assert selfdev.spec.repository in Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip()).parents
 
 
 # -- the gates ----------------------------------------------------------------------------
@@ -115,7 +114,7 @@ async def test_a_change_with_no_receipt_is_refused_and_the_checkout_does_not_mov
     before = _git(repo, "rev-parse", "HEAD").strip()
     await _worktree_with_a_change(selfdev, repo)
     with pytest.raises(GitError, match="no passing Verify receipt"):
-        await selfdev.apply(repo="bot", summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
+        await selfdev.apply(summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
     assert _git(repo, "rev-parse", "HEAD").strip() == before
     assert selfdev.pending_change() is None
 
@@ -125,15 +124,15 @@ async def test_a_change_that_names_no_execution_path_is_refused(local: tuple[Sel
     await _worktree_with_a_change(selfdev, repo)
     await _receipt(db, "s1", "pytest tests/unit/test_greeting.py")
     with pytest.raises(GitError, match="names no execution_path"):
-        await selfdev.apply(repo="bot", summary="A warmer greeting", session_id="s1")
+        await selfdev.apply(summary="A warmer greeting", session_id="s1")
 
 
 async def test_an_uncommitted_worktree_is_refused(local: tuple[SelfDevelopment, Path]) -> None:
     selfdev, repo = local
-    worktree = await selfdev.workspace("bot", "greeting")
+    worktree = await selfdev.workspace("greeting")
     (worktree / "daedalus" / "host" / "greeting.py").write_text("broken\n")
     with pytest.raises(GitError, match="uncommitted changes"):
-        await selfdev.apply(repo="bot", summary="x", session_id="s1", execution_path="daedalus.app")
+        await selfdev.apply(summary="x", session_id="s1", execution_path="daedalus.app")
 
 
 # -- what a good change does --------------------------------------------------------------
@@ -143,7 +142,7 @@ async def test_a_checked_change_lands_on_the_branch_and_asks_for_a_restart(local
     selfdev, repo = local
     worktree = await _worktree_with_a_change(selfdev, repo)
     await _receipt(db, "s1", "pytest tests/unit/test_greeting.py daedalus/host/greeting.py")
-    answer = await selfdev.apply(repo="bot", summary="A warmer greeting for the operator", session_id="s1", execution_path="daedalus.app")
+    answer = await selfdev.apply(summary="A warmer greeting for the operator", session_id="s1", execution_path="daedalus.app")
 
     commit = _git(worktree, "rev-parse", "HEAD").strip()
     assert _git(repo, "rev-parse", "main").strip() == commit, "the checkout's branch was not moved onto the change"
@@ -157,20 +156,20 @@ async def test_a_checked_change_lands_on_the_branch_and_asks_for_a_restart(local
     assert pending["commit"] == commit and pending["summary"] == "A warmer greeting for the operator"
     assert pending["needs_image"] is False and pending["session_id"] == "s1"
     # The worktree and the branch stay: the agent's local git is its own record of the work.
-    assert worktree.is_dir() and "agent/greeting" in _git(selfdev.repo("bot").repository, "branch", "--list", "agent/greeting")
+    assert worktree.is_dir() and "agent/greeting" in _git(selfdev.spec.repository, "branch", "--list", "agent/greeting")
     # The record is the agent's repository; the checkout received the commits and nothing else.
     assert not _git(repo, "branch", "--list", "agent/*").strip()
 
 
 async def test_a_change_to_the_image_says_a_restart_cannot_deliver_it(local: tuple[SelfDevelopment, Path], db: Database) -> None:
     selfdev, repo = local
-    worktree = await selfdev.workspace("bot", "packages")
+    worktree = await selfdev.workspace("packages")
     (worktree / "deploy").mkdir()
     (worktree / "deploy" / "apt-packages.txt").write_text("ripgrep\n")
     _git(worktree, "add", "-A")
     _git(worktree, "commit", "-qm", "One more package")
     await _receipt(db, "s1", "pytest tests/unit")
-    answer = await selfdev.apply(repo="bot", summary="One more package", session_id="s1")
+    answer = await selfdev.apply(summary="One more package", session_id="s1")
     assert "update" in answer and "image" in answer
     assert selfdev.pending_change()["needs_image"] is True  # type: ignore[index]
 
@@ -182,7 +181,7 @@ async def test_reconcile_calls_the_change_applied_when_the_checkout_is_at_it(loc
     selfdev, repo = local
     worktree = await _worktree_with_a_change(selfdev, repo)
     await _receipt(db, "s1", "pytest tests/unit/test_greeting.py daedalus/host/greeting.py")
-    await selfdev.apply(repo="bot", summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
+    await selfdev.apply(summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
     await selfdev.reconcile()
     assert selfdev.pending_change() is None
     result = selfdev.last_change()
@@ -195,7 +194,7 @@ async def test_reconcile_repeats_the_supervisors_reason_when_the_change_was_refu
     selfdev, repo = local
     worktree = await _worktree_with_a_change(selfdev, repo)
     await _receipt(db, "s1", "pytest tests/unit/test_greeting.py daedalus/host/greeting.py")
-    await selfdev.apply(repo="bot", summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
+    await selfdev.apply(summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
     commit = _git(worktree, "rev-parse", "HEAD").strip()
     _git(repo, "reset", "--hard", "HEAD~1")  # what the supervisor does when the preflight says no
     (selfdev.selfdev_dir / "result.json").write_text(json.dumps({"status": "preflight_failed", "commit": commit, "detail": "the checks did not pass"}))
@@ -212,7 +211,7 @@ async def test_a_change_still_waiting_is_left_alone(local: tuple[SelfDevelopment
     selfdev, repo = local
     await _worktree_with_a_change(selfdev, repo)
     await _receipt(db, "s1", "pytest tests/unit/test_greeting.py daedalus/host/greeting.py")
-    await selfdev.apply(repo="bot", summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
+    await selfdev.apply(summary="A warmer greeting", session_id="s1", execution_path="daedalus.app")
     _git(repo, "reset", "--hard", "HEAD~1")  # the process restarted before the supervisor got to it
     await selfdev.reconcile()
     assert selfdev.pending_change() is not None and selfdev.last_change() is None
@@ -240,7 +239,7 @@ async def test_the_capabilities_carry_the_restart_banner_and_the_restart_route(t
         quiet = (await client.get("/api/capabilities", headers=headers)).json()
         assert quiet["restart_required"] is None and quiet["last_change"] is None
 
-        selfdev._write_pending({"repo": "bot", "commit": "abc1234567", "summary": "A warmer greeting", "needs_image": False})
+        selfdev._write_pending({"commit": "abc1234567", "summary": "A warmer greeting", "needs_image": False})
         loud = (await client.get("/api/capabilities", headers=headers)).json()
         assert loud["restart_required"]["commit"] == "abc1234567"
         assert loud["selfdev"]["mode"] == "local"

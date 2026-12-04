@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import csv
 import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
 import subprocess
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -26,37 +31,107 @@ def checkpoint_refs_digest(references: list[dict[str, Any]]) -> str:
     return hashlib.sha256(json.dumps(references, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def verify_candidate_checkpoints(state: Path, candidate_bot: Path, candidate_core: Path,
-                                 preflight_venv: Path, bot_sha: str, core_sha: str,
+CORE_DISTRIBUTION = 'protocore-rust'
+"""The distribution that installs the agent core. The core is a pinned dependency of the bot, so what
+identifies the core a revision runs on is the version this distribution has in that revision's lock."""
+CORE_DECODER = 'protocore/contracts/snapshot.py'
+"""The checkpoint decoder inside the core's wheel: pure Python with no imports of the rest of the
+core, so the probe can load it alone in a sandbox that holds nothing else of the installation."""
+VERSION_PATTERN = r'[0-9][0-9A-Za-z.+!_-]{0,63}'
+"""What a core version may look like on the wire: a PEP 440 version, held to a shape that cannot carry
+a path or a separator, matched in full by both sides of the drain."""
+
+
+def locked_core_version(repo: Path) -> str:
+    """The core version a checkout's lock names, or an empty string when it names none."""
+    try:
+        lock = tomllib.loads((repo / 'uv.lock').read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return ''
+    versions = {str(package.get('version') or '') for package in lock.get('package') or []
+                if isinstance(package, dict) and package.get('name') == CORE_DISTRIBUTION}
+    # Two entries for one name would be a lock resolved per platform; neither of them is "the" core.
+    return versions.pop() if len(versions) == 1 else ''
+
+
+def core_dist_info(venv: Path) -> Path | None:
+    """The core's dist-info directory in a virtualenv, or ``None`` when there is not exactly one.
+
+    Read from the directory rather than asked of the interpreter: the caller is the supervisor, which
+    must not import a candidate's code to learn what the candidate is."""
+    sites = [*sorted(venv.glob('lib/python3*/site-packages')), venv / 'Lib' / 'site-packages']
+    found = [d for site in sites for d in site.glob(CORE_DISTRIBUTION.replace('-', '_') + '-*.dist-info')]
+    return found[0] if len(found) == 1 else None
+
+
+def installed_core_version(venv: Path) -> str:
+    """The core version installed in a virtualenv, or an empty string when none can be read."""
+    dist = core_dist_info(venv)
+    if dist is None:
+        return ''
+    try:
+        for line in (dist / 'METADATA').read_text(encoding='utf-8').splitlines():
+            if line.startswith('Version:'):
+                return line.partition(':')[2].strip()
+            if not line:
+                break  # the headers end at the first empty line; what follows is the description
+    except (OSError, UnicodeDecodeError):
+        return ''
+    return ''
+
+
+def installed_decoder(venv: Path) -> Path:
+    """The checkpoint decoder of the core installed in ``venv``, refused unless its bytes are the ones
+    the wheel shipped.
+
+    The wheel's RECORD names a digest for every file it installed, which is what the git object of the
+    decoder used to be when the core was a checkout: a statement, made before this installation ever
+    touched it, of exactly which bytes the candidate's version means."""
+    dist = core_dist_info(venv)
+    if dist is None:
+        raise DrainRefused('the candidate core is not installed exactly once in the preflight environment')
+    decoder = dist.parent / CORE_DECODER
+    try:
+        with (dist / 'RECORD').open(encoding='utf-8', newline='') as fh:
+            recorded = next((row[1] for row in csv.reader(fh) if row and row[0] == CORE_DECODER), '')
+        actual = hashlib.sha256(decoder.read_bytes()).digest()
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        raise DrainRefused('the candidate checkpoint decoder cannot be read') from exc
+    expected = 'sha256=' + base64.urlsafe_b64encode(actual).rstrip(b'=').decode()
+    if not recorded or not hmac.compare_digest(recorded, expected):
+        raise DrainRefused('the candidate decoder differs from the bytes its wheel shipped')
+    return decoder
+
+
+def verify_candidate_checkpoints(state: Path, candidate_bot: Path, preflight_venv: Path,
+                                 bot_sha: str, core_version: str,
                                  references: list[dict[str, Any]]) -> str:
-    """Read exact saved bytes with the detached candidate decoder before stopping the host."""
+    """Read exact saved bytes with the candidate's own decoder before stopping the host.
+
+    The candidate is the bot commit and the core version its lock names. The preflight environment is
+    the only place that core is installed before the switch, so it is held to both: the checkout must
+    still be at the commit, its lock must still name the version, and the environment must hold that
+    version — an environment last synced for some other candidate, one the preflight refused, would
+    otherwise answer for a decoder that is not the one about to run."""
     if not isinstance(references, list):
         raise DrainRefused('the checkpoint reference list is invalid')
-    def pinned() -> None:
-        for repo, expected in ((candidate_bot, bot_sha), (candidate_core, core_sha)):
-            try:
-                observed = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
-                                          capture_output=True, text=True, timeout=5, check=False)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise DrainRefused('the candidate checkout cannot be verified') from exc
-            if observed.returncode or observed.stdout.strip() != expected:
-                raise DrainRefused('the candidate checkout changed before checkpoint verification')
-    pinned()
+    def pinned() -> Path:
+        try:
+            observed = subprocess.run(['git', '-C', str(candidate_bot), 'rev-parse', 'HEAD'],
+                                      capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise DrainRefused('the candidate checkout cannot be verified') from exc
+        if observed.returncode or observed.stdout.strip() != bot_sha:
+            raise DrainRefused('the candidate checkout changed before checkpoint verification')
+        if locked_core_version(candidate_bot) != core_version:
+            raise DrainRefused('the candidate lock does not name the core version being installed')
+        if installed_core_version(preflight_venv) != core_version:
+            raise DrainRefused('the preflight environment does not hold the candidate core version')
+        return installed_decoder(preflight_venv)
+    decoder = pinned()
     python = preflight_venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    decoder = candidate_core / 'protocore/contracts/snapshot.py'
-    if not python.is_file() or not decoder.is_file():
+    if not python.is_file():
         raise DrainRefused('the candidate checkpoint decoder or preflight environment is unavailable')
-    try:
-        committed_decoder = subprocess.run(
-            ['git', '-C', str(candidate_core), 'rev-parse', 'HEAD:protocore/contracts/snapshot.py'],
-            capture_output=True, text=True, timeout=5, check=False)
-        actual_decoder = subprocess.run(['git', '-C', str(candidate_core), 'hash-object', str(decoder)],
-                                        capture_output=True, text=True, timeout=5, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise DrainRefused('the pinned candidate decoder bytes cannot be verified') from exc
-    if (committed_decoder.returncode or actual_decoder.returncode
-            or committed_decoder.stdout.strip() != actual_decoder.stdout.strip()):
-        raise DrainRefused('the candidate decoder differs from its pinned revision')
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     try:
@@ -122,9 +197,9 @@ def verify_candidate_checkpoints(state: Path, candidate_bot: Path, candidate_cor
     return checkpoint_refs_digest(references)
 
 
-def candidate_digest(bot_sha: str, core_sha: str, transcript: str) -> str:
+def candidate_digest(bot_sha: str, core_version: str, transcript: str) -> str:
     """Bind the checked pair and its preflight output into one update proposal."""
-    payload = json.dumps([bot_sha, core_sha, transcript], separators=(',', ':'), ensure_ascii=False)
+    payload = json.dumps([bot_sha, core_version, transcript], separators=(',', ':'), ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -187,15 +262,14 @@ class UpdateDrainClient:
             raise DrainRefused('admission closure has no durable receipt')
         return drain
 
-    async def commit(self, bot_sha: str, core_sha: str, transcript: str, *, policy: str = 'stop_all',
+    async def commit(self, bot_sha: str, core_version: str, transcript: str, *, policy: str = 'stop_all',
                      verify_checkpoints: Callable[[list[dict[str, Any]]], str] | None = None) -> dict[str, Any]:
-        if (len(bot_sha) != 40 or len(core_sha) != 40
-                or any(c not in '0123456789abcdef' for c in bot_sha + core_sha)):
-            raise DrainRefused('the candidate does not have two pinned commit hashes')
+        if not re.fullmatch('[0-9a-f]{40}', bot_sha) or not re.fullmatch(VERSION_PATTERN, core_version):
+            raise DrainRefused('the candidate is not a pinned commit with a pinned core version')
         if policy not in ('stop_all', 'checkpoint_supported'):
             raise DrainRefused('the update policy is unknown')
-        expected = {'candidate_bot_sha': bot_sha, 'candidate_core_sha': core_sha,
-                    'candidate_compatibility_digest': candidate_digest(bot_sha, core_sha, transcript),
+        expected = {'candidate_bot_sha': bot_sha, 'candidate_core_version': core_version,
+                    'candidate_compatibility_digest': candidate_digest(bot_sha, core_version, transcript),
                     'policy': policy}
         first = await asyncio.to_thread(self._request, 'GET', '/api/runtime/updates/drain')
         generation = first.get('host_generation')
@@ -292,7 +366,7 @@ class UpdateDrainClient:
             raise DrainRefused('the exact update commitment is unconfirmed')
         return committed
 
-    async def recover(self, installed_bot_sha: str, installed_core_sha: str) -> dict[str, Any] | None:
+    async def recover(self, installed_bot_sha: str, installed_core_version: str) -> dict[str, Any] | None:
         """Ask the new host to reconcile only the update committed by its predecessor."""
         observed = await asyncio.to_thread(self._request, 'GET', '/api/runtime/updates/drain')
         drain = observed.get('drain')
@@ -307,14 +381,14 @@ class UpdateDrainClient:
         generation = observed.get('host_generation')
         if (not isinstance(generation, int) or generation <= drain.get('host_generation', generation)
                 or drain.get('candidate_bot_sha') != installed_bot_sha
-                or drain.get('candidate_core_sha') != installed_core_sha
+                or drain.get('candidate_core_version') != installed_core_version
                 or not isinstance(drain.get('commit_receipt_id'), str) or not drain['commit_receipt_id']):
             raise DrainRefused('the installed successor does not match the committed update')
         revision = observed.get('collection_revision')
         if not isinstance(revision, int) or revision < 1:
             raise DrainRefused('the successor collection revision is unavailable')
         body = {'commit_receipt_id': drain['commit_receipt_id'], 'installed_bot_sha': installed_bot_sha,
-                'installed_core_sha': installed_core_sha, 'expected_host_generation': generation,
+                'installed_core_version': installed_core_version, 'expected_host_generation': generation,
                 'expected_collection_revision': revision, 'client_operation_id': secrets.token_hex(16)}
         try:
             await asyncio.to_thread(self._request, 'POST',
