@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -78,8 +79,11 @@ async def test_atlas_ask_from_an_ordinary_chat_sees_only_what_may_leave_the_mode
     secret = await store.create_node(title="Плитка и Калейдоскоп: долг", kind="thought", body_md="Должен за плитку.", sensitivity="sensitive")
     old = await store.create_node(title="Старая плитка Калейдоскоп", kind="thought", body_md="Плитка, которую не взяли.")
     await store.archive_node(old["slug"], reason="передумал", actor="operator")
-    await store.put_date(normal["slug"], "2026-12-03", "привезут плитку")
-    await store.put_date(secret["slug"], "2026-12-04", "отдать долг")
+    # Days from now, not days of a calendar: a search shows the dates still ahead, and the fixed days
+    # this was first written with passed, after which the test failed for a reason that was not its own.
+    ahead = datetime.now(UTC).date() + timedelta(days=30)
+    await store.put_date(normal["slug"], ahead.isoformat(), "привезут плитку")
+    await store.put_date(secret["slug"], (ahead + timedelta(days=1)).isoformat(), "отдать долг")
     context = _chat(monkeypatch, service)
 
     found = await _ask(context, query="плитка Калейдоскоп")
