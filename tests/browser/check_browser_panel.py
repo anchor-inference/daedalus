@@ -14,7 +14,7 @@ At 1440 × 900, in English and Russian:
 - "Give back" posts the note, and the page is the agent's again;
 - a request for the operator turns the banner and the button amber, and a page dialog shows its chip;
 - the log starts as a button under the picture; opening it lists the actions, and a row moves the cursor;
-- on the page of its own the opened log is a column beside the picture;
+- on the page of its own the opened log stays under the picture, as wide as it;
 - the picture asks the page to become the box it is drawn in;
 - a socket closed by a restarting host (1012) comes back with a new ticket and draws again;
 - the address and the history buttons are the operator's only while they drive.
@@ -299,7 +299,7 @@ def check(browser, scenes, lang: str, problems: list[str]) -> None:  # type: ign
     page.close()
 
     # The page of its own, for a second monitor. The log starts as the button under the picture;
-    # opening it puts the list in a column beside the picture.
+    # opening it lists the actions there, under the picture: a column beside it took the page's width.
     page = open_page(context, bs, stub, f"{BASE}/browser/g1?token=t&scheme=dark&lang={lang}", wait=".browser-full .bp .bv[data-state='live']")
     wait_frames(page, ".browser-full .bp", 1)
     closed = page.evaluate("""() => {
@@ -316,11 +316,11 @@ def check(browser, scenes, lang: str, problems: list[str]) -> None:  # type: ign
     side = page.evaluate("""() => {
       const pic = document.querySelector('.browser-full .bp-stage-wrap').getBoundingClientRect();
       const log = document.querySelector('.browser-full .bp-log').getBoundingClientRect();
-      return { beside: log.left >= pic.right - 1, log_w: Math.round(log.width), rows: document.querySelectorAll('.browser-full .bp-log-row').length };
+      return { beside: log.left >= pic.right - 1, below: log.top >= pic.bottom - 2, wide: Math.abs(log.width - pic.width) <= 1, rows: document.querySelectorAll('.browser-full .bp-log-row').length };
     }""")
     print(f"[{lang}] own window: {side}")
-    if not side["beside"] or side["log_w"] != 280 or side["rows"] == 0:
-        say(f"the page of its own does not put the opened log beside the picture: {side}")
+    if side["beside"] or not side["below"] or not side["wide"] or side["rows"] == 0:
+        say(f"the page of its own does not keep the opened log under the picture: {side}")
     page.close()
     context.close()
 

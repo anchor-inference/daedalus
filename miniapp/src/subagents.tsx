@@ -26,15 +26,10 @@ export const SUBAGENTS_EVENT_DEBOUNCE_MS = 250;
  *  live line and its cost come from this read; with nothing working nothing is fetched. */
 export const SUBAGENTS_POLL_MS = 5000;
 
-/** How wide an open helper's view must be for the list of helpers to stand beside its conversation.
- *  Narrower, the list (about a third of this) would leave the conversation too little, so it folds
- *  into a button and opens over the conversation instead. */
+/** How wide an open helper's view must be for the opened list of helpers to stand beside its
+ *  conversation. Narrower, the list (about a third of this) would leave the conversation too little,
+ *  so it opens over the conversation instead. It is never what opens the list. */
 export const SUBAGENT_RAIL_ROOM = 560;
-
-/** Whether the list of helpers shows: what the operator chose, or else whether there is room for it. */
-export function railShown(roomy: boolean, choice: boolean | null): boolean {
-  return choice ?? roomy;
-}
 
 /** Whether ``element`` is at least ``width`` wide, kept current as the panel is dragged or the window turns. */
 export function useRoomFor(element: HTMLElement | null, width: number): boolean {
@@ -231,22 +226,28 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
     }
   };
 
-  // The list beside an open helper: stands beside the conversation when the panel has the room, and
-  // folds into a button that lays it over the conversation when it has not (a narrow panel, a phone).
-  // Switching helpers used to mean going back to the list and down to the next card.
+  // The list beside an open helper, to switch helpers without going back to the cards. It opens only
+  // from the head's button: it used to open by itself once the panel was dragged past the room for it,
+  // and an operator widening the panel to read the conversation got a column taken from it instead.
+  // The width decides only where an opened list stands: beside the conversation when there is room,
+  // over it when there is not (a narrow panel, a phone).
   const [openBox, setOpenBox] = useState<HTMLDivElement | null>(null);
   const roomy = useRoomFor(openBox, SUBAGENT_RAIL_ROOM);
-  const [railChoice, setRailChoice] = useState<boolean | null>(null);
-  // A choice made at one width is not carried to the other: open over a narrow conversation it was a
-  // passing look, and closed beside a wide one it would hide the list where it fits.
-  useEffect(() => setRailChoice(null), [roomy]);
+  const [railChoice, setRailChoice] = useState(false);
+  // Narrowed under an open list, the panel would turn the column into a sheet over the conversation the
+  // operator is reading; it closes instead. Widening never opens it.
+  const wasRoomy = useRef(roomy);
+  useEffect(() => {
+    if (wasRoomy.current && !roomy) setRailChoice(false);
+    wasRoomy.current = roomy;
+  }, [roomy]);
 
   const current = selected ? children?.find((c) => c.session_id === selected) : undefined;
   if (selected) {
     const state = current ? subagentState(current) : "idle";
     const stop = () => stopOne(selected);
     const several = (children?.length ?? 0) > 1;
-    const railOpen = several && railShown(roomy, railChoice);
+    const railOpen = several && railChoice;
     const ordered = children ? [...subagentGroups(children).active, ...subagentGroups(children).finished] : [];
     const pick = (id: string) => {
       if (!roomy) setRailChoice(false);
