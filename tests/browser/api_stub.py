@@ -883,7 +883,7 @@ names its project (``NOTES.project_of``); check_notes.py reads the writes back."
 
 
 class CliStub:
-    """The computers paired with daedalus-cli and the terminals asking to be (docs/architecture/cli.md).
+    """The computers paired with daedalus-cli and the terminals asking to be.
 
     Every signed-in window reads the pairing requests, to announce one, so every harness answers them;
     by default nobody asks and one laptop is paired. A harness that draws the pairing sheet or the

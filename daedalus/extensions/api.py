@@ -515,7 +515,7 @@ class PresenceBody(BaseModel):
 
     client: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     kind: Literal["browser", "pwa", "telegram", "window", "cli"] = "browser"
-    """``cli`` is the terminal client (``docs/architecture/cli.md``, Presence)."""
+    """``cli`` is the terminal client, ``daedalus-cli``."""
     visible: bool
     focused: bool
     sessions: list[str] = []
@@ -663,7 +663,7 @@ class NewSessionBody(BaseModel):
     kind: Literal["chat", "computer", "chrome", "remote"] = "chat"
     """What the conversation is made for, fixed from here on. ``chrome`` also moves it to the operator's
     Chrome: choosing a Chrome conversation is their yes, as pressing "new" in the side panel is.
-    ``remote`` is a conversation whose tools run on a paired terminal (``docs/architecture/cli.md``)."""
+    ``remote`` is a conversation whose tools run on a paired terminal (``daedalus.remote``)."""
     cwd: str = Field(default="", max_length=api_remote.CWD_MAX)
     """A remote conversation's folder on its device, absolute, as the device spells it."""
     device_id: str = Field(default="", max_length=64)

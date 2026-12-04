@@ -1,7 +1,7 @@
 # Remote hands: the server side of a conversation whose tools run on a terminal
 
-`docs/architecture/cli.md` is the contract with `daedalus-cli`. This document is how the server keeps
-its side of it: how a remote conversation's tool calls reach the operator's machine, what is recorded
+`daedalus-cli`, the command-line client, is developed separately, and the contract with it is kept
+there. This document is how the server keeps its side of it: how a remote conversation's tool calls reach the operator's machine, what is recorded
 about each of them, and what happens to a turn when the terminal goes away in the middle of it.
 
 ## Where a session's tools run

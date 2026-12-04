@@ -53,7 +53,7 @@ class PresenceReport:
     client: str
     """A per-tab id the app keeps in ``sessionStorage``; the same id it sends to ``/api/events``."""
     kind: str = "browser"
-    """browser · pwa · telegram · window · cli (the terminal client, ``docs/architecture/cli.md``)"""
+    """browser · pwa · telegram · window · cli (the terminal client, ``daedalus-cli``)"""
     visible: bool = False
     focused: bool = False
     sessions: tuple[str, ...] = ()

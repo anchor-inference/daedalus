@@ -1,8 +1,8 @@
 """One connected terminal client: the socket, the requests in flight on it, and what the client said it is.
 
-The contract is ``docs/architecture/cli.md`` ("The device connection"). Text frames carry JSON-RPC
-2.0, exactly ptyd's control channel without its length prefix, so the client's executor is ptyd's
-side-channel handlers lifted into the client. The server sends requests (``exec.run``, ``fs.*``,
+This is the device connection of the client contract. Text frames carry JSON-RPC 2.0, exactly
+ptyd's control channel without its length prefix, so the client's executor is ptyd's side-channel
+handlers lifted into the client. The server sends requests (``exec.run``, ``fs.*``,
 ``device.result``); the client answers them and sends notifications (``device.guard``,
 ``device.sessions``, ``exec.output``).
 
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 PROTOCOL = 1
 """The relay protocol this build speaks; ``device.hello`` names the client's."""
 CONTRACT = 1
-"""The contract version of ``docs/architecture/cli.md``, answered in ``device.welcome``."""
+"""The version of the client contract, answered in ``device.welcome``."""
 
 MAX_MESSAGE = 1 << 20
 """The largest text frame either side sends. A longer one is a broken or hostile peer."""

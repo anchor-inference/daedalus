@@ -923,7 +923,7 @@ export type SessionSummary = {
 };
 
 /**
- * Where a remote chat's hands are (docs/architecture/cli.md, "What a session shows about its device"):
+ * Where a remote chat's hands are (daedalus/remote, what a session shows about its device):
  * the device that runs daedalus-cli and the folder it was started in, whether its link is up now, the
  * terminal's own guard, and the turn parked on a tool call while the device is away. The session's
  * view carries `waiting` as the parked calls; a row of the list carries it as a plain yes or no.

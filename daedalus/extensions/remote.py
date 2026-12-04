@@ -3,7 +3,7 @@
 Installs :class:`daedalus.remote.devices.Devices` and :class:`daedalus.remote.control.RemoteControl`
 before the API, which reads them for its door and routes (``api_remote``). In Telegram a terminal that
 asks to pair is announced with Allow and Deny buttons, and ``/devices`` lists the paired ones with a
-Revoke button each. The contract is ``docs/architecture/cli.md``.
+Revoke button each.
 """
 
 from __future__ import annotations
