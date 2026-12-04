@@ -127,9 +127,8 @@ func TestGitRunsInTheAgentImageOverTheDataFolder(t *testing.T) {
 
 func TestAForkOverridesTheRemote(t *testing.T) {
 	t.Setenv("DAEDALUS_GIT_REMOTE", "https://example.invalid/fork")
-	t.Setenv("DAEDALUS_CORE_GIT_REMOTE", "https://example.invalid/core")
-	if botRemote() != "https://example.invalid/fork" || coreRemote() != "https://example.invalid/core" {
-		t.Fatal("the fork remotes are ignored")
+	if botRemote() != "https://example.invalid/fork" {
+		t.Fatal("the fork remote is ignored")
 	}
 }
 

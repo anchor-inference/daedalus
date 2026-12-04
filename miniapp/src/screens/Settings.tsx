@@ -1088,10 +1088,12 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
               {status ? (
                 <>
                   <Row title={t("settings.about.providers")}>{value(status.providers?.length ? status.providers.join(", ") : "—")}</Row>
+                  {/* The core is a pinned dependency, not a checkout: its version is what identifies it, and the
+                      process itself reports it, with or without a supervisor beside it. */}
+                  {status.core_version ? <Row title={t("settings.about.core")}>{value(String(status.core_version), true)}</Row> : null}
                   {status.supervisor ? (
                     <>
                       <Row title={t("settings.about.bot")}>{value(String(status.supervisor.bot).slice(0, 10), true)}</Row>
-                      <Row title={t("settings.about.core")}>{value(String(status.supervisor.core).slice(0, 10), true)}</Row>
                       <Row title={t("settings.about.process")}>{value(t(status.supervisor.child_running ? "settings.about.running" : "settings.about.stopped"))}</Row>
                     </>
                   ) : (

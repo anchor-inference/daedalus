@@ -241,18 +241,18 @@ def publish(capabilities: Capabilities, state_dir: Path) -> None:
 
 def _probe(settings: Settings) -> tuple[dict[str, bool], list[str]]:
     """What is present, and one line per finding."""
-    bot, core = settings.bot_repo_dir, settings.core_repo_dir
+    bot = settings.bot_repo_dir
     found = {
-        "checkouts": writable_checkout(bot) and writable_checkout(core),
+        "checkouts": writable_checkout(bot),
         "token": bool(settings.github_token.strip()),
-        "remotes": has_origin(bot) and has_origin(core),
+        "remotes": has_origin(bot),
         "rebuild": bool(rebuild_channel(settings)),
     }
     channel = rebuild_channel(settings)
     reasons = [
-        "both repositories are writable git checkouts" if found["checkouts"] else "the host and core repositories are not both writable git checkouts",
+        "the host repository is a writable git checkout" if found["checkouts"] else "the host repository is not a writable git checkout",
         "a GitHub token is configured" if found["token"] else "no GitHub token is configured",
-        "both checkouts have an origin remote" if found["remotes"] else "the checkouts have no origin remote to push to",
+        "the checkout has an origin remote" if found["remotes"] else "the checkout has no origin remote to push to",
         f"a rebuild reaches the running process through {channel}" if channel else "nothing can deliver a new build to the running process",
     ]
     return found, reasons
@@ -260,11 +260,11 @@ def _probe(settings: Settings) -> tuple[dict[str, bool], list[str]]:
 
 _PREREQUISITES: dict[SelfDevMode, tuple[tuple[str, str], ...]] = {
     "off": (),
-    "local": (("checkouts", "a writable git checkout of the host and the core"),),
+    "local": (("checkouts", "a writable git checkout of the host"),),
     "server": (
-        ("checkouts", "a writable git checkout of the host and the core"),
+        ("checkouts", "a writable git checkout of the host"),
         ("token", "a GitHub token"),
-        ("remotes", "an origin remote on both checkouts"),
+        ("remotes", "an origin remote on the checkout"),
         ("rebuild", "a rebuild channel (the supervisor socket or the compose rebuilder)"),
     ),
 }

@@ -8,7 +8,6 @@ ROOT="$(pwd)"
 ENV_FILE="$ROOT/.env"
 SECRETS_DIR="$(cd .. && pwd)/daedalus-secrets"
 SECRETS_FILE="$SECRETS_DIR/keyproxy.env"
-CORE_DIR="$(cd .. && pwd)/protocore-exp"
 
 say() { printf '\n%s\n' "$*"; }
 current() { grep -E "^$1=" "$2" 2>/dev/null | head -1 | cut -d= -f2- || true; }
@@ -33,7 +32,6 @@ PY
 say "Daedalus setup. Values go to $ENV_FILE and $SECRETS_FILE."
 command -v docker >/dev/null || { echo "docker is not installed"; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "docker compose is not available"; exit 1; }
-[ -d "$CORE_DIR" ] || { say "The core checkout is missing: cloning protocore-exp next to this repository."; git clone -q https://github.com/anchor-inference/protocore-exp "$CORE_DIR"; }
 [ -t 0 ] || { echo "setup.sh asks questions: run it in a terminal"; exit 1; }
 [ -f "$ENV_FILE" ] || cp deploy/env.example "$ENV_FILE"
 chmod 600 "$ENV_FILE"
@@ -117,7 +115,7 @@ print("WebSearch will ask, in order: " + " → ".join(order))
 PY
 
 say "4/6 GitHub and the app"
-ask GITHUB_TOKEN "Fine-grained GitHub token for the two agent repositories (pull requests + contents); empty disables self-development" secret
+ask GITHUB_TOKEN "Fine-grained GitHub token for the agent repository (pull requests + contents); empty disables self-development" secret
 ask MINIAPP_PUBLIC_URL "Public HTTPS address of the app (a reverse proxy in front of port 8765); empty for LAN only"
 if [ -z "$(current SEARXNG_SECRET "$ENV_FILE")" ]; then
   python3 - "$ENV_FILE" <<'PY'
@@ -126,11 +124,11 @@ p = pathlib.Path(sys.argv[1]); text = p.read_text()
 p.write_text(re.sub(r"^SEARXNG_SECRET=.*$", f"SEARXNG_SECRET={secrets.token_hex(24)}", text, count=1, flags=re.M))
 PY
 fi
-python3 - "$ENV_FILE" "$ROOT" "$CORE_DIR" <<'PY'
+python3 - "$ENV_FILE" "$ROOT" <<'PY'
 import sys, pathlib, re
-path, root, core = sys.argv[1], sys.argv[2], sys.argv[3]
+path, root = sys.argv[1], sys.argv[2]
 p = pathlib.Path(path); text = p.read_text()
-for var, value in (("DAEDALUS_COMPOSE_PROJECT_DIR", root), ("DAEDALUS_COMPOSE_FILE", f"{root}/deploy/compose.yaml"), ("DAEDALUS_CORE_PROJECT_DIR", core)):
+for var, value in (("DAEDALUS_COMPOSE_PROJECT_DIR", root), ("DAEDALUS_COMPOSE_FILE", f"{root}/deploy/compose.yaml")):
     text = re.sub(rf"^{var}=.*$", f"{var}={value}", text, count=1, flags=re.M) if re.search(rf"^{var}=", text, re.M) else text + f"\n{var}={value}"
 p.write_text(text)
 PY

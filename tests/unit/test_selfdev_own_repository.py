@@ -51,7 +51,7 @@ def _checkout(root: Path) -> tuple[Path, Path]:
 
 def _selfdev(root: Path, repo: Path, db: Database, mode: str = "server") -> SelfDevelopment:
     settings = Settings(  # type: ignore[call-arg]
-        _env_file=None, state_dir=root / "state", workspaces_dir=root / "workspaces", bot_repo_dir=repo, core_repo_dir=repo,
+        _env_file=None, state_dir=root / "state", workspaces_dir=root / "workspaces", bot_repo_dir=repo,
         telegram_bot_token="", owner_user_id=0, api_port=0,
     )
     app = SimpleNamespace(settings=settings, config=RuntimeConfig(), db=db, manager=None, front=None, extensions={}, notifications=None, guard=None)
@@ -85,8 +85,8 @@ async def test_the_whole_cycle_runs_with_the_checkouts_git_read_only(tmp_path: P
         refused = subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "agent/mine", str(tmp_path / "mine")], capture_output=True, text=True)
         assert refused.returncode != 0
 
-        worktree = await selfdev.workspace("bot", "greeting")
-        spec = selfdev.repo("bot")
+        worktree = await selfdev.workspace("greeting")
+        spec = selfdev.spec
         assert worktree == spec.worktrees / "greeting"
         assert spec.repository in Path(_git(worktree, "rev-parse", "--absolute-git-dir").strip()).parents
         (worktree / "daedalus" / "app.py").write_text("HELLO = 'hello there'\n", encoding="utf-8")
@@ -95,7 +95,7 @@ async def test_the_whole_cycle_runs_with_the_checkouts_git_read_only(tmp_path: P
         await selfdev.git(spec, "push", "-u", "origin", "agent/greeting", "--force-with-lease", cwd=worktree)
         assert _git(origin, "rev-parse", "agent/greeting").strip() == _git(worktree, "rev-parse", "HEAD").strip()
         # A second worktree reuses the repository and sees the remote's new branch.
-        await selfdev.workspace("bot", "another")
+        await selfdev.workspace("another")
         assert _git(spec.repository, "rev-parse", "origin/agent/greeting").strip() == _git(worktree, "rev-parse", "HEAD").strip()
     finally:
         _writable(repo / ".git")
@@ -105,20 +105,20 @@ async def test_the_whole_cycle_runs_with_the_checkouts_git_read_only(tmp_path: P
 async def test_a_session_is_given_nothing_of_the_checkout_to_write(tmp_path: Path, db: Database) -> None:
     repo, _origin = _checkout(tmp_path)
     selfdev = _selfdev(tmp_path, repo, db)
-    worktree = await selfdev.workspace("bot", "greeting")
+    worktree = await selfdev.workspace("greeting")
     paths = worktree_writable_paths(worktree)
     assert worktree in paths
     assert not [p for p in paths if p == repo or repo in p.parents]
     # What a commit there writes is in the agent's own repository.
-    assert selfdev.repo("bot").repository / "objects" in paths
+    assert selfdev.spec.repository / "objects" in paths
 
 
 async def test_local_mode_lands_the_commit_on_the_checkouts_branch_and_nothing_else(tmp_path: Path, db: Database) -> None:
     repo, _origin = _checkout(tmp_path)
     _git(repo, "remote", "remove", "origin")
     selfdev = _selfdev(tmp_path, repo, db, mode="local")
-    spec = selfdev.repo("bot")
-    worktree = await selfdev.workspace("bot", "greeting")
+    spec = selfdev.spec
+    worktree = await selfdev.workspace("greeting")
     (worktree / "daedalus" / "app.py").write_text("HELLO = 'hello there'\n", encoding="utf-8")
     _git(worktree, "commit", "-qam", "A warmer greeting")
     # The operator committed on the running branch meanwhile: the agent's branch is rebased onto it.
@@ -134,7 +134,7 @@ async def test_local_mode_lands_the_commit_on_the_checkouts_branch_and_nothing_e
 async def test_worktrees_cut_from_the_checkout_are_adopted_with_their_work(tmp_path: Path, db: Database) -> None:
     repo, _origin = _checkout(tmp_path)
     selfdev = _selfdev(tmp_path, repo, db)
-    spec = selfdev.repo("bot")
+    spec = selfdev.spec
     spec.worktrees.mkdir(parents=True)
     # The old shape: committed work on agent/old, and an edit never committed.
     old = spec.worktrees / "old"
@@ -195,7 +195,7 @@ def test_operator_git_dirs_follow_a_checkout_that_is_itself_a_worktree(tmp_path:
 async def test_in_the_sandbox_a_worktree_cannot_be_cut_in_the_checkout_and_self_development_still_commits(tmp_path: Path, db: Database) -> None:
     repo, _origin = _checkout(tmp_path)
     selfdev = _selfdev(tmp_path, repo, db)
-    worktree = await selfdev.workspace("bot", "greeting")
+    worktree = await selfdev.workspace("greeting")
     # The control: without the seal, a session whose walls include the checkout does write its .git.
     probe = await asyncio.to_thread(_sandboxed, f"touch {repo}/.git/probe", writable=[repo], sealed=[])
     assert probe.returncode == 0 and (repo / ".git" / "probe").is_file()
@@ -268,7 +268,7 @@ async def test_a_new_self_development_worktree_gets_what_the_checkouts_include_n
     (repo / ".env").write_text("API_PORT=1\n", encoding="utf-8")
     selfdev = _selfdev(tmp_path, repo, db)
 
-    worktree = await selfdev.workspace("bot", "greeting")
+    worktree = await selfdev.workspace("greeting")
 
     assert (worktree / ".env").read_text(encoding="utf-8") == "API_PORT=1\n"
     assert _git(worktree, "status", "--porcelain") == ""

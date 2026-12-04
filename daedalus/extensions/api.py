@@ -48,7 +48,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from daedalus import public_address
+from daedalus import core_version, public_address
 from daedalus.browser.model import USER as BROWSER_USER
 from daedalus.browser.panel import EXTENSION_ID, hold_in_chrome, mark_panel_session
 from daedalus.config import (
@@ -6600,6 +6600,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "model": app.config.model.model_dump(),
             "providers": list(manager.providers.available()),
             "supervisor": supervisor,
+            "core_version": core_version(),
             "budget_exceeded": manager.budget_exceeded(),
             "sessions": await manager.list_sessions(limit=50),
             "notifications": await app.notifications.summary() if app.notifications is not None else {"unseen": 0, "needs_you": 0},

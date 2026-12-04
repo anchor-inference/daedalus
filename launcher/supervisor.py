@@ -5,7 +5,7 @@ Responsibilities, and nothing more:
 
 * start the bot and restart it when it dies (with backoff);
 * on ``rebuild``: preflight ``origin/main`` on a candidate checkout while the bot keeps
-  running, then move both repositories to it and restart; a revision that fails the
+  running, then move the checkout to it and restart; a revision that fails the
   preflight never touches the running bot;
 * on ``restart``: apply what the checkout already holds. Where the checkout is the only
   place a change lives (no remote to pull from), the same preflight runs on a detached
@@ -42,7 +42,6 @@ from pathlib import Path
 from typing import Any
 
 BOT_REPO = Path(os.environ.get("DAEDALUS_BOT_REPO", "/srv/daedalus"))
-CORE_REPO = Path(os.environ.get("DAEDALUS_CORE_REPO", "/srv/protocore-exp"))
 STATE = Path(os.environ.get("DAEDALUS_STATE", "/srv/state"))
 WORKSPACES = Path(os.environ.get("DAEDALUS_WORKSPACES", "/srv/workspaces"))
 SOCKET = Path(os.environ.get("DAEDALUS_SUPERVISOR_SOCKET", "/run/daedalus/supervisor.sock"))
@@ -82,10 +81,10 @@ DEPENDENCY_FILES = ("uv.lock", "pyproject.toml")
 """A change to one of these is the only reason to sync the virtualenv: it lives on a volume that outlives the
 container, so syncing it when nothing declared a dependency is minutes of waiting for no difference."""
 CANDIDATE = STATE / "preflight"
-"""Detached checkouts of the revision about to run, one per repository under the names the running checkouts
-have, so the bot repository's ``../protocore-exp`` path dependency resolves to the candidate core. The
-preflight runs here while the bot keeps serving on the old revision; the running checkouts move only once it
-passes."""
+"""A detached checkout of the revision about to run, under the name the running checkout has. The preflight
+runs here while the bot keeps serving on the old revision; the running checkout moves only once it passes.
+The core is not a checkout: it is a pinned dependency in the lock, so the candidate's core is whatever
+version the candidate's ``uv.lock`` names, installed by the preflight's own sync."""
 VENV = Path(os.environ.get("UV_PROJECT_ENVIRONMENT", "/srv/venv"))
 PREFLIGHT_VENV = Path(os.environ.get("DAEDALUS_PREFLIGHT_VENV", str(STATE / "preflight-venv")))
 """The environment the preflight runs in, and the only one it may write to. The bot's own virtualenv is
@@ -184,7 +183,6 @@ def bot_env() -> dict[str, str]:
     env.update(
         {
             "BOT_REPO_DIR": str(BOT_REPO),
-            "CORE_REPO_DIR": str(CORE_REPO),
             "STATE_DIR": str(STATE),
             "WORKSPACES_DIR": str(WORKSPACES),
             "SUPERVISOR_SOCKET": str(SOCKET),
@@ -273,21 +271,78 @@ def load_history() -> list[dict[str, Any]]:
     return []
 
 
-def record_good(bot: str | None = None, core: str | None = None) -> None:
+def record_good(bot: str | None = None) -> None:
     """Record a revision that has run for two healthy minutes.
 
-    The shas are passed in, not read from the checkout: where a change lands in the checkout while the
+    The sha is passed in, not read from the checkout: where a change lands in the checkout while the
     old process is still serving — which is exactly what local self-development does — reading HEAD here
     would mark a revision known-good that has never started, and the automatic rollback trusts this list.
+    The bot commit is the whole of the record: the core it ran on is the version that commit's lock pins.
     """
     GOOD_DIR.mkdir(parents=True, exist_ok=True)
     history = load_history()
-    entry = {"bot": bot or head(BOT_REPO), "core": core or head(CORE_REPO), "at": datetime.now(UTC).isoformat()}
-    if history and history[-1]["bot"] == entry["bot"] and history[-1]["core"] == entry["core"]:
+    entry = {"bot": bot or head(BOT_REPO), "at": datetime.now(UTC).isoformat()}
+    if history and history[-1]["bot"] == entry["bot"]:
         return
     history.append(entry)
     HISTORY.write_text(json.dumps(history[-50:], indent=2))
-    log(f"recorded known-good bot={entry['bot'][:10]} core={entry['core'][:10]}")
+    log(f"recorded known-good bot={entry['bot'][:10]}")
+
+
+def migrate_history() -> None:
+    """Rewrite a known-good history recorded while the core was a checkout of its own.
+
+    Such entries carry a ``core`` commit beside the bot's. The history outlives the code that wrote it,
+    so it is rewritten once, at start, to the shape everything else reads: the core field goes, and two
+    entries that now name the same bot commit — the core alone had moved between them — become the later
+    one. An entry without a bot commit names nothing that can be checked out and is dropped."""
+    history = load_history()
+    if not any(isinstance(entry, dict) and set(entry) - {"bot", "at"} for entry in history):
+        return
+    migrated: list[dict[str, Any]] = []
+    for entry in history:
+        if not isinstance(entry, dict) or not isinstance(entry.get("bot"), str):
+            continue
+        kept = {"bot": entry["bot"], "at": str(entry.get("at") or "")}
+        if migrated and migrated[-1]["bot"] == kept["bot"]:
+            migrated[-1] = kept
+        else:
+            migrated.append(kept)
+    HISTORY.write_text(json.dumps(migrated, indent=2))
+    log(f"known-good history rewritten without core checkouts: {len(history)} entries to {len(migrated)}")
+
+
+CORE_CHECKOUT_NAME = "protocore-exp"
+"""The directory the core used to be checked out in, beside the bot."""
+
+
+def drop_core_checkout_path(venv: Path) -> None:
+    """Take the old core checkout off the interpreter's path in a virtualenv that outlived it.
+
+    The environment on the volume was built when the core was a source checkout put on the path by a
+    ``.pth`` line (the image's, naming /srv/protocore-exp, or an editable install's, naming the clone
+    beside a native checkout). The installed wheel shadows it — site-packages comes before what a
+    ``.pth`` appends — but a path to a directory nobody updates any more is a second, stale core one
+    deleted wheel away from being imported. Only the line goes: the directory it names is the operator's
+    and is left where it is."""
+    sites = [*venv.glob("lib/python3*/site-packages"), venv / "Lib" / "site-packages"]
+    for pth in (path for site in sites for path in site.glob("*.pth")):
+        try:
+            lines = pth.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        kept = [line for line in lines if Path(line.strip()).name != CORE_CHECKOUT_NAME]
+        if len(kept) == len(lines):
+            continue
+        try:
+            if any(line.strip() for line in kept):
+                pth.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            else:
+                pth.unlink()
+        except OSError as exc:
+            log(f"the old core checkout is still on the path in {pth}: {exc}")
+            continue
+        log(f"the old core checkout is no longer on the path ({pth.name})")
 
 
 def git_dir(repo: Path) -> Path | None:
@@ -471,17 +526,17 @@ def sync_venv_if_stale(repo: Path, *, venv: Path | None = None) -> bool:
     return True
 
 
-def needs_dependency_sync(changed: set[str], core_changed: set[str] | None = None) -> bool:
+def needs_dependency_sync(changed: set[str]) -> bool:
     """Whether the virtualenv has to be synced before this revision can run.
 
-    One reason, and no others: the revision declares different dependencies — in the bot repository or
-    in the core it is built on, which is a path dependency and so declares into the same environment.
-    The state of the virtualenv is deliberately not a reason: the preflight has a virtualenv of its own
-    and never asks the running one for a test runner, so a sync here only ever happens because a
-    dependency really moved. Otherwise the environment on the volume is left exactly as it is, which is
-    the point of keeping it on a volume at all.
+    One reason, and no others: the revision declares different dependencies, the core among them — it is
+    a pinned wheel in the lock, so a new core is a changed ``uv.lock`` like any other dependency. The
+    state of the virtualenv is deliberately not a reason: the preflight has a virtualenv of its own and
+    never asks the running one for a test runner, so a sync here only ever happens because a dependency
+    really moved. Otherwise the environment on the volume is left exactly as it is, which is the point of
+    keeping it on a volume at all.
     """
-    return any(path in changed for path in DEPENDENCY_FILES) or any(path in (core_changed or set()) for path in DEPENDENCY_FILES)
+    return any(path in changed for path in DEPENDENCY_FILES)
 
 
 def unhealthy_boots(history: list[float], now: float, *, window: float = BOOT_WINDOW_SECONDS) -> list[float]:
@@ -546,6 +601,9 @@ def install_from_candidate(repo: Path) -> tuple[bool, str]:
     code, out = run(sync_argv(), cwd=repo, timeout=1200)
     if code != 0:
         return False, out
+    # Stamped like a start's sync, or the next start would find the stamp stale and sync once more.
+    with contextlib.suppress(OSError):
+        VENV_STAMP.write_text(dependency_digest(repo))
     built = candidate_dir(repo) / "miniapp" / "dist"
     if built.is_dir():
         target = repo / "miniapp" / "dist"
@@ -746,10 +804,12 @@ class Supervisor:
         except (OSError, ValueError) as exc:
             log(f"dependency state could not be read: {exc}")
         self.running_revision = ""
-        self.running_core = ""
-        """The commits the child was started on. Not the last known-good one: a revision becomes known-good
+        """The commit the child was started on. Not the last known-good one: a revision becomes known-good
         only after two healthy minutes, and a change refused before then would otherwise be taken back out
         past a change that is already running."""
+        self.running_core = ""
+        """The core version installed in the environment the child was started in: what a successor
+        reports to the update drain, which the host checks against the core it actually imported."""
         self.tried_revisions: set[str] = set()
         """Revisions the automatic rollback has already gone back to since the last healthy start."""
         self.failed_boots: list[float] = []
@@ -763,19 +823,24 @@ class Supervisor:
         outlives every restart of the bot and is up for the whole time this supervisor is."""
         log(f"self-development mode: {self.mode} (configured {CONFIGURED_MODE})")
 
-    async def _drain_before_stop(self, bot_sha: str, core_sha: str, transcript: str,
+    async def _drain_before_stop(self, bot_sha: str, checkout: Path, transcript: str,
                                  *, policy: str | None = None) -> dict[str, Any]:
-        """Require the running host's durable commitment before stopping its process tree."""
+        """Require the running host's durable commitment before stopping its process tree.
+
+        The candidate is the bot commit and the core version the lock of ``checkout`` — the tree that
+        holds that commit — names: the version the start after this one syncs the environment to."""
         child = self.child
         if child is None or child.returncode is not None:
             raise update_drain.DrainRefused('the running host cannot confirm an update drain')
+        core_version = update_drain.locked_core_version(checkout)
+        if not core_version:
+            raise update_drain.DrainRefused('the candidate lock names no core version')
         policy = policy or os.environ.get('DAEDALUS_UPDATE_DRAIN_POLICY', 'stop_all')
         client = update_drain.UpdateDrainClient(STATE)
         def verify(references: list[dict[str, Any]]) -> str:
             return update_drain.verify_candidate_checkpoints(
-                STATE, candidate_dir(BOT_REPO), candidate_dir(CORE_REPO), PREFLIGHT_VENV,
-                bot_sha, core_sha, references)
-        receipt = await client.commit(bot_sha, core_sha, transcript, policy=policy,
+                STATE, candidate_dir(BOT_REPO), PREFLIGHT_VENV, bot_sha, core_version, references)
+        receipt = await client.commit(bot_sha, core_version, transcript, policy=policy,
                                       verify_checkpoints=verify if policy == 'checkpoint_supported' else None)
         if self.child is not child or child.returncode is not None:
             raise update_drain.DrainRefused('the child changed after update commitment')
@@ -807,8 +872,8 @@ class Supervisor:
             self.child = await asyncio.create_subprocess_exec(
                 *shlex.split(BOT_CMD, posix=False), cwd=str(BOT_REPO), env=bot_env(), creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
             )
-        self.running_revision, self.running_core = head(BOT_REPO), head(CORE_REPO)
-        log(f"bot started pid={self.child.pid} bot={self.running_revision[:10]} core={self.running_core[:10]}")
+        self.running_revision, self.running_core = head(BOT_REPO), update_drain.installed_core_version(VENV)
+        log(f"bot started pid={self.child.pid} bot={self.running_revision[:10]} core={self.running_core or 'unknown'}")
 
     async def stop_child(self, *, graceful_seconds: float = 25.0) -> None:
         child = self.child
@@ -828,10 +893,10 @@ class Supervisor:
                 pass
             await child.wait()
 
-    async def _record_good_when_healthy(self, child: asyncio.subprocess.Process, bot: str, core: str) -> None:
+    async def _record_good_when_healthy(self, child: asyncio.subprocess.Process, bot: str) -> None:
         await asyncio.sleep(HEALTHY_SECONDS)
         if child.returncode is None:
-            record_good(bot, core)
+            record_good(bot)
 
     async def _recover_successor(self, child: asyncio.subprocess.Process, bot: str, core: str) -> None:
         """Reconcile a predecessor's committed update after this child serves its API."""
@@ -851,11 +916,15 @@ class Supervisor:
 
     async def run_loop(self) -> None:
         while self.want_running:
+            # Every start, not only the supervisor's first: a rollback, a local change or a rebuild may
+            # have moved the checkout to a lock that pins other dependencies — a different core among
+            # them — and the stamp makes this a digest of two files when nothing moved.
+            await asyncio.to_thread(sync_venv_if_stale, BOT_REPO)
             await self.start_child()
             assert self.child is not None
             if self.health_task is not None:
                 self.health_task.cancel()
-            self.health_task = asyncio.create_task(self._record_good_when_healthy(self.child, self.running_revision, self.running_core))
+            self.health_task = asyncio.create_task(self._record_good_when_healthy(self.child, self.running_revision))
             if self.recovery_task is not None:
                 self.recovery_task.cancel()
             self.recovery_task = asyncio.create_task(self._recover_successor(
@@ -913,7 +982,7 @@ class Supervisor:
         them, because the choice is only ever "the newest that is not the one that just died".
         """
         async with self.lock:
-            broken, broken_core = head(BOT_REPO), head(CORE_REPO)
+            broken = head(BOT_REPO)
             self.tried_revisions.add(broken)
             history = load_history()
             target = next((h for h in reversed(history) if h["bot"] not in self.tried_revisions), None)
@@ -921,24 +990,26 @@ class Supervisor:
                 write_result("no_rollback", broken, f"{BOOT_THRESHOLD} failed boots and no earlier known-good revision left to go back to")
                 log("no known-good revision left that has not already been tried; staying where we are")
                 return False
+            ok, out = await asyncio.to_thread(prepare_candidate, BOT_REPO, target["bot"])
+            if not ok:
+                log(f"automatic rollback refused: the known-good revision cannot be checked out: {out[-300:]}")
+                return False
             try:
-                await self._drain_before_stop(target['bot'], target['core'], 'known-good automatic rollback')
+                await self._drain_before_stop(target['bot'], candidate_dir(BOT_REPO), 'known-good automatic rollback')
             except update_drain.DrainRefused as exc:
                 log(f"automatic rollback refused: {exc}")
                 return False
             self.tried_revisions.add(target["bot"])
-            self._checkout(target["bot"], target["core"])
-            changed = self._changed_files(target["bot"], broken)
-            core_changed = self._changed_files(target["core"], broken_core, CORE_REPO)
-            if needs_dependency_sync(changed, core_changed):
-                await asyncio.to_thread(lambda: run(["uv", "sync", "--frozen", "--inexact"], cwd=BOT_REPO, timeout=1200))
+            # The environment follows at the next start (run_loop syncs a stale one), so a known-good
+            # revision that pinned another core gets that core back with it.
+            self._checkout(target["bot"])
             write_result(
                 "rolled_back",
                 broken,
                 f"{BOOT_THRESHOLD} starts in a row died within {HEALTHY_SECONDS}s, so the change was reversed: "
                 f"bot {broken[:10]} → {target['bot'][:10]} (known good since {target['at']}). The commit is still in the checkout's history.",
             )
-            log(f"rolled back to bot={target['bot'][:10]} core={target['core'][:10]}")
+            log(f"rolled back to bot={target['bot'][:10]}")
             return True
 
     # -- operations -----------------------------------------------------------------
@@ -963,9 +1034,9 @@ class Supervisor:
 
     async def _restart_remote(self, reason: str) -> None:
         async with self.lock:
-            target, target_core = head(BOT_REPO), head(CORE_REPO)
+            target = head(BOT_REPO)
             try:
-                await self._drain_before_stop(target, target_core, f'restart of checked checkout: {reason}')
+                await self._drain_before_stop(target, BOT_REPO, f'restart of checked checkout: {reason}')
             except update_drain.DrainRefused as exc:
                 write_result('drain_refused', target, str(exc))
                 return
@@ -975,37 +1046,34 @@ class Supervisor:
     async def _apply_local(self, reason: str) -> None:
         """Preflight the commit in the checkout and restart on it; keep the running one if it fails."""
         async with self.lock:
-            target, target_core = head(BOT_REPO), head(CORE_REPO)
+            target = head(BOT_REPO)
             history = load_history()
             previous = self.running_revision or (history[-1]["bot"] if history else target)
-            previous_core = self.running_core or (history[-1]["core"] if history else target_core)
-            log(f"restart requested: {reason} (bot {previous[:10]} → {target[:10]}, core {previous_core[:10]} → {target_core[:10]})")
+            log(f"restart requested: {reason} (bot {previous[:10]} → {target[:10]})")
             changed = self._changed_files(previous, target)
-            core_changed = self._changed_files(previous_core, target_core, CORE_REPO)
             stopped = False
             try:
-                for repo in (BOT_REPO, CORE_REPO):
-                    ok, out = await asyncio.to_thread(prepare_candidate, repo, head(repo))
-                    if not ok:
-                        write_result("preflight_failed", target, f"a checkout of the change could not be made: {out[-800:]}")
-                        return
-                sync = needs_dependency_sync(changed, core_changed)
+                ok, out = await asyncio.to_thread(prepare_candidate, BOT_REPO, target)
+                if not ok:
+                    write_result("preflight_failed", target, f"a checkout of the change could not be made: {out[-800:]}")
+                    return
+                sync = needs_dependency_sync(changed)
                 ok, transcript = await asyncio.to_thread(preflight, candidate_dir(BOT_REPO), sync=sync)
                 if not ok:
                     log("preflight failed on the local change; the running bot is untouched")
                     FAILED.parent.mkdir(parents=True, exist_ok=True)
-                    FAILED.write_text(f"restart ({reason}) failed preflight at {datetime.now(UTC).isoformat()}\nthe bot kept running on bot={previous[:10]} core={previous_core[:10]}\n\n{transcript[-6000:]}")
-                    await self._revert_to({BOT_REPO: previous, CORE_REPO: previous_core}, {BOT_REPO: target, CORE_REPO: target_core}, transcript)
+                    FAILED.write_text(f"restart ({reason}) failed preflight at {datetime.now(UTC).isoformat()}\nthe bot kept running on bot={previous[:10]}\n\n{transcript[-6000:]}")
+                    await self._revert_to(previous, target, transcript)
                     return
                 FAILED.unlink(missing_ok=True)
                 detail = "the change is live"
-                if needs_new_image(changed | core_changed):
+                if needs_new_image(changed):
                     # The environment itself changed, and nothing here can replace it: say so rather than
                     # asking a rebuilder that a local installation does not have.
                     detail = "the code change is live, but this change also rewrites the image (the Dockerfile, the packages or the supervisor). Run an update to build a new image; until then the old environment is what runs."
                     log("the change touches the image; no rebuild is attempted in local mode")
                 try:
-                    await self._drain_before_stop(target, target_core, transcript)
+                    await self._drain_before_stop(target, candidate_dir(BOT_REPO), transcript)
                 except update_drain.DrainRefused as exc:
                     write_result('drain_refused', target, str(exc))
                     return
@@ -1018,31 +1086,26 @@ class Supervisor:
                 if stopped:
                     self.restart_requested.set()
 
-    async def _revert_to(self, running: dict[Path, str], broken: dict[Path, str], transcript: str) -> None:
-        """Put both checkouts back to what the running process is on.
+    async def _revert_to(self, running: str, broken: str, transcript: str) -> None:
+        """Put the checkout back to what the running process is on.
 
         The preflight ran on a copy, so nothing that failed has run — but the commit is in the checkout,
-        and the next start would pick it up without anyone asking for it. That is as true of the core as
-        it is of the bot: a change the agent applied to the core alone leaves the bot's HEAD where it was,
-        and reverting only the bot would leave a refused core commit in place for the next start — any
-        start, for any reason — to run unchecked. The target is the revision the child was started on,
-        which is the state the refusal has to restore; the last known-good commit is a different thing and
-        may be older than a change that is already running. The refused commits themselves are not lost:
-        the branches the agent committed on still point at them.
+        and the next start — any start, for any reason — would pick it up unchecked. The target is the
+        revision the child was started on, which is the state the refusal has to restore; the last
+        known-good commit is a different thing and may be older than a change that is already running.
+        The refused commit itself is not lost: the branch the agent committed on still points at it.
         """
         moved: list[str] = []
         notes: list[str] = []
-        for repo, was in running.items():
-            if not was or was == "unknown" or was == broken.get(repo):
-                continue
-            code, out = git(repo, "reset", "--hard", was)
+        if running and running != "unknown" and running != broken:
+            code, out = git(BOT_REPO, "reset", "--hard", running)
             if code == 0:
-                moved.append(f"{repo.name} back to {was[:10]}")
+                moved.append(f"{BOT_REPO.name} back to {running[:10]}")
             else:
-                notes.append(f"The {repo.name} checkout could not be moved back ({out[-300:]}); it still holds the change.")
+                notes.append(f"The {BOT_REPO.name} checkout could not be moved back ({out[-300:]}); it still holds the change.")
         headline = f"the checks did not pass, so the change was not applied and the checkout was put back ({', '.join(moved)}), which is what is running." if moved else "the checks did not pass, so the change was not applied:"
         detail = " ".join([headline, *notes])
-        write_result("preflight_failed", broken[BOT_REPO], f"{detail}\n\n{transcript[-1500:]}")
+        write_result("preflight_failed", broken, f"{detail}\n\n{transcript[-1500:]}")
 
     async def rebuild(self, reason: str) -> str:
         """Acknowledge at once; the work runs in the background and reports through LAST_REBUILD.
@@ -1080,86 +1143,80 @@ class Supervisor:
     async def _rebuild_locked(self, reason: str) -> None:
         async with self.lock:
             log(f"rebuild requested: {reason}")
-            previous = {"bot": head(BOT_REPO), "core": head(CORE_REPO)}
+            previous = head(BOT_REPO)
             outcome = "unknown"
             stopped = False
             try:
-                for repo in (BOT_REPO, CORE_REPO):
-                    code, out = git(repo, "fetch", "--prune", "origin")
-                    if code != 0:
-                        outcome = f"fetch failed in {repo}: {out[-500:]}"
-                        return
+                code, out = git(BOT_REPO, "fetch", "--prune", "origin")
+                if code != 0:
+                    outcome = f"fetch failed in {BOT_REPO}: {out[-500:]}"
+                    return
                 code, out = git(BOT_REPO, "rev-parse", "origin/main")
                 incoming = out.strip() if code == 0 else "unknown"
-                code, out = git(CORE_REPO, "rev-parse", "origin/main")
-                incoming_core = out.strip() if code == 0 else "unknown"
-                changed = self._changed_files(previous["bot"], incoming)
+                changed = self._changed_files(previous, incoming)
                 if any(path in changed for path in REBUILD_TRIGGER_FILES) or any(path.startswith("launcher/") for path in changed):
                     # The image itself changes: the rebuilder replaces the container from origin/main.
                     if not rebuilder_alive():
                         outcome = 'image rebuild refused: no live rebuilder can replace the container'
                         return
-                    for repo in (BOT_REPO, CORE_REPO):
-                        ok, out = await asyncio.to_thread(prepare_candidate, repo)
-                        if not ok:
-                            outcome = f'candidate checkout failed for {repo.name}: {out[-500:]}'
-                            return
+                    ok, out = await asyncio.to_thread(prepare_candidate, BOT_REPO)
+                    if not ok:
+                        outcome = f'candidate checkout failed for {BOT_REPO.name}: {out[-500:]}'
+                        return
                     ok, transcript = await asyncio.to_thread(preflight, candidate_dir(BOT_REPO))
                     if not ok:
                         outcome = 'image rebuild refused: candidate preflight failed'
                         return
                     try:
-                        await self._drain_before_stop(incoming, incoming_core, transcript)
+                        await self._drain_before_stop(incoming, candidate_dir(BOT_REPO), transcript)
                     except update_drain.DrainRefused as exc:
                         outcome = f'image rebuild drain refused: {exc}'
                         return
                     await self.stop_child()
                     stopped = True
-                    for repo in (BOT_REPO, CORE_REPO):
-                        git(repo, "reset", "--hard", "origin/main")
+                    git(BOT_REPO, "reset", "--hard", "origin/main")
                     if self._request_image_rebuild():
                         self.queued_rebuild = None  # this container is going away; the new one starts from origin/main
                         outcome = "image rebuild requested; the container will be replaced by the rebuilder"
                         return
                     log("image rebuild needed but no rebuilder is configured; continuing in place")
-                    self._checkout(previous["bot"], previous["core"])
-                for repo in (BOT_REPO, CORE_REPO):
-                    ok, out = await asyncio.to_thread(prepare_candidate, repo)
-                    if not ok:
-                        outcome = f"candidate checkout failed for {repo.name}: {out[-500:]}"
-                        return
+                    self._checkout(previous)
+                ok, out = await asyncio.to_thread(prepare_candidate, BOT_REPO)
+                if not ok:
+                    outcome = f"candidate checkout failed for {BOT_REPO.name}: {out[-500:]}"
+                    return
                 ok, transcript = await asyncio.to_thread(preflight, candidate_dir(BOT_REPO))
                 if not ok:
                     log("preflight failed on the candidate; the running bot is untouched")
                     FAILED.parent.mkdir(parents=True, exist_ok=True)
                     FAILED.write_text(
                         f"rebuild ({reason}) failed preflight at {datetime.now(UTC).isoformat()}\n"
-                        f"the bot kept running on bot={previous['bot'][:10]} core={previous['core'][:10]}\n\n{transcript[-6000:]}"
+                        f"the bot kept running on bot={previous[:10]}\n\n{transcript[-6000:]}"
                     )
                     outcome = "preflight failed; the running revision was kept"
                     return
                 try:
-                    await self._drain_before_stop(incoming, incoming_core, transcript)
+                    await self._drain_before_stop(incoming, candidate_dir(BOT_REPO), transcript)
                 except update_drain.DrainRefused as exc:
                     outcome = f'rebuild drain refused: {exc}'
                     return
                 await self.stop_child()
                 stopped = True
-                for repo in (BOT_REPO, CORE_REPO):
-                    code, out = git(repo, "reset", "--hard", "origin/main")
-                    if code != 0:
-                        outcome = f"checkout failed in {repo}: {out[-500:]}"
-                        self._checkout(previous["bot"], previous["core"])
-                        return
+                code, out = git(BOT_REPO, "reset", "--hard", "origin/main")
+                if code != 0:
+                    outcome = f"checkout failed in {BOT_REPO}: {out[-500:]}"
+                    self._checkout(previous)
+                    return
                 ok, out = await asyncio.to_thread(install_from_candidate, BOT_REPO)
                 if not ok:
                     log("dependency sync failed on the new revision; rolling back")
-                    self._checkout(previous["bot"], previous["core"])
+                    self._checkout(previous)
                     await asyncio.to_thread(install_from_candidate, BOT_REPO)
                     outcome = f"dependency sync failed; rolled back: {out[-500:]}"
                     return
                 FAILED.unlink(missing_ok=True)
-                outcome = f"rebuilt: bot {previous['bot'][:10]}→{head(BOT_REPO)[:10]}, core {previous['core'][:10]}→{head(CORE_REPO)[:10]}"
+                core = update_drain.installed_core_version(VENV) or "unknown"
+                outcome = f"rebuilt: bot {previous[:10]}→{head(BOT_REPO)[:10]}, core {core}"
             finally:
                 log(f"rebuild outcome: {outcome}")
                 LAST_REBUILD.parent.mkdir(parents=True, exist_ok=True)
@@ -1185,9 +1242,8 @@ class Supervisor:
         log("image rebuild requested from the rebuilder sidecar; this container will be replaced")
         return True
 
-    def _checkout(self, bot_sha: str, core_sha: str) -> None:
+    def _checkout(self, bot_sha: str) -> None:
         git(BOT_REPO, "reset", "--hard", bot_sha)
-        git(CORE_REPO, "reset", "--hard", core_sha)
 
     async def rollback(self, steps_back: int) -> str:
         if self.lock.locked():
@@ -1207,28 +1263,29 @@ class Supervisor:
     async def _rollback(self, steps_back: int) -> str:
         async with self.lock:
             history = load_history()
-            current = {"bot": head(BOT_REPO), "core": head(CORE_REPO)}
-            candidates = [h for h in history if h["bot"] != current["bot"] or h["core"] != current["core"]]
+            current = head(BOT_REPO)
+            candidates = [h for h in history if h["bot"] != current]
             if not candidates:
                 self.restart_requested.set()
                 return "no earlier known-good revision recorded"
             index = max(0, len(candidates) - 1 - steps_back)
             target = candidates[index]
-            for repo, sha in ((BOT_REPO, target['bot']), (CORE_REPO, target['core'])):
-                ok, out = await asyncio.to_thread(prepare_candidate, repo, sha)
-                if not ok:
-                    return f'rollback target checkout failed: {out[-800:]}'
+            ok, out = await asyncio.to_thread(prepare_candidate, BOT_REPO, target['bot'])
+            if not ok:
+                return f'rollback target checkout failed: {out[-800:]}'
             ok, transcript = await asyncio.to_thread(preflight, candidate_dir(BOT_REPO))
             if not ok:
                 return f"rollback target failed preflight; staying on the current revision\n{transcript[-800:]}"
             try:
-                await self._drain_before_stop(target['bot'], target['core'], transcript)
+                await self._drain_before_stop(target['bot'], candidate_dir(BOT_REPO), transcript)
             except update_drain.DrainRefused as exc:
                 return f'rollback drain refused; the running revision was kept: {exc}'
             await self.stop_child()
-            self._checkout(target["bot"], target["core"])
+            # The environment is synced to the target's lock before the next start (run_loop), so a
+            # revision that pinned another core starts on that core and not on the one it was rolled from.
+            self._checkout(target["bot"])
             self.restart_requested.set()
-            return f"rolled back to bot={target['bot'][:10]} core={target['core'][:10]} (from {target['at']}); restarting"
+            return f"rolled back to bot={target['bot'][:10]} (from {target['at']}); restarting"
 
     async def panic(self) -> str:
         child = self.child
@@ -1246,7 +1303,7 @@ class Supervisor:
     def status(self) -> dict[str, Any]:
         return {
             "bot": head(BOT_REPO),
-            "core": head(CORE_REPO),
+            "core_version": update_drain.installed_core_version(VENV),
             "child_pid": self.child.pid if self.child else None,
             "child_running": bool(self.child and self.child.returncode is None),
             "known_good": load_history()[-3:],
@@ -1274,8 +1331,7 @@ class Supervisor:
                 if self.dependencies.native:
                     await asyncio.sleep(max(0, job["restart_at"] - time.time()))
                     self.dependencies.advance(job, "restarting")
-                    target, target_core = head(BOT_REPO), head(CORE_REPO)
-                    await self._drain_before_stop(target, target_core, 'checked dependency installation')
+                    await self._drain_before_stop(head(BOT_REPO), BOT_REPO, 'checked dependency installation')
                     await self.stop_child()
                     self.restart_requested.set()
                     job["state"] = "completed"
@@ -1446,9 +1502,10 @@ async def main() -> int:
     # The host update API authenticates this launcher even when commands use a
     # filesystem socket and would not otherwise need a loopback credential.
     loopback_token()
+    migrate_history()
     if not load_history():
         record_good()
-    await asyncio.to_thread(sync_venv_if_stale, BOT_REPO)
+    drop_core_checkout_path(VENV)
     await asyncio.to_thread(build_app_if_missing, BOT_REPO)
     tasks = [
         asyncio.create_task(supervisor.serve_socket()),

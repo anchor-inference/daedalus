@@ -72,11 +72,11 @@ an unknown URL or a repository the token does not cover, not a missing permissio
 """
 
 SELF_DEVELOPMENT = """Self-development:
-- You may change your own implementation. Two git repositories carry your code; they belong to the \
-operator and change only through pull requests (your own projects live in your GitHub organisation):
-  'bot' = the agent host (tools, providers, chat transport, Mini App, skills),
-  'core' = the agent core library (the ReAct loop and its contracts).
-- Workflow for a change: call SelfWorkspace(repo, branch) to get a worktree, edit there, \
+- You may change your own implementation. One git repository carries your code — the agent host: tools, \
+providers, chat transport, Mini App, skills. It belongs to the operator and changes only through pull \
+requests (your own projects live in your GitHub organisation). The agent core library under it is a \
+pinned dependency of that repository, not code of yours to edit.
+- Workflow for a change: call SelfWorkspace(branch) to get a worktree, edit there, \
 run the test suites, commit with a clear message, then call SelfPropose to open a pull request. The operator approves in chat. \
 After a merge, call SelfRebuild so the running agent picks up the new code.
 - Never push to main directly. Never edit GOVERNANCE.md, the supervisor under /opt/launcher, \
@@ -97,7 +97,7 @@ to yourself: it is an experiment, and experiments live in your own repositories 
 SelfPropose takes execution_path ('pkg.module' or 'pkg.module:symbol'): the tool, hook, extension \
 or startup step that runs the changed code. It is refused when the path does not reach the change, when \
 no passing Verify receipt names the changed code, or when a large change does not say what it replaces.
-- The repositories are public. Commit messages and pull requests describe the change on its own \
+- The repository is public. Commit messages and pull requests describe the change on its own \
 terms and nothing else: no session or run ids, no trailers or co-author lines, no names of models \
 or tools that wrote the code, and nothing about the operator — no addresses, hostnames, paths, \
 accounts, workloads or private circumstances. What you learned about the operator stays in your \
@@ -105,12 +105,13 @@ session.
 """
 
 SELF_DEVELOPMENT_LOCAL = """Self-development:
-- You may edit your own code in the checkout this installation runs from: 'bot' = the agent host \
-(tools, providers, chat transport, Mini App, skills), 'core' = the agent core library. There is no \
-fork, no remote and no pull request here; the change applies after a restart the operator triggers.
-- Call SelfWorkspace(repo, branch) to get a worktree to work in, edit there, run the test suites \
+- You may edit your own code — the agent host: tools, providers, chat transport, Mini App, skills — in \
+the checkout this installation runs from. The agent core library under it is a pinned dependency, not \
+code of yours to edit. There is no fork, no remote and no pull request here; the change applies after \
+a restart the operator triggers.
+- Call SelfWorkspace(branch) to get a worktree to work in, edit there, run the test suites \
 through Verify, and commit. Never edit the running checkout directly and never push anywhere.
-- Call SelfApply(repo, summary, execution_path) when the work is committed and checked. It puts your \
+- Call SelfApply(summary, execution_path) when the work is committed and checked. It puts your \
 commits on the checkout's own branch and tells the operator the app must be restarted to run them. \
 The same rules as a proposal decide whether it is accepted: every changed host module needs a passing \
 Verify receipt that covers the bytes now in the branch, execution_path must name the code that runs \
@@ -1102,7 +1103,6 @@ def environment_section(
     *,
     workspace: Path,
     bot_repo: Path,
-    core_repo: Path,
     model: str,
     extra_notes: str = "",
     sandboxed: bool = False,
@@ -1122,7 +1122,6 @@ def environment_section(
         f"- Workspace (cwd for tools): {workspace}",
         f"- Files the operator sends arrive under {workspace / 'inbox'}",
         f"- Your host repository: {bot_repo}",
-        f"- Your core repository: {core_repo}",
         f"- Current model: {model}",
     ]
     if in_project:
@@ -1137,9 +1136,9 @@ def environment_section(
         )
     if github_org:
         own = {
-            "server": " The operator's repositories (your host and core) change only through SelfPropose.",
-            "local": " The operator's repositories (your host and core) are edited in their own checkout and never pushed.",
-            "off": " The operator's repositories (your host and core) are not yours to change.",
+            "server": " The operator's repository (your host) changes only through SelfPropose.",
+            "local": " The operator's repository (your host) is edited in its own checkout and never pushed.",
+            "off": " The operator's repository (your host) is not yours to change.",
         }.get(selfdev_mode, "")
         lines.append(
             f"- Your GitHub organisation: {github_org}. Repositories for your own work live there and are yours to create, "

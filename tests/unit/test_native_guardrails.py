@@ -31,7 +31,7 @@ def native_policy(**kwargs: object) -> Policy:
         "sealed_paths": [Path(p) for p in SEALED],
         "protected_paths": [Path(f"{INSTALL}/state"), Path(f"{INSTALL}/runtime")],
         "workspace_roots": [Path(f"{INSTALL}/workspaces")],
-        "operator_checkouts": [Path(f"{INSTALL}/daedalus"), Path(f"{INSTALL}/protocore-exp")],
+        "operator_checkouts": [Path(f"{INSTALL}/daedalus")],
     }
     defaults.update(kwargs)
     return Policy(**defaults)  # type: ignore[arg-type]

@@ -96,7 +96,7 @@ def test_chromium_draws_on_the_gpu_only_when_asked_and_a_node_is_there(dri: Path
 
 def test_the_prompt_says_there_is_a_gpu_only_when_there_is_one() -> None:
     def section(gpu: bool) -> str:
-        return prompts.environment_section(workspace=Path("/w"), bot_repo=Path("/b"), core_repo=Path("/c"), model="m", gpu=gpu)
+        return prompts.environment_section(workspace=Path("/w"), bot_repo=Path("/b"), model="m", gpu=gpu)
 
     assert "has a GPU" not in section(False)
     said = section(True)

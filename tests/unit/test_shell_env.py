@@ -115,18 +115,18 @@ def test_a_worktree_opens_its_git_metadata_but_not_the_whole_repository(tmp_path
     assert worktree_writable_paths(plain) == [plain]
 
 
-def test_the_bots_own_virtualenv_goes_only_to_its_own_checkouts(host_env, monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_the_bots_own_virtualenv_goes_only_to_its_own_checkout(host_env, monkeypatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
     """A workspace project's ``uv add`` must build the project's own ``.venv``: pointed at the bot's
-    virtualenv, which the sandbox mounts read-only, it failed with "Read-only file system"."""
-    bot, core, workspace = tmp_path / "daedalus", tmp_path / "core", tmp_path / "workspaces" / "w1"
-    for folder in (bot / "daedalus", core, workspace):
+    virtualenv, which the sandbox mounts read-only, it failed with "Read-only file system". The old
+    core clone beside a native checkout is one more folder now, not a checkout of the installation."""
+    bot, old_core, workspace = tmp_path / "daedalus", tmp_path / "protocore-exp", tmp_path / "workspaces" / "w1"
+    for folder in (bot / "daedalus", old_core, workspace):
         folder.mkdir(parents=True)
     monkeypatch.setenv("BOT_REPO_DIR", str(bot))
-    monkeypatch.setenv("CORE_REPO_DIR", str(core))
     assert "UV_PROJECT_ENVIRONMENT" not in shell_environment("sess-1", cwd=workspace)
     assert "UV_PROJECT_ENVIRONMENT" not in shell_environment("sess-1")
     assert shell_environment("sess-1", cwd=bot / "daedalus")["UV_PROJECT_ENVIRONMENT"] == "/tmp/venv"
-    assert shell_environment("sess-1", cwd=core)["UV_PROJECT_ENVIRONMENT"] == "/tmp/venv"
+    assert "UV_PROJECT_ENVIRONMENT" not in shell_environment("sess-1", cwd=old_core)
 
 
 def test_bwrap_is_taken_from_a_root_owned_system_location_never_from_the_path(tmp_path, monkeypatch) -> None:

@@ -275,12 +275,12 @@ def mark_bwrap_broken(reason: str) -> None:
 def operator_git_dirs(checkouts: Sequence[Path] | None = None) -> list[Path]:
     """The git directories of the operator's checkouts, which no sandboxed command may write.
 
-    ``checkouts`` defaults to the two this installation runs from, as the environment names them. A
+    ``checkouts`` defaults to the one this installation runs from, as the environment names it. A
     checkout whose ``.git`` is a file (itself a worktree) has two directories to seal: its own and
     the common one its ``commondir`` names.
     """
     if checkouts is None:
-        checkouts = [Path(os.environ.get("BOT_REPO_DIR", "/srv/daedalus")), Path(os.environ.get("CORE_REPO_DIR", "/srv/protocore-exp"))]
+        checkouts = [Path(os.environ.get("BOT_REPO_DIR", "/srv/daedalus"))]
     found: list[Path] = []
     for checkout in checkouts:
         dotgit = checkout / ".git"
@@ -524,9 +524,9 @@ def hidden_everywhere(state: str) -> tuple[list[Path], list[Path], list[Path]]:
         parent = Path(socket).parent if socket else None
         named += [str(parent) if parent is not None and parent not in (Path("/"), Path("/run"), Path("/var/run"), Path("/tmp")) else "", *CONTAINER_PRIVATE_FOLDERS]
     folders += [Path(raw).resolve() for raw in named if raw and Path(raw).is_absolute() and Path(raw).is_dir()]
-    for checkout in (os.environ.get("BOT_REPO_DIR", "").strip(), os.environ.get("CORE_REPO_DIR", "").strip()):
-        if checkout and (Path(checkout) / ".env").is_file():
-            files.append((Path(checkout) / ".env").resolve())
+    checkout = os.environ.get("BOT_REPO_DIR", "").strip()
+    if checkout and (Path(checkout) / ".env").is_file():
+        files.append((Path(checkout) / ".env").resolve())
     return list(dict.fromkeys(folders)), list(dict.fromkeys(files)), shown
 
 
@@ -706,14 +706,10 @@ _SECRET_ENV = re.compile(r"^(TELEGRAM_.*|KEYPROXY_.*|.*_API_KEY|.*_SECRET|.*_PAS
 
 
 def _own_checkout(cwd: str | Path | None) -> bool:
-    """Whether ``cwd`` lies in one of the checkouts this installation runs from."""
+    """Whether ``cwd`` lies in the checkout this installation runs from."""
     if cwd is None:
         return False
-    here = Path(cwd).resolve()
-    for checkout in (os.environ.get("BOT_REPO_DIR", "/srv/daedalus"), os.environ.get("CORE_REPO_DIR", "/srv/protocore-exp")):
-        if here.is_relative_to(Path(checkout).resolve()):
-            return True
-    return False
+    return Path(cwd).resolve().is_relative_to(Path(os.environ.get("BOT_REPO_DIR", "/srv/daedalus")).resolve())
 
 
 def shell_environment(session_id: str, extra: dict[str, str] | None = None, *, cwd: str | Path | None = None) -> dict[str, str]:

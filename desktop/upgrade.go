@@ -843,7 +843,7 @@ func probeVersion(ctx context.Context, exe string) (string, error) {
 		return "", err
 	}
 	// The first word: a launcher built with pinned commits prints them after its tag
-	// ("desktop-v1.0.0 daedalus@… protocore-exp@…"), and the tag is what is compared.
+	// ("desktop-v1.0.0 daedalus@…"), and the tag is what is compared.
 	fields := strings.Fields(string(out))
 	if len(fields) == 0 {
 		return "", errors.New("it printed nothing")

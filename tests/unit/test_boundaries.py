@@ -2,7 +2,7 @@
 
 A self-modifying agent can dissolve its own layering one accepted change at a time. These
 tests pin the boundaries: which packages may import the Telegram or HTTP frameworks, that
-the launcher and the core know nothing about the host, and that every in-function import
+the launcher knows nothing about the host, and that every in-function import
 states why it is not at the top of the module.
 """
 
@@ -13,11 +13,8 @@ import functools
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "daedalus"
-CORE = ROOT.parent / "protocore-exp" / "protocore"
 
 TELEGRAM_ONLY = ("aiogram",)
 HTTP_FRAMEWORK = ("fastapi", "uvicorn", "starlette")
@@ -120,13 +117,6 @@ def test_redaction_depends_on_nothing_in_the_host() -> None:
 
 def test_launcher_knows_nothing_about_the_host_package() -> None:
     assert _violations(ROOT / "launcher", ("daedalus",)) == []
-
-
-def test_core_never_mentions_the_host() -> None:
-    if not CORE.exists():
-        pytest.skip(f"core checkout not found at {CORE}")
-    hits = [p.relative_to(CORE).as_posix() for p in CORE.rglob("*.py") if "daedalus" in p.read_text(encoding="utf-8", errors="ignore")]
-    assert hits == []
 
 
 def test_environment_is_read_in_one_place() -> None:

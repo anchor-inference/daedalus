@@ -18,7 +18,6 @@ from types import SimpleNamespace
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CORE_ROOT = REPO_ROOT.parent / "protocore-exp"
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("DAEDALUS_INTEGRATION") != "1", reason="set DAEDALUS_INTEGRATION=1 to run"
@@ -41,9 +40,9 @@ def _load_supervisor(env: dict[str, str]):  # type: ignore[no-untyped-def]
 
 @pytest.fixture
 def scratch(tmp_path: Path) -> dict[str, Path]:
-    """A bare origin per repo plus a clone the supervisor owns."""
+    """A bare origin plus a clone the supervisor owns."""
     layout: dict[str, Path] = {}
-    for name, source, dirname in (("bot", REPO_ROOT, "daedalus"), ("core", CORE_ROOT, "protocore-exp")):
+    for name, source, dirname in (("bot", REPO_ROOT, "daedalus"),):
         bare = tmp_path / f"{name}.git"
         _git("clone", "--bare", "-q", str(source), str(bare), cwd=tmp_path)
         # A worktree may run this test from a branch behind main. The scratch
@@ -51,14 +50,14 @@ def scratch(tmp_path: Path) -> dict[str, Path]:
         source_head = _git("rev-parse", "HEAD", cwd=source).strip()
         _git("--git-dir", str(bare), "update-ref", "refs/heads/main", source_head, cwd=tmp_path)
         _git("--git-dir", str(bare), "symbolic-ref", "HEAD", "refs/heads/main", cwd=tmp_path)
-        clone = tmp_path / dirname  # the bot resolves the core from its sibling directory
+        clone = tmp_path / dirname
         _git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
         _git("config", "user.email", "t@example.com", cwd=clone)
         _git("config", "user.name", "t", cwd=clone)
         layout[name] = clone
         layout[f"{name}_bare"] = bare
     (tmp_path / "state").mkdir()
-    # The bot clone needs a virtualenv that resolves the core from its sibling path.
+    # The bot clone needs a virtualenv; the core comes into it from the lock like any other dependency.
     subprocess.run(["uv", "sync", "--frozen", "--extra", "dev"], cwd=layout["bot"], check=True, capture_output=True)
     return layout
 
@@ -69,7 +68,6 @@ async def test_rebuild_applies_good_commit_and_rolls_back_bad_one(
     sup = _load_supervisor(
         {
             "DAEDALUS_BOT_REPO": str(scratch["bot"]),
-            "DAEDALUS_CORE_REPO": str(scratch["core"]),
             "DAEDALUS_STATE": str(tmp_path / "state"),
             "DAEDALUS_WORKSPACES": str(tmp_path / "workspaces"),
             "DAEDALUS_SUPERVISOR_SOCKET": str(tmp_path / "state" / "sup.sock"),
@@ -143,7 +141,6 @@ async def test_a_preflight_leaves_the_running_environment_exactly_as_it_was(scra
     sup = _load_supervisor(
         {
             "DAEDALUS_BOT_REPO": str(scratch["bot"]),
-            "DAEDALUS_CORE_REPO": str(scratch["core"]),
             "DAEDALUS_STATE": str(tmp_path / "state"),
             "DAEDALUS_WORKSPACES": str(tmp_path / "workspaces"),
             "DAEDALUS_SUPERVISOR_SOCKET": str(tmp_path / "state" / "sup.sock"),

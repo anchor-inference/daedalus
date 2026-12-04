@@ -8,9 +8,16 @@ The PR text passes a public-text gate (nothing about your machine leaks into a p
 
 | mode | what it means | what it needs |
 |---|---|---|
-| `server` | worktree → pull request → your approval → merge → rebuild, as above | a GitHub token, an `origin` on both checkouts, and a way to deliver a build (the supervisor socket or the compose `rebuilder`) |
-| `local` | the agent edits the checkout this installation runs from; there is no fork and no PR, and the change applies after a restart | a writable git checkout of the host and the core |
+| `server` | worktree → pull request → your approval → merge → rebuild, as above | a GitHub token, an `origin` on the checkout, and a way to deliver a build (the supervisor socket or the compose `rebuilder`) |
+| `local` | the agent edits the checkout this installation runs from; there is no fork and no PR, and the change applies after a restart | a writable git checkout of Daedalus |
 | `off` | the agent does not change its own code | — |
+
+**One repository.** The agent changes Daedalus and nothing else. The agent loop, the `protocore`
+package, is a compiled dependency, `protocore-rust` at the version `pyproject.toml` and `uv.lock` pin;
+it is developed in its own project and is not something the agent edits. Moving it to another version
+is an ordinary dependency change in Daedalus, and goes through the same checks as any other: the
+preflight below syncs its virtualenv to the new lock, and the running virtualenv is synced before the
+bot starts.
 
 **Local mode, step by step.** This is what a desktop install does, and it is the owner's rule that the
 desktop version can improve itself too. The agent works in a worktree exactly as above and runs the same
@@ -19,8 +26,7 @@ own branch — one readable line of history, no remote, and its `Co-authored-by:
 because nothing here is published. The app then shows **"Changes are ready — restart to apply"** with the
 summary and a **Restart** button; the launcher's status page shows the same and its **Restart to apply**
 goes the same way. The restart is not a leap of faith: the supervisor checks out that commit into a
-detached worktree of its own, runs `uv sync` (only if `uv.lock` or `pyproject.toml` changed, in either
-repository), `compileall`, `daedalus-server check` and the smoke tests there — in a virtualenv of its own, so a
+detached worktree of its own, runs `uv sync` (only if `uv.lock` or `pyproject.toml` changed), `compileall`, `daedalus-server check` and the smoke tests there — in a virtualenv of its own, so a
 change that is refused has touched nothing the running bot imports — and stops the running bot only once
 they pass. The launcher's plain **Stop** and **Start**, and closing the window and opening it again, are a
 different thing: they bring the stack back up on whatever the checkout holds, with none of that run. They
@@ -31,7 +37,7 @@ history, and on the agent's branch in its own repository. A change to the `Docke
 applied as far as a restart can take it and says plainly that the rest needs a new image.
 
 **Where the worktrees come from.** Not from your checkout. The agent has a repository of its own beside
-its worktrees (`/srv/worktrees/repositories/bot.git` and `core.git` in a container), filled once by
+its worktrees (`/srv/worktrees/repositories/bot.git` in a container), filled once by
 fetching from your checkout — a read — and fetching from the checkout's `origin` after that. Its
 worktrees, branches and commits live there, so nothing a session does writes your checkout's `.git`: the
 sandbox binds that directory read-only over everything else it opens, and the policy refuses any git

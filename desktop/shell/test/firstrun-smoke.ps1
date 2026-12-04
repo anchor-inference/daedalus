@@ -103,7 +103,7 @@ $foreign.Stop()
 if ($text -notmatch [regex]::Escape("the app's port $ApiPort is taken by another program; it moves to $moved")) { Show-Logs; Fail 'the log never says the app moved' }
 
 foreach ($expected in 'uv .* comes with the installation', 'rg .* comes with the installation', 'git .* comes with the installation',
-    'daedalus comes with the installation', 'protocore-exp comes with the installation',
+    'daedalus comes with the installation',
     'installing python .* from the copy that came with the installation',
     'building the environment from the packages that came with the installation') {
     if ($text -notmatch $expected) { Show-Logs; Fail "the log never says: $expected" }

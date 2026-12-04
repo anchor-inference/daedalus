@@ -10,14 +10,14 @@
 # pull requests it opens.
 #
 # Volumes:
-#   ./..                  -> /srv/daedalus      the bot repository (this checkout)
-#   ../protocore-exp      -> /srv/protocore-exp the core repository
+#   ./..                  -> /srv/daedalus      the bot repository (this checkout); the agent core is a
+#                                               pinned dependency installed in the virtualenv, not a mount
 #   daedalus-state        -> /srv/state         database, blobs, secrets, known-good history
 #   daedalus-workspaces   -> /srv/workspaces    per-session working directories
 #   daedalus-worktrees    -> /srv/worktrees     self-development's worktrees and the agent's own repositories
-#     they belong to (repositories/bot.git, core.git), copied from the checkouts once and fetched from their
-#     origin after that. Not cut from the checkouts: a worktree's metadata lives in its repository's .git,
-#     and the checkouts' .git is the operator's, which the sandbox binds read-only for every command.
+#     they belong to (repositories/bot.git), copied from the checkout once and fetched from its
+#     origin after that. Not cut from the checkout: a worktree's metadata lives in its repository's .git,
+#     and the checkout's .git is the operator's, which the sandbox binds read-only for every command.
 #     Beside the state volume rather than inside it: the state directory is sealed against the agent and a
 #     worktree is where the agent's own changes are written.
 #   daedalus-venv         -> /srv/venv          the virtualenv, seeded from the image on first start
@@ -122,7 +122,6 @@ services:
       DAEDALUS_ENCRYPTED_STATE_SOURCE: ${DAEDALUS_ENCRYPTED_STATE_SOURCE:-}
       WORKSPACES_DIR: /srv/workspaces
       BOT_REPO_DIR: /srv/daedalus
-      CORE_REPO_DIR: /srv/protocore-exp
       SUPERVISOR_SOCKET: /run/daedalus/supervisor.sock
       DAEDALUS_REBUILD_TRIGGER_DIR: /run/daedalus-rebuild
       # off | local | server | auto. The supervisor resolves it the way the bot does, because it decides
@@ -167,10 +166,9 @@ services:
       OPENROUTER_API_KEY: ""
       OPENAI_API_KEY: ""
     volumes:
-      # The two repositories the agent may change through pull requests. Rebuild resets them to origin/main:
+      # The repository the agent may change through pull requests. Rebuild resets it to origin/main:
       # keep this checkout for the bot only, not for your own uncommitted work.
       - ..:/srv/daedalus
-      - ../../protocore-exp:/srv/protocore-exp
       # The supervisor and the governance rules are read-only inside the container: the agent can change
       # them only through a reviewed pull request, never from a running session.
       - ../launcher:/opt/launcher:ro
@@ -634,7 +632,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${DAEDALUS_COMPOSE_PROJECT_DIR:-..}:${DAEDALUS_COMPOSE_PROJECT_DIR:-/project}
-      - ${DAEDALUS_CORE_PROJECT_DIR:-../../protocore-exp}:${DAEDALUS_CORE_PROJECT_DIR:-/project/../protocore-exp}
       - rebuild-trigger:/run/daedalus-rebuild
     # The heartbeat is what makes this a rebuild channel the bot may promise: the compose file always
     # names this service, so its presence in the file says nothing about whether anything is running.

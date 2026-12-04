@@ -25,7 +25,6 @@ def _harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, preflight_ok: b
     sup = _load()
     calls: list[str] = []
     monkeypatch.setattr(sup, "BOT_REPO", tmp_path / "daedalus")
-    monkeypatch.setattr(sup, "CORE_REPO", tmp_path / "protocore-exp")
     monkeypatch.setattr(sup, "CANDIDATE", tmp_path / "preflight")
     monkeypatch.setattr(sup, "FAILED", tmp_path / "good" / "FAILED")
     monkeypatch.setattr(sup, "LAST_REBUILD", tmp_path / "good" / "LAST_REBUILD")
@@ -42,7 +41,7 @@ def _harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, preflight_ok: b
         calls.append("stop")
 
     supervisor.stop_child = stop_child  # type: ignore[method-assign]
-    async def committed(bot: str, core: str, transcript: str) -> dict[str, str]:
+    async def committed(bot: str, checkout: Path, transcript: str) -> dict[str, str]:
         calls.append("drain committed")
         return {"state": "committed", "receipt_id": "saved"}
 
@@ -68,6 +67,7 @@ async def test_a_passing_preflight_swaps_and_restarts(monkeypatch: pytest.Monkey
     order = [c for c in calls if c.startswith(("preflight", "stop", "git daedalus reset", "install"))]
     assert order[0].startswith("preflight") and order[1] == "stop"
     assert "git daedalus reset --hard origin/main" in order and order[-1] == "install daedalus"
+    assert not any("protocore" in c for c in calls), "the core comes with the lock, not from a second fetch"
     assert supervisor.restart_requested.is_set()
     assert "rebuilt" in sup.LAST_REBUILD.read_text()
 

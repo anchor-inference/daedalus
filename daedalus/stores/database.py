@@ -17,6 +17,7 @@ from typing import Any
 
 import aiosqlite
 
+from daedalus import core_version
 from daedalus.config import native_mode
 from daedalus.host.checkpoints import SESSION_WORKSPACES_SQL, move_workspace_stores, session_workspace
 from daedalus.memory.entries import (
@@ -5027,6 +5028,28 @@ async def _share_weekly_by_account(conn: aiosqlite.Connection) -> None:
 
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _share_weekly_by_account))
+
+
+# An update drain names its candidate core by the version the candidate's lock pins, in place of the
+# commit of a core checkout: the core became a pinned dependency and there is no such checkout any more.
+# The column is renamed rather than added beside the old one, which nothing would write again. A drain
+# still open when this runs was started by a host that named a core commit, and its successor — this
+# process — can only ever report a version, so it would hold admission closed for good; its core becomes
+# the version installed here. That loses nothing the drain was protecting: the bot commit still binds the
+# revision, and that commit's lock is what pins the core. Finished drains keep the commit they recorded.
+async def _update_drain_core_version(conn: aiosqlite.Connection) -> None:
+    present = {row[1] for row in await (await conn.execute("PRAGMA table_info(update_drains)")).fetchall()}
+    if "candidate_core_sha" in present:
+        await conn.execute("ALTER TABLE update_drains RENAME COLUMN candidate_core_sha TO candidate_core_version")
+    if installed := core_version():
+        await conn.execute(
+            "UPDATE update_drains SET candidate_core_version = ?"
+            " WHERE state IN ('draining','blocked','ready','committed') AND candidate_core_version GLOB ?",
+            (installed, "[0-9a-f]" * 40 + "*"),
+        )
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _update_drain_core_version))
 
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session

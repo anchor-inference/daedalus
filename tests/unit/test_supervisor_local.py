@@ -62,7 +62,7 @@ def test_the_mode_the_bot_published_is_the_mode_the_supervisor_uses(tmp_path: Pa
     assert sup.published_mode() == "", "nothing has been published yet"
     assert sup.resolve_mode("auto", repo=repo, token="t", published=sup.published_mode()) == "server"
 
-    # The bot looked at the same installation and found no rebuild channel and no core remote.
+    # The bot looked at the same installation and found no rebuild channel behind the remote.
     (tmp_path / "capabilities.json").write_text(json.dumps({"selfdev": {"mode": "local", "configured": "auto"}}))
     assert sup.published_mode() == "local"
     assert sup.resolve_mode("auto", repo=repo, token="t", published=sup.published_mode()) == "local"
@@ -102,14 +102,10 @@ def test_the_virtualenv_is_synced_only_when_a_dependency_really_moved(tmp_path: 
     assert not sup.needs_dependency_sync({"daedalus/host/greeting.py"})
     assert sup.needs_dependency_sync({"uv.lock"})
     assert sup.needs_dependency_sync({"pyproject.toml"})
-    # The core is a path dependency: what it declares is declared into the same environment, and a
-    # requirement it adds never moves the bot's own lock.
-    assert sup.needs_dependency_sync(set(), {"pyproject.toml"})
-    assert not sup.needs_dependency_sync(set(), {"protocore/engine.py"})
     # And nothing else is a reason. The preflight has a virtualenv of its own and never borrows the
-    # running bot's, so the state of that one can no longer ask for a sync of it.
+    # running bot's, so the state of that one can no longer ask for a sync of it. A new core is a new
+    # pin in the lock, which the first line already covers.
     assert not sup.needs_dependency_sync(set())
-    assert not sup.needs_dependency_sync(set(), set())
 
 
 def test_the_preflight_never_writes_to_the_bots_own_virtualenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,7 +215,6 @@ def _harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, preflight_ok: b
     sup = _load()
     calls: list[str] = []
     monkeypatch.setattr(sup, "BOT_REPO", tmp_path / "daedalus")
-    monkeypatch.setattr(sup, "CORE_REPO", tmp_path / "protocore-exp")
     monkeypatch.setattr(sup, "CANDIDATE", tmp_path / "preflight")
     monkeypatch.setattr(sup, "FAILED", tmp_path / "good" / "FAILED")
     monkeypatch.setattr(sup, "SELFDEV_DIR", tmp_path / "selfdev")
@@ -233,7 +228,7 @@ def _harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, preflight_ok: b
     (preflight_venv / "bin" / "pytest").write_text("")  # seeded by an earlier preflight, so only a dependency change syncs
     monkeypatch.setattr(sup, "PREFLIGHT_VENV", preflight_venv)
     monkeypatch.setattr(sup, "run", lambda cmd, cwd=None, timeout=0, env=None: (calls.append(f"run {' '.join(cmd)}"), (0, ""))[1])
-    monkeypatch.setattr(sup, "load_history", lambda: [{"bot": "good000000", "core": "core000000", "at": "2026-09-17T00:00:00+00:00"}])
+    monkeypatch.setattr(sup, "load_history", lambda: [{"bot": "good000000", "at": "2026-09-17T00:00:00+00:00"}])
     monkeypatch.setattr(sup, "git", lambda repo, *args: (calls.append(f"git {repo.name} {' '.join(args)}"), (0, "new1111111\n"))[1])
     monkeypatch.setattr(sup, "head", lambda repo: "new1111111")
     monkeypatch.setattr(sup, "prepare_candidate", lambda repo, ref="origin/main": (calls.append(f"candidate {repo.name} {ref}"), (True, ""))[1])
@@ -247,7 +242,7 @@ def _harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, preflight_ok: b
         calls.append("stop")
 
     supervisor.stop_child = stop_child  # type: ignore[method-assign]
-    async def committed(bot: str, core: str, transcript: str) -> dict[str, str]:
+    async def committed(bot: str, checkout: Path, transcript: str) -> dict[str, str]:
         calls.append("drain committed")
         return {"state": "committed", "receipt_id": "saved"}
 
@@ -366,8 +361,74 @@ async def test_known_good_records_the_revision_that_ran_not_what_is_in_the_check
     monkeypatch.setattr(sup, "HISTORY", tmp_path / "good" / "history.json")
     monkeypatch.setattr(sup, "LOG", tmp_path / "supervisor.log")
     monkeypatch.setattr(sup, "head", lambda repo: "checkout00")  # the agent's change, committed a moment ago
-    sup.record_good("running000", "core000000")
-    assert sup.load_history() == [{"bot": "running000", "core": "core000000", "at": sup.load_history()[0]["at"]}]
+    sup.record_good("running000")
+    assert sup.load_history() == [{"bot": "running000", "at": sup.load_history()[0]["at"]}]
+
+
+def test_a_history_recorded_with_core_commits_is_rewritten_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The history outlives the code that wrote it. Entries from when the core was a checkout of its own
+    carry a core commit; two that differ only there name one bot revision now, and become the later one."""
+    sup = _load()
+    monkeypatch.setattr(sup, "GOOD_DIR", tmp_path / "good")
+    monkeypatch.setattr(sup, "HISTORY", tmp_path / "good" / "history.json")
+    monkeypatch.setattr(sup, "LOG", tmp_path / "supervisor.log")
+    sup.GOOD_DIR.mkdir()
+    sup.HISTORY.write_text(json.dumps([
+        {"bot": "aaaaaaaaaa", "core": "core000000", "at": "2026-09-17T00:00:00+00:00"},
+        {"bot": "bbbbbbbbbb", "core": "core000000", "at": "2026-09-17T01:00:00+00:00"},
+        {"bot": "bbbbbbbbbb", "core": "core111111", "at": "2026-09-17T02:00:00+00:00"},
+        {"core": "core222222", "at": "2026-09-17T03:00:00+00:00"},
+    ]))
+    sup.migrate_history()
+    assert sup.load_history() == [
+        {"bot": "aaaaaaaaaa", "at": "2026-09-17T00:00:00+00:00"},
+        {"bot": "bbbbbbbbbb", "at": "2026-09-17T02:00:00+00:00"},
+    ]
+    rewritten = sup.HISTORY.read_text()
+    sup.migrate_history()
+    assert sup.HISTORY.read_text() == rewritten, "a history already in the new shape is left as it is"
+
+
+def test_the_old_core_checkout_comes_off_the_interpreters_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A virtualenv on a volume outlives the image that seeded it: the image's .pth named the core's mount,
+    and a native install's editable core named the clone beside the checkout. The line goes; the directory
+    it named is the operator's and stays."""
+    sup = _load()
+    monkeypatch.setattr(sup, "LOG", tmp_path / "supervisor.log")
+    site = tmp_path / "venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    clone = tmp_path / "data" / "protocore-exp"
+    clone.mkdir(parents=True)
+    (site / "_daedalus_checkouts.pth").write_text("/srv/daedalus\n/srv/protocore-exp\n")
+    (site / "_protocore.pth").write_text(f"{clone}\n")
+    (site / "distutils-precedence.pth").write_text("import os\n")
+    sup.drop_core_checkout_path(tmp_path / "venv")
+    assert (site / "_daedalus_checkouts.pth").read_text() == "/srv/daedalus\n"
+    assert not (site / "_protocore.pth").exists()
+    assert (site / "distutils-precedence.pth").read_text() == "import os\n"
+    assert clone.is_dir()
+    sup.drop_core_checkout_path(tmp_path / "venv")
+    assert (site / "_daedalus_checkouts.pth").read_text() == "/srv/daedalus\n"
+
+
+async def test_every_start_brings_the_environment_up_to_the_checkouts_lock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A rollback or an applied change can move the checkout to a lock that pins another core. The
+    environment follows before the bot starts on it, not only when the supervisor itself starts."""
+    sup, supervisor, _ = _harness(monkeypatch, tmp_path, preflight_ok=True)
+    order: list[str] = []
+    monkeypatch.setattr(sup, "sync_venv_if_stale", lambda repo, **_: (order.append(f"sync {repo.name}"), False)[1])
+
+    class Stop(Exception):
+        pass
+
+    async def start_child() -> None:
+        order.append("start")
+        raise Stop
+
+    supervisor.start_child = start_child  # type: ignore[method-assign]
+    with pytest.raises(Stop):
+        await supervisor.run_loop()
+    assert order == ["sync daedalus", "start"]
 
 
 # -- the automatic rollback ------------------------------------------------------------------
@@ -381,26 +442,11 @@ async def test_three_boots_that_die_young_put_the_last_known_good_commit_back(mo
     assert await supervisor._note_failed_boot() is True
 
     assert "git daedalus reset --hard good000000" in calls
-    assert "git protocore-exp reset --hard core000000" in calls
+    assert not any("protocore" in c for c in calls), "there is no core checkout to move"
     result = sup.last_change()
     assert result["status"] == "rolled_back" and result["commit"] == "new1111111"
     assert "still in the checkout's history" in result["detail"]
     assert supervisor.failed_boots == [], "the count starts again from the revision that is running now"
-
-
-async def test_a_refused_core_change_is_taken_out_of_the_core_checkout_too(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A change the agent applied to the core alone leaves the bot's HEAD where it was.
-
-    Reverting only the bot would leave the refused core commit in the checkout for the next start —
-    any start, for any reason — to pick up, with nothing having checked it.
-    """
-    sup, supervisor, calls = _harness(monkeypatch, tmp_path, preflight_ok=False)
-    supervisor.running_revision = "new1111111"  # the bot is already on what is in its checkout
-    supervisor.running_core = "core000000"  # the core is not: the agent moved it a moment ago
-    await supervisor._apply_local("a change to the core")
-    assert "git protocore-exp reset --hard core000000" in calls
-    assert not any("git daedalus reset" in c for c in calls), "the bot checkout is where the running process is"
-    assert "protocore-exp back to core000000" in sup.last_change()["detail"]
 
 
 async def test_a_server_install_is_not_rolled_back_behind_the_operators_back(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -420,13 +466,13 @@ async def test_the_rollback_does_not_swap_between_two_revisions_that_both_fail(m
         sup,
         "load_history",
         lambda: [
-            {"bot": "aaaaaaaaaa", "core": "core000000", "at": "2026-09-17T00:00:00+00:00"},
-            {"bot": "bbbbbbbbbb", "core": "core000000", "at": "2026-09-17T01:00:00+00:00"},
+            {"bot": "aaaaaaaaaa", "at": "2026-09-17T00:00:00+00:00"},
+            {"bot": "bbbbbbbbbb", "at": "2026-09-17T01:00:00+00:00"},
         ],
     )
     heads = iter(["cccccccccc", "bbbbbbbbbb", "aaaaaaaaaa"])
     current = {"bot": "cccccccccc"}
-    monkeypatch.setattr(sup, "head", lambda repo: current["bot"] if repo == sup.BOT_REPO else "core000000")
+    monkeypatch.setattr(sup, "head", lambda repo: current["bot"])
 
     for expected in ("bbbbbbbbbb", "aaaaaaaaaa"):
         calls.clear()
@@ -454,7 +500,7 @@ async def test_the_rollback_does_not_swap_between_two_revisions_that_both_fail(m
 
 async def test_a_first_revision_that_cannot_boot_says_so_rather_than_guessing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sup, supervisor, calls = _harness(monkeypatch, tmp_path, preflight_ok=True)
-    monkeypatch.setattr(sup, "load_history", lambda: [{"bot": "new1111111", "core": "core000000", "at": "2026-09-17T00:00:00+00:00"}])
+    monkeypatch.setattr(sup, "load_history", lambda: [{"bot": "new1111111", "at": "2026-09-17T00:00:00+00:00"}])
     for _ in range(3):
         await supervisor._note_failed_boot()
     assert not any("reset" in c for c in calls)

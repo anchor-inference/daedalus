@@ -55,7 +55,7 @@ func TestEnvUpdatesPointAtTheDataFolderAndLoopback(t *testing.T) {
 	for _, v := range envUpdates(paths, Setup{}, map[string]string{}, "secret", "/home/someone") {
 		env[v.Key] = v.Value
 	}
-	if env["DAEDALUS_COMPOSE_PROJECT_DIR"] != paths.Bot || env["DAEDALUS_COMPOSE_FILE"] != paths.Compose || env["DAEDALUS_CORE_PROJECT_DIR"] != paths.Core {
+	if env["DAEDALUS_COMPOSE_PROJECT_DIR"] != paths.Bot || env["DAEDALUS_COMPOSE_FILE"] != paths.Compose {
 		t.Fatalf("the rebuilder's paths are not the data folder's: %v", env)
 	}
 	if !filepath.IsAbs(env["DAEDALUS_COMPOSE_PROJECT_DIR"]) {

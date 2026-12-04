@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -14,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from protocore.contracts.types import Run, RunStatus
 
+from daedalus import core_version
 from daedalus.config import Settings
 from daedalus.extensions import api_update_drains
 from daedalus.extensions.api_update_drains import register
@@ -32,7 +34,8 @@ from tests.unit.test_session_runner import ScriptedProvider, _manager
 OPERATOR = Principal.operator({'via': 'cookie', 'user_id': 1})
 GLOBAL = Scope('global', 'global')
 COLLECTION = Entity('collection', 'global')
-CANDIDATE = {'candidate_bot_sha': 'a' * 40, 'candidate_core_sha': 'b' * 40,
+# The core of the candidate is the version its lock pins; the one installed here is what a successor reports.
+CANDIDATE = {'candidate_bot_sha': 'a' * 40, 'candidate_core_version': core_version(),
              'candidate_compatibility_digest': 'c' * 64}
 
 
@@ -444,7 +447,7 @@ async def test_successor_reopens_only_the_exact_committed_installed_pair(drains:
         async def recover(**changes):
             fields = dict(drain_id=opened['drain_id'], commit_receipt_id=committed['commit_receipt_id'],
                           installed_bot_sha=CANDIDATE['candidate_bot_sha'],
-                          installed_core_sha=CANDIDATE['candidate_core_sha'],
+                          installed_core_version=CANDIDATE['candidate_core_version'],
                           expected_host_generation=successor.generation,
                           expected_collection_revision=revision,
                           client_operation_id='successor-recovery')
@@ -452,7 +455,7 @@ async def test_successor_reopens_only_the_exact_committed_installed_pair(drains:
             return await recovery.recover(OPERATOR, **fields)
 
         with pytest.raises(ControlConflict, match='installed revision'):
-            await recover(installed_core_sha='d' * 40)
+            await recover(installed_core_version='9.9.9')
         with pytest.raises(ControlConflict, match='installed revision'):
             await recover(commit_receipt_id='different')
         with pytest.raises(ControlConflict, match='current successor'):
@@ -487,7 +490,7 @@ async def test_successor_keeps_changed_checkpoint_fenced(drains: UpdateDrains, d
         recovery = UpdateDrains(db, successor)
         fields = dict(drain_id=opened['drain_id'], commit_receipt_id=committed['commit_receipt_id'],
                       installed_bot_sha=CANDIDATE['candidate_bot_sha'],
-                      installed_core_sha=CANDIDATE['candidate_core_sha'],
+                      installed_core_version=CANDIDATE['candidate_core_version'],
                       expected_host_generation=successor.generation,
                       expected_collection_revision=await recovery.control.revision(GLOBAL, COLLECTION),
                       client_operation_id='checkpoint-recovery')
@@ -522,16 +525,14 @@ async def test_successor_recovery_api_requires_launcher_secret_and_installed_hea
         app = SimpleNamespace(db=db, executions=successor, manager=manager,
                               extensions={'effects': effects}, guard=SimpleNamespace(skip_recovery=False),
                               settings=SimpleNamespace(supervisor_token_path=token_path,
-                                                       bot_repo_dir=tmp_path / 'bot',
-                                                       core_repo_dir=tmp_path / 'core'))
+                                                       bot_repo_dir=tmp_path / 'bot'))
         api = FastAPI()
         register(api, app, lambda: {'via': 'cookie', 'user_id': 1})
         monkeypatch.setattr(api_update_drains.subprocess, 'run', lambda args, **kwargs: SimpleNamespace(
-            returncode=0, stdout=CANDIDATE['candidate_bot_sha'] + '\n' if str(args[2]).endswith('bot')
-            else CANDIDATE['candidate_core_sha'] + '\n'))
+            returncode=0, stdout=CANDIDATE['candidate_bot_sha'] + '\n'))
         body = {'commit_receipt_id': committed['commit_receipt_id'],
                 'installed_bot_sha': CANDIDATE['candidate_bot_sha'],
-                'installed_core_sha': CANDIDATE['candidate_core_sha'],
+                'installed_core_version': CANDIDATE['candidate_core_version'],
                 'expected_host_generation': successor.generation,
                 'expected_collection_revision': await recovery.control.revision(GLOBAL, COLLECTION),
                 'client_operation_id': 'api-recovery'}
@@ -539,7 +540,8 @@ async def test_successor_recovery_api_requires_launcher_secret_and_installed_hea
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url='http://test') as client:
             forbidden = await client.post(path, json=body)
             assert forbidden.status_code == 403
-            mismatch = await client.post(path, json={**body, 'installed_core_sha': 'd' * 40},
+            # A report of a core this process did not import is refused before the store is asked.
+            mismatch = await client.post(path, json={**body, 'installed_core_version': '9.9.9'},
                                          headers={'x-daedalus-supervisor-token': 'launcher-secret'})
             assert mismatch.status_code == 409
             assert not (await recovery.read())['admission_open']
@@ -711,3 +713,37 @@ async def test_terminal_run_row_does_not_override_an_unfinished_runtime_settleme
     assert observation['blockers'] == ['native run still-writing has not finished its runtime settlement']
     with pytest.raises(ControlConflict, match='quiescent checkpoint'):
         await decide(drains, opened['drain_id'], 'commit')
+
+
+async def test_a_drain_named_by_a_core_commit_is_carried_to_a_core_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A drain that is still open when the core stops being a checkout was named by a core commit, and its
+    successor can only ever report a version: left alone it would hold admission closed for good. Its core
+    becomes the version installed here; a finished drain keeps the commit it recorded."""
+    from daedalus.stores import database as database_module
+
+    step = next(i for i, migration in enumerate(database_module.MIGRATIONS)
+                if isinstance(migration, database_module.DataMigration)
+                and migration.step is database_module._update_drain_core_version)
+    path = tmp_path / 'state.sqlite'
+    monkeypatch.setattr(database_module, 'MIGRATIONS', database_module.MIGRATIONS[:step])
+    db = Database(path)
+    await db.open()
+    await db.execute('PRAGMA foreign_keys = OFF')
+    for drain_id, state in (('open', 'committed'), ('done', 'resumed')):
+        await db.execute(
+            "INSERT INTO update_drains(id,host_generation,policy,candidate_bot_sha,candidate_core_sha,"
+            "candidate_compatibility_digest,state,admission_closed_at,active_attempts_json,active_runs_json,"
+            "active_receipts_json,receipt_id,created_at,updated_at)"
+            " VALUES (?,1,'stop_all',?,?,?,?,'then','[]','[]','[]','receipt','then','then')",
+            (drain_id, 'a' * 40, 'b' * 40, 'c' * 64, state))
+    await db.close()
+
+    monkeypatch.undo()
+    db = Database(path)
+    await db.open()
+    try:
+        rows = {row['id']: row['candidate_core_version']
+                for row in await db.fetchall('SELECT id,candidate_core_version FROM update_drains')}
+        assert rows == {'open': core_version(), 'done': 'b' * 40}
+    finally:
+        await db.close()

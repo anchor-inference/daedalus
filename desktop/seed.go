@@ -1,10 +1,10 @@
 package main
 
-// The seed is what a release carries so that a first run downloads nothing: the code of both
-// checkouts at the release's own commit, and for each system the release is built for, the pinned
+// The seed is what a release carries so that a first run downloads nothing: the code of the
+// checkout at the release's own commit, and for each system the release is built for, the pinned
 // runtime archives, the interpreter uv installs, and uv's cache for the release's lock file.
 //
-// A first run used to fetch all of it — the two repositories from codeload, uv, ripgrep and MinGit
+// A first run used to fetch all of it — the repository from codeload, uv, ripgrep and MinGit
 // from GitHub, CPython through uv, then every package from PyPI — and on a slow line that was
 // minutes of a page with nothing moving on it. The seed lives in the installation folder, beside the
 // launcher (in the Mac application under Contents/Resources), so it arrived inside the installer or
@@ -18,7 +18,6 @@ package main
 //
 //	seed/manifest.json
 //	seed/code/daedalus.tar.gz              git archive of the release's commit — the codeload tree
-//	seed/code/protocore-exp.tar.gz         git archive of the core's main when the release was built
 //	seed/<goos>-<goarch>/runtime/<file>    uv, ripgrep and on Windows MinGit, as their publishers ship them
 //	seed/<goos>-<goarch>/python/<release>/<file>   the interpreter, laid out as a uv mirror
 //	seed/<goos>-<goarch>/wheels.tar.gz     uv's cache holding every package of the release's uv.lock
@@ -236,6 +235,8 @@ func (s *Seed) repo(name, remote string) (seedFile, bool) {
 	if s == nil {
 		return seedFile{}, false
 	}
+	// Looked up by name, so an entry no checkout asks for — the protocore-exp archive a seed made
+	// before the core became a wheel still lists — is never read.
 	f, ok := s.manifest.Repos[name]
 	if !ok || f.File == "" || !sameRemote(f.Remote, remote) {
 		return seedFile{}, false
