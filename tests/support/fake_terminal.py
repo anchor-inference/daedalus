@@ -1,6 +1,6 @@
 """A terminal client's executor for the tests: the relay's other end, over a real loopback WebSocket.
 
-It speaks the relay as ``docs/architecture/cli.md`` describes it: ``device.hello`` first, then it
+It speaks the relay as the client contract describes it: ``device.hello`` first, then it
 answers the server's ``exec.run`` and ``fs.*`` requests against a folder of the test, streaming a
 command's output as ``exec.output``, and keeps its own journal of what it ran so a request the server
 asks about after a reconnect (``device.result``) is answered rather than run again. Knobs let a test

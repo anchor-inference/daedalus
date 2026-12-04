@@ -57,7 +57,7 @@ SCOPE_DEPTH = 3
 """How many ``subagent_of`` links a session may be away from a session in scope and still be in it:
 a subagent of a subagent of the operator's conversation, and no further."""
 GUARDS = ("ask", "auto", "plan")
-"""The local guard levels a client reports (``docs/architecture/cli.md``, Local guards)."""
+"""The local guard levels a client reports: its own rule for what runs without asking."""
 
 Guard = Literal["ask", "auto", "plan"]
 Via = Literal["app", "telegram"]

@@ -53,7 +53,7 @@ event with the whole queue in its payload, so a composer draws its cards from th
 polls.
 
 **What ran on your terminal.** A remote conversation's tools run on the operator's own machine through
-`daedalus-cli` (`docs/architecture/cli.md`), and every request the server sent there, or held while the
+`daedalus-cli`, and every request the server sent there, or held while the
 terminal was away, is kept for 90 days: `GET /api/remote/calls?session=<id>&device=<id>&limit=` answers
 `{"calls": [{"id", "session_id", "tool_call_id", "seq", "device_id", "tool", "method", "intent", "title",
 "state", "delivery", "outcome", "created_at", "updated_at"}]}`, newest first. `state` is `held`, `sent`,
@@ -600,8 +600,9 @@ it is deleted with its chat.
 in the app or in Telegram, and then holds a per-device token (`Authorization: Device dcl_…`) that
 reaches the conversations started from that terminal or opened from it with `/resume`, and nothing of
 the installation's settings. `GET /api/models` lists the model presets, providers and efforts without
-any address or key. The pairing, the device list (`/api/cli/devices`), what a device token reaches and
-the relay its tools run over are in [architecture/cli.md](architecture/cli.md).
+any address or key. The command-line client is developed separately; the server's side of its pairing,
+device list (`/api/cli/devices`), door and relay is in [architecture/remote-hands.md](architecture/remote-hands.md)
+and `daedalus/remote/`.
 
 **Atlas.** The personal wiki ([ATLAS.md](ATLAS.md)) is under `/api/atlas/`, every route of it 404 while
 the mode is off, none of them on a live link's door or the browser side panel's. They are the

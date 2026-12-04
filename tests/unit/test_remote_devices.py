@@ -1,6 +1,6 @@
 """The terminal client's devices from the store's side: pairing by device code, the token kept as its hash
 and handed out once, revocation, rotation and lapse, each device's scope, and the migrations that make
-room for them (the ``remote`` kind, the ``cli_*`` tables). The contract is ``docs/architecture/cli.md``."""
+room for them (the ``remote`` kind, the ``cli_*`` tables)."""
 
 from __future__ import annotations
 

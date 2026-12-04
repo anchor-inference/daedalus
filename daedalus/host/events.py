@@ -386,7 +386,7 @@ class BrowserClosed(TypedDict):
 
 
 class DevicePairing(TypedDict):
-    """A terminal asked to pair, or its request was decided or ran out (``docs/architecture/cli.md``).
+    """A terminal asked to pair, or its request was decided or ran out (``daedalus.remote.devices``).
     The app shows the approval card on ``pending`` and takes it down on anything else."""
 
     id: str
@@ -424,7 +424,7 @@ class RemoteGuard(TypedDict):
 
 class RemoteWaiting(TypedDict):
     """A remote session's turn started or stopped waiting for its device to come back: its tool calls
-    are held until the device reconnects (``docs/architecture/cli.md``, Disconnects)."""
+    are held until the device reconnects (``docs/architecture/remote-hands.md``)."""
 
     waiting: bool
     device_id: str

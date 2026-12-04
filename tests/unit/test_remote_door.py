@@ -1,8 +1,8 @@
 """The terminal client from the server's side, through the real app: pairing over the public doors, the
 operator's approval and device list, the device token's door and its matrix, the scope of sessions it
 may drive, a remote conversation bound at creation, ``/resume``, the guard, presence and the live mark,
-the model list, and ``via: cli`` on what the terminal answers. The contract is
-``docs/architecture/cli.md``; the matrix below is the one place that says what a device token reaches.
+the model list, and ``via: cli`` on what the terminal answers. The matrix below is the one place that
+says what a device token reaches.
 """
 
 from __future__ import annotations

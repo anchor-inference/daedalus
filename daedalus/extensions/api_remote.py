@@ -4,8 +4,8 @@
 and the device list are the operator's (any operator credential; the door refuses a device token
 there). The rest is the device's own, reached through :class:`daedalus.remote.door.DeviceDoor`, which
 already checked the token, the route and the session's scope. Everything they do is in
-:mod:`daedalus.remote`; this module adapts the framework to it. The contract is
-``docs/architecture/cli.md``.
+:mod:`daedalus.remote`; this module adapts the framework to it. The contract with the client is
+kept with the client, which is developed separately.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from daedalus.remote.control import RemoteControl
 
 CONTRACT = 1
-"""The version of ``docs/architecture/cli.md`` this server speaks."""
+"""The version of the client contract this server speaks."""
 CWD_MAX = 4096
 
 

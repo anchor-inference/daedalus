@@ -1,7 +1,7 @@
 """The relay to an operator's terminal client, against a fake client over a real loopback WebSocket.
 
-The client is ``tests/support/fake_terminal.py``: it speaks the relay as ``docs/architecture/cli.md``
-says and runs what it is sent in a folder of the test. The conversations here are real sessions of a
+The client is ``tests/support/fake_terminal.py``: it speaks the relay as the client contract says and
+runs what it is sent in a folder of the test. The conversations here are real sessions of a
 session manager against a scripted model, so what is checked is what the operator would see: the
 command ran on their machine, once; a refusal in their terminal reached the agent as a refusal; a
 dropped link parked the turn instead of failing it, and the turn went on where it stopped.
