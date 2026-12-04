@@ -1,7 +1,7 @@
 """The Browser tool is bounded by the panel it is drawn in, at every width the panel takes.
 
 The tool's stage once sized itself from what it held: in a panel wide enough to put the action log
-beside the picture, a request of the agent's or a sign-in reason on one line made the stage as wide
+beside the picture (a layout since removed), a request of the agent's or a sign-in reason on one line made the stage as wide
 as that line, the hand-over card and the form ran past the panel's edge, and the picture, centred in
 the too-wide stage, showed a dark band and the left half of the page. This drives the tool through
 its states at the window sizes and panel widths people use and refuses:
@@ -12,7 +12,7 @@ its states at the window sizes and panel widths people use and refuses:
   than the page's, or a size other than the page fitted (letterboxed) into that box;
 - a frame whose foot (who holds the page, the one action) is outside the panel;
 - a hand-over card or sign-in form wider than a readable column (560 px) in a wide panel;
-- the log beside the picture narrower than its 280 px column;
+- the action log anywhere but under the picture, across the tool's width;
 - the agent's name on its pointer cut by the picture's edge;
 - the corner preview in the conversation reaching over the panel.
 
@@ -51,7 +51,6 @@ REASON = ("Sign in to robokassa.example.com to check LANGPT-1545 in Robokassa: t
 WINDOWS = [(1280, 800), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440)]
 PANEL_WIDTHS = [400, 520, 700, 1000]
 COLUMN = 560
-LOG_COLUMN = 280
 
 MEASURE = """(root) => {
   const body = document.querySelector('.panel .panel-body');
@@ -114,9 +113,10 @@ MEASURE = """(root) => {
   }
   const main = tool.querySelector('.bp-main');
   const log = tool.querySelector('.bp-log');
-  if (main && log && getComputedStyle(main).flexDirection === 'row') {
-    const w = log.getBoundingClientRect().width;
-    if (w < root.log - 1) out.problems.push(`the log beside the picture is ${Math.round(w)} wide, not its ${root.log} px column`);
+  const wrap = tool.querySelector('.bp-stage-wrap');
+  if (main && log && wrap && getComputedStyle(log).display !== 'none') {
+    const m = main.getBoundingClientRect(), l = log.getBoundingClientRect(), w = wrap.getBoundingClientRect();
+    if (getComputedStyle(main).flexDirection === 'row' || l.top < w.bottom - 2 || Math.abs(l.width - m.width) > 1) out.problems.push(`the action log is not under the picture across the tool (log ${Math.round(l.left)}-${Math.round(l.right)} at ${Math.round(l.top)}, picture to ${Math.round(w.bottom)})`);
   }
   const tag = tool.querySelector('.bv-cursor-tag');
   if (tag && bv) {
@@ -238,7 +238,7 @@ def run_state(browser, scenes, state: str, problems: list[str]) -> None:  # type
     page.mouse.move(5, 5)
 
     def measure(label: str) -> None:
-        got = page.evaluate(MEASURE, {"column": COLUMN, "log": LOG_COLUMN})
+        got = page.evaluate(MEASURE, {"column": COLUMN})
         print(f"[{state}] {label}: panel {got.get('panel')}, picture {got.get('picture')}, {len(got['problems'])} problems")
         for p in got["problems"]:
             say(f"{label}: {p}")

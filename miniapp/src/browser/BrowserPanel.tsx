@@ -73,7 +73,7 @@ type PanelProps = {
   onGroup?: (id: string) => void;
   toast: (text: string) => void;
   phone?: boolean;
-  /** The page of its own: no panel around it. The log sits beside the picture once it is opened. */
+  /** The page of its own: no panel around it. The log starts folded under the picture. */
   full?: boolean;
   /** A phone's way back to the list of the chat's browsers, when it has several. */
   onList?: () => void;
@@ -398,7 +398,7 @@ export function BrowserPanel({ group, groups = [group], onGroup, toast, phone = 
   );
 
   return (
-    <div className={`bp ${phone ? "phone" : ""} ${full ? "full" : ""} ${fit && !phone ? "fit" : ""} ${logOpen ? "log-open" : ""} ${phone && replaying ? "replaying" : ""}`} data-group={group.id} data-drive={drive}
+    <div className={`bp ${phone ? "phone" : ""} ${full ? "full" : ""} ${fit && !phone ? "fit" : ""} ${phone && replaying ? "replaying" : ""}`} data-group={group.id} data-drive={drive}
       style={{ "--page-ratio": `${group.viewport.w} / ${group.viewport.h}` } as CSSProperties}>
       {switcher}
       {phone ? (
@@ -927,7 +927,7 @@ export function ActionLog({ group, recent, open, onToggle, onFocus, agent, page 
           {rows.length > 0 && <span className="bp-log-count">{rows.length}</span>}
         </div>
       )}
-      {/* In the page either way: a closed drawer hides them, and a wide tab shows them as a column only while open. */}
+      {/* In the page either way: a closed drawer hides them. */}
       <ol className="bp-log-rows">
         {rows.length === 0 && <li className="bp-log-empty sub">{t("browser.log.empty")}</li>}
         {rows.map((row) => (

@@ -9,7 +9,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { flushSync } from "react-dom";
 import { Sheet, toast as statusToast, useLayer } from "./ui/dialogs";
 import { OverflowMenu, Popover } from "./ui/primitives";
-import { useEdgeFade, useMoreBelow } from "./edgefade";
+import { useEdgeFade, useMoreBelow, useWheelSideways } from "./edgefade";
 import { Icon, IconName } from "./icons";
 import {
   PANEL_CLOSED,
@@ -265,6 +265,9 @@ function Tabs(props: HostProps & { inSheet?: boolean }) {
   // What the strip holds and how long its words are: a new tab, a badge, the open tab, the language.
   const fit = useTabFit(strip, `${shown.join()}|${state.tab}|${JSON.stringify(badges ?? {})}|${shown.map((tab) => t(`panel.tab.${tab}`)).join()}`);
   useEdgeFade(strip, state.tab);
+  // A narrow panel holds more tabs than it shows; a mouse without a sideways wheel reaches them
+  // without Shift.
+  useWheelSideways(strip);
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>(".panel-tab.on")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [state.tab]);

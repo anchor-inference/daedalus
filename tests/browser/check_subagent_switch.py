@@ -1,9 +1,10 @@
 """An open subagent has the list of its leader's subagents down its left side, to switch between them in place.
 
-With the room (a panel dragged wide) the list stands beside the conversation, the current helper marked; a click
-shows another helper's conversation without going back to the cards. Without it (a narrow panel, a
-phone) the list folds into a button in the head and opens over the conversation, closing again once a
-helper is picked. Checked in both languages.
+The list opens only from the button in the head, at every width (check_right_panel.py drags the panel
+past the room for it). With the room (a panel dragged wide) the opened list stands beside the
+conversation, the current helper marked; a click shows another helper's conversation without going
+back to the cards. Without it (a narrow panel, a phone) it opens over the conversation, closing again
+once a helper is picked. Checked in both languages.
 
     cd miniapp && npm run build
     mkdir -p /tmp/app-root && ln -s "$PWD/dist" /tmp/app-root/app
@@ -44,7 +45,15 @@ def wide(page: Page, lang: str, problems: list[str]) -> None:
     page.goto(f"{BASE}/agents/{S1}?token=t&lang={lang}&panel=subagents&sub={S12}", wait_until="networkidle")
     scope = page.locator(".panel")
     rail = scope.locator(".subagent-rail.docked")
-    expect(rail).to_be_visible(timeout=20000)
+    toggle = scope.locator(".subagent-rail-toggle")
+    expect(toggle).to_be_visible(timeout=20000)
+    shown(scope, S12)
+    # Room for the list is not a reason to open it: the operator widened the panel to read.
+    if scope.locator(".subagent-rail").count():
+        problems.append(f"{lang} wide: the list is open beside the conversation before it was asked for")
+    expect(toggle).to_have_attribute("aria-label", SHOW[lang])
+    toggle.click()
+    expect(rail).to_be_visible()
     expect(rail.locator(".subagent-rail-row")).to_have_count(6)
     expect(rail.locator('.subagent-rail-row[aria-current="true"]')).to_have_attribute("data-subagent", S12)
     shown(scope, S12)
