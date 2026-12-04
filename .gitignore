@@ -53,3 +53,6 @@ browserd/*.test
 deskd/deskd
 deskd/.cache/
 deskd/*.test
+
+# the core's wheel, put beside the checkout by whoever installs it
+vendor/*.whl

@@ -7,6 +7,9 @@ resolution-markers = [
     "python_full_version < '3.14'",
 ]
 
+[manifest]
+overrides = [{ name = "protocore", marker = "sys_platform == 'never'" }]
+
 [[package]]
 name = "aiofiles"
 version = "25.1.0"
@@ -691,7 +694,7 @@ dependencies = [
     { name = "icalendar" },
     { name = "mcp" },
     { name = "pillow" },
-    { name = "protocore" },
+    { name = "protocore-rust", extra = ["mcp", "openai"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pypdf" },
@@ -750,7 +753,7 @@ requires-dist = [
     { name = "openpyxl", marker = "extra == 'office'", specifier = ">=3.1" },
     { name = "pillow", specifier = ">=11.0" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.62.0" },
-    { name = "protocore", editable = "../protocore-exp" },
+    { name = "protocore-rust", extras = ["openai", "mcp"], path = "vendor/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_38_x86_64.whl" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-settings", specifier = ">=2.4" },
     { name = "pypdf", specifier = ">=5.0" },
@@ -2301,34 +2304,42 @@ wheels = [
 ]
 
 [[package]]
-name = "protocore"
-version = "2.0.0a26"
-source = { editable = "../protocore-exp" }
+name = "protocore-rust"
+version = "2.0.0b9"
+source = { path = "vendor/protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_38_x86_64.whl" }
 dependencies = [
     { name = "jinja2" },
     { name = "pydantic" },
     { name = "typing-extensions" },
 ]
+wheels = [
+    { filename = "protocore_rust-2.0.0b9-cp312-abi3-manylinux_2_38_x86_64.whl", hash = "sha256:b86b2b836e9257dfad870be248fe16fbb574c87b81b25625afee68e310c5ff79" },
+]
+
+[package.optional-dependencies]
+mcp = [
+    { name = "httpx" },
+]
+openai = [
+    { name = "httpx" },
+]
 
 [package.metadata]
 requires-dist = [
-    { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.7" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'mcp'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'openai'", specifier = ">=0.27" },
     { name = "jinja2", specifier = ">=3.1,<4" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "maturin", marker = "extra == 'dev'", specifier = "==1.15.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = "==2.3.1" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2" },
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=8.2" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "pytest-asyncio", marker = "extra == 'testing'", specifier = ">=0.23" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "typing-extensions", specifier = ">=4.12" },
 ]
-provides-extras = ["testing", "openai", "mcp", "dev"]
+provides-extras = ["dev", "mcp", "openai", "testing"]
 
 [[package]]
 name = "pyaes"
