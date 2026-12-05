@@ -6,11 +6,10 @@ import (
 )
 
 // Paths is the folder layout the launcher owns. It is the layout deploy/compose.yaml already
-// expects on a server — the compose file mounts "..", "../../protocore-exp" and
-// "../../daedalus-secrets/..." relative to deploy/ — so compose runs unchanged against it.
+// expects on a server — the compose file mounts ".." and "../../daedalus-secrets/..." relative to
+// deploy/ — so compose runs unchanged against it.
 //
 //	<data>/daedalus                       the bot checkout (compose lives in its deploy/)
-//	<data>/protocore-exp                  the core checkout
 //	<data>/daedalus-secrets/keyproxy.env  provider keys, never inside a mounted checkout
 //	<data>/daedalus-secrets/ssh           hosts the agent may reach (may stay empty)
 //	<data>/daedalus-host-terminals        a server's host terminal socket; compose mounts it always
@@ -18,6 +17,10 @@ import (
 //	<data>/compose.desktop.yaml           the override that points at the published images
 //	<data>/mode                           docker or native, chosen once and remembered
 //	<data>/lang                           en or ru, the language the launcher's own pages speak
+//
+// An installation from before the agent core became a wheel in the lock also has
+// <data>/protocore-exp, the core's old checkout. Nothing reads it any more, and it is left where it
+// is on purpose: it may hold the operator's own work, and backups carry it like any other file.
 //
 // Native mode adds the pieces a container would otherwise have held. The database and the
 // workspaces are files under the same folder rather than Docker volumes:
@@ -43,7 +46,6 @@ import (
 type Paths struct {
 	Data        string
 	Bot         string
-	Core        string
 	Secrets     string
 	KeyproxyEnv string
 	SSH         string
@@ -103,7 +105,6 @@ func NewPaths(dataDir string) (Paths, error) {
 	p := Paths{
 		Data:        abs,
 		Bot:         bot,
-		Core:        filepath.Join(abs, "protocore-exp"),
 		Secrets:     secrets,
 		KeyproxyEnv: filepath.Join(secrets, "keyproxy.env"),
 		SSH:         filepath.Join(secrets, "ssh"),

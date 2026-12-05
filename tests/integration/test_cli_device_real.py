@@ -2,10 +2,11 @@
 relay's own scenarios (``tests/unit/test_remote_relay.py``) with the fake terminal swapped for the Go
 client, so a disagreement between the two sides of the contract fails here rather than on a laptop.
 
-The client is the Go test binary of ``cli/internal/device``, whose ``TestServeAnExternalRelay`` connects
-to the relay these tests serve and runs until told to stop. Build it, then run:
+The client is the Go test binary of the client's ``internal/device`` package, whose
+``TestServeAnExternalRelay`` connects to the relay these tests serve and runs until told to stop. The
+client is developed separately; build the binary in its checkout, then run:
 
-    (cd cli && CGO_ENABLED=0 go test -c -o /tmp/device.test ./internal/device)
+    CGO_ENABLED=0 go test -c -o /tmp/device.test ./internal/device
     DAEDALUS_INTEGRATION=1 DAEDALUS_CLI_DEVICE_TEST_BIN=/tmp/device.test pytest tests/integration/test_cli_device_real.py
 
 A server policy refuses a long foreground ``sleep``, so the commands that must still be running at a
@@ -32,7 +33,7 @@ BINARY = os.environ.get("DAEDALUS_CLI_DEVICE_TEST_BIN", "")
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("DAEDALUS_INTEGRATION") != "1", reason="set DAEDALUS_INTEGRATION=1 to run"),
-    pytest.mark.skipif(not BINARY or not Path(BINARY).is_file(), reason="set DAEDALUS_CLI_DEVICE_TEST_BIN to the built cli/internal/device test binary"),
+    pytest.mark.skipif(not BINARY or not Path(BINARY).is_file(), reason="set DAEDALUS_CLI_DEVICE_TEST_BIN to the client's built internal/device test binary"),
 ]
 
 

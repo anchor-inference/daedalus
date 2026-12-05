@@ -88,6 +88,11 @@ func TestTheStatusPageRendersOnceConfigured(t *testing.T) {
 	if err := WriteSetup(paths, Setup{}, ModeDocker); err != nil {
 		t.Fatal(err)
 	}
+	// The fixture lays out the bot checkout's folder; a first start is what unpacks it, so without
+	// it this is an installation that has been set up and never started.
+	if err := os.RemoveAll(paths.Bot); err != nil {
+		t.Fatal(err)
+	}
 	server := NewServer(NewApp(paths), 0)
 	if err := server.Start(); err != nil {
 		t.Fatal(err)

@@ -205,7 +205,7 @@ async def test_self_propose_failure_is_an_error_result(settings: Settings, db: D
 
     state.services.self_propose = refused  # type: ignore[union-attr]
     ctx = ToolContext(tenant_id="daedalus", run_id="r", session_id=state.session.id)
-    result = await self_propose().invoke(ctx, {"repo": "bot", "title": "t", "summary": "s"})
+    result = await self_propose().invoke(ctx, {"title": "t", "summary": "s"})
     assert result.is_error and "proposal failed" in result.content and "write access" in result.content
     await manager.close()
 

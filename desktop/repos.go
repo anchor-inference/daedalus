@@ -15,17 +15,15 @@ import (
 	"strings"
 )
 
-// The two repositories the stack runs: the bot and the core it is built on. A fork is used by
-// setting DAEDALUS_GIT_REMOTE or DAEDALUS_CORE_GIT_REMOTE before starting the launcher.
-const (
-	defaultBotRemote  = "https://github.com/anchor-inference/daedalus"
-	defaultCoreRemote = "https://github.com/anchor-inference/protocore-exp"
-)
+// The repository the stack runs. The agent core it is built on is not a checkout: it is a fixed,
+// versioned wheel the lock file names, installed with the rest of the dependencies. A fork is used
+// by setting DAEDALUS_GIT_REMOTE before starting the launcher.
+const defaultBotRemote = "https://github.com/anchor-inference/daedalus"
 
 // branch is what a checkout follows. There is one: the published code is what main says it is.
 const branch = "main"
 
-// tarballLimit caps what a single download may expand to. Both repositories are a few megabytes;
+// tarballLimit caps what a single download may expand to. The repository is a few megabytes;
 // this is the wall between a bad URL and a full disk, not a size anyone should approach.
 const tarballLimit = 512 << 20
 
@@ -34,13 +32,6 @@ func botRemote() string {
 		return remote
 	}
 	return defaultBotRemote
-}
-
-func coreRemote() string {
-	if remote := strings.TrimSpace(os.Getenv("DAEDALUS_CORE_GIT_REMOTE")); remote != "" {
-		return remote
-	}
-	return defaultCoreRemote
 }
 
 // repoPath is the owner/repo of a git remote, whatever form the remote is written in — and only
@@ -91,7 +82,7 @@ func fetchTarball(ctx context.Context, url string) ([]byte, error) {
 // the megabytes going up rather than a bar it would have to invent.
 func fetchTarballReporting(ctx context.Context, url, name string, report reporter) ([]byte, error) {
 	if url == "" {
-		return nil, errors.New("the checkouts are fetched as GitHub tarballs; DAEDALUS_GIT_REMOTE and DAEDALUS_CORE_GIT_REMOTE must name a github.com/owner/repo")
+		return nil, errors.New("the checkouts are fetched as GitHub tarballs; DAEDALUS_GIT_REMOTE must name a github.com/owner/repo")
 	}
 	// There is no hash for this archive — it is whatever the branch holds today — so what comes back
 	// is unpacked into the checkout and run as the supervisor and the key proxy on the next start.
@@ -329,10 +320,12 @@ type repo struct {
 	remote string
 }
 
+// repos is the one checkout the launcher makes and updates. An installation from before the core
+// became a wheel still has a protocore-exp folder beside it in the data folder; it is left on disk
+// on purpose — it is the operator's directory, possibly with work in it — and nothing reads it now.
 func repos(p Paths) []repo {
 	return []repo{
 		{p.Bot, "daedalus", botRemote()},
-		{p.Core, "protocore-exp", coreRemote()},
 	}
 }
 
@@ -400,7 +393,7 @@ func shortCommit(commit string) string {
 	return commit
 }
 
-// UpdateRepos moves both checkouts to what is published, as a commit on top of what they hold. The
+// UpdateRepos moves the checkout to what is published, as a commit on top of what they hold. The
 // agent's own merged work arrives this way, and so does everything else in the published tree.
 func UpdateRepos(ctx context.Context, p Paths, git gitRunner, log func(string, ...any)) error {
 	archives, err := FetchRepos(ctx, p)
@@ -414,7 +407,7 @@ func UpdateRepos(ctx context.Context, p Paths, git gitRunner, log func(string, .
 // lets an end-to-end run move the checkouts to a tree of its own instead of what GitHub publishes.
 var fixtureTarball func(name string) ([]byte, bool)
 
-// FetchRepos downloads what both checkouts would be moved to, and changes nothing. An update
+// FetchRepos downloads what the checkout would be moved to, and changes nothing. An update
 // fetches first so that the next version's environment can be built from exactly these trees
 // before the data folder is switched, and the move itself then applies the same bytes.
 func FetchRepos(ctx context.Context, p Paths) (map[string][]byte, error) {

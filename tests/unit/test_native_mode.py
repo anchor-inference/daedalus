@@ -57,19 +57,18 @@ def test_the_never_writable_list_is_this_installations_own(monkeypatch: pytest.M
     """A fixed /srv list on a machine with no /srv protects nothing while reading as if it did."""
     monkeypatch.setenv("STATE_DIR", "/home/someone/daedalus/data/state")
     monkeypatch.setenv("BOT_REPO_DIR", "/home/someone/daedalus/data/daedalus")
-    monkeypatch.setenv("CORE_REPO_DIR", "/home/someone/daedalus/data/protocore-exp")
     monkeypatch.setenv("DAEDALUS_RUNTIME", "/home/someone/daedalus/data/runtime")
     never = sandbox_never_writable()
-    for path in ("/home/someone/daedalus/data/state", "/home/someone/daedalus/data/daedalus", "/home/someone/daedalus/data/protocore-exp", "/home/someone/daedalus/data/runtime"):
+    for path in ("/home/someone/daedalus/data/state", "/home/someone/daedalus/data/daedalus", "/home/someone/daedalus/data/runtime"):
         assert path in never, path
     # The machine's own directories are never writable in either mode.
     assert {"/etc/ssl", "/usr/local", "/var/lib"} <= never
 
 
 def test_the_never_writable_list_still_guards_the_container(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("STATE_DIR", "BOT_REPO_DIR", "CORE_REPO_DIR", "DAEDALUS_RUNTIME"):
+    for name in ("STATE_DIR", "BOT_REPO_DIR", "DAEDALUS_RUNTIME"):
         monkeypatch.delenv(name, raising=False)
-    assert {"/srv/state", "/srv/daedalus", "/srv/protocore-exp"} <= sandbox_never_writable()
+    assert {"/srv/state", "/srv/daedalus"} <= sandbox_never_writable()
 
 
 def test_the_sandbox_cannot_be_opened_onto_this_installations_own_directories(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,12 +126,12 @@ def test_a_socket_that_is_not_there_is_not_present(tmp_path: Path) -> None:
 
 
 def test_the_policy_guards_this_installations_checkouts(tmp_path: Path) -> None:
-    """The checkouts come from Settings. A native installation has none under /srv, and naming /srv
+    """The checkout comes from Settings. A native installation has none under /srv, and naming /srv
     there would read exactly like a rule while guarding a directory that is not there."""
-    bot, core = tmp_path / "daedalus", tmp_path / "protocore-exp"
-    policy = Policy(operator_checkouts=(bot, core), selfdev_mode="local")
+    bot = tmp_path / "daedalus"
+    policy = Policy(operator_checkouts=(bot,), selfdev_mode="local")
     assert policy.evaluate("Exec", {"command": "git push origin main", "cwd": str(bot)}).action == "deny"
-    assert policy.evaluate("Exec", {"command": f"git -C {core} push"}).action == "deny"
+    assert policy.evaluate("Exec", {"command": f"git -C {bot} push"}).action == "deny"
     for path in CONTAINER_CHECKOUTS:
         assert path not in policy.operator_checkouts
     # Given nothing, the container's paths are the fallback, which is what a container install is.
@@ -215,7 +214,6 @@ async def test_the_supervisor_listens_on_a_port_where_there_are_no_unix_sockets(
     monkeypatch.setenv("DAEDALUS_SUPERVISOR_TCP", f"127.0.0.1:{port}")
     monkeypatch.setenv("DAEDALUS_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("DAEDALUS_BOT_REPO", str(tmp_path / "daedalus"))
-    monkeypatch.setenv("DAEDALUS_CORE_REPO", str(tmp_path / "protocore-exp"))
     supervisor = load_supervisor()
     assert supervisor.SUPERVISOR_TCP == f"127.0.0.1:{port}"
     assert supervisor.bot_env()["SUPERVISOR_TCP"] == f"127.0.0.1:{port}"
@@ -272,7 +270,6 @@ async def test_a_socket_path_too_long_for_the_kernel_becomes_a_loopback_port(mon
     monkeypatch.delenv("DAEDALUS_SUPERVISOR_TCP", raising=False)
     monkeypatch.setenv("DAEDALUS_STATE", str(deep))
     monkeypatch.setenv("DAEDALUS_BOT_REPO", str(tmp_path / "daedalus"))
-    monkeypatch.setenv("DAEDALUS_CORE_REPO", str(tmp_path / "protocore-exp"))
     supervisor = load_supervisor()
     if not supervisor.POSIX:
         pytest.skip("a platform without unix sockets always listens on a port")

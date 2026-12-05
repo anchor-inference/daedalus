@@ -33,9 +33,9 @@ Ask these once, together; do not start until you have the answers.
    every Telegram value: the app in the browser is the whole interface.
 3. **A public address, or not.** A domain that already points at this server (for HTTPS) or "no".
 4. **The daily spend cap** in USD (default 20).
-5. **Self-development.** A fine-grained GitHub token limited to the two repositories they fork
-   (`daedalus`, `protocore-exp`), with Contents and Pull requests read/write — or "later", or "never".
-   This answer decides `[self_change] mode` (see §7): with the token, the checkouts and the
+5. **Self-development.** A fine-grained GitHub token limited to the one repository they fork
+   (`daedalus`), with Contents and Pull requests read/write — or "later", or "never".
+   This answer decides `[self_change] mode` (see §7): with the token, the checkout and the
    `rebuilder` service the installation resolves to `server`; without the token, to `local` — the
    agent edits its own checkout and the change applies on a restart; "never" is `mode = "off"`, and
    the tools, the API, the app screen and the prompt section all go with it.
@@ -45,7 +45,6 @@ Ask these once, together; do not start until you have the answers.
 ```bash
 # as the operator's user, in their home directory
 git clone https://github.com/anchor-inference/daedalus
-git clone https://github.com/anchor-inference/protocore-exp     # the core, next to the bot: ../protocore-exp
 mkdir -p daedalus-secrets/ssh && chmod 700 daedalus-secrets
 cd daedalus
 cp deploy/env.example .env
@@ -59,7 +58,7 @@ Fill `.env` (secrets do NOT go here; it is mounted into the agent container):
 | `TELEGRAM_BOT_TOKEN`, `OWNER_USER_ID`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | the Telegram answers, or leave empty |
 | `MINIAPP_PUBLIC_URL` | `https://<domain>` when there is one, else empty |
 | `SEARXNG_SECRET` | any random string (`openssl rand -hex 16`) |
-| `DAEDALUS_COMPOSE_PROJECT_DIR`, `DAEDALUS_COMPOSE_FILE`, `DAEDALUS_CORE_PROJECT_DIR` | absolute paths: the `daedalus` checkout, its `deploy/compose.yaml`, the `protocore-exp` checkout |
+| `DAEDALUS_COMPOSE_PROJECT_DIR`, `DAEDALUS_COMPOSE_FILE` | absolute paths: the `daedalus` checkout and its `deploy/compose.yaml` |
 | `SERVICES_PUBLIC_HOST` | the server's LAN or public address (the operator opens agent-hosted services at `<host>:<port>`) |
 | `SERVICES_PUBLIC_URL` | the address of the services door, when a reverse proxy gives it one (see below); else empty |
 | `API_TRUSTED_PROXIES` | the address your reverse proxy connects from, as the container sees it; else empty (see below) |
@@ -511,8 +510,8 @@ Two shapes; both keep every feature:
 
 | resolved | needs | what the agent gets |
 |---|---|---|
-| `server` | `GITHUB_TOKEN`, an `origin` on both checkouts the token may push to, and the `rebuilder` service (or the supervisor socket) | `SelfWorkspace`, `SelfPropose`, `SelfRebuild`, `SelfRollback`, the proposals API and the Changes screen |
-| `local` | writable git checkouts of `daedalus` and `protocore-exp` | `SelfWorkspace` and `SelfApply`: it edits a worktree and commits into the checkout, and the change applies on a restart |
+| `server` | `GITHUB_TOKEN`, an `origin` on the checkout the token may push to, and the `rebuilder` service (or the supervisor socket) | `SelfWorkspace`, `SelfPropose`, `SelfRebuild`, `SelfRollback`, the proposals API and the Changes screen |
+| `local` | a writable git checkout of `daedalus` | `SelfWorkspace` and `SelfApply`: it edits a worktree and commits into the checkout, and the change applies on a restart |
 | `off` | — | nothing: no tools, no `/api/proposals`, no Changes screen, no self-development text in the prompt |
 
 Set the mode explicitly to overrule the resolution — `mode = "off"` on an installation the operator
@@ -533,7 +532,7 @@ container; it is re-synced only when `uv.lock` or `pyproject.toml` changed.
 
 In `server` mode the agent updates itself through pull requests the operator approves; the supervisor
 pulls `main`, preflights and restarts (rolling back on failure). To update by hand: `git -C
-~/daedalus pull`, `git -C ~/protocore-exp pull`, then `docker compose … up -d --build`.
+~/daedalus pull`, then `docker compose … up -d --build`. The agent core is not a checkout to pull: it is the compiled `protocore-rust` wheel that `uv.lock` pins, and the image build and `uv sync` install it.
 
 That last command also recreates the `terminals` service whenever the image changed, which ends every
 container terminal. To update the agent and leave the terminals running, name the agent's service:

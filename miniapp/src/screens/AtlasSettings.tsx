@@ -24,6 +24,7 @@ import { ModelChoice } from "../modelchoice";
 import { NumRow, Row, SetGroup } from "../settingsrow";
 import { useQuery } from "../store";
 import { WithEffort } from "../taskeffort";
+import { AlphaNote } from "../alphatag";
 
 type AtlasSection = NonNullable<Settings["atlas"]>;
 
@@ -123,6 +124,7 @@ export function AtlasSettings({ s, save }: { s: Settings; save: (patch: Partial<
   }
   return (
     <>
+      <AlphaNote />
       {status.data?.compile && (
         <SetGroup title={t("settings.atlas.group.now")} data-setting="atlas.now">
           <div className="set-block atlas-set-now"><CompilePanel view={status.data.compile} compact /></div>

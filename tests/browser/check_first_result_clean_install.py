@@ -74,7 +74,7 @@ class DisposableHost:
     async def _serve(self) -> None:
         root = Path(self.scratch.name)
         settings = Settings(_env_file=None, state_dir=root / "state", workspaces_dir=root / "workspaces",
-                            bot_repo_dir=ROOT, core_repo_dir=ROOT.parent / "protocore-exp",
+                            bot_repo_dir=ROOT,
                             owner_user_id=1, telegram_bot_token="", native=True, api_port=self.port)
         config = RuntimeConfig(
             seeded=["claude-subscription", "openai-anthropic-keys", "more-provider-endpoints"],

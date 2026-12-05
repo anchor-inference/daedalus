@@ -36,7 +36,7 @@ import (
 var workPaths = []string{"workspaces", "worktrees", "state/checkpoints", "state/models", "state/tmp", "state/upload-staging"}
 
 // workCheckouts are the checkouts in the data folder whose node_modules folders are work.
-var workCheckouts = []string{"daedalus", "protocore-exp"}
+var workCheckouts = []string{"daedalus"}
 
 // isWork says whether rel — slash-separated, relative to the data folder — is work or inside it.
 func isWork(rel string) bool {

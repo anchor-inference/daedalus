@@ -48,7 +48,7 @@ func TestTheTarballURLFollowsTheRemote(t *testing.T) {
 	for remote, want := range map[string]string{
 		"https://github.com/anchor-inference/daedalus":     "https://codeload.github.com/anchor-inference/daedalus/tar.gz/refs/heads/main",
 		"https://github.com/anchor-inference/daedalus.git": "https://codeload.github.com/anchor-inference/daedalus/tar.gz/refs/heads/main",
-		"git@github.com:a-fork/protocore-exp.git":          "https://codeload.github.com/a-fork/protocore-exp/tar.gz/refs/heads/main",
+		"git@github.com:a-fork/daedalus.git":               "https://codeload.github.com/a-fork/daedalus/tar.gz/refs/heads/main",
 		"ssh://git@github.com/a-fork/daedalus":             "https://codeload.github.com/a-fork/daedalus/tar.gz/refs/heads/main",
 		"nonsense":                                         "",
 	} {

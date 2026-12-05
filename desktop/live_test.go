@@ -410,7 +410,7 @@ func TestTheBridgeReadsTheTagFromAPinnedLaunchersVersion(t *testing.T) {
 		t.Skip("sh")
 	}
 	script := filepath.Join(t.TempDir(), "launcher")
-	os.WriteFile(script, []byte("#!/bin/sh\necho 'desktop-v1.0.0 daedalus@0123456789ab protocore-exp@ba9876543210'\n"), 0o755)
+	os.WriteFile(script, []byte("#!/bin/sh\necho 'desktop-v1.0.0 daedalus@0123456789ab'\n"), 0o755)
 	got, err := probeVersion(context.Background(), script)
 	if err != nil || got != "desktop-v1.0.0" {
 		t.Fatalf("got %q, %v", got, err)

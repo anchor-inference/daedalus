@@ -40,7 +40,6 @@ def _settings(tmp_path: Path, **over: object) -> Settings:
         "state_dir": tmp_path / "state",
         "workspaces_dir": tmp_path / "workspaces",
         "bot_repo_dir": REPO_ROOT,
-        "core_repo_dir": REPO_ROOT.parent / "protocore-exp",
         "telegram_bot_token": "",
         "owner_user_id": 0,
         "api_port": 0,
@@ -72,9 +71,9 @@ def test_auto_resolves_from_what_is_really_there(tmp_path: Path, monkeypatch: py
     # Nothing to edit: the repositories are not checkouts at all.
     empty = tmp_path / "nowhere"
     empty.mkdir()
-    off = capabilities.resolve_selfdev(_settings(tmp_path, bot_repo_dir=empty, core_repo_dir=empty, github_token="stub"), _config("auto"))
+    off = capabilities.resolve_selfdev(_settings(tmp_path, bot_repo_dir=empty, github_token="stub"), _config("auto"))
     assert off.mode == "off"
-    assert any("not both writable git checkouts" in r for r in off.reasons)
+    assert any("not a writable git checkout" in r for r in off.reasons)
 
     # A remote is not enough on its own: with no way to deliver a build, server mode is not honest.
     monkeypatch.setattr(capabilities, "rebuild_channel", lambda _settings: "")
@@ -115,7 +114,7 @@ def test_the_resolved_mode_is_published_for_the_supervisor(tmp_path: Path) -> No
 def test_an_explicit_mode_wins_and_says_what_it_is_missing(tmp_path: Path) -> None:
     empty = tmp_path / "nowhere"
     empty.mkdir()
-    forced = capabilities.resolve_selfdev(_settings(tmp_path, bot_repo_dir=empty, core_repo_dir=empty), _config("server"))
+    forced = capabilities.resolve_selfdev(_settings(tmp_path, bot_repo_dir=empty), _config("server"))
     assert forced.mode == "server", "the operator's word stands; the doctor is where the disagreement shows"
     assert forced.missing and any("GitHub token" in m for m in forced.missing)
     assert forced.reasons[0] == "the operator set selfdev.mode = server"
@@ -170,7 +169,6 @@ async def test_the_prompt_never_names_a_tool_the_session_does_not_have(tmp_path:
                 prompts.environment_section(
                     workspace=tmp_path,
                     bot_repo=REPO_ROOT,
-                    core_repo=REPO_ROOT.parent / "protocore-exp",
                     model="m",
                     github_org="an-org",
                     selfdev_mode=mode,
@@ -185,6 +183,41 @@ async def test_the_prompt_never_names_a_tool_the_session_does_not_have(tmp_path:
             assert "after a restart the operator triggers" in prompt and "SelfWorkspace" in prompt
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize("mode", ["local", "server"])
+async def test_self_development_names_no_core_to_change(tmp_path: Path, db: Database, mode: str) -> None:
+    """The core is a pinned dependency of the host, not a second checkout. A prompt, a tool description or a
+    tool parameter that still offered it would send the model looking for a repository that is not there —
+    and a model told where a core lives will try to edit it."""
+    manager = await _manager(tmp_path, db, mode)
+    try:
+        self_tools = [t for t in manager.tools.list_all() if t.name in SELF_TOOLS]
+        assert self_tools
+        text = "\n".join((
+            prompts.SELF_DEVELOPMENT if mode == "server" else prompts.SELF_DEVELOPMENT_LOCAL,
+            *(group.instructions for group in manager.tools.tool_groups() if group.name == "self_development"),
+            *(f"{t.definition.description}\n{json.dumps(t.definition.parameters.model_dump())}" for t in self_tools),
+            prompts.environment_section(workspace=tmp_path, bot_repo=REPO_ROOT, model="m", github_org="an-org", selfdev_mode=mode),
+        )).lower()
+        for phrase in ("'core'", "core repository", "host and core", "host and the core", "protocore-exp", "core_repo"):
+            assert phrase not in text, phrase
+        for tool in self_tools:
+            assert "repo" not in (tool.definition.parameters.properties or {}), tool.name
+    finally:
+        await manager.close()
+
+
+def test_the_host_package_knows_no_core_checkout() -> None:
+    """Nothing in the host reads, mounts or guards a core checkout: the core arrives in the environment
+    from the lock. The supervisor alone names the old directory, to take it off the interpreter's path."""
+    hits = [
+        f"{path.relative_to(REPO_ROOT)}: {needle}"
+        for path in sorted((REPO_ROOT / "daedalus").rglob("*.py"))
+        for needle in ("protocore-exp", "CORE_REPO", "core_repo")
+        if needle in path.read_text(encoding="utf-8")
+    ]
+    assert hits == []
 
 
 @pytest.mark.parametrize("mode", ["off", "local", "server"])
@@ -291,7 +324,7 @@ async def test_the_doctor_skips_the_github_checks_off_and_local(tmp_path: Path, 
         ctx = DoctorContext(settings=settings, config=config, db=db, manager=SimpleNamespace(capabilities=capabilities.resolve(settings, config)))
         names[mode] = {c.name for c in await run_checks(ctx)}
     assert not any(n.endswith("push access") for n in names["off"] | names["local"])
-    assert {"bot repo push access", "core repo push access"} <= names["server"]
+    assert "bot repo push access" in names["server"]
     assert "bot repo" not in names["off"] and "bot repo" in names["local"]
     assert "supervisor" not in names["off"]
     assert "self-development" in names["off"] & names["local"] & names["server"]
@@ -302,7 +335,7 @@ async def test_the_doctor_warns_when_an_explicit_mode_has_nothing_to_stand_on(tm
 
     empty = tmp_path / "nowhere"
     empty.mkdir()
-    settings = _settings(tmp_path, bot_repo_dir=empty, core_repo_dir=empty)
+    settings = _settings(tmp_path, bot_repo_dir=empty)
     ctx = DoctorContext(settings=settings, config=_config("server"), db=db)
     warning = next(c for c in await run_checks(ctx) if c.name == "self-development prerequisites")
     assert not warning.ok and "GitHub token" in warning.message and "auto" in warning.fix_hint

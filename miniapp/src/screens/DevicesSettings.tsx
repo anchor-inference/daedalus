@@ -21,19 +21,6 @@ import { useCopied } from "../ui/components";
 import { Button, confirmDialog } from "../ui/primitives";
 import { Row, SetBlock, SetGroup } from "../settingsrow";
 
-/** How daedalus-cli is installed, as its guide (`cli/README.md`) says: the install script downloads
- *  the archive for the machine from the newest desktop release, checks it against the release's
- *  signed SHA256SUMS, and puts `daedalus-cli` and `dae` on PATH. PowerShell on Windows, the shell
- *  script everywhere else; the page is usually opened on the computer being paired, so its own
- *  platform picks the one shown. */
-export const INSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/anchor-inference/daedalus/main/cli/scripts/install.sh | sh";
-export const INSTALL_COMMAND_WINDOWS = "irm https://raw.githubusercontent.com/anchor-inference/daedalus/main/cli/scripts/install.ps1 | iex";
-
-/** The install command for the platform this page runs on. */
-export function installCommand(platform = (navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? ""): string {
-  return /^win/i.test(platform) ? INSTALL_COMMAND_WINDOWS : INSTALL_COMMAND;
-}
-
 /** The command that pairs a computer with this server, at the address this page was opened from. */
 export function loginCommand(origin = window.location.origin): string {
   return `daedalus-cli login ${origin}`;
@@ -102,10 +89,9 @@ function PairCard({ toast }: { toast: (text: string) => void }) {
     <SetGroup title={t("devices.pair.title")} data-setting="devices.pair">
       <SetBlock>
         <ol className="devices-steps">
-          <li>
-            <span>{t("devices.install")}</span>
-            <Command text={installCommand()} toast={toast} />
-          </li>
+          {/* No install command: the client is developed outside this repository and this server
+              has no download of it to point at. */}
+          <li><span>{t("devices.install")}</span></li>
           <li>
             <span>{t("devices.login")}</span>
             <Command text={loginCommand()} toast={toast} />

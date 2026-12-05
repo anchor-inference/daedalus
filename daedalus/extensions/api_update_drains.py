@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from daedalus import core_version
 from daedalus.extensions.update_drain import UpdateDrainRuntime
 from daedalus.stores.control import ControlConflict, ControlDenied, Entity, Principal, Scope
+from daedalus.stores.update_drains import CORE_VERSION_PATTERN
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -24,7 +26,7 @@ class DrainBody(BaseModel):
 
     policy: Literal['checkpoint_supported', 'stop_all']
     candidate_bot_sha: str = Field(pattern=r'^[0-9a-f]{40}([0-9a-f]{24})?$')
-    candidate_core_sha: str = Field(pattern=r'^[0-9a-f]{40}([0-9a-f]{24})?$')
+    candidate_core_version: str = Field(pattern=f'^{CORE_VERSION_PATTERN}$')
     candidate_compatibility_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
     expected_host_generation: int = Field(ge=1)
     expected_collection_revision: int = Field(ge=1)
@@ -45,7 +47,7 @@ class DrainDecisionBody(BaseModel):
 
     decision: Literal['commit', 'abort']
     candidate_bot_sha: str = Field(pattern=r'^[0-9a-f]{40}([0-9a-f]{24})?$')
-    candidate_core_sha: str = Field(pattern=r'^[0-9a-f]{40}([0-9a-f]{24})?$')
+    candidate_core_version: str = Field(pattern=f'^{CORE_VERSION_PATTERN}$')
     candidate_compatibility_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
     checkpoint_refs_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
     expected_host_generation: int = Field(ge=1)
@@ -58,7 +60,7 @@ class DrainRecoveryBody(BaseModel):
 
     commit_receipt_id: str = Field(min_length=1)
     installed_bot_sha: str = Field(pattern=r'^[0-9a-f]{40}([0-9a-f]{24})?$')
-    installed_core_sha: str = Field(pattern=r'^[0-9a-f]{40}([0-9a-f]{24})?$')
+    installed_core_version: str = Field(pattern=f'^{CORE_VERSION_PATTERN}$')
     expected_host_generation: int = Field(ge=1)
     expected_collection_revision: int = Field(ge=1)
     client_operation_id: str = Field(min_length=1, max_length=160)
@@ -128,17 +130,19 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
                       principal: Principal = Depends(launcher_authorized)) -> dict[str, Any]:
         if app.guard.skip_recovery:
             raise HTTPException(409, 'boot recovery is paused after repeated crashes')
-        # The launcher reports the pair it started; the successor checks its own
-        # checkout before that report can open the admission fence.
-        for path, sha in ((app.settings.bot_repo_dir, body.installed_bot_sha),
-                          (app.settings.core_repo_dir, body.installed_core_sha)):
-            try:
-                result = await asyncio.to_thread(subprocess.run, ['git', '-C', str(path), 'rev-parse', 'HEAD'],
-                                                 capture_output=True, text=True, timeout=5, check=False)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise HTTPException(409, 'the installed checkout could not be verified') from exc
-            if result.returncode or result.stdout.strip() != sha:
-                raise HTTPException(409, 'the installed checkout differs from the successor report')
+        # The launcher reports the pair it started; the successor checks its own checkout and the core
+        # it actually imported before that report can open the admission fence. The core is asked of
+        # this process rather than of the environment on disk: a sync that failed after the launcher
+        # read the environment would otherwise vouch for a core the host is not running.
+        try:
+            result = await asyncio.to_thread(subprocess.run, ['git', '-C', str(app.settings.bot_repo_dir), 'rev-parse', 'HEAD'],
+                                             capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(409, 'the installed checkout could not be verified') from exc
+        if result.returncode or result.stdout.strip() != body.installed_bot_sha:
+            raise HTTPException(409, 'the installed checkout differs from the successor report')
+        if core_version() != body.installed_core_version:
+            raise HTTPException(409, 'the installed core differs from the successor report')
         runtime = UpdateDrainRuntime(app)
         try:
             result = await runtime.drains.recover(principal, drain_id=drain_id, **body.model_dump())

@@ -24,6 +24,7 @@ import { mainPreset } from "../main/model";
 import { Sheet } from "../ui/dialogs";
 import { DiffView } from "../previewparts";
 import { lang, plural, t } from "../i18n";
+import { AlphaTag } from "../alphatag";
 import { Select, Segmented, SelectionList, Switch } from "../ui/index";
 import { Button, confirmDialog } from "../ui/primitives";
 import { type Changed, NumInput, NumRow, Row, SetBlock, SetFoot, SetGroup, TextBlock } from "../settingsrow";
@@ -691,7 +692,7 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
       <a key={sec.id} href={href} className={`settings-link ${here ? "active" : ""}`} aria-current={here ? "page" : undefined} data-section={sec.id} onClick={(e) => leave(e, href)}>
         <Icon name={sec.icon} size={wide ? 16 : 18} />
         <span className="settings-link-text">
-          <b>{sectionLabel(sec.id)}</b>
+          <b>{sectionLabel(sec.id)}{sec.id === "atlas" && <> <AlphaTag /></>}</b>
           <span className="sub">{t(`settings.sec.${sec.id}.hint`)}</span>
         </span>
         {/* A mark, not a count: the one thing worth interrupting a reader for is a feature they have
@@ -1088,10 +1089,12 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
               {status ? (
                 <>
                   <Row title={t("settings.about.providers")}>{value(status.providers?.length ? status.providers.join(", ") : "—")}</Row>
+                  {/* The core is a pinned dependency, not a checkout: its version is what identifies it, and the
+                      process itself reports it, with or without a supervisor beside it. */}
+                  {status.core_version ? <Row title={t("settings.about.core")}>{value(String(status.core_version), true)}</Row> : null}
                   {status.supervisor ? (
                     <>
                       <Row title={t("settings.about.bot")}>{value(String(status.supervisor.bot).slice(0, 10), true)}</Row>
-                      <Row title={t("settings.about.core")}>{value(String(status.supervisor.core).slice(0, 10), true)}</Row>
                       <Row title={t("settings.about.process")}>{value(t(status.supervisor.child_running ? "settings.about.running" : "settings.about.stopped"))}</Row>
                     </>
                   ) : (

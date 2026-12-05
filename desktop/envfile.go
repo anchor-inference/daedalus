@@ -247,7 +247,6 @@ func envUpdates(p Paths, s Setup, current map[string]string, searxngSecret, home
 		{"KEYPROXY_PORT", firstSet(current["KEYPROXY_PORT"], "3201")},
 		{"DAEDALUS_COMPOSE_PROJECT_DIR", p.Bot},
 		{"DAEDALUS_COMPOSE_FILE", p.Compose},
-		{"DAEDALUS_CORE_PROJECT_DIR", p.Core},
 		{"DAEDALUS_SECRETS_FILE", p.KeyproxyEnv},
 		{"DAEDALUS_SSH_DIR", p.SSH},
 		{"DAEDALUS_HARNESS_HOME", home},

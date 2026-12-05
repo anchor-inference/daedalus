@@ -13,9 +13,9 @@ import pytest
 from launcher.update_drain import DrainRefused, UpdateDrainClient, candidate_digest, checkpoint_refs_digest
 
 BOT = 'a' * 40
-CORE = 'b' * 40
+CORE = '2.0.0b9'
 NEXT_BOT = 'c' * 40
-NEXT_CORE = 'd' * 40
+NEXT_CORE = '2.0.1'
 
 
 class Host(UpdateDrainClient):
@@ -45,12 +45,12 @@ class Host(UpdateDrainClient):
             self.drain = {'id': f'drain-{self.next_drain}', 'receipt_id': f'receipt-{self.next_drain}',
                           'host_generation': self.generation,
                           'policy': body['policy'], 'candidate_bot_sha': body['candidate_bot_sha'],
-                          'candidate_core_sha': body['candidate_core_sha'],
+                          'candidate_core_version': body['candidate_core_version'],
                           'candidate_compatibility_digest': body['candidate_compatibility_digest'],
                           'state': self.state_name, 'checkpoint_refs': []}
             self.next_drain += 1
             if self.mismatch:
-                self.drain['candidate_core_sha'] = 'c' * 40
+                self.drain['candidate_core_version'] = '1.0.0'
             self.revision += 1
             if self.lost == 'begin':
                 raise DrainRefused('response lost')
@@ -92,7 +92,7 @@ async def test_terminal_drain_history_allows_an_independent_next_update(terminal
         host.generation = 2
     else:
         host.drain = {'id': 'drain-1', 'receipt_id': 'receipt-1', 'host_generation': 1,
-                      'policy': 'stop_all', 'candidate_bot_sha': BOT, 'candidate_core_sha': CORE,
+                      'policy': 'stop_all', 'candidate_bot_sha': BOT, 'candidate_core_version': CORE,
                       'candidate_compatibility_digest': candidate_digest(BOT, CORE, 'checked'),
                       'state': 'aborted', 'checkpoint_refs': []}
         host.next_drain = 2
@@ -108,7 +108,7 @@ async def test_terminal_drain_history_allows_an_independent_next_update(terminal
 async def test_terminal_history_without_open_admission_cannot_start_another_update() -> None:
     host = Host()
     host.drain = {'id': 'drain-1', 'receipt_id': 'receipt-1', 'host_generation': 1,
-                  'policy': 'stop_all', 'candidate_bot_sha': BOT, 'candidate_core_sha': CORE,
+                  'policy': 'stop_all', 'candidate_bot_sha': BOT, 'candidate_core_version': CORE,
                   'candidate_compatibility_digest': candidate_digest(BOT, CORE, 'checked'),
                   'state': 'aborted', 'checkpoint_refs': []}
     host.force_closed = True
@@ -138,7 +138,7 @@ async def test_blocked_physical_work_stays_closed_without_commit() -> None:
 async def test_checkpointed_work_requires_candidate_side_compatibility_proof() -> None:
     host = Host()
     host.drain = {'id': 'drain-1', 'receipt_id': 'receipt-1', 'host_generation': 1,
-                  'policy': 'stop_all', 'candidate_bot_sha': BOT, 'candidate_core_sha': CORE,
+                  'policy': 'stop_all', 'candidate_bot_sha': BOT, 'candidate_core_version': CORE,
                   'candidate_compatibility_digest': candidate_digest(BOT, CORE, 'checked'),
                   'state': 'ready', 'checkpoint_refs': [{'run_id': 'one'}]}
     with pytest.raises(DrainRefused, match='checkpoint compatibility'):
@@ -152,7 +152,7 @@ async def test_checkpoint_policy_requires_verified_refs_before_commit() -> None:
     references = [{'run_id': 'parked', 'sha256': 'd' * 64}]
     host.drain = {'id': 'drain-1', 'receipt_id': 'receipt-1', 'host_generation': 1,
                   'policy': 'checkpoint_supported', 'candidate_bot_sha': BOT,
-                  'candidate_core_sha': CORE,
+                  'candidate_core_version': CORE,
                   'candidate_compatibility_digest': candidate_digest(BOT, CORE, 'checked'),
                   'state': 'ready', 'checkpoint_refs': references}
     checked: list[list[dict[str, Any]]] = []
@@ -171,7 +171,7 @@ async def test_successor_client_reconciles_only_the_installed_committed_pair() -
             if method == 'POST' and path.endswith('/recover'):
                 assert body is not None and self.drain is not None
                 assert body['commit_receipt_id'] == self.drain['commit_receipt_id']
-                assert body['installed_bot_sha'] == BOT and body['installed_core_sha'] == CORE
+                assert body['installed_bot_sha'] == BOT and body['installed_core_version'] == CORE
                 self.calls.append(f'{method} {path}')
                 self.drain['state'] = 'resumed'
                 return {'admission_open': True, 'drain': self.drain}
@@ -185,7 +185,7 @@ async def test_successor_client_reconciles_only_the_installed_committed_pair() -
     host = Successor()
     host.drain = {'id': 'drain-1', 'receipt_id': 'receipt-1', 'commit_receipt_id': 'receipt-2',
                   'host_generation': 1, 'policy': 'stop_all', 'candidate_bot_sha': BOT,
-                  'candidate_core_sha': CORE, 'state': 'committed', 'checkpoint_refs': []}
+                  'candidate_core_version': CORE, 'state': 'committed', 'checkpoint_refs': []}
     with pytest.raises(DrainRefused, match='installed successor'):
         await host.recover(BOT, 'c' * 40)
     assert not any(call.endswith('/recover') for call in host.calls)
@@ -219,10 +219,11 @@ async def test_remote_restart_stops_only_after_durable_commit(monkeypatch: pytes
     module = _supervisor()
     supervisor = module.Supervisor()
     events: list[str] = []
-    monkeypatch.setattr(module, 'head', lambda repo: BOT if repo == module.BOT_REPO else CORE)
+    monkeypatch.setattr(module, 'head', lambda repo: BOT)
 
-    async def committed(bot: str, core: str, transcript: str) -> dict[str, str]:
-        assert (bot, core) == (BOT, CORE)
+    async def committed(bot: str, checkout: Path, transcript: str) -> dict[str, str]:
+        # A restart in place: the candidate's core is what the running checkout's lock pins.
+        assert (bot, checkout) == (BOT, module.BOT_REPO)
         events.append('commit')
         return {'state': 'committed', 'receipt_id': 'receipt-1'}
 
@@ -240,14 +241,15 @@ async def test_rollback_preflights_then_commits_before_stop(monkeypatch: pytest.
     module = _supervisor()
     supervisor = module.Supervisor()
     events: list[str] = []
-    monkeypatch.setattr(module, 'head', lambda repo: BOT if repo == module.BOT_REPO else CORE)
-    monkeypatch.setattr(module, 'load_history', lambda: [{'bot': 'c' * 40, 'core': 'd' * 40, 'at': 'then'}])
+    monkeypatch.setattr(module, 'head', lambda repo: BOT)
+    monkeypatch.setattr(module, 'load_history', lambda: [{'bot': 'c' * 40, 'at': 'then'}])
     monkeypatch.setattr(module, 'prepare_candidate', lambda repo, sha: (events.append('candidate'), (True, ''))[1])
     monkeypatch.setattr(module, 'preflight', lambda repo: (events.append('preflight'), (True, 'checked'))[1])
-    supervisor._checkout = lambda bot, core: events.append('checkout')
+    supervisor._checkout = lambda bot: events.append('checkout')
 
-    async def commit(bot: str, core: str, transcript: str) -> dict[str, str]:
-        assert (bot, core, transcript) == ('c' * 40, 'd' * 40, 'checked')
+    async def commit(bot: str, checkout: Path, transcript: str) -> dict[str, str]:
+        # The candidate checkout is at the target, so its lock names the core the target runs on.
+        assert (bot, checkout, transcript) == ('c' * 40, module.candidate_dir(module.BOT_REPO), 'checked')
         events.append('commit')
         return {'state': 'committed', 'receipt_id': 'receipt-1'}
 
@@ -258,7 +260,7 @@ async def test_rollback_preflights_then_commits_before_stop(monkeypatch: pytest.
     supervisor.stop_child = stop_child
     result = await supervisor._rollback(0)
     assert result.startswith('rolled back')
-    assert events == ['candidate', 'candidate', 'preflight', 'commit', 'stop', 'checkout']
+    assert events == ['candidate', 'preflight', 'commit', 'stop', 'checkout']
 
 
 @pytest.mark.asyncio
@@ -266,11 +268,11 @@ async def test_refused_rollback_keeps_running_revision(monkeypatch: pytest.Monke
     module = _supervisor()
     supervisor = module.Supervisor()
     events: list[str] = []
-    monkeypatch.setattr(module, 'head', lambda repo: BOT if repo == module.BOT_REPO else CORE)
-    monkeypatch.setattr(module, 'load_history', lambda: [{'bot': 'c' * 40, 'core': 'd' * 40, 'at': 'then'}])
+    monkeypatch.setattr(module, 'head', lambda repo: BOT)
+    monkeypatch.setattr(module, 'load_history', lambda: [{'bot': 'c' * 40, 'at': 'then'}])
     monkeypatch.setattr(module, 'prepare_candidate', lambda repo, sha: (True, ''))
     monkeypatch.setattr(module, 'preflight', lambda repo: (True, 'checked'))
-    supervisor._checkout = lambda bot, core: events.append('checkout')
+    supervisor._checkout = lambda bot: events.append('checkout')
 
     async def refuse(*args: Any) -> None:
         raise module.update_drain.DrainRefused('blocked')

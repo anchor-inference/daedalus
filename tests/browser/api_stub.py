@@ -729,7 +729,7 @@ GATES: dict[str, object] = {
     # The sidebar's account row opens Settings' security section, whose first card is two-factor
     # sign-in: off here. check_two_factor.py keeps a host of its own that enrols.
     "/api/auth/totp": {"enabled": False, "enrolling": False, "recovery_left": 0, "enabled_at": None},
-    "/api/status": {"ok": True},
+    "/api/status": {"ok": True, "core_version": "2.0.0b9"},
     # The desktop application beside the server, up to date: the sidebar has no update button.
     "/api/system/launcher": launcher_state(),
     # The count on the Inbox row of the navigation.
@@ -883,7 +883,7 @@ names its project (``NOTES.project_of``); check_notes.py reads the writes back."
 
 
 class CliStub:
-    """The computers paired with daedalus-cli and the terminals asking to be (docs/architecture/cli.md).
+    """The computers paired with daedalus-cli and the terminals asking to be.
 
     Every signed-in window reads the pairing requests, to announce one, so every harness answers them;
     by default nobody asks and one laptop is paired. A harness that draws the pairing sheet or the

@@ -42,7 +42,6 @@ class EngineDeps:
     skill_store: Any
     hook_manager: DaedalusHookManager
     bot_repo: Path
-    core_repo: Path
     governance_path: Path
     github_org: str = ""
     ssh_config: Path | None = None
@@ -244,7 +243,6 @@ def _agent_sections(deps: EngineDeps, config: RuntimeConfig, *, workspace: Path,
         prompts.environment_section(
             workspace=workspace,
             bot_repo=deps.bot_repo,
-            core_repo=deps.core_repo,
             model=model,
             extra_notes=extra_notes,
             sandboxed=config.tools.exec.sandbox != "off",

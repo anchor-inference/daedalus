@@ -1441,7 +1441,7 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if rel == "/api/capabilities":
         return respond(route, CAPABILITIES)
     if rel == "/api/status":
-        return respond(route, {"ok": True})
+        return respond(route, {"ok": True, "core_version": "2.0.0b9"})
     if rel == "/api/push/subscriptions":
         return respond(route, {"subscriptions": PUSH_DEVICES})
     if rel == "/api/notifications/preferences":

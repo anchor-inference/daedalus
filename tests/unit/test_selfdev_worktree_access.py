@@ -51,7 +51,6 @@ def _settings(tmp_path: Path, repo: Path) -> Settings:
         state_dir=tmp_path / "state",
         workspaces_dir=tmp_path / "workspaces",
         bot_repo_dir=repo,
-        core_repo_dir=repo,
         telegram_bot_token="",
         owner_user_id=0,
         api_port=0,
@@ -100,7 +99,7 @@ async def test_a_session_works_in_its_worktree_while_the_installation_stays_seal
         await manager.start()
         state = await manager.create_session("self-change")
         selfdev = SelfDevelopment(_App(settings, db, manager), mode)  # type: ignore[arg-type]
-        worktree = await selfdev.workspace("bot", "greeting")
+        worktree = await selfdev.workspace("greeting")
         assert worktree == settings.worktrees_dir / "bot" / "greeting" and (worktree / "daedalus" / "app.py").is_file()
         await manager.open_writable(state.session.id, worktree)
 

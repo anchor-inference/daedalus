@@ -14,7 +14,7 @@ installation. The generic authentication accepts it only on a request this door 
 
 Everything else answers 403. Unlike the side panel's door this one rewrites no path: the client calls
 the app's own routes, so it cannot drift from the app, and ``tests/unit/test_remote_door.py`` holds the
-matrix. The contract is ``docs/architecture/cli.md``.
+matrix.
 """
 
 from __future__ import annotations

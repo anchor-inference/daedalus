@@ -1,21 +1,20 @@
 # Доступ агента к GitHub
 
-Репозитории (владелец `anchor-inference`):
+Репозиторий (владелец `anchor-inference`):
 
-- https://github.com/anchor-inference/daedalus — бот (этот репозиторий).
-- https://github.com/anchor-inference/protocore-exp — копия `ascorblack-labs/protocore-community`
-  (`origin` → protocore-exp, `upstream` → community, чтобы тянуть обновления ядра).
+- https://github.com/anchor-inference/daedalus — бот (этот репозиторий). Агент правит только его:
+  ядро — фиксированная зависимость (колесо `protocore-rust`, версия в `uv.lock`), не репозиторий агента.
 
 ## Fine-grained PAT: создаётся только руками
 
 GitHub не даёт API для выпуска personal access token, поэтому `gh` его создать не может.
-Нужен **один** fine-grained токен, ограниченный двумя репозиториями:
+Нужен **один** fine-grained токен, ограниченный одним репозиторием:
 
 1. https://github.com/settings/personal-access-tokens/new
 2. Token name: `daedalus-agent`. Expiration: по вкусу (90 дней или custom; при истечении
    агент перестанет пушить — бот уведомит в General).
 3. Resource owner: `ascorblack`.
-4. Repository access: **Only select repositories** → `daedalus`, `protocore-exp`.
+4. Repository access: **Only select repositories** → `daedalus`.
 5. Repository permissions:
    - Contents: **Read and write** (push веток)
    - Pull requests: **Read and write** (открывать PR, читать ревью)

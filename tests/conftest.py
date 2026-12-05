@@ -126,7 +126,6 @@ def settings(tmp_path: Path) -> Settings:
         state_dir=tmp_path / "state",
         workspaces_dir=tmp_path / "workspaces",
         bot_repo_dir=REPO_ROOT,
-        core_repo_dir=REPO_ROOT.parent / "protocore-exp",
         owner_user_id=1,
         telegram_bot_token="123:abc",
         # The self-development prerequisites, stubbed: the checkouts are really there in the repository

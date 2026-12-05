@@ -42,7 +42,7 @@ cleanup() { if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true
 trap cleanup EXIT
 
 # Whatever the shell running this has set must not reach the launchers.
-unset DAEDALUS_MODE DAEDALUS_GIT_REMOTE DAEDALUS_CORE_GIT_REMOTE DAEDALUS_UPGRADE_FIXTURE DAEDALUS_UPGRADE_YES || true
+unset DAEDALUS_MODE DAEDALUS_GIT_REMOTE DAEDALUS_UPGRADE_FIXTURE DAEDALUS_UPGRADE_YES || true
 export DAEDALUS_UPDATE_CHECK=off
 
 pass=0

@@ -8,8 +8,9 @@
 через key proxy); Mini App стал приложением с адресом у каждого экрана, а не панелью; у каждого агента
 своя доска задач; голос поддержан (расшифровка голосовых).
 
-Репозитории: бот — `anchor-inference/daedalus` (это репо); ядро — `anchor-inference/protocore-exp`
-(копия protocore-community).
+Репозитории: бот — `anchor-inference/daedalus` (это репо); ядро — `protocore` из `protocore-community`.
+Сейчас ядро — фиксированная зависимость (колесо `protocore-rust` по `uv.lock`), а не репозиторий,
+который правит агент; агент правит только `daedalus`.
 Бот — **личный агент одного пользователя**, который любой поднимает на своём сервере со своими
 моделями; мультитенантности нет.
 
@@ -78,7 +79,7 @@ docker: ubuntu:24.04 + uv + python 3.12 + git + node (для Mini App) + инс�
 │   ├── skills/               SKILL.md-каталог
 │   ├── GOVERNANCE.md         «конституция» — путь закрыт для записи тулами
 │   └── tests/
-├── /srv/protocore-exp/          git-клон protocore-community (mutable, pip -e)
+├── (ядро — колесо protocore-rust в virtualenv; сейчас не клон, агент его не правит)
 ├── /srv/workspaces/<session>/ рабочие каталоги сессий
 └── /srv/state/               sqlite (sessions, runs, events), blobs, snapshots, last-good
 ```
@@ -97,9 +98,9 @@ docker: ubuntu:24.04 + uv + python 3.12 + git + node (для Mini App) + инс�
 
 ## 4. Self-develop: Pull Request → merge → rebuild
 
-1. Задача от оператора («добавь тул для X», «обнови ядро до апстрима»).
-2. Агент правит `/srv/daedalus` или `/srv/protocore-exp` в ветке, гоняет тесты, коммитит и
-   **открывает PR** через `gh` (PAT только на два репо, см. `GITHUB-ACCESS.md`).
+1. Задача от оператора («добавь тул для X»).
+2. Агент правит `/srv/daedalus` в ветке, гоняет тесты, коммитит и
+   **открывает PR** через `gh` (PAT только на один репо, см. `GITHUB-ACCESS.md`).
 3. Бот шлёт в General-топик описание изменений + ссылку на PR с кнопками
    **Одобрить / Отказать / Отказать с причиной** (причина уходит агенту как follow-up).
    Режим настраивается: `self_change.approval = manual | auto`.
@@ -111,8 +112,8 @@ docker: ubuntu:24.04 + uv + python 3.12 + git + node (для Mini App) + инс�
 5. `/rollback [n]` — одна команда. Всё, что должно пережить пересборку и не попасть в git
    (секреты, sqlite, workspaces, установленные вручную артефакты) — на volume `/srv/state`.
 
-Ядро обновляется так же: `protocore-exp` имеет `upstream` на community; агент делает
-merge апстрима в ветку, PR, тесты ядра — тот же путь.
+Ядро агент не обновляет сам: это фиксированная зависимость (колесо `protocore-rust`), смена
+версии — обычная правка `pyproject.toml`/`uv.lock` в `daedalus` тем же путём.
 
 ## 5. Провайдеры моделей
 
@@ -185,7 +186,7 @@ image-блоки, если провайдер их принимает. Вход�
 - операторские команды и `/panic` — до цикла агента;
 - лимиты расходов — в супервизоре;
 - `GOVERNANCE.md` и `/opt/launcher` закрыты для записи тулами (path policy ядра);
-- PAT только на `daedalus` и `protocore-exp`; docker.sock в контейнер агента не монтируется — образ
+- PAT только на `daedalus`; docker.sock в контейнер агента не монтируется — образ
   пересобирает отдельный контейнер `rebuilder` по триггер-файлу от супервизора;
 - `/opt/launcher` и `GOVERNANCE.md` смонтированы read-only — менять их можно только через PR;
 - дневной лимит расходов задаётся в Настройках → Лимиты (`[limits] usd_per_day`); супервизор читает его из `config.toml`, который команды агента не видят;

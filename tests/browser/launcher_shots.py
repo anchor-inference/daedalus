@@ -50,7 +50,6 @@ LOG = [
     "10:24:02  git 2.55.0.5 comes with the installation (39.0 MB)",
     "10:24:03  installing python 3.12 from the copy that came with the installation",
     "10:24:05  daedalus comes with the installation (commit 0123456789ab)",
-    "10:24:13  protocore-exp comes with the installation (commit ba9876543210)",
     "10:24:14  building the environment from the packages that came with the installation",
     "10:24:15  uv: Building daedalus @ file:///home/someone/.local/share/daedalus/data/daedalus",
 ]
@@ -215,7 +214,6 @@ def install() -> Path:
     if data.exists():
         shutil.rmtree(data)
     (data / "daedalus").mkdir(parents=True)
-    (data / "protocore-exp").mkdir(parents=True)
     (data / ".env").write_text(ENV_FILE)
     (data / "mode").write_text("native\n")
     return data

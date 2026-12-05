@@ -41,7 +41,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-REPOS = ("bot", "core")
 REPOSITORIES = "repositories"
 """The directory beside the worktrees that holds the agent's own repositories, ``<name>.git``."""
 RECEIPT_COMMAND_CHARS = 160
@@ -473,13 +472,12 @@ class SelfDevelopment:
         self.app = app
         self.mode = mode
         s = app.settings
-        self.repos = {
-            # Beside the state directory rather than in it: the state directory is sealed against the
-            # agent, and a worktree is the one place the agent must be able to write (see Settings.worktrees_dir).
-            "bot": RepoSpec("bot", s.bot_repo_dir, s.worktrees_dir / "bot", s.worktrees_dir / REPOSITORIES / "bot.git"),
-            "core": RepoSpec("core", s.core_repo_dir, s.worktrees_dir / "core", s.worktrees_dir / REPOSITORIES / "core.git"),
-        }
-        self._repository_locks = {name: asyncio.Lock() for name in self.repos}
+        # Beside the state directory rather than in it: the state directory is sealed against the agent, and a
+        # worktree is the one place the agent must be able to write (see Settings.worktrees_dir). One
+        # repository: the core is a pinned dependency in its lock, changed like any other dependency, and
+        # not a checkout the agent develops beside it.
+        self.spec = RepoSpec("bot", s.bot_repo_dir, s.worktrees_dir / "bot", s.worktrees_dir / REPOSITORIES / "bot.git")
+        self._repository_lock = asyncio.Lock()
         self.selfdev_dir = s.state_dir / "selfdev"
         self._reason_waits: dict[tuple[int, int], str] = {}  # (chat_id, thread_id) -> proposal id
         self._background: set[asyncio.Task[None]] = set()
@@ -511,7 +509,7 @@ class SelfDevelopment:
         a repository that moved is followed without a migration; ``checkout`` is where a local
         installation's running branch is read from.
         """
-        async with self._repository_locks[repo.name]:
+        async with self._repository_lock:
             path = repo.repository
             if not (path / "HEAD").is_file():
                 partial = path.with_name(path.name + ".partial")
@@ -565,11 +563,6 @@ class SelfDevelopment:
         url = await run_git(["-C", str(cwd), "remote", "get-url", "origin"], env=self._git_env())
         return await RestForge(token).run(args, remote_slug(url))
 
-    def repo(self, name: str) -> RepoSpec:
-        if name not in self.repos:
-            raise GitError(f"unknown repo {name!r}; use one of {REPOS}")
-        return self.repos[name]
-
     async def base_ref(self, repo: RepoSpec) -> str:
         """What a worktree branches from and what its diff is measured against.
 
@@ -583,9 +576,9 @@ class SelfDevelopment:
         # Read in the agent's repository, where the last fetch from the checkout put it.
         return f"checkout/{name}" if name and name != "HEAD" else "checkout/HEAD"
 
-    async def workspace(self, repo_name: str, branch: str) -> Path:
+    async def workspace(self, branch: str) -> Path:
         """Create (or reuse) a worktree for ``agent/<branch>`` off the branch point this mode uses."""
-        repo = self.repo(repo_name)
+        repo = self.spec
         slug = self.slug_of(branch) or uuid.uuid4().hex[:8]
         full_branch = slug if slug.startswith("agent/") else f"agent/{slug}"
         target = repo.worktrees / slug
@@ -623,23 +616,23 @@ class SelfDevelopment:
         left exactly as it was.
         """
         adopted: list[str] = []
-        for repo in self.repos.values():
-            if not repo.worktrees.is_dir() or (repo.name == "core" and repo.checkout == self.repos["bot"].checkout):
-                continue
-            strays = [d for d in sorted(repo.worktrees.iterdir()) if d.is_dir() and not self._belongs(repo, d)]
-            if not strays:
-                continue
+        repo = self.spec
+        if not repo.worktrees.is_dir():
+            return adopted
+        strays = [d for d in sorted(repo.worktrees.iterdir()) if d.is_dir() and not self._belongs(repo, d)]
+        if not strays:
+            return adopted
+        try:
+            await self.repository(repo)
+        except GitError as exc:
+            logger.warning("the %s repository could not be created, so no worktree was adopted: %s", repo.name, exc)
+            return adopted
+        for worktree in strays:
             try:
-                await self.repository(repo)
-            except GitError as exc:
-                logger.warning("the %s repository could not be created, so no worktree was adopted: %s", repo.name, exc)
-                continue
-            for worktree in strays:
-                try:
-                    await self._adopt(repo, worktree)
-                    adopted.append(f"{repo.name}/{worktree.name}")
-                except (GitError, OSError) as exc:
-                    logger.warning("worktree %s was not adopted: %s", worktree, exc)
+                await self._adopt(repo, worktree)
+                adopted.append(f"{repo.name}/{worktree.name}")
+            except (GitError, OSError) as exc:
+                logger.warning("worktree %s was not adopted: %s", worktree, exc)
         return adopted
 
     @staticmethod
@@ -718,8 +711,8 @@ class SelfDevelopment:
 
     # -- proposals ------------------------------------------------------------------
 
-    async def propose(self, *, repo: str, title: str, summary: str, session_id: str | None, branch: str | None = None, execution_path: str | None = None) -> str:
-        spec = self.repo(repo)
+    async def propose(self, *, title: str, summary: str, session_id: str | None, branch: str | None = None, execution_path: str | None = None) -> str:
+        spec = self.spec
         worktree = await self._worktree_for(spec, branch)
         status = await self.git(spec, "status", "--porcelain", cwd=worktree)
         if status.strip():
@@ -753,9 +746,8 @@ class SelfDevelopment:
             )
         since = await self._branch_started(spec, worktree)
         changed_files, added_total, new_modules = await self._change_facts(spec, worktree, "origin/main")
-        if repo == "bot":
-            relevance_gate(worktree, changed_files, execution_path)
-            evidence_gate(worktree, changed_files, await self.receipt_rows(session_id, since=since) if session_id else [], execution_path)
+        relevance_gate(worktree, changed_files, execution_path)
+        evidence_gate(worktree, changed_files, await self.receipt_rows(session_id, since=since) if session_id else [], execution_path)
         size_gate(added_total, new_modules, summary)
         await self.git(spec, "push", "-u", "origin", head_branch, "--force-with-lease", cwd=worktree)
         receipts = await self.receipts_for(session_id, since=since) if session_id else ""
@@ -785,12 +777,12 @@ class SelfDevelopment:
         await self.app.db.execute(
             "INSERT INTO change_proposals(id, repo, branch, pr_number, pr_url, title, summary, session_id, status, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (proposal_id, repo, head_branch, pr_number, pr_url, title, summary, session_id, "pending", datetime.now(UTC).isoformat()),
+            (proposal_id, spec.name, head_branch, pr_number, pr_url, title, summary, session_id, "pending", datetime.now(UTC).isoformat()),
         )
         if self.app.config.self_change.approval == "auto":
             result = await self.decide(proposal_id, "approve", reason="auto-approval mode")
             return f"PR #{pr_number} {pr_url} — {result}"
-        await self._send_card(proposal_id, repo, title, summary + receipts, pr_url, diffstat)
+        await self._send_card(proposal_id, title, summary + receipts, pr_url, diffstat)
         return f"PR #{pr_number} opened: {pr_url}. Waiting for the operator's decision."
 
     async def _change_facts(self, spec: RepoSpec, worktree: Path, base: str) -> tuple[list[str], int, dict[str, int]]:
@@ -818,7 +810,7 @@ class SelfDevelopment:
 
     # -- local apply ----------------------------------------------------------------
 
-    async def apply(self, *, repo: str, summary: str, session_id: str | None, branch: str | None = None, execution_path: str | None = None) -> str:
+    async def apply(self, *, summary: str, session_id: str | None, branch: str | None = None, execution_path: str | None = None) -> str:
         """Put the branch's commits on the checkout's own branch and ask for a restart.
 
         The same three gates as a proposal: the change must sit on a named execution path, be covered by
@@ -830,7 +822,7 @@ class SelfDevelopment:
         order. The worktree and the branch stay: the agent's local git is its own working record, and a
         change the preflight refuses is still reachable there.
         """
-        spec = self.repo(repo)
+        spec = self.spec
         worktree = await self._worktree_for(spec, branch)
         status = await self.git(spec, "status", "--porcelain", cwd=worktree)
         if status.strip():
@@ -842,18 +834,17 @@ class SelfDevelopment:
             raise GitError(f"the branch has no commits beyond {base}")
         since = await self._branch_started(spec, worktree, base)
         changed_files, added_total, new_modules = await self._change_facts(spec, worktree, base)
-        if repo == "bot":
-            relevance_gate(worktree, changed_files, execution_path)
-            evidence_gate(worktree, changed_files, await self.receipt_rows(session_id, since=since) if session_id else [], execution_path)
+        relevance_gate(worktree, changed_files, execution_path)
+        evidence_gate(worktree, changed_files, await self.receipt_rows(session_id, since=since) if session_id else [], execution_path)
         size_gate(added_total, new_modules, summary)
         commit = (await self.git(spec, "rev-parse", "HEAD", cwd=worktree)).strip()
         await self._fast_forward(spec, head_branch, base)
         base = base.removeprefix("checkout/")
         needs_image = any(f in IMAGE_FILES for f in changed_files) or any(f.startswith("launcher/") for f in changed_files)
         line = _one_line(summary)
-        self._write_pending({"repo": repo, "commit": commit, "branch": head_branch, "summary": line, "files": changed_files[:40], "needs_image": needs_image, "session_id": session_id, "at": datetime.now(UTC).isoformat()})
+        self._write_pending({"commit": commit, "branch": head_branch, "summary": line, "files": changed_files[:40], "needs_image": needs_image, "session_id": session_id, "at": datetime.now(UTC).isoformat()})
         answer = (
-            f"committed to the {repo} checkout as {commit[:10]} on {base} ({len(changed_files)} file"
+            f"committed to the checkout as {commit[:10]} on {base} ({len(changed_files)} file"
             f"{'s' if len(changed_files) != 1 else ''}, +{added_total} lines). The app now shows 'restart to apply'; the change starts "
             "running when the operator restarts it — from the banner in the app, the launcher, or by closing and reopening the app. "
             "The restart preflights this commit first and keeps the running version if the checks fail."
@@ -909,7 +900,7 @@ class SelfDevelopment:
         pending = self.pending_change()
         if not pending:
             return
-        spec = self.repo(str(pending.get("repo") or "bot"))
+        spec = self.spec
         commit = str(pending.get("commit") or "")
         try:
             running = (await self.git(spec, "rev-parse", "HEAD", cwd=spec.checkout)).strip()
@@ -991,13 +982,13 @@ class SelfDevelopment:
             lines.append(f"- {'✅' if row['passed'] else '❌'} {r.redact(row['criterion'])} — `{shown}` (exit {row['exit_code']}, receipt v{row['id']}{tree_note}{run_note}{bytes_note}){deps_note}{suffix}")
         return "\n\nVerification receipts:\n" + "\n".join(lines)
 
-    async def _send_card(self, proposal_id: str, repo: str, title: str, summary: str, pr_url: str, diffstat: str) -> None:
+    async def _send_card(self, proposal_id: str, title: str, summary: str, pr_url: str, diffstat: str) -> None:
         front = self.app.front
         outbox = front._general_outbox() if front is not None else None
         sent = False
         if outbox is not None:
             assert front is not None
-            text = f"🛠 Change proposal ({repo}): {title}\n\n{summary[:1500]}\n\n{diffstat[-800:]}\n\n{pr_url}"
+            text = f"🛠 Change proposal: {title}\n\n{summary[:1500]}\n\n{diffstat[-800:]}\n\n{pr_url}"
             message_id = await front.send_choice(
                 outbox,
                 text,
@@ -1012,7 +1003,7 @@ class SelfDevelopment:
         # operator a proposal waits on the Changes screen; with one, it is the record of the card.
         if self.app.notifications is not None:
             await self.app.notifications.post(Draft(
-                "system", f"Change proposal ({repo}): {title}", f"{summary[:1500]}\n\n{pr_url}", kind="change_proposal",
+                "system", f"Change proposal: {title}", f"{summary[:1500]}\n\n{pr_url}", kind="change_proposal",
                 link=f"/app/changes/{proposal_id}", source="selfdev", handled=frozenset({"telegram"}) if sent else frozenset(),
             ))
 
@@ -1022,7 +1013,7 @@ class SelfDevelopment:
             return "unknown proposal"
         if row["status"] != "pending":
             return f"already {row['status']}"
-        spec = self.repo(row["repo"])
+        spec = self.spec
         worktree = spec.worktrees / self.slug_of(row["branch"])
         cwd = worktree if worktree.exists() else spec.checkout
         if decision == "approve":
@@ -1163,16 +1154,16 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     selfdev = SelfDevelopment(app, mode)
     app.extensions["selfdev"] = selfdev
 
-    async def self_workspace(*, repo: str, branch: str, session_id: str | None = None, **_: Any) -> str:
-        path = await selfdev.workspace(repo, branch)
+    async def self_workspace(*, branch: str, session_id: str | None = None, **_: Any) -> str:
+        path = await selfdev.workspace(branch)
         if session_id and app.manager is not None:
             # The worktree is where this session's changes go: its Exec, Verify and services may write there.
             await app.manager.open_writable(session_id, path)
         return f"worktree ready at {path} (branch agent/{branch.removeprefix('agent/')}, based on origin/main)"
 
-    async def self_propose(*, repo: str, title: str, summary: str, session_id: str | None = None, branch: str | None = None, execution_path: str | None = None, **_: Any) -> str:
+    async def self_propose(*, title: str, summary: str, session_id: str | None = None, branch: str | None = None, execution_path: str | None = None, **_: Any) -> str:
         try:
-            return await selfdev.propose(repo=repo, title=title, summary=summary, session_id=session_id, branch=branch, execution_path=execution_path)
+            return await selfdev.propose(title=title, summary=summary, session_id=session_id, branch=branch, execution_path=execution_path)
         except GitError as exc:
             raise RuntimeError(f"proposal failed: {exc}") from exc  # the tool turns it into an error result, not a success that reads like one
 
@@ -1182,9 +1173,9 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     async def self_rollback(*, steps_back: int = 0, reason: str = "", **_: Any) -> str:
         return await selfdev.rollback(steps_back, reason)
 
-    async def self_apply(*, repo: str, summary: str, session_id: str | None = None, branch: str | None = None, execution_path: str | None = None, **_: Any) -> str:
+    async def self_apply(*, summary: str, session_id: str | None = None, branch: str | None = None, execution_path: str | None = None, **_: Any) -> str:
         try:
-            return await selfdev.apply(repo=repo, summary=summary, session_id=session_id, branch=branch, execution_path=execution_path)
+            return await selfdev.apply(summary=summary, session_id=session_id, branch=branch, execution_path=execution_path)
         except GitError as exc:
             raise RuntimeError(f"the change was not applied: {exc}") from exc  # the tool turns it into an error result, not a success that reads like one
 

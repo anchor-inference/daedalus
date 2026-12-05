@@ -1,4 +1,4 @@
-// Remote chats and the computers that run them (docs/architecture/cli.md).
+// Remote chats and the computers that run them.
 //
 // A remote chat is a conversation started by daedalus-cli in a folder on one of the operator's
 // computers. The loop, the memory and the transcript stay on the server like any other chat's; only

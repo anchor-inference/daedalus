@@ -51,10 +51,10 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/b
 
 
 # -- the virtualenv ---------------------------------------------------------------------------
-# Built from the lock file alone, so the stage needs neither checkout. The two path dependencies —
-# the bot itself and the core — are left out here and reach the interpreter as source paths in the
-# final stage: they are bind-mounted at run time and the agent edits them, so an installed copy
-# would be a stale second copy.
+# Built from the lock file alone, so the stage needs no checkout. The bot itself is left out here and
+# reaches the interpreter as a source path in the final stage: it is bind-mounted at run time and the
+# agent edits it, so an installed copy would be a stale second copy. The agent core is not the bot's to
+# edit: it is a pinned dependency, installed from the lock like every other one.
 FROM base AS venv
 
 RUN apt-get update \
@@ -63,13 +63,16 @@ RUN apt-get update \
 
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
+# The lock names the core's wheel by a path under vendor/ until it names a release URL.
+COPY vendor ./vendor
 # The last step stamps the environment with what it was built for. The runtime mounts a volume over
 # /srv/venv and Docker seeds it from here, so the first start finds the stamp already matching the checkout
 # and runs no uv at all; a checkout that later declares different dependencies no longer matches it, and
-# the supervisor syncs before it starts the bot.
+# the supervisor syncs before it starts the bot. The browser list leaves the core out: the environment
+# built here already holds it, and the browser stage that installs the list has no copy of its source.
 RUN uv venv /srv/venv \
-    && uv export --frozen --extra speech --extra office --no-emit-project --no-emit-package protocore --format requirements-txt -o /build/requirements.txt \
-    && uv export --frozen --extra browser --no-emit-project --no-emit-package protocore --format requirements-txt -o /build/requirements-browser.txt \
+    && uv export --frozen --extra speech --extra office --no-emit-project --format requirements-txt -o /build/requirements.txt \
+    && uv export --frozen --extra browser --no-emit-project --no-emit-package protocore-rust --format requirements-txt -o /build/requirements-browser.txt \
     && uv pip install --python /srv/venv/bin/python --no-cache --requirements /build/requirements.txt \
     && python3 -c "import hashlib, pathlib; d = hashlib.sha256(); [d.update(pathlib.Path(n).read_bytes()) for n in ('uv.lock', 'pyproject.toml')]; pathlib.Path('/srv/venv/.daedalus-dependencies').write_text(d.hexdigest())"
 
@@ -205,9 +208,9 @@ RUN install -d -m 0700 -o 1002 -g 1002 /run/daedalus-guest /var/lib/guestd \
     && install -d -m 0755 -o 1002 -g 1002 /run/daedalus-guest-front \
     && install -d -m 0750 -o 0 -g 1002 /run/daedalus-guest-token \
     && install -d -m 0777 /run/keyproxy-guest
-# The bot and the core are mounted, not installed: pointing the interpreter at the mounted checkouts
-# is what an editable install would have written anyway, and it needs no sync at the first start.
-RUN printf '%s\n' /srv/daedalus /srv/protocore-exp > /srv/venv/lib/python3.12/site-packages/_daedalus_checkouts.pth
+# The bot is mounted, not installed: pointing the interpreter at the mounted checkout is what an
+# editable install would have written anyway, and it needs no sync at the first start.
+RUN printf '%s\n' /srv/daedalus > /srv/venv/lib/python3.12/site-packages/_daedalus_checkouts.pth
 
 # The supervisor lives outside the repositories the agent can change.
 COPY launcher /opt/launcher
@@ -224,7 +227,6 @@ WORKDIR /srv/daedalus
 # The virtualenv lives outside the mounted checkout so host and container never share one.
 ENV DAEDALUS_VENV_EXTRAS=speech,office
 ENV DAEDALUS_BOT_REPO=/srv/daedalus \
-    DAEDALUS_CORE_REPO=/srv/protocore-exp \
     DAEDALUS_STATE=/srv/state \
     DAEDALUS_WORKSPACES=/srv/workspaces \
     DAEDALUS_SUPERVISOR_SOCKET=/run/daedalus/supervisor.sock \
