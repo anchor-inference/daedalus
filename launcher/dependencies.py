@@ -210,8 +210,10 @@ class Dependencies:
 
     def log_output(self, chunk: str) -> None:
         path = self.root / "install.log"
-        previous = path.read_text(errors="replace") if path.exists() else ""
-        path.write_text((previous + chunk)[-12000:])
+        # UTF-8 both ways: in the locale's code page a replacement character from a split chunk could
+        # not be written, and the install failed on its own log.
+        previous = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+        path.write_text((previous + chunk)[-12000:], encoding="utf-8")
 
     def fail(self, job: dict[str, Any], error: str) -> dict[str, Any]:
         if self.current() == job["recipe"]:

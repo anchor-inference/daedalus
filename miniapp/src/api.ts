@@ -1448,7 +1448,7 @@ export type ModelFallback = { from: string; to: string; reason: string };
 /** Which subscription account answered a turn, and the one it moved from when the first was refused for its limit. */
 export type TurnAccount = { id: string; label: string; movedFrom?: { id: string; label: string; reason: string } | null };
 
-export type MediaItem = { id: string; kind: "image" | "animation" | "video" | "audio" | "file"; mime_type: string; filename: string; byte_size: number; width?: number | null; height?: number | null; alt: string; caption: string; url?: string };
+export type MediaItem = { id: string; kind: "image" | "animation" | "video" | "audio" | "file"; mime_type: string; filename: string; byte_size: number; width?: number | null; height?: number | null; alt: string; caption: string; url?: string; damaged?: boolean };
 export type MediaPresentation = { id: string; layout: "single" | "album"; items: MediaItem[] };
 
 /** How a run that produced no answer ended: the closing line of its turn. The host writes it; the text

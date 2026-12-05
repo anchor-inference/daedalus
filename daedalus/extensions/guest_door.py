@@ -49,7 +49,7 @@ from daedalus.config import is_keyproxy_url, keyproxy_base
 from daedalus.extensions.link_flows import GUEST_ACTIONS, SUB_PREFIX, flows_of
 from daedalus.extensions.notifications import Action, ActionConflict, ActionOutcome, ActionRefused, ActionRequest, Draft
 from daedalus.host import guest_turns, link_flows, link_identity, link_protocol
-from daedalus.host.filesystem import write_atomically
+from daedalus.host.filesystem import open_file, write_atomically
 from daedalus.host.guest_turns import GuestTurn, GuestTurnBusy
 from daedalus.host.link_protocol import LinkFileError, Staged
 from daedalus.host.notify_text import render
@@ -157,10 +157,10 @@ def ensure_token(directory: Path, door_uid: int) -> str:
     """
     path = directory / TOKEN_NAME
     try:
-        descriptor = os.open(path, os.O_RDONLY | _OPEN_GUARDED | getattr(os, "O_NONBLOCK", 0))
+        descriptor = open_file(path, os.O_RDONLY | _OPEN_GUARDED, nonblock=True)
     except FileNotFoundError:
         token = secrets.token_urlsafe(32)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_GUARDED, 0o640)
+        descriptor = open_file(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_GUARDED, 0o640)
         with os.fdopen(descriptor, "w") as file:
             if door_uid >= 0:  # natively there is no other user to hand it to
                 with suppress(PermissionError):  # only root can give a group away; a test is not root

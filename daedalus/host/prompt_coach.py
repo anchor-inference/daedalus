@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daedalus.host.btw import BTW_KEY
-from daedalus.host.filesystem import LocalFS
+from daedalus.host.filesystem import LocalFS, open_file
 from daedalus.host.quick_agent import KEY as QUICK_KEY
 from daedalus.host.services import PathOutsideProject
 
@@ -221,10 +221,11 @@ async def _create_new(fs: Any, target: Path, body: str) -> bool:
         def create() -> bool:
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                handle = open_file(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
             except FileExistsError:
                 return False
-            with os.fdopen(handle, "w", encoding="utf-8") as out:
+            # Untranslated, as the host shell's write is: on Windows a text file wrote CRLF.
+            with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
                 out.write(body)
             return True
 

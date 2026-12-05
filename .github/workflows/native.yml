@@ -4,15 +4,18 @@
 # fixed, and nothing ran the bot on Windows before the operator did. This starts it the way the
 # supervisor does, waits for it to answer with the boot id it was given, holds the app's event stream
 # open, and stops it the way the launcher does (scripts/native_smoke.py). The tests that pretend to
-# be Windows on Linux (tests/unit/test_processes.py) run here on the real thing as well.
+# be Windows on Linux (tests/unit/test_processes.py) run here on the real thing as well, and so do the
+# ones that read and write a file holding Ctrl-Z and CRLF bytes: on Linux they cannot fail, and on
+# Windows a descriptor opened without O_BINARY stored every attached picture, sound and archive as its
+# first few bytes (tests/unit/test_binary_open.py, tests/unit/test_media_whole_bytes.py).
 name: native
 
 on:
   push:
     branches: [main]
-    paths: ["daedalus/**", "launcher/**", "scripts/native_smoke.py", "tests/unit/test_processes.py", "pyproject.toml", "uv.lock", ".github/workflows/native.yml"]
+    paths: ["daedalus/**", "launcher/**", "scripts/native_smoke.py", "tests/unit/test_processes.py", "tests/unit/test_binary_open.py", "tests/unit/test_media_whole_bytes.py", "pyproject.toml", "uv.lock", ".github/workflows/native.yml"]
   pull_request:
-    paths: ["daedalus/**", "launcher/**", "scripts/native_smoke.py", "tests/unit/test_processes.py", "pyproject.toml", "uv.lock", ".github/workflows/native.yml"]
+    paths: ["daedalus/**", "launcher/**", "scripts/native_smoke.py", "tests/unit/test_processes.py", "tests/unit/test_binary_open.py", "tests/unit/test_media_whole_bytes.py", "pyproject.toml", "uv.lock", ".github/workflows/native.yml"]
   workflow_dispatch:
 
 permissions:
@@ -40,4 +43,4 @@ jobs:
           STATE_DIR: ${{ runner.temp }}/state
           WORKSPACES_DIR: ${{ runner.temp }}/workspaces
       - run: uv run --frozen python scripts/native_smoke.py
-      - run: uv run --frozen pytest -q tests/smoke tests/unit/test_processes.py
+      - run: uv run --frozen pytest -q tests/smoke tests/unit/test_processes.py tests/unit/test_binary_open.py tests/unit/test_media_whole_bytes.py

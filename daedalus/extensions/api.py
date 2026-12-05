@@ -255,7 +255,7 @@ from daedalus.stores.database import Database
 from daedalus.stores.files import FileRefused
 from daedalus.stores.harness import HarnessStore
 from daedalus.stores.inference_budget import InferenceBudget
-from daedalus.stores.media import MEDIA_TENANT
+from daedalus.stores.media import MEDIA_TENANT, intact
 from daedalus.stores.projects import Project, ProjectError
 from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, RATE_SQL, provider_speed, run_speeds
 from daedalus.stores.quota import quota_forecast
@@ -3464,6 +3464,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         path = manager.blobs.path_of(MEDIA_TENANT, str(item["blob_ref"]))
         if not path.is_file():
             raise HTTPException(410, "media bytes are gone")
+        if not intact(item, path):
+            raise HTTPException(410, "this file was stored damaged; ask for it to be sent again")
         return FileResponse(
             path,
             media_type=str(item["mime_type"]),

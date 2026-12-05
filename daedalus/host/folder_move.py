@@ -69,6 +69,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from daedalus.host.filesystem import open_file
 from daedalus.host.gitrun import run_git
 from daedalus.slugs import page_slug_from
 from daedalus.stores.projects import Project, ProjectError, ProjectFolder, folder_name, normalise_root
@@ -338,7 +339,7 @@ def write_tar(root: Path, scan: Scan, sink: _ChunkSink, progress: _Progress) -> 
             else:
                 info.type, info.size = tarfile.REGTYPE, entry.size
                 try:
-                    fd = os.open(root / entry.rel, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+                    fd = open_file(root / entry.rel, os.O_RDONLY, nofollow=True, nonblock=True)
                 except OSError as exc:
                     raise MoveFailed(f"{entry.rel} changed during the move: {exc.strerror}") from None
                 with os.fdopen(fd, "rb") as handle:
@@ -389,7 +390,7 @@ def extract_tar(source: BinaryIO | _ChunkSource, dest: Path, *, total_bytes: int
                 if member.size < 0 or written + member.size > total_bytes:
                     raise MoveFailed(f"the stream carries more than the {total_bytes} bytes it announced")
                 full.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(full, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                fd = open_file(full, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, nofollow=True)
                 with os.fdopen(fd, "wb") as out:
                     data = tar.extractfile(member)
                     copied = 0

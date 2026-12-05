@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from daedalus.host.filesystem import open_file
 from daedalus.host.gitrun import (
     GitError,
     git_argv,
@@ -498,14 +499,16 @@ def _make_parents(directory: Path, root: str) -> None:
 
 def _copy_file(origin: Path, destination: Path, mode: int) -> None:
     """Copy one file without following a link at either end and without replacing anything."""
-    flags = os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    source_fd = os.open(origin, os.O_RDONLY | flags)
+    source_fd = open_file(origin, os.O_RDONLY, nofollow=True)
     try:
-        target_fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, mode)
+        target_fd = open_file(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, nofollow=True)
         try:
             while chunk := os.read(source_fd, 1 << 20):
                 os.write(target_fd, chunk)
-            os.fchmod(target_fd, mode)
+            if hasattr(os, "fchmod"):
+                os.fchmod(target_fd, mode)
+            else:  # Windows before Python 3.13: the mode there is only the read-only bit anyway
+                os.chmod(destination, mode)
         finally:
             os.close(target_fd)
     finally:

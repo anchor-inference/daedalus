@@ -49,15 +49,20 @@ def _atomic_write(path: Path, data: bytes) -> None:
             os.unlink(temporary)
 
 
+def blob_paths(root: Path, tenant_id: str, ref: str) -> tuple[Path, Path]:
+    """Where a blob's bytes and its metadata lie under ``root``, for a reader with no store open (a migration)."""
+    safe = "".join(ch for ch in ref if ch.isalnum() or ch in "-_.")
+    base = root / tenant_id
+    return base / safe, base / (safe + ".meta.json")
+
+
 class FileBlobStore(IBlobStore):
     def __init__(self, root: Path) -> None:
         self._root = root
         self._root.mkdir(parents=True, exist_ok=True)
 
     def _paths(self, tenant_id: str, ref: str) -> tuple[Path, Path]:
-        safe = "".join(ch for ch in ref if ch.isalnum() or ch in "-_.")
-        base = self._root / tenant_id
-        return base / safe, base / (safe + ".meta.json")
+        return blob_paths(self._root, tenant_id, ref)
 
     async def put(
         self,
@@ -104,7 +109,7 @@ class FileBlobStore(IBlobStore):
         _, meta_path = self._paths(tenant_id, ref)
         if not meta_path.exists():
             raise BlobNotFoundError(ref)
-        return BlobMetadata.model_validate_json(meta_path.read_text())
+        return BlobMetadata.model_validate_json(meta_path.read_bytes())  # written as UTF-8 bytes; not the locale's code page
 
     async def exists(self, tenant_id: str, ref: str) -> bool:
         data_path, _ = self._paths(tenant_id, ref)
@@ -126,7 +131,7 @@ class FileBlobStore(IBlobStore):
             return []
         out: list[BlobMetadata] = []
         for meta_path in sorted(base.glob("*.meta.json")):
-            meta = BlobMetadata.model_validate(json.loads(meta_path.read_text()))
+            meta = BlobMetadata.model_validate(json.loads(meta_path.read_bytes()))
             if meta.ref.startswith(prefix):
                 out.append(meta)
             if len(out) >= limit:

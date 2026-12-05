@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlparse
 
 from protocore.contracts.types import Message, MessageRole, TextBlock
 
+from daedalus.host.filesystem import open_file
 from daedalus.stores.blobs import FileBlobStore
 from daedalus.stores.database import Database
 
@@ -153,8 +154,24 @@ async def presentation_views(conn: Any, session_id: str, ids: list[str]) -> list
         pid = str(row["presentation_id"])
         view = {key: row[key] for key in ("id", "kind", "mime_type", "filename", "byte_size", "width", "height", "alt", "caption")}
         view["url"] = str(row["source_url"] or "")
+        if row["damaged"]:
+            view["damaged"] = True
         grouped.setdefault(pid, {"id": pid, "layout": row["layout"], "items": []})["items"].append(view)
     return [grouped[item] for item in ids if item in grouped]
+
+
+def intact(item: dict[str, Any], path: Path) -> bool:
+    """Whether the stored bytes of an attached item are the whole file its row describes.
+
+    A blob shorter than ``byte_size`` was served with a correct type and a working range, so a player
+    showed 0:00 and a save wrote a few bytes as if that were the file; this is the check that keeps
+    both from answering at all."""
+    if item.get("damaged"):
+        return False
+    try:
+        return path.stat().st_size == int(item["byte_size"])
+    except OSError:
+        return False
 
 
 class MediaStore:
@@ -228,8 +245,7 @@ class MediaStore:
         caption = caption.strip()
         if len(alt) > 500 or len(caption) > 1000:
             raise ValueError("alt or caption is too long")
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
+        fd = open_file(path, os.O_RDONLY, nofollow=True)
         try:
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
@@ -255,11 +271,13 @@ class MediaStore:
             digest = hashlib.sha256()
             target_dir = self.blobs.path_of(MEDIA_TENANT, "x").parent
             target_dir.mkdir(parents=True, exist_ok=True)
+            copied = 0
             with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".media-", delete=False) as out:
                 temporary = Path(out.name)
                 while chunk := os.read(fd, 1 << 20):
                     digest.update(chunk)
                     out.write(chunk)
+                    copied += len(chunk)
                 out.flush()
                 os.fsync(out.fileno())
             after = os.fstat(fd)
@@ -267,6 +285,12 @@ class MediaStore:
             if not stable:
                 temporary.unlink(missing_ok=True)
                 raise ValueError("media file changed while it was being attached")
+            # The size stored is the size read, and the two must agree. A text-mode descriptor on
+            # Windows read a WAV as its first 1294 bytes while ``fstat`` said 403244, the row recorded
+            # the larger number, and the card played 0:00 over a blob that was never the file.
+            if copied != before.st_size:
+                temporary.unlink(missing_ok=True)
+                raise ValueError(f"{path.name} could not be read whole: {copied} of its {before.st_size} bytes arrived")
             ref = digest.hexdigest()
             data_path, meta_path = self.blobs._paths(MEDIA_TENANT, ref)
             if data_path.exists():
@@ -274,8 +298,8 @@ class MediaStore:
             else:
                 os.replace(temporary, data_path)
             if not meta_path.exists():
-                meta_path.write_text(json.dumps({"ref": ref, "sha256": ref, "tenant_id": MEDIA_TENANT, "content_type": mime_type, "size_bytes": before.st_size, "created_at": datetime.now(UTC).isoformat(), "metadata": {"filename": path.name}}))
-            return {"blob_ref": ref, "source_url": "", "kind": kind, "mime_type": mime_type, "filename": path.name, "byte_size": before.st_size, "width": width, "height": height, "alt": alt, "caption": caption}
+                meta_path.write_text(json.dumps({"ref": ref, "sha256": ref, "tenant_id": MEDIA_TENANT, "content_type": mime_type, "size_bytes": copied, "created_at": datetime.now(UTC).isoformat(), "metadata": {"filename": path.name}}))
+            return {"blob_ref": ref, "source_url": "", "kind": kind, "mime_type": mime_type, "filename": path.name, "byte_size": copied, "width": width, "height": height, "alt": alt, "caption": caption}
         finally:
             os.close(fd)
 
@@ -395,9 +419,9 @@ class MediaStore:
                 )
                 items = await (await conn.execute("SELECT * FROM media_items WHERE presentation_id = ? ORDER BY ordinal", (old_id,))).fetchall()
                 await conn.executemany(
-                    "INSERT INTO media_items(id, presentation_id, ordinal, blob_ref, source_url, kind, mime_type, filename, byte_size, width, height, alt, caption)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [(str(uuid.uuid4()), new_id, item["ordinal"], item["blob_ref"], item["source_url"], item["kind"], item["mime_type"], item["filename"], item["byte_size"], item["width"], item["height"], item["alt"], item["caption"]) for item in items],
+                    "INSERT INTO media_items(id, presentation_id, ordinal, blob_ref, source_url, kind, mime_type, filename, byte_size, width, height, alt, caption, damaged)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(str(uuid.uuid4()), new_id, item["ordinal"], item["blob_ref"], item["source_url"], item["kind"], item["mime_type"], item["filename"], item["byte_size"], item["width"], item["height"], item["alt"], item["caption"], item["damaged"]) for item in items],
                 )
         if not replacements:
             return message
@@ -413,4 +437,4 @@ class MediaStore:
         return message.model_copy(update={"content_blocks": tuple(blocks), "metadata": metadata})
 
 
-__all__ = ["MEDIA_REF_RE", "MEDIA_TENANT", "MediaStore", "presentation_views"]
+__all__ = ["MEDIA_REF_RE", "MEDIA_TENANT", "MediaStore", "intact", "presentation_views"]

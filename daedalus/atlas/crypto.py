@@ -21,6 +21,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from daedalus.host.filesystem import open_file
+
 KEY_FILE = "atlas-fernet.key"
 
 _KEY_LOCK = threading.Lock()
@@ -80,9 +82,8 @@ def load_fernet_key(path: Path) -> bytes:
             path.parent.chmod(0o700)
 
         key = Fernet.generate_key()
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
         try:
-            descriptor = os.open(path, flags, 0o600)
+            descriptor = open_file(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             reread = path.read_bytes()
             _validate_fernet_key(reread, path)

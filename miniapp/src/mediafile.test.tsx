@@ -59,4 +59,18 @@ describe("a file attached into an answer", () => {
     await act(async () => host.querySelector<HTMLButtonElement>(".artifact-main")!.click());
     expect(opened).toEqual([{ base: `/api/sessions/s/media/${pid}`, path: "i/x.docx" }]);
   });
+
+  // On native Windows the attach step once stored a sound or an archive as its first few bytes; the
+  // card played 0:00 and the download saved those. A damaged item offers nothing to play or save.
+  it("says a damaged file must be sent again and offers nothing to open, play or save", async () => {
+    const damaged: MediaPresentation = { ...presentation, items: [{ ...presentation.items[0], damaged: true }] };
+    await act(async () => root.render(<InlineMedia sessionId="s" presentation={damaged} />));
+    expect(host.querySelector(".inline-media-damaged")?.textContent).toContain("x.docx was stored damaged");
+    expect(host.querySelector("a, audio, video, img, .artifact-main")).toBeNull();
+
+    const sound: MediaPresentation = { id: pid, layout: "single", items: [{ id: "a", kind: "audio", mime_type: "audio/wav", filename: "take.wav", byte_size: 403244, alt: "", caption: "", damaged: true }] };
+    await act(async () => root.render(<InlineMedia sessionId="s" presentation={sound} />));
+    expect(host.querySelector(".inline-media-damaged")?.textContent).toContain("take.wav");
+    expect(host.querySelector("audio, a")).toBeNull();
+  });
 });

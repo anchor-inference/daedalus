@@ -203,7 +203,7 @@ class SkillQuality:
             try:
                 target.mkdir()
                 (target / ".disabled").touch()
-                (target / "SKILL.md").write_text(manifest["markdown"], encoding="utf-8")
+                (target / "SKILL.md").write_bytes(manifest["markdown"].encode("utf-8"))  # the bytes the gate hashed, LF on every system
                 async with self.db.transaction() as conn:
                     cursor = await conn.execute(
                         "UPDATE skill_manifests SET status = 'active' WHERE id = ? AND version = ? AND status = 'staged'",
