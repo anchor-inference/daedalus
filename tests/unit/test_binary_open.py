@@ -72,10 +72,17 @@ def _sources(*roots: str) -> list[Path]:
     return sorted(path for root in roots for path in (ROOT / root).rglob("*.py"))
 
 
+SELF_CONTAINED = ("daedalus/security/",)
+"""Parts of the package that import nothing else of it (``tests/unit/test_boundaries.py``): their opens
+are held to the rule for code outside the package, ``O_BINARY`` named in the function itself."""
+
+
 def test_no_file_in_the_package_is_opened_past_the_binary_helper() -> None:
     offenders = []
     for path in _sources("daedalus"):
         rel = path.relative_to(ROOT).as_posix()
+        if rel.startswith(SELF_CONTAINED):
+            continue
         for function, line, call in _opens(path):
             if (rel, function) == ("daedalus/host/filesystem.py", "open_file"):
                 continue
@@ -90,16 +97,20 @@ def test_no_file_in_the_package_is_opened_past_the_binary_helper() -> None:
 
 def test_opens_outside_the_package_carry_the_binary_flag() -> None:
     offenders = []
-    for path in _sources("launcher", "deploy/guestd", "deploy/keyproxy"):
+    for path in _sources("launcher", "deploy/guestd", "deploy/keyproxy", *SELF_CONTAINED):
         rel = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        # A module-level name built with the flag (``BINARY = getattr(os, "O_BINARY", 0) | ...``) counts as naming it.
+        carriers = {"O_BINARY"} | {target.id for node in tree.body if isinstance(node, ast.Assign) and "O_BINARY" in ast.unparse(node.value)
+                                   for target in node.targets if isinstance(target, ast.Name)}
         for function, line, call in _opens(path):
             if (rel, function) in OUTSIDE_THE_PACKAGE:
                 continue
             # The flags may be built a line or two above the call; the function's source must name it.
-            body = next((ast.get_source_segment(text, node) or "" for node in ast.walk(ast.parse(text))
+            body = next((ast.get_source_segment(text, node) or "" for node in ast.walk(tree)
                          if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function.rsplit(".", 1)[-1]), "")
-            if "O_BINARY" not in body:
+            if not any(name in body for name in carriers):
                 offenders.append(f"{rel}:{line} in {function}: os.open({_flags(call)})")
     assert not offenders, "add getattr(os, 'O_BINARY', 0) to these opens:\n" + "\n".join(offenders)
 

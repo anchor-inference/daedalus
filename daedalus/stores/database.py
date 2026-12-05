@@ -5113,6 +5113,10 @@ def _damaged_media(db: Database) -> DataMigration:
         from daedalus.stores.blobs import blob_paths  # Lazy: the stores import this module.
         from daedalus.stores.media import MEDIA_TENANT  # Lazy: media imports this module.
 
+        # Added only when missing, for the reason ``_usage_speed`` gives: a test, or a database put
+        # back to an earlier version by hand, runs this again over a table that already has it.
+        if "damaged" not in {row[1] for row in await (await conn.execute("PRAGMA table_info(media_items)")).fetchall()}:
+            await conn.execute("ALTER TABLE media_items ADD COLUMN damaged INTEGER NOT NULL DEFAULT 0")
         rows = await (await conn.execute(
             "SELECT i.id, i.blob_ref, i.byte_size, p.session_id FROM media_items i JOIN media_presentations p ON p.id = i.presentation_id"
             " WHERE i.blob_ref != '' AND i.source_url = ''"
@@ -5148,7 +5152,7 @@ def _damaged_media(db: Database) -> DataMigration:
         if damaged:
             logger.warning("%d attached file(s) were stored damaged and are marked for sending again (%d answer(s) updated)", len(damaged), rewritten)
 
-    return DataMigration("ALTER TABLE media_items ADD COLUMN damaged INTEGER NOT NULL DEFAULT 0;", step)
+    return DataMigration("SELECT 1;", step)
 
 
 MIGRATIONS.append(_damaged_media)

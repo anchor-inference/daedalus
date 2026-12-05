@@ -37,8 +37,6 @@ from typing import Any, Protocol
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from daedalus.host.filesystem import open_file
-
 logger = logging.getLogger(__name__)
 
 NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
@@ -54,6 +52,9 @@ MAX_VALUE = 16_384
 MAX_NOTE = 500
 KEY_FILE = "operator-secrets.key"
 LAUNCH_FILE_PREFIX = "secret-"
+BINARY = getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+"""Spelled here rather than taken from ``daedalus.host.filesystem.open_file``, since this package imports
+nothing of the host: without ``O_BINARY`` a Windows descriptor is in text mode (see ``FILE_OPEN_FLAGS``)."""
 """A staff launch's copy of a secret is the file ``secret-<name>`` in its launch directory."""
 ENV_SCRIPT_FILE = "secrets.sh"
 """The launch file a CLI that re-reads its environment before each command sources: see :data:`ENV_SCRIPT`."""
@@ -179,7 +180,7 @@ def load_key(path: Path) -> bytes:
     except OSError:  # pragma: no cover — a filesystem without modes (Windows keeps the folder in the user's profile)
         pass
     key = AESGCM.generate_key(bit_length=256)
-    descriptor = open_file(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | BINARY, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(key)
         handle.flush()
@@ -307,7 +308,7 @@ class OperatorSecrets:
             for path, value in wanted.items():
                 path.parent.mkdir(mode=0o700, exist_ok=True)
                 temporary = path.with_name(f".{path.name}.tmp")
-                descriptor = open_file(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | BINARY, 0o600)
                 # The value exactly as stored: a text file on Windows wrote a key's line breaks as CRLF.
                 with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
                     handle.write(value)
