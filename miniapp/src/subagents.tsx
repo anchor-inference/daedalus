@@ -9,7 +9,7 @@ import { api, type SessionList, type SubagentView } from "./api";
 import { contextTone } from "./detailsmodel";
 import { useEvent, useStreamUp } from "./events";
 import { absDate, clock, duration, relTime, relTimeLong, shortModel } from "./format";
-import { t } from "./i18n";
+import { plural, t } from "./i18n";
 import { Icon, type IconName } from "./icons";
 import { REASONING_EFFORTS } from "./models";
 import { pathFor, sessionPath } from "./router";
@@ -179,8 +179,12 @@ export function activityLine(activity: SubagentView["activity"]): { what: string
 
 const PHASE_WORD: Record<SubagentPhase, string> = { working: "subagents.phase.working", question: "subagents.phase.question", parked: "subagents.phase.parked", failed: "subagents.phase.failed", stopped: "subagents.phase.stopped", done: "subagents.phase.done", standby: "subagents.waits" };
 
-export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, toast }: {
+export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, toast, asks, onAsks }: {
   leaderId: string;
+  /** How many requests each helper has waiting on the operator, by session; its card says so. */
+  asks?: Readonly<Record<string, number>>;
+  /** Opens the list of what waits for approval, where the helper's request is answered. */
+  onAsks?: () => void;
   /** The helper whose conversation is shown, or null for the list. */
   selected: string | null;
   onSelect: (id: string | null) => void;
@@ -305,7 +309,7 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
   const groups = subagentGroups(children);
   const summary = subagentSummary(children);
   const now = Date.now();
-  const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} />;
+  const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} asks={asks?.[child.session_id] ?? 0} onAsks={onAsks} />;
   return (
     <div className="subagents">
       <div className="subagents-summary" data-subagents-summary>
@@ -333,15 +337,19 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
 
 /** One helper as a card: who and how it stands, what it does now, its task, what it runs on and has
  *  spent, and how its last run ended. The head opens its conversation in the tab; the task unfolds in place. */
-export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = false }: {
+export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = false, asks = 0, onAsks }: {
   child: SubagentView; now: number; onOpen: () => void; onOpenFull: () => void; onStop: () => void;
+  /** Its requests waiting on the operator, and the way to the list where they are answered. */
+  asks?: number; onAsks?: () => void;
   /** Mark where its commands run. Atlas's helpers may run on the operator's machine, and that is a different
    *  thing to trust and to stop; an ordinary chat's helpers all work beside it, so the mark would be noise there. */
   place?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
-  const phase = subagentPhase(child);
+  // A helper whose run ended on a request to the operator is not done: it goes on once they answer.
+  const ran = subagentPhase(child);
+  const phase: SubagentPhase = asks > 0 && !subagentActive(ran) ? "question" : ran;
   const active = subagentActive(phase);
   const name = child.name || child.session_id;
   const brief = (child.brief || child.title || "").trim();
@@ -365,12 +373,15 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
       <button type="button" className="subagent-card-head" onClick={onOpen} title={t("subagents.open.transcript")}>
         <span className="subagent-name truncate">{name}</span>
         {place && child.where && <span className="subagent-place" data-where={child.where} title={t(`subagents.place.${child.where}.title`)} aria-label={t(`subagents.place.${child.where}`)}><Icon name={child.where === "host" ? "monitor" : "shield"} size={12} /><span className="subagent-place-word">{t(`subagents.place.${child.where}`)}</span></span>}
-        <span className="subagent-chip" data-phase={phase}><span className={`sub-dot ${subagentState(child)}`} aria-hidden="true" /><Icon name={PHASE_ICON[phase]} size={12} />{t(PHASE_WORD[phase])}</span>
+        <span className="subagent-chip" data-phase={phase}><span className={`sub-dot ${subagentState(child)}`} aria-hidden="true" /><Icon name={PHASE_ICON[phase]} size={12} />{asks > 0 && phase === "question" ? t("req.phase.waits") : t(PHASE_WORD[phase])}</span>
         <span className="grow" />
         {when && <span className="subagent-when" title={whenTitle}>{when}</span>}
         <Icon name="forward" size={14} />
       </button>
       {phase === "parked" && <div className="subagent-note attn">{t("subagents.parked")}</div>}
+      {asks > 0 && (onAsks
+        ? <button type="button" className="subagent-note attn subagent-asks" data-subagent-asks={asks} onClick={onAsks}><Icon name="shield" size={12} />{plural("req.helper.waits", asks)}<Icon name="forward" size={12} /></button>
+        : <div className="subagent-note attn subagent-asks" data-subagent-asks={asks}><Icon name="shield" size={12} />{plural("req.helper.waits", asks)}</div>)}
       {doing && (
         <div className="subagent-now" data-subagent-now>
           <span className="subagent-now-pulse" aria-hidden="true" />

@@ -877,6 +877,34 @@ export type SearchCheck = {
   hits: { title: string; url: string; source: string; published: string }[];
 };
 
+/** Who a request is of: the conversation itself, or a helper under it, by the name the operator knows it by. */
+export type RequestParty = { session_id: string; name: string; kind: "self" | "quick" | "subagent" | "helper" | string };
+
+/**
+ * One request that waits on the operator (`waiting` in a session's detail). `owner` is where its answer
+ * is sent; `asker` who made it, which differs for a quick agent asking on its leader's browser. `type`:
+ * `policy` (Allow / Deny, and the wider grants `similar` and `server` name), `blocked` (the auto-review's
+ * block), `chrome` (the move into their Chrome), `webgl`, `handoff` (done by the operator) or `browser` (a
+ * hand-over or a sign-in in `group_id`). `until` is when it is withdrawn unanswered, where it has a limit.
+ */
+export type WaitingRequest = {
+  id: string;
+  type: "policy" | "blocked" | "chrome" | "webgl" | "handoff" | "browser" | string;
+  key: string;
+  owner: RequestParty;
+  asker: RequestParty;
+  tool: string;
+  text: string;
+  at: string;
+  until?: string;
+  blocked?: string;
+  chrome?: { name: string; reason: string };
+  similar?: string;
+  server?: string;
+  group_id?: string;
+  url?: string;
+};
+
 export type SessionSummary = {
   match?: { snippet: string; score: number };
   id: string;
@@ -1598,6 +1626,9 @@ export type SessionDetail = {
   pending: { questions: Question[]; answered?: PendingAnswered } | null;
   /** The approval requests still waiting on the operator, by key: a refusal in the transcript is offered only while its key is here. */
   open_approvals?: string[];
+  /** Every request waiting on the operator in this conversation and in the helpers under it, from
+   *  the host, which answers each at the session that owns it. */
+  waiting?: WaitingRequest[];
   /** How fast each run on the page generated, by run id (``run_speeds`` on the host): absent for a run
    *  with no timed call or under twenty tokens. */
   run_speeds?: Record<string, RunSpeed>;

@@ -2,7 +2,7 @@
 // draft that survives leaving the session, and the messages the host is holding for a running agent. Nothing in
 // here touches the screen, so every state the pill can be in can be read back without a browser.
 
-import type { Question } from "./api";
+import type { Question, RequestParty, WaitingRequest } from "./api";
 import { DICT, t } from "./i18n";
 
 export type ComposerStatus = "idle" | "running" | "waiting" | "failed" | "done" | "compacting";
@@ -272,6 +272,13 @@ export type Approval = {
   /** Why the policy asks, in the host's words ("outside the project's folders"), when it gave a reason
    *  apart from the command it quotes. */
   reason?: string;
+  /** The session the answer is sent to, when it is not this one: a helper's request is granted where
+   *  its call waits, and that grant wakes the helper. */
+  owner?: string;
+  /** The helper that asked, when it was not this conversation's own agent. */
+  asker?: RequestParty;
+  /** How many requests wait for the card in all, when more than this one. */
+  count?: number;
 };
 
 /** The tool by which the agent asks for the operator's Chrome; its card is the switch, not a grant. */
@@ -312,26 +319,52 @@ export function blockedReason(content: string): string | null {
 type CallLike = { id: string; name: string; arguments: Record<string, unknown> };
 type MessageLike = { run_id?: string | null; tool_calls: CallLike[]; tool_results: { id: string; content: string; is_error: boolean }[] };
 
-/** What the host says about the session's requests: the keys still waiting on the operator, and the
- *  newest run it knows of. */
-/**
- * The request a quick agent made inside the leader's call, as the leader's own card.
- *
- * The helper's refusal is in the helper's conversation, not in this one, so reading the end of this
- * history never finds it: the host listed the key as open, the line under the call said "answer the
- * request below the conversation", and nothing was there to answer. The key is the open one no refusal
- * of this conversation accounts for; the call id is made of the helper and the key, so an answer given
- * here is remembered as any other.
- */
-export function helperApproval(open: readonly string[] | null | undefined, wait: { kind: string; what: string } | null, helper: string, seen: ReadonlySet<string>): Approval | null {
-  const key = open?.[open.length - 1];
-  if (!key || !wait || wait.kind !== "chrome") return null;
-  const callId = `quick:${helper}:${key}`;
-  if (seen.has(callId)) return null;
-  const reason = wait.what.trim().slice(0, 300);
-  return { key, callId, tool: CHROME_ASK_TOOL, detail: reason, chrome: { name: /«([^»]{1,80})»/.exec(wait.what)?.[1] ?? "Chrome", reason } };
+/** The types of request the composer's card answers; a hand-over and a handoff are answered from the list. */
+const CARD_TYPES = new Set(["policy", "blocked", "chrome", "webgl"]);
+
+/** Whether a request is one the card can answer: Allow or Deny, at the session that owns it. */
+export function cardRequest(r: Pick<WaitingRequest, "type" | "key">): boolean {
+  return CARD_TYPES.has(r.type) && /^[0-9a-f]{12}$/.test(r.key);
 }
 
+/**
+ * A request as the host lists it (`waiting`), as the card draws it: no transcript is read, so a helper's
+ * request — refused in the helper's conversation, which this screen does not hold — is drawn the same way
+ * as the conversation's own. The call id is the request's own id, so an answer given on this screen is
+ * remembered as any other and the card moves on.
+ */
+export function requestApproval(r: WaitingRequest, sessionId: string): Approval {
+  const helper = r.asker.session_id !== sessionId;
+  const base = { key: r.key, callId: `request:${r.id}`, tool: r.tool, ...(r.owner.session_id !== sessionId ? { owner: r.owner.session_id } : {}), ...(helper ? { asker: r.asker } : {}) };
+  if (r.chrome) return { ...base, detail: r.chrome.reason, chrome: { name: r.chrome.name, reason: r.chrome.reason } };
+  return { ...base, detail: r.text.split("\n")[0].slice(0, 160), ...(r.blocked ? { blocked: r.blocked } : {}) };
+}
+
+/** The call id the host's listing of an answered request has: a refusal answered from the transcript's
+ *  card is the same request as the host's row for it, and neither may come back until the list is read. */
+export function requestCallId(a: Pick<Approval, "key" | "owner">, sessionId: string): string {
+  return `request:policy:${a.owner ?? sessionId}:${a.key}`;
+}
+
+/**
+ * The card under the conversation: its own newest refusal, read from the transcript as before, else the
+ * newest request the host lists that this screen has not answered — a helper's, or one of its own whose
+ * refusal is past the end of what was read. `count` is how many the card answers in all, so it can say
+ * there are more and lead to the list.
+ */
+export function waitingApproval(own: Approval | null, waiting: readonly WaitingRequest[] | null | undefined, sessionId: string, seen: ReadonlySet<string>): Approval | null {
+  const open = (waiting ?? []).filter(cardRequest);
+  const count = open.length;
+  if (own) return count > 1 ? { ...own, count } : own;
+  const unseen = open.filter((r) => !seen.has(`request:${r.id}`));
+  const newest = unseen[unseen.length - 1];
+  if (!newest) return null;
+  const approval = requestApproval(newest, sessionId);
+  return count > 1 ? { ...approval, count } : approval;
+}
+
+/** What the host says about the session's requests: the keys still waiting on the operator, and the
+ *  newest run it knows of. */
 export type ApprovalState = { open: readonly string[] | null | undefined; runId?: string | null };
 
 /**

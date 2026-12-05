@@ -76,7 +76,7 @@ describe("a line away from its default", () => {
     expect(autopilotDiff({ on: true, enabled: true, eligible: true, used: 2, allowed: 5 })?.value).toBe("on · 2 of 5 turns");
     expect(autopilotDiff({ on: true, enabled: false, eligible: true, used: 0, allowed: 5 })).toMatchObject({ tone: "attn" });
     expect(yagniDiff(true)).toMatchObject({ target: null });
-    expect(approvalsDiff(2)).toMatchObject({ value: "2 actions wait for you", rank: 0, target: { composer: "approval" } });
+    expect(approvalsDiff(2)).toMatchObject({ value: "2 actions wait for you", rank: 0, target: { tab: "approvals" } });
     expect(queuedDiff(1)).toMatchObject({ value: "1 message for the end of the turn", target: { composer: "queue" } });
     expect(grantsDiff([{}, {}])?.value).toBe("2 standing grants");
   });

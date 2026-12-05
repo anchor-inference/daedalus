@@ -187,7 +187,7 @@ function Column(props: HostProps) {
 
 export const TAB_ICON: Record<PanelTab, IconName> = {
   overview: "grid", details: "info", files: "folder", preview: "eye", jobs: "activity", notes: "note", subagents: "spawn", board: "board", brief: "pen", wakeups: "clock", folders: "folder",
-  questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", canvas: "pen", attachments: "attach",
+  questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", canvas: "pen", attachments: "attach", approvals: "shield",
 };
 
 /** The tabs drawn: the Overview, the tools that want the operator, then the ones opened and the ones
@@ -306,7 +306,7 @@ function Tabs(props: HostProps & { inSheet?: boolean }) {
                 onAuxClick={(e) => { if (e.button === 1 && closable(tab)) { e.preventDefault(); onCloseTool!(tab); } }}>
                 <Icon name={TAB_ICON[tab]} size={16} />
                 <span className="panel-tab-word">{label}</span>
-                {n !== 0 && <span className={`count ${tab === "questions" ? "attn" : ""}`}>{n}</span>}
+                {n !== 0 && <span className={`count ${tab === "questions" || tab === "approvals" ? "attn" : ""}`}>{n}</span>}
                 {marks?.[tab] && <span className={`tab-mark ${marks[tab]}`} aria-hidden="true" />}
               </button>
               {closable(tab) && on && <button type="button" className="panel-tab-close" tabIndex={-1} aria-label={t("panel.tab.close", { name: label })} title={t("panel.tab.close", { name: label })} onClick={() => onCloseTool!(tab)}><Icon name="close" size={12} /></button>}

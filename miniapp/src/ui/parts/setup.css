@@ -484,6 +484,11 @@ input.field[type="range"] {
 .subagent-when { flex:none; color:var(--fg-3); font-size:var(--fs-12); font-variant-numeric:tabular-nums; }
 .subagent-note { font-size:var(--fs-12); color:var(--fg-2); }
 .subagent-note.attn { color:var(--warn); }
+/* A helper waiting on the operator's approval: the card says so and leads to the list it is answered in. */
+.subagent-asks { display:flex; align-items:center; gap:6px; width:100%; min-height:28px; padding:0 8px; border:0; border-radius:var(--radius-sm); background:var(--inset); font:inherit; font-size:var(--fs-12); text-align:left; }
+button.subagent-asks { cursor:pointer; }
+button.subagent-asks:hover { background:var(--hover); }
+.subagent-asks > .ic:last-child { margin-left:auto; }
 /* What a working helper does this second: the one line on the card that moves. A recessed line with
    a live dot; tinted blue, it was a second coloured band under the card's blue tag. */
 .subagent-now { display:flex; align-items:center; gap:8px; min-width:0; padding:6px 10px; border-radius:var(--radius-sm); background:var(--inset); box-shadow:var(--shadow-ring); color:var(--fg); font-size:var(--fs-12); }
