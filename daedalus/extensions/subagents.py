@@ -267,13 +267,6 @@ WAITS_NOTE = (
 )
 
 
-def waits_on_operator(state: Any) -> bool:
-    """Whether a helper's run ended on a request only the operator answers: it is not done, and removing
-    it would take the request, and the run their answer resumes, with it."""
-    metadata = state.metadata
-    return bool(metadata.get("policy_pending") or metadata.get("policy_handoffs"))
-
-
 def seconds_words(seconds: float) -> str:
     """A quick agent's run as its header says it: seconds while it is short, which it is meant to be."""
     return f"{max(0, round(seconds))} s" if seconds < 120 else f"{int(seconds // 60)} min {int(seconds % 60)} s"
@@ -786,7 +779,7 @@ class Subagents:
                 state = await manager.get_state(cid)
                 if state is None:
                     raise RuntimeError("the subagent session disappeared")
-                if not state.running and state.pending is None and not unfinished_jobs(manager, cid):
+                if not state.running and state.pending is None and not unfinished_jobs(manager, cid) and not await manager.queued_input(cid):
                     cause, detail = stop_of(state, "failed" if state.last_error_kind else "completed", retry_limit=self.app.config.ops.provider_retry_max_attempts)
                     if cause != "completed":
                         # A helper the cap or the provider stopped is not done, and removing it lost the
@@ -797,9 +790,10 @@ class Subagents:
                             await self._park(cid, run_id=str(state.run_id or result.get("run_id") or ""), detail=detail, mode="stopped")
                         return result
                     result["answer"] = contract_verdict(state, await self.answer(cid) or no_answer(state))
-                    if waits_on_operator(state):
+                    if manager.ended_asking(cid, str(state.run_id or "")):
                         # Removed now, it took its open request with it: the operator's card vanished and
-                        # their Allow had nobody to wake. It stays until it is answered and finishes.
+                        # their Allow had nobody to wake. It stays until it is answered and finishes. Judged
+                        # by how the run ended: an Allow given since may already be starting the next run.
                         result["answer"] += "\n\n" + WAITS_NOTE.format(name=result.get("name") or cid)
                     elif not state.metadata.get("subagent_keep"):
                         self._remove_later(cid)
@@ -1079,6 +1073,13 @@ class Subagents:
         if cause == "completed" and unfinished_jobs(manager, session_id):
             # Not done: the job's end starts the subagent's next run, and that run's end reports.
             return
+        if cause == "completed" and await manager.queued_input(session_id):
+            # Not done either: what reached it as the run was ending starts its next run once this one
+            # has settled, and that run reports. The operator's Allow pressed during the helper's last
+            # model call is one: steered into a run that no longer read it, it waited in the queue while
+            # the helper, its request already closed, was reported finished and deleted, and the allowed
+            # call never ran.
+            return
         leader_id = str(state.metadata["subagent_of"])
         leader = await manager.get_state(leader_id)
         if leader is None:
@@ -1086,7 +1087,11 @@ class Subagents:
             return
         name = str(state.metadata.get("subagent_name") or session_id)
         kept = bool(state.metadata.get("subagent_keep"))
-        waits = waits_on_operator(state)
+        # Whether its run ended on a request only the operator answers: then it is not done, and removing
+        # it takes the request, and the run their answer resumes, with it. As the run ended, not as it is
+        # now: this runs behind the run's snapshot, and an Allow pressed meanwhile has closed the request
+        # and is starting the next run, which a helper reported "removed" here lost to the deletion.
+        waits = manager.ended_asking(session_id, run_id)
         reply: str | None = None
         if cause == "completed":
             reply = await self.answer(session_id)

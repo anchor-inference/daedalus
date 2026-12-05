@@ -75,6 +75,18 @@ def test_the_mode_the_bot_published_is_the_mode_the_supervisor_uses(tmp_path: Pa
     assert sup.published_mode() == ""
 
 
+def test_a_command_that_prints_in_another_code_page_is_read_not_raised_on(tmp_path: Path) -> None:
+    """A Windows console on cp1251 or cp866 prints bytes that are not UTF-8, and git and uv print in it.
+
+    Read strictly in the locale's encoding, the first such byte raised out of the read, and the restart
+    that ran the command crashed over a line of log; the bad bytes are replaced now, the rest kept."""
+    sup = _load()
+    printed = "Привет".encode("cp1251") + b" \xff ok\n"
+    code, out = sup.run([sys.executable, "-c", f"import sys; sys.stdout.buffer.write({printed!r}); sys.exit(3)"], env=dict(os.environ), cwd=tmp_path)
+    assert code == 3
+    assert out.endswith(" ok\n") and "\ufffd" in out
+
+
 def test_a_linked_worktree_is_not_read_as_a_checkout_without_a_remote(tmp_path: Path) -> None:
     """A worktree's .git is a file naming the main repository's; its remotes are the main one's."""
     sup = _load()

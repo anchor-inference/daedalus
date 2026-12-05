@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 import pytest
+from protocore.contracts.llm import LLMRequest
 from protocore.contracts.tools import ToolContext
 
 from daedalus.browser.model import Owner
@@ -42,6 +43,24 @@ from tests.unit.test_session_runner import ScriptedProvider
 
 REFUSED = {"tool": "Exec", "args": {"command": "echo approved-once"}}
 TOKEN = {"x-daedalus-token": "tok"}
+
+
+class Scripts(ScriptedProvider):
+    """The scripted model, answering a session named in ``of`` from a list of its own; the rest share ``script``.
+
+    Every session of the rig calls the one model, and a helper's report wakes the session above it. That
+    turn took the steps written for the helper: the middle of three, woken by the bottom's report, made
+    the retried call itself, was refused it, and took the bottom's last line, so the bottom's retry never
+    came and the test waited out its 30 seconds."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.of: dict[str, list[dict[str, Any]]] = {}
+
+    def next_step(self, request: LLMRequest) -> dict[str, Any]:
+        session = request.observability.session_id if request.observability is not None else None
+        steps = self.of.get(session or "", self.script)
+        return steps.pop(0) if steps else {"text": "nothing left"}
 
 
 class Host:
@@ -72,8 +91,8 @@ class Host:
 
 
 @pytest.fixture
-async def host(settings: Settings, db: Database) -> AsyncIterator[tuple[Host, ScriptedProvider]]:
-    provider = ScriptedProvider([])
+async def host(settings: Settings, db: Database) -> AsyncIterator[tuple[Host, Scripts]]:
+    provider = Scripts()
     manager = SessionManager(settings, model_config(), db=db)
     await manager.start()
     manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
@@ -113,15 +132,28 @@ async def _until_waiting(host: Host, root: str, n: int) -> list[dict[str, Any]]:
     return await host.waiting(root)
 
 
-async def _results(manager: SessionManager, session_id: str) -> list[Any]:
-    return [b for m in await manager.transcript(session_id) for b in m.content_blocks if getattr(b, "kind", "") == "tool_result"]
+async def _ran(db: Database, session_id: str) -> bool:
+    """Whether the session's last call of the refused command went through.
+
+    Read from the timing log, which outlives the helper: one that finishes is deleted, and its
+    transcript with it, as soon as its report is out, so a wait on the transcript could miss the
+    result between two looks."""
+    rows = await db.fetchall("SELECT ok FROM tool_calls WHERE session_id = ? AND name = 'Exec' ORDER BY seq", (session_id,))
+    return bool(rows) and rows[-1]["ok"] == 1
 
 
-async def test_a_subagents_refused_call_is_listed_on_its_leader_and_allowed_from_there(host: tuple[Host, ScriptedProvider]) -> None:
+async def _reports(manager: SessionManager, leader_id: str, name: str) -> list[str]:
+    """The reports a helper sent the session above it, in order."""
+    return ["".join(getattr(b, "text", "") or "" for b in m.content_blocks)
+            for m in await manager.transcript(leader_id) if m.metadata.get("daedalus.origin") == f"subagent:{name}"]
+
+
+async def test_a_subagents_refused_call_is_listed_on_its_leader_and_allowed_from_there(host: tuple[Host, Scripts], db: Database) -> None:
     rig, provider = host
     manager = rig.manager
     leader = await manager.create_session("Quarterly report")
     lid = leader.session.id
+    provider.of[lid] = []
     provider.script[:] = [REFUSED, {"text": "waiting for the operator"}]
     started = await rig.subs.spawn(leader_id=lid, task="publish the report", name="publisher", wait=False)
     cid = started["session_id"]
@@ -142,21 +174,17 @@ async def test_a_subagents_refused_call_is_listed_on_its_leader_and_allowed_from
     provider.script[:] = [REFUSED, {"text": "published"}]
     await rig.answer(request, "grant")
     # The grant woke the helper, not the leader, and its retry went through once.
-
-    async def through() -> bool:
-        results = await _results(manager, cid) if await manager.get_state(cid) is not None else []
-        return bool(results) and results[-1].is_error is False
-
-    await wait_until(through, True, timeout=30)
+    await wait_until(lambda: _ran(db, cid), True, timeout=30)
     assert await rig.waiting(lid) == []
     await wait_until(lambda: _async(any(p["change"] == "resolved" for p in rig.ups(lid))), True)
 
 
-async def test_a_subagents_request_refused_from_the_leaders_screen_closes_everywhere(host: tuple[Host, ScriptedProvider], db: Database) -> None:
+async def test_a_subagents_request_refused_from_the_leaders_screen_closes_everywhere(host: tuple[Host, Scripts], db: Database) -> None:
     rig, provider = host
     manager = rig.manager
     leader = await manager.create_session("lead")
     lid = leader.session.id
+    provider.of[lid] = []
     provider.script[:] = [REFUSED, {"text": "waiting"}]
     cid = (await rig.subs.spawn(leader_id=lid, task="publish", name="pub", wait=False))["session_id"]
     request = (await _until_waiting(rig, lid, 1))[0]
@@ -167,11 +195,12 @@ async def test_a_subagents_request_refused_from_the_leaders_screen_closes_everyw
     assert any(sid == cid and p["request_id"] == request["key"] and p["decision"] == "deny" for sid, p in resolved)
 
 
-async def test_a_helpers_request_is_announced_as_its_leaders_conversation(host: tuple[Host, ScriptedProvider], db: Database) -> None:
+async def test_a_helpers_request_is_announced_as_its_leaders_conversation(host: tuple[Host, Scripts], db: Database) -> None:
     rig, provider = host
     manager = rig.manager
     leader = await manager.create_session("Quarterly report")
     lid = leader.session.id
+    provider.of[lid] = []
     provider.script[:] = [REFUSED, {"text": "waiting"}]
     cid = (await rig.subs.spawn(leader_id=lid, task="publish", name="publisher", wait=False))["session_id"]
     await _until_waiting(rig, lid, 1)
@@ -183,16 +212,18 @@ async def test_a_helpers_request_is_announced_as_its_leaders_conversation(host: 
     assert payload["asker"] == {"session_id": cid, "name": "publisher", "kind": "subagent"}
 
 
-async def test_a_child_of_a_child_reaches_the_top(host: tuple[Host, ScriptedProvider]) -> None:
+async def test_a_child_of_a_child_reaches_the_top(host: tuple[Host, Scripts], db: Database) -> None:
     rig, provider = host
     manager = rig.manager
     leader = await manager.create_session("lead")
     lid = leader.session.id
-    middle = await manager.create_session("[sub] planner", metadata={"subagent_of": lid, "subagent_name": "planner", "unattended": True})
+    # Kept, as a subagent of a subagent is made by hand (the extension lets a subagent start none): the
+    # bottom's first report wakes it, and a finished helper is deleted, the chain with it.
+    middle = await manager.create_session("[sub] planner", metadata={"subagent_of": lid, "subagent_name": "planner", "unattended": True, "subagent_keep": True})
     bottom = await manager.create_session("[sub] runner", metadata={"subagent_of": middle.session.id, "subagent_name": "runner", "unattended": True})
     bid = bottom.session.id
     assert await escalation.root_of(manager, bid) == lid
-    provider.script[:] = [REFUSED, {"text": "waiting"}]
+    provider.of[bid] = [REFUSED, {"text": "waiting"}]
     await manager.submit(bid, "run it", as_answer=False, origin=f"subagent-task:{middle.session.id}")
     request = (await _until_waiting(rig, lid, 1))[0]
     assert request["owner"] == {"session_id": bid, "name": "runner", "kind": "subagent"}
@@ -200,22 +231,109 @@ async def test_a_child_of_a_child_reaches_the_top(host: tuple[Host, ScriptedProv
     assert [r["key"] for r in await rig.waiting(middle.session.id)] == [request["key"]]
     await wait_until(lambda: _async(any(p["owner_session_id"] == bid for p in rig.ups(lid))), True)
     await _settled(manager, bid)
-    provider.script[:] = [REFUSED, {"text": "ran"}]
+    provider.of[bid] += [REFUSED, {"text": "ran"}]
     await rig.answer(request, "grant")
-
-    async def through() -> bool:
-        results = await _results(manager, bid)
-        return bool(results) and results[-1].is_error is False
-
-    await wait_until(through, True, timeout=30)
+    await wait_until(lambda: _ran(db, bid), True, timeout=30)
     assert await rig.waiting(lid) == []
+    # The middle one heard first that its helper waits on the operator, then what the retried run did.
+
+    async def reported() -> int:
+        return len(await _reports(manager, middle.session.id, "runner"))
+
+    await wait_until(reported, 2, timeout=30)
+    first, last = await _reports(manager, middle.session.id, "runner")
+    assert "waits for the operator's answer" in first and last.endswith("ran"), (first, last)
 
 
-async def test_a_subagents_standing_grant_stays_the_subagents(host: tuple[Host, ScriptedProvider]) -> None:
+async def test_an_allow_given_while_the_helpers_run_settles_resumes_it(host: tuple[Host, Scripts], db: Database) -> None:
+    """The run is over, its snapshot is still being taken, and the operator presses Allow.
+
+    The helper's report went out behind the snapshot and read the request as it was by then, answered:
+    the helper was reported finished and deleted, and the run the Allow started died on the deleted
+    session ("FOREIGN KEY constraint failed"), so the grant was lost. The snapshot is held here until the
+    Allow has closed the request, which is the order a slow snapshot or a quick operator gives."""
     rig, provider = host
     manager = rig.manager
     leader = await manager.create_session("lead")
     lid = leader.session.id
+    provider.of[lid] = []
+    provider.script[:] = [REFUSED, {"text": "waiting"}]
+    held = asyncio.Event()
+    holding: list[str] = []
+    checkpoint = manager.checkpoint
+
+    async def slow(state: Any, *, kind: str, **rest: Any) -> str | None:
+        if kind == "after" and state.metadata.get("subagent_of") == lid and not holding:
+            holding.append(state.session.id)
+            await held.wait()
+        return await checkpoint(state, kind=kind, **rest)
+
+    manager.checkpoint = slow  # type: ignore[method-assign]
+    cid = (await rig.subs.spawn(leader_id=lid, task="publish", name="pub", wait=False))["session_id"]
+    request = (await _until_waiting(rig, lid, 1))[0]
+    await wait_until(lambda: _async(holding == [cid]), True)
+    provider.script[:] = [REFUSED, {"text": "published"}]
+    # The Allow starts the next run, which waits for the snapshot, so it is answered beside it.
+    answering = asyncio.create_task(rig.answer(request, "grant"))
+    await wait_until(lambda: _async(not (manager.live_state(cid).metadata.get("policy_pending"))), True)  # type: ignore[union-attr]
+    held.set()
+    await asyncio.wait_for(answering, 30)
+    await wait_until(lambda: _ran(db, cid), True, timeout=30)
+
+    async def reported() -> int:
+        return len(await _reports(manager, lid, "pub"))
+
+    await wait_until(reported, 2, timeout=30)
+    first, last = await _reports(manager, lid, "pub")
+    assert "waits for the operator's answer" in first and "published" in last, (first, last)
+
+
+async def test_an_allow_given_during_the_helpers_last_model_call_resumes_it(host: tuple[Host, Scripts], db: Database) -> None:
+    """The request is on the screen at once, and the helper is still writing its last words: Allow.
+
+    The grant closed the request and steered "repeat the call" into a run that was no longer reading;
+    the run ended with nothing open, so the helper was reported finished and deleted while the Allow
+    waited in its queue, and the allowed call never ran. Input waiting for a helper means it is not done."""
+    rig, provider = host
+    manager = rig.manager
+    leader = await manager.create_session("lead")
+    lid = leader.session.id
+    provider.of[lid] = []
+    provider.script[:] = [REFUSED, {"text": "waiting"}]
+    writing = asyncio.Event()
+    held = asyncio.Event()
+    stream = provider.stream_with_tools
+
+    async def last_words_held(request: LLMRequest) -> AsyncIterator[Any]:
+        if provider.script[:1] == [{"text": "waiting"}]:
+            writing.set()
+            await held.wait()
+        async for delta in stream(request):
+            yield delta
+
+    provider.stream_with_tools = last_words_held  # type: ignore[method-assign]
+    cid = (await rig.subs.spawn(leader_id=lid, task="publish", name="pub", wait=False))["session_id"]
+    request = (await _until_waiting(rig, lid, 1))[0]
+    await asyncio.wait_for(writing.wait(), 30)
+    provider.script[:] = [{"text": "waiting"}, REFUSED, {"text": "published"}]
+    await rig.answer(request, "grant")
+    held.set()
+    await wait_until(lambda: _ran(db, cid), True, timeout=30)
+
+    async def reported() -> int:
+        return len(await _reports(manager, lid, "pub"))
+
+    # One report, from the run the Allow started: the run it cut short had not finished the work.
+    await wait_until(reported, 1, timeout=30)
+    assert "published" in (await _reports(manager, lid, "pub"))[0]
+
+
+async def test_a_subagents_standing_grant_stays_the_subagents(host: tuple[Host, Scripts]) -> None:
+    rig, provider = host
+    manager = rig.manager
+    leader = await manager.create_session("lead")
+    lid = leader.session.id
+    provider.of[lid] = []
     provider.script[:] = [REFUSED, {"text": "waiting"}]
     cid = (await rig.subs.spawn(leader_id=lid, task="publish", name="pub", wait=False))["session_id"]
     request = (await _until_waiting(rig, lid, 1))[0]
