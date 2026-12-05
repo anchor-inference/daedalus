@@ -6,9 +6,10 @@ import asyncio
 import hashlib
 import json
 import secrets
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from daedalus.stores.control import ControlConflict, canonical, now, one
@@ -33,12 +34,73 @@ class WriterLease:
     token: str
 
 
+@dataclass(slots=True)
+class UncontainedPreparation:
+    """What an uncontained start has reserved, and whether one of its writes is in flight.
+
+    A start that fails with no write in flight leaves nothing writing, so its reservation can go;
+    kept, it refused every contained writer in every project until somebody deleted it by hand,
+    since only the attempt it never reached could consume it. A write interrupted mid-way has an
+    unknown outcome, and its reservation stays."""
+
+    token: str | None = None
+    writing: bool = False
+
+    @contextmanager
+    def write(self) -> Iterator[None]:
+        # No finally: a step that raises leaves ``writing`` set, which is the point.
+        self.writing = True
+        yield
+        self.writing = False
+
+
 @dataclass(frozen=True, slots=True)
 class WriterEffect:
     id: str
     kind: str
     owner_instance: str
     operation_id: str
+
+
+async def describe_attempt(conn: Any, attempt_id: str, generation: int) -> str:
+    """Who holds a refused writer claim, in words for the orchestrator's model and the operator.
+
+    The bare refusal named nothing: an orchestrator read it, guessed, dismissed an unrelated worker
+    and moved the task to another harness, while the holder was a forty-day-old attempt in another
+    project. Names and ages only — no folder, command or token reaches the message."""
+    row = await one(conn, "SELECT a.state,a.host_generation,a.created_at,a.updated_at,t.title,p.name AS project,"
+                    "m.name AS member FROM execution_attempts a LEFT JOIN board_tasks t ON t.id = a.task_id"
+                    " LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN staff_sessions s ON s.id = a.staff_session_id"
+                    " LEFT JOIN staff m ON m.id = s.staff_id WHERE a.id = ?", (attempt_id,))
+    if row is None:
+        return f"attempt {attempt_id}, which no longer exists"
+    state = row["state"]
+    if state == "recovering" and row["host_generation"] < generation:
+        state = "recovering since an earlier host start"
+    return (f"member {_quoted(row['member'])} on task {_quoted(row['title'])} in project {_quoted(row['project'])},"
+            f" attempt {attempt_id} started {_age(row['created_at'])} ago and {state} for {_age(row['updated_at'])}")
+
+
+def _quoted(text: str | None) -> str:
+    if not text:
+        return "(unknown)"
+    flat = " ".join(str(text).split())
+    return '"' + (flat if len(flat) <= 80 else flat[:79] + "…") + '"'
+
+
+def _age(stamp: str | None) -> str:
+    try:
+        then = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return "an unknown time"
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    seconds = max(0, int((datetime.now(UTC) - then).total_seconds()))
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = seconds // size
+            return f"{count} {unit}{'s' if count != 1 else ''}"
+    return "under a minute"
 
 
 class WriterLeases:
@@ -78,6 +140,30 @@ class WriterLeases:
                            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                            (OWNERS_KEY + record["token_hash"], canonical(owners)))
 
+    @staticmethod
+    async def _describe_claim(conn: Any, record: dict[str, Any]) -> str:
+        """Whose claim it is and what keeps it, for the refusal; see ``describe_attempt``."""
+        project = await one(conn, "SELECT name FROM projects WHERE id = ?", (record["project_id"],))
+        words = f"the claim of project {_quoted(project['name'] if project else None)}, taken {_age(record.get('changed_at'))} ago"
+        generation = await one(conn, "SELECT value FROM kv WHERE key = 'execution_host_generation'")
+        current = json.loads(generation["value"]) if generation is not None else record["host_generation"]
+        if record.get("handoffs") or await WriterLeases._owners(conn, record):
+            return words + ", with a file copy or a registered process whose outcome is unknown"
+        if record["attempt_id"]:
+            return words + ", held by " + await describe_attempt(conn, record["attempt_id"], current)
+        if record["effects_started"]:
+            return words + ", whose preparation started and never reached an attempt"
+        return words + ", still preparing under this host"
+
+    @staticmethod
+    async def _describe_preparation(conn: Any, record: dict[str, Any], generation: int) -> str:
+        member = await one(conn, "SELECT m.name AS member,p.name AS project FROM staff m"
+                           " LEFT JOIN projects p ON p.id = m.project_id WHERE m.id = ?", (record.get("staff_id"),))
+        when = "an earlier host start" if record.get("host_generation") != generation else "this host"
+        return (f"member {_quoted(member['member'] if member else None)} in project"
+                f" {_quoted(member['project'] if member else None)} began preparing {_age(record.get('created_at'))}"
+                f" ago under {when} and never reached an attempt")
+
     @classmethod
     def _matches(cls, record: dict[str, Any] | None, lease: WriterLease) -> bool:
         return bool(record and record["state"] == "held" and record["project_id"] == lease.project_id
@@ -89,7 +175,8 @@ class WriterLeases:
         """Stop an uncontained writable launch while a contained writer claim is held."""
         record = await WriterLeases._read(conn)
         if record is not None and record["state"] == "held":
-            raise ControlConflict("a contained writer still owns writable project folders")
+            raise ControlConflict("a contained writer still owns writable project folders: "
+                                  + await WriterLeases._describe_claim(conn, record))
 
     async def refuse_uncontained(self) -> None:
         async with self.db.transaction() as conn:
@@ -125,6 +212,18 @@ class WriterLeases:
             record["entered_at"] = now()
             await conn.execute("UPDATE kv SET value = ? WHERE key = ?",
                                (canonical(record), PREPARATION_KEY + token))
+
+    async def abandon_uncontained_preparation(self, preparation: UncontainedPreparation) -> bool:
+        """Drop a failed start's reservation when none of its writes is in flight; see the class."""
+        if preparation.token is None or preparation.writing:
+            return False
+        async with self.db.transaction() as conn:
+            generation = await self.executions._host(conn)
+            row = await one(conn, "SELECT value FROM kv WHERE key = ?", (PREPARATION_KEY + preparation.token,))
+            if row is None or json.loads(row["value"]).get("host_generation") != generation:
+                return False
+            await conn.execute("DELETE FROM kv WHERE key = ?", (PREPARATION_KEY + preparation.token,))
+        return True
 
     @staticmethod
     async def bind_uncontained_in(conn: Any, token: str, *, attempt_id: str,
@@ -172,7 +271,8 @@ class WriterLeases:
                     # The old host cannot cross entry now: its host generation is no longer current.
                     await conn.execute("DELETE FROM kv WHERE key = ?", (preparation["key"],))
                 else:
-                    raise ControlConflict("an uncontained writer's preparation has no physical exit proof")
+                    raise ControlConflict("an uncontained writer's preparation has no physical exit proof: "
+                                          + await self._describe_preparation(conn, record, generation))
             record = await self._read(conn)
             if record is not None and record["state"] == "held":
                 # A pre-preparation reservation may be reclaimed after host restart. Once anything
@@ -184,7 +284,8 @@ class WriterLeases:
                 else:
                     released = not record["effects_started"] and record["host_generation"] != generation
                 if not released:
-                    raise ControlConflict("a contained writer still owns writable project folders")
+                    raise ControlConflict("a contained writer still owns writable project folders: "
+                                          + await self._describe_claim(conn, record))
             # An attempt launched before this gate was installed has no claim row. Its cgroup
             # remains an owner until the same exact release proof is durable.
             async with conn.execute("SELECT attempt_id FROM attempt_resource_bindings"
@@ -192,19 +293,21 @@ class WriterLeases:
                 existing = await cursor.fetchall()
             for row in existing:
                 if not await attempt_released_in(conn, row["attempt_id"]):
-                    raise ControlConflict("an earlier contained worker has not proved its exit")
+                    raise ControlConflict("an earlier contained worker has not proved its exit: "
+                                          + await describe_attempt(conn, row["attempt_id"], generation))
             # An ordinary native or worktree CLI attempt has no kernel process-owner proof.
             # Its active row is enough to refuse a new contained writer, even across projects.
             states = (*ACTIVE, "recovering")
-            active = await one(conn, "SELECT 1 FROM execution_attempts a"
+            active = await one(conn, "SELECT a.id FROM execution_attempts a"
                                " JOIN staff_sessions s ON s.id = a.staff_session_id"
                                " JOIN staff m ON m.id = s.staff_id"
                                " WHERE a.state IN (?,?,?,?,?) AND m.isolation != 'readonly'"
                                " AND NOT EXISTS (SELECT 1 FROM attempt_resource_bindings r WHERE r.attempt_id = a.id)"
                                " AND NOT EXISTS (SELECT 1 FROM writer_attempt_bindings w WHERE w.attempt_id = a.id)"
-                               " LIMIT 1", states)
+                               " ORDER BY a.created_at LIMIT 1", states)
             if active is not None:
-                raise ControlConflict("an uncontained writable worker has not ended")
+                raise ControlConflict("an uncontained writable worker has not ended: "
+                                      + await describe_attempt(conn, active["id"], generation))
             revision = int(record["revision"]) + 1 if record is not None else 1
             await self._write(conn, {"project_id": project_id, "revision": revision,
                                      "host_generation": generation, "token_hash": self._hash(token),

@@ -1043,6 +1043,29 @@ class Terminals(SideChannels):
             raise InvalidRequest("the attempt's terminal daemon generation changed")
         await self._call(env, "attempt.release", {"scope": scope}, what="releasing empty attempt containment")
 
+    async def runs_nowhere(self, env: str, terminal_id: str) -> bool:
+        """True only when the daemon of ``env`` answers now and does not run the terminal.
+
+        That daemon is the only one that can be running there: it holds an exclusive lock on its run
+        directory, so a daemon with another instance means the earlier one is gone, and its terminals
+        went with it (its container's processes die with it, the host unit is stopped by control
+        group, a Windows job closes with its last handle). So "not listed, or listed as exited" by the
+        one live daemon is proof that no process of that terminal runs. Every doubt — the service
+        unreachable, an error, a slow answer — is False, never a guess that it ended.
+        """
+        link = self.links.get(env)
+        if link is None or not link.available:
+            return False
+        try:
+            listing = await self._call(env, "terminal.list", {"ids": [terminal_id]},
+                                       what="checking whether a terminal still runs", timeout=5.0)
+        except Exception:  # noqa: BLE001 — any failure is "not proved", which is the safe answer
+            return False
+        listed = listing.get("terminals") if isinstance(listing, dict) else None
+        if not isinstance(listed, list):
+            return False
+        return all(info.get("status") == "exited" for info in listed if str(info.get("id")) == terminal_id)
+
     async def kill(self, terminal_id: str, *, actor: str = "operator") -> TerminalView:
         """End a terminal: hang-up to its process group, then the kill after the grace."""
         row = await self._row(terminal_id)

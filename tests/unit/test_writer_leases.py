@@ -736,3 +736,44 @@ async def test_failed_file_delivery_keeps_the_contained_attempt_claim(db: Databa
         assert not await leases.release_if_safe(lease)
     finally:
         owner.release()
+
+
+@pytest.mark.parametrize("failure", ["before any write", "during a write"])
+async def test_a_refused_uncontained_start_keeps_its_reservation_only_while_a_write_is_in_flight(
+        db: Database, failure: str) -> None:
+    """A start refused before its attempt ("still working", no worktree to give) left its entered
+    reservation behind, and every contained writer in every project was refused for good."""
+    owner = await _owner(db)
+    await db.execute("INSERT INTO staff(id,project_id,name,harness,created_by,created_at)"
+                     " VALUES ('ordinary','project','Port','claude','operator','2026-01-01')")
+    team = object.__new__(Team)
+    team.app = SimpleNamespace(executions=owner)
+    team._execution_locks = {}
+    member = SimpleNamespace(id="ordinary", project_id="project", isolation="shared")
+
+    async def check_authority():
+        pass
+
+    async def refused(_self, member, _task, *, preparation, **_kwargs):
+        leases = WriterLeases(owner)
+        preparation.token = await leases.begin_uncontained_preparation(member.project_id, member.id)
+        await leases.enter_uncontained_preparation(preparation.token, project_id=member.project_id,
+                                                   staff_id=member.id)
+        if failure == "during a write":
+            with preparation.write():
+                raise StaffError("the worktree could not be prepared")
+        raise StaffError("Port is still working")
+
+    team._start = MethodType(refused, team)
+    try:
+        with pytest.raises(StaffError):
+            await team.start(member, SimpleNamespace(), principal=SimpleNamespace(),
+                             check_authority=check_authority, resources=None)
+        if failure == "before any write":
+            assert (await WriterLeases(owner).acquire("other-project")).revision == 1
+        else:
+            with pytest.raises(ControlConflict, match='preparation has no physical exit proof: member "Port"'
+                               ' in project "Work" began preparing .* ago under this host'):
+                await WriterLeases(owner).acquire("other-project")
+    finally:
+        owner.release()

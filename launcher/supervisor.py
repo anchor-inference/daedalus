@@ -909,7 +909,10 @@ class Supervisor:
                     log(f"update drain {recovered['id']} recovered by installed successor")
                 return
             except update_drain.DrainRefused as exc:
-                if 'host did not confirm GET' not in str(exc) or time.monotonic() >= deadline:
+                # A host still starting does not answer yet; a refused credential will not change by
+                # waiting, and two minutes of retries after every start only hid it.
+                if ('host did not confirm GET' not in str(exc) or str(exc).endswith((': HTTP 401', ': HTTP 403'))
+                        or time.monotonic() >= deadline):
                     log(f'update drain successor recovery refused: {exc}')
                     return
                 await asyncio.sleep(1)

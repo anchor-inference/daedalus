@@ -216,9 +216,15 @@ class UpdateDrainClient:
                 row = conn.execute("SELECT value FROM kv WHERE key = 'api_token'").fetchone()
         except (OSError, sqlite3.Error) as exc:
             raise DrainRefused('the host API credential is unavailable') from exc
-        if row is None or not isinstance(row[0], str) or not row[0]:
+        # The host keeps every kv value JSON-encoded (``Database.kv_set``), so the token is stored
+        # in quotes. Sent raw, the header carried them and every drain request was answered 401.
+        try:
+            token = json.loads(row[0]) if row is not None and isinstance(row[0], str) else None
+        except ValueError:
+            token = None
+        if not isinstance(token, str) or not token:
             raise DrainRefused('the host API credential is unavailable')
-        return row[0]
+        return token
 
     def _supervisor_token(self) -> str:
         try:
@@ -241,8 +247,13 @@ class UpdateDrainClient:
             # The credential belongs only on this installation's loopback channel.
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
                 result = json.load(response)
-        except (OSError, ValueError, urllib.error.HTTPError) as exc:
-            raise DrainRefused(f'the host did not confirm {method} {path}') from exc
+        except urllib.error.HTTPError as exc:
+            # Said apart from a host that does not answer: a refused credential (401) looked like a
+            # host still starting, and the recovery retried it for two minutes after every start.
+            raise DrainRefused(f'the host did not confirm {method} {path}: HTTP {exc.code}') from exc
+        except (OSError, ValueError) as exc:
+            reason = getattr(exc, 'reason', None) or exc
+            raise DrainRefused(f'the host did not confirm {method} {path}: {reason}') from exc
         if not isinstance(result, dict):
             raise DrainRefused('the host returned an invalid update receipt')
         return result
