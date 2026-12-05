@@ -61,6 +61,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
+          cache-dependency-path: desktop/go.sum
       - run: test -z "$(gofmt -l .)"
         working-directory: desktop
       - run: go vet ./...
@@ -93,6 +94,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
+          cache-dependency-path: desktop/go.sum
       - run: go vet ./...
         working-directory: desktop
       - run: go test ./...
@@ -364,6 +366,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
+          cache-dependency-path: desktop/go.sum
       - name: Build
         working-directory: desktop
         env:
@@ -398,6 +401,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
+          cache-dependency-path: desktop/go.sum
       - name: Build
         run: |
           mkdir -p seed-src
@@ -505,6 +509,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           go-version: "1.23"
+          cache-dependency-path: desktop/go.sum
       - name: Install an update from the application
         if: github.event_name == 'workflow_dispatch'
         shell: powershell
