@@ -1160,12 +1160,7 @@ func (n *Native) Running() int {
 // a request: what is on the other end says what it is in its own log, and the launcher only needs to
 // know that it is there.
 func portAnswers(port string) bool {
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second)
-	if err != nil {
-		return false
-	}
-	conn.Close()
-	return true
+	return loopbackAnswers("127.0.0.1:"+port, time.Second)
 }
 
 // Apply asks the supervisor to take the change in the checkout — it preflights the commit on a
@@ -1224,12 +1219,7 @@ func envValue(env []string, name string) string {
 func (n *Native) SupervisorReachable() bool {
 	if supervisorOverTCP(n.paths, runtime.GOOS) {
 		port := parsePort(readEnv(readFile(n.paths.Env))["DAEDALUS_SUPERVISOR_PORT"], defaultSupervisorPort)
-		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 2*time.Second)
-		if err != nil {
-			return false
-		}
-		conn.Close()
-		return true
+		return loopbackAnswers("127.0.0.1:"+port, 2*time.Second)
 	}
 	// Dialled, not stat'ed: a supervisor that was killed leaves the socket file behind, and a status
 	// page that reads the file offers buttons that talk to nothing.
