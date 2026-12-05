@@ -12,6 +12,7 @@ import { t } from "./i18n";
 import { errorText } from "./ui";
 import { layerOpen } from "./ui/primitives";
 import { ServerGrantButton } from "./servergrant";
+import { askerWords } from "./approvallist";
 
 /** Whether the host would keep a grant for the whole project, as `GET …/policy/similar/{key}` says. */
 export type ProjectScope = { available: boolean; name: string; reason: string };
@@ -34,8 +35,10 @@ export function useProjectScope(sessionId: string, key: string, enabled: boolean
   return scope && scope.key === key ? scope.scope : null;
 }
 
-export function ApprovalCard({ sessionId, approval, phone, similar, server, onApprove, onApproveSimilar, onApproveServer, onDeny, toast, onAnswered }: {
+export function ApprovalCard({ sessionId, approval, phone, similar, server, onApprove, onApproveSimilar, onApproveServer, onDeny, toast, onAnswered, onShowAll }: {
   sessionId: string;
+  /** The list of every request that waits, in the panel; offered when more than this one waits. */
+  onShowAll?: () => void;
   approval: Approval;
   phone: boolean;
   /** What "allow similar" grants (``npm test*``), when the host offers a family for the request. */
@@ -53,7 +56,9 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
   const card = useRef<HTMLDivElement>(null);
   const kind = approval.chrome ? "chrome" : approval.blocked ? "blocked" : "policy";
   const widen = !!similar && !!onApproveSimilar && !approval.chrome;
-  const scope = useProjectScope(sessionId, approval.key, widen);
+  // A helper's request is granted where its call waits, so the project scope is asked of that session.
+  const owner = approval.owner ?? sessionId;
+  const scope = useProjectScope(owner, approval.key, widen);
   const forProject = widen && !!scope?.available;
   const title = approval.chrome ? t("composer.chrome.title", { name: approval.chrome.name })
     : approval.blocked ? t("composer.blocked.title", { tool: approval.tool || "tool" })
@@ -68,7 +73,7 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
   const widenGrant = async () => {
     if (!forProject) { onApproveSimilar?.(approval); onAnswered?.("allow"); return; }
     try {
-      await api.post(`/api/sessions/${sessionId}/policy/grant-project`, { key: approval.key });
+      await api.post(`/api/sessions/${owner}/policy/grant-project`, { key: approval.key });
       onAnswered?.("settled");
     } catch (e) {
       if (e instanceof ApiError && e.status === 400) {
@@ -102,7 +107,13 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
   const widenTitle = forProject ? t("composer.approve.project.title", { label: similar ?? "", project: scope?.name ?? "" }) : t("composer.approve.similar.title", { label: similar ?? "" });
   return (
     <div ref={card} className={`approval-card ${phone ? "phone" : ""}`} role="alertdialog" aria-label={title} data-kind={kind}>
-      <div className="approval-eyebrow"><Icon name={approval.blocked ? "shield" : "hand"} size={phone ? 20 : 16} />{t(approval.blocked ? "composer.tray.blocked" : "composer.approval.needed")}</div>
+      <div className="approval-eyebrow">
+        <Icon name={approval.blocked ? "shield" : "hand"} size={phone ? 20 : 16} />
+        <span className="approval-eyebrow-word">{t(approval.blocked ? "composer.tray.blocked" : "composer.approval.needed")}</span>
+        {/* Several wait: this is the newest, and the list in the panel holds them all. */}
+        {(approval.count ?? 0) > 1 && onShowAll && <button type="button" className="approval-all" data-action="show-all" onClick={onShowAll}>{t("req.card.all", { n: approval.count! })}</button>}
+      </div>
+      {approval.asker && <div className="approval-asker" data-asker={approval.asker.kind}>{askerWords({ asker: approval.asker })}</div>}
       <div className="approval-question">{title}</div>
       {approval.detail && (approval.chrome
         ? <div className="approval-why">{approval.detail}</div>

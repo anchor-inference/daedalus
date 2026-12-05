@@ -275,9 +275,10 @@ def follows_in_chrome(kind: str, controlling: Iterable[str], *, bound: str = "",
     return kind == "chrome" or "chrome" in controlling
 
 
-def waits_for_operator(state: Any) -> bool:
-    """A loaded conversation that waits for the operator: a question, or an action they must approve."""
-    return state is not None and (state.pending is not None or bool(state.metadata.get("policy_pending")))
+def waits_for_operator(state: Any, *, helpers: int = 0) -> bool:
+    """A loaded conversation that waits for the operator: a question, or an action they must approve,
+    its own or one of the ``helpers`` requests under it (:func:`daedalus.host.escalation.counts_under`)."""
+    return helpers > 0 or (state is not None and (state.pending is not None or bool(state.metadata.get("policy_pending"))))
 
 
 class ChromeChannel:

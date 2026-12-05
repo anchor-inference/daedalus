@@ -4,10 +4,10 @@
 // last open tab, and the component in panel.tsx is the only thing that turns either into pixels.
 
 import { inShare, visitFiles } from "./visit";
-export type PanelTab = "overview" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "canvas" | "attachments";
+export type PanelTab = "overview" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "canvas" | "attachments" | "approvals";
 
 /** Every tool a panel can hold, for a route or a stored state to be read against. */
-export const ALL_TABS: readonly PanelTab[] = ["overview", "details", "files", "preview", "jobs", "notes", "subagents", "board", "brief", "wakeups", "folders", "questions", "browser", "sources", "agents", "changes", "context", "usage", "memory", "canvas", "attachments"];
+export const ALL_TABS: readonly PanelTab[] = ["overview", "details", "files", "preview", "jobs", "notes", "subagents", "board", "brief", "wakeups", "folders", "questions", "browser", "sources", "agents", "changes", "context", "usage", "memory", "canvas", "attachments", "approvals"];
 
 /** A session's own tools: what the agent works on and with, what it was given and kept, and what it
  *  is and cost. The Overview is the panel's front page and is always there; the rest are opened as
@@ -21,7 +21,7 @@ export const PROJECT_TABS: PanelTab[] = ["board", "brief", "wakeups", "folders"]
  *  project's focus mode (a staff member, or anyone else working in the project), or the main chat. */
 export type PanelContext = "session" | "orchestrator" | "member" | "main";
 
-export type ToolOffer = { browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean };
+export type ToolOffer = { approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean };
 
 /**
  * The tools a panel offers, in the order the "+" menu and the Overview list them. The panel used to
@@ -48,15 +48,18 @@ export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[]
   const agent: PanelTab[] = [...(opts.board && context !== "member" ? (["board"] as PanelTab[]) : []), ...(opts.subagents ? (["subagents"] as PanelTab[]) : []), ...(opts.agents ? (["agents"] as PanelTab[]) : []), "context", ...(inShare() ? [] : (["memory"] as PanelTab[])), ...(opts.sources ? (["sources"] as PanelTab[]) : [])];
   const materials: PanelTab[] = ["notes", "canvas", "attachments"];
   const info: PanelTab[] = ["details", "usage"];
+  // Approvals while anything waits on the operator here or in a helper under this chat: first after the
+  // Overview, as what wants them is everywhere else.
+  const approvals: PanelTab[] = opts.approvals ? ["approvals"] : [];
   if (context === "orchestrator") {
-    return ["overview", "questions", ...(opts.changes ? (["changes"] as PanelTab[]) : []), "files", ...(opts.preview ? (["preview"] as PanelTab[]) : []), ...(opts.browser ? (["browser"] as PanelTab[]) : []), "context", ...(opts.sources ? (["sources"] as PanelTab[]) : []), "notes", ...PROJECT_TABS, ...info];
+    return ["overview", ...approvals, "questions", ...(opts.changes ? (["changes"] as PanelTab[]) : []), "files", ...(opts.preview ? (["preview"] as PanelTab[]) : []), ...(opts.browser ? (["browser"] as PanelTab[]) : []), "context", ...(opts.sources ? (["sources"] as PanelTab[]) : []), "notes", ...PROJECT_TABS, ...info];
   }
   const questions: PanelTab[] = context === "main" || (context === "session" && opts.questions) ? ["questions"] : [];
   const project = context === "member" ? PROJECT_TABS : [];
   // A live link that leaves its visitor none of the conversation's files has no Files tab and no Preview,
   // which reads them too: the host refuses both routes, and a tab of refusals reads as a broken page.
   const folderless = inShare() && visitFiles() === "none";
-  return ["overview", ...questions, ...work.filter((tab) => !folderless || (tab !== "files" && tab !== "preview")), ...agent, ...materials, ...project, ...info];
+  return ["overview", ...approvals, ...questions, ...work.filter((tab) => !folderless || (tab !== "files" && tab !== "preview")), ...agent, ...materials, ...project, ...info];
 }
 
 /** Every tool a route may name in this context. A link to `?panel=browser` must open the tab even
@@ -66,7 +69,7 @@ export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[]
  *  moment — the first click fetched the file and showed nothing, and only a second click, landing
  *  on an address that no longer changed, kept it open. */
 export function routeTabsFor(context: PanelContext): PanelTab[] {
-  return tabsFor(context, { browser: true, preview: true, subagents: true, questions: true, sources: true, agents: true, changes: true, board: true });
+  return tabsFor(context, { approvals: true, browser: true, preview: true, subagents: true, questions: true, sources: true, agents: true, changes: true, board: true });
 }
 
 /** The tab a panel opens on by itself: the Overview, except beside a project's orchestrator and the
@@ -83,7 +86,7 @@ export const TOOL_GROUPS: readonly ToolGroup[] = ["work", "agent", "materials", 
 export function toolGroup(tab: PanelTab, context: PanelContext): ToolGroup | null {
   switch (tab) {
     case "changes": case "files": case "preview": case "jobs": case "browser": return "work";
-    case "questions": case "subagents": case "agents": case "context": case "memory": case "sources": return "agent";
+    case "approvals": case "questions": case "subagents": case "agents": case "context": case "memory": case "sources": return "agent";
     case "board": return context === "orchestrator" || context === "member" ? "project" : "agent";
     case "notes": case "canvas": case "attachments": return "materials";
     case "brief": case "wakeups": case "folders": return "project";

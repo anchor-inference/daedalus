@@ -159,6 +159,8 @@ export type ComposerProps = {
   server?: string | null;
   onApproveServer?: (a: Approval, hours: number) => void;
   onDeny?: (a: Approval) => void;
+  /** Opens the list of every request that waits, when the card shows one of several. */
+  onShowApprovals?: () => void;
   /** A file waiting in the pill, opened before it goes. */
   onPreviewFile?: (file: File) => void;
   phone: boolean;
@@ -624,7 +626,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       )}
       {approval && (
         <ApprovalCard sessionId={sessionId} approval={approval} phone={phone} similar={props.similar} server={props.server} toast={toast}
-          onApprove={props.onApprove} onApproveSimilar={props.onApproveSimilar} onApproveServer={props.onApproveServer} onDeny={props.onDeny}
+          onApprove={props.onApprove} onApproveSimilar={props.onApproveSimilar} onApproveServer={props.onApproveServer} onDeny={props.onDeny} onShowAll={props.onShowApprovals}
           // A refusal is where the operator says what to do instead: the field comes back with the keyboard.
           onAnswered={(how) => {
             if (how === "settled") setSettled(approval.callId);

@@ -240,7 +240,10 @@ def _caller(context: ToolContext) -> Caller | None:
         tool = "BrowserAskOperatorChrome" if on_answer == SWITCH_ASK else "BrowserOpen"
         # On the conversation whose browser it is: a quick agent's request goes on its leader's card,
         # where the operator is, and their yes switches the leader's conversation, which the helper uses.
-        return bool(manager.ask_operator(who, key=key, tool=tool, text=text, on_answer=on_answer, card=card, extra=extra))
+        # The helper is named on it as who asked: the leader's screen and the notification say which
+        # helper wants their Chrome, and the request is still answered on the leader's conversation.
+        asked = {**(extra or {}), "asked_by": context.session_id} if browsing else extra
+        return bool(manager.ask_operator(who, key=key, tool=tool, text=text, on_answer=on_answer, card=card, extra=asked))
 
     async def withdraw_ask(key: str) -> None:
         await manager.settle_ask(who, key, "expired", via="timeout")

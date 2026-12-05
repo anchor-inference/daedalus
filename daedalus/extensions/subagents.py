@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any
 from protocore.contracts.types import Message, MessageRole, TextBlock, ToolUseBlock
 
 from daedalus.config import REASONING_EFFORTS
-from daedalus.host import quick_agent, share_turns, subagent_models, tool_groups
+from daedalus.host import escalation, quick_agent, share_turns, subagent_models, tool_groups
+from daedalus.host.events import AppEvent, EventFilter
 from daedalus.host.prompts import split_headline
 from daedalus.host.session_runner import BUDGET_WAY_OUT, PROVIDER_OUTAGE_KINDS
 from daedalus.tools._common import idle_words
@@ -258,6 +259,19 @@ QUICK_TASK_HEADER = (
 CARRIED_FROM_LEADER = (tool_groups.CARRIED_KEY, "discovered_tools", tool_groups.SESSION_LOADS_KEY)
 """The leader's loaded tools, handed to its quick agent: a helper sent to finish a form in the browser
 spent its first step searching for the browser tools the leader had loaded long before."""
+
+
+WAITS_NOTE = (
+    "Subagent {name!r} waits for the operator's answer to its request, shown to them in your conversation; "
+    "their answer resumes it, and its report follows. Do not ask them about it yourself."
+)
+
+
+def waits_on_operator(state: Any) -> bool:
+    """Whether a helper's run ended on a request only the operator answers: it is not done, and removing
+    it would take the request, and the run their answer resumes, with it."""
+    metadata = state.metadata
+    return bool(metadata.get("policy_pending") or metadata.get("policy_handoffs"))
 
 
 def seconds_words(seconds: float) -> str:
@@ -783,7 +797,11 @@ class Subagents:
                             await self._park(cid, run_id=str(state.run_id or result.get("run_id") or ""), detail=detail, mode="stopped")
                         return result
                     result["answer"] = contract_verdict(state, await self.answer(cid) or no_answer(state))
-                    if not state.metadata.get("subagent_keep"):
+                    if waits_on_operator(state):
+                        # Removed now, it took its open request with it: the operator's card vanished and
+                        # their Allow had nobody to wake. It stays until it is answered and finishes.
+                        result["answer"] += "\n\n" + WAITS_NOTE.format(name=result.get("name") or cid)
+                    elif not state.metadata.get("subagent_keep"):
                         self._remove_later(cid)
                     return result
             result["note"] = "the subagent did not finish in time; its report will arrive as a message when it does"
@@ -1068,11 +1086,13 @@ class Subagents:
             return
         name = str(state.metadata.get("subagent_name") or session_id)
         kept = bool(state.metadata.get("subagent_keep"))
+        waits = waits_on_operator(state)
         reply: str | None = None
         if cause == "completed":
             reply = await self.answer(session_id)
             body = contract_verdict(state, reply or no_answer(state))
-            fate = (f"Its conversation stays as session {session_id}; HelperKeep copies a file it made into raw/." if state.metadata.get("atlas_helper")
+            fate = (WAITS_NOTE.format(name=name) if waits
+                    else f"Its conversation stays as session {session_id}; HelperKeep copies a file it made into raw/." if state.metadata.get("atlas_helper")
                     else f"It stays for follow-ups: SubAgentSend({name!r}, …)." if kept else "It has been removed; its files are in your workspace.")
             report = f"[subagent {name!r} finished: {status}. {fate}]\n\n{body}"
             if state.metadata.get(PARKED_KEY):
@@ -1093,7 +1113,7 @@ class Subagents:
         }})
         if cause == "budget" or not delivered:
             await self._note_parked(leader_id, session_id, name, cause=cause, detail=detail, delivered=delivered)
-        if cause == "completed" and not kept and delivered:
+        if cause == "completed" and not kept and delivered and not waits:
             self._remove_later(session_id)
 
     async def progress(self, session_id: str) -> str:
@@ -1406,6 +1426,34 @@ class Subagents:
         raise ValueError(op)
 
 
+ESCALATED_EVENTS = ("permission.pending", "permission.resolved", "browser.needs_you", "browser.returned", "browser.closed")
+"""What opens or closes a request that waits on the operator: a policy question, a block, a handoff or a
+host-carried ask (``permission.*``), and a browser handed over or asking for a sign-in (``browser.*``)."""
+
+
+def escalator(manager: Any) -> Callable[[AppEvent], Awaitable[None]]:
+    """Carry a helper's request events up to the conversation the operator looks at.
+
+    Each front follows the session on its screen, and a helper's events name the helper: a request a
+    subagent made changed nothing on its leader's screen until the leader's next poll, and a quick
+    agent's was found only by the app asking every two seconds. The helper's own event is left as it
+    is (notifications, Telegram and the team answer it by its owner); this adds one event for the top
+    of the chain, which tells that screen to read its list again."""
+
+    async def handle(event: AppEvent) -> None:
+        owner = event.session_id
+        if not owner:
+            return
+        root = await escalation.root_of(manager, owner)
+        if root == owner:
+            return
+        change = "pending" if event.type in ("permission.pending", "browser.needs_you") else "resolved"
+        request = str(event.payload.get("request_id") or event.payload.get("group_id") or "")
+        await manager.bus.publish("approvals.changed", {"owner_session_id": owner, "request_id": request, "change": change}, session_id=root)
+
+    return handle
+
+
 async def install(app: Application) -> list[asyncio.Task[None]]:
     subagents = Subagents(app)
     app.extensions["subagents"] = subagents
@@ -1413,4 +1461,4 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     app.manager.service_hooks["subagents"] = subagents.service
     app.manager.delete_hooks.append(subagents.on_session_deleted)
     app.manager.on_finished(subagents.on_run_finished)
-    return []
+    return [app.manager.bus.on(EventFilter(types=ESCALATED_EVENTS), escalator(app.manager), name="approvals-up")]

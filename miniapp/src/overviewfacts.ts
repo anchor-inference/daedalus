@@ -11,9 +11,10 @@ import { plural, t } from "./i18n";
 import { clock, usd } from "./format";
 import { quotaTone } from "./detailsmodel";
 
-/** Where a row leads: the page of Details its line opens, or a part of the composer for what waits
- *  there (an approval, the queue); none for a fact that has no page (a private chat). */
-export type DifferenceTarget = { details: string } | { composer: "approval" | "queue" } | null;
+/** Where a row leads: the page of Details its line opens, a tool of the panel (the list of what waits
+ *  for approval), or a part of the composer for what waits there (the queue); none for a fact that has
+ *  no page (a private chat). */
+export type DifferenceTarget = { details: string } | { tab: "approvals" } | { composer: "queue" } | null;
 
 /** One way the chat differs. `rank` orders the block: what needs the operator first, then what is
  *  running, then what is set. */
@@ -23,10 +24,12 @@ const NEEDS_YOU = 0;
 const RUNNING = 1;
 const SET = 2;
 
-/** An approval the policy asked for and the operator has not answered. Default: none. */
+/** What waits for the operator's approval, in this chat and in its helpers. Default: none. It opens the
+ *  list of them: it used to focus the composer's card, which a helper's request never had, so the row
+ *  said an action waited and pressing it did nothing. */
 export function approvalsDiff(waiting: number): Difference | null {
   if (waiting <= 0) return null;
-  return { id: "approval", icon: "shield", name: t("panel.ov.diff.approval"), value: plural("panel.ov.diff.approval.n", waiting), tone: "attn", rank: NEEDS_YOU, target: { composer: "approval" } };
+  return { id: "approval", icon: "shield", name: t("panel.ov.diff.approval"), value: plural("panel.ov.diff.approval.n", waiting), tone: "attn", rank: NEEDS_YOU, target: { tab: "approvals" } };
 }
 
 /** Messages held for the running agent. Default: none. */

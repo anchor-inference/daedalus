@@ -39,7 +39,7 @@ import { SavedToMemory } from "../memory/savedchip";
 import { conversationMedia, galleryFor, toolImageSource, toolSource, viewerTarget, type HostSource } from "../mediaroute";
 import { Answer, Composer, ComposerHandle, type ComposerSave } from "../composerbox";
 import type { AgentLangChoice } from "../agentlang";
-import { Approval, QueuedMessage, ReturnedMessage, helperApproval, pendingApproval, queuedAfter, questionsKey, readQueued, readReturned, returnedDraft, returnedNoticeKey, settledIds, withQueued } from "../composer";
+import { Approval, QueuedMessage, ReturnedMessage, pendingApproval, requestCallId, waitingApproval, queuedAfter, questionsKey, readQueued, readReturned, returnedDraft, returnedNoticeKey, settledIds, withQueued } from "../composer";
 import { ModelChoice } from "../modelselect";
 import { effortWord } from "../effortselect";
 import { MoveSessionSheet } from "../projects";
@@ -84,6 +84,7 @@ import { AgentsTab, TalkApprovals, agentsWaiting, useAgentTalks, useAgentsAutoOp
 import { GuestCard, GuestLinksSheet } from "../guestlinks";
 import { deviceSaving, useBrowsers } from "../browser/data";
 import { ApprovalChip, chromeApprovalsShown } from "../browser/approvals";
+import { ApprovalsList } from "../approvallist";
 import { BypassMark } from "../bypass";
 import { BrowserTab } from "../browser/BrowserPanel";
 import { BrowserPip } from "../browser/pip";
@@ -286,7 +287,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // The chat's own board is a tab of an ordinary chat and the main chat; an orchestrator's and a member's
   // Board tab is their project's. A guest's visit, a prompt coach's and a side question's chat have none.
   const boardOffered = !visit && !bare && !embedded && panelContext !== "orchestrator" && panelContext !== "member";
-  const panelTabs = tabsNow.current = tabsFor(panelContext, { board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents" });
+  const panelTabs = tabsNow.current = tabsFor(panelContext, { approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents" });
   // A conversation with another agent that starts, a reply that comes, a message that waits for the operator:
   // the Agents tab opens on that change, once. A phone opens no sheet over the chat for it, as it opens none
   // for a subagent; the approval sits over the composer there and the tab is a tile.
@@ -821,41 +822,36 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     () => pendingApproval(detail?.messages ?? [], seenCalls, { open: detail?.open_approvals, runId: detail?.run_id }),
     [detail?.messages, seenCalls, detail?.open_approvals, detail?.run_id],
   );
-  // An open request no refusal of this conversation explains is a quick agent's, asked inside a call
-  // that is still running: its helper is asked what it waits for, and the card is drawn from that.
-  const orphanKeys = !ownApproval && !!detail?.open_approvals?.length;
-  const [helperWait, setHelperWait] = useState<{ helper: string; wait: QuickWait } | null>(null);
-  useEffect(() => {
-    if (!id || !orphanKeys) { setHelperWait(null); return; }
-    let gone = false;
-    let timer: number | undefined;
-    const look = () => {
-      api.get<{ quick_agents?: QuickAgentRow[] }>(`/api/sessions/${encodeURIComponent(id)}/quick-agents`)
-        .then((r) => {
-          if (gone) return;
-          const row = (r?.quick_agents ?? []).find((q) => q.running && q.waiting);
-          setHelperWait(row?.waiting ? { helper: row.session_id, wait: row.waiting } : null);
-        })
-        .catch(() => undefined)
-        .finally(() => { if (!gone) timer = window.setTimeout(look, QUICK_WAIT_MS); });
-    };
-    look();
-    return () => { gone = true; if (timer) window.clearTimeout(timer); };
-  }, [id, orphanKeys]);
+  // What waits on the operator here and in every helper under this chat, as the host lists it. The card
+  // offers this chat's own refusal first, else the newest request of the list: a helper's request is
+  // refused in the helper's conversation, which this screen never reads, so only the host can say it.
+  const waitingRequests = detail?.waiting ?? [];
+  // The helpers that wait on the operator, by session: their cards in the Subagents tab say so.
+  const asksByHelper = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const r of detail?.waiting ?? []) if (r.asker.kind !== "self") out[r.asker.session_id] = (out[r.asker.session_id] ?? 0) + 1;
+    return out;
+  }, [detail?.waiting]);
   const approval = useMemo(
-    () => ownApproval ?? (helperWait ? helperApproval(detail?.open_approvals, helperWait.wait, helperWait.helper, seenCalls) : null),
-    [ownApproval, helperWait, detail?.open_approvals, seenCalls],
+    () => waitingApproval(ownApproval, detail?.waiting, id, seenCalls),
+    [ownApproval, detail?.waiting, id, seenCalls],
   );
   // A request answered somewhere else — another device, Telegram, the Chrome panel — or closed by the
   // host leaves this screen at once: the session's own stream does not carry the answer, and an idle
   // screen reads nothing on its own. A new request has the end of the conversation read, not only the
   // host's list of open keys: the list alone named a key whose refusal this screen had not read yet,
   // and the dock waited for the next step of the run to show it.
-  useEvent(["permission.pending", "permission.resolved"], (event) => {
+  useEvent(["permission.pending", "permission.resolved", "approvals.changed"], (event) => {
     if (event.session_id !== id) return;
+    // A helper's request opened or closed under this chat: the host's list is read again. The helper's
+    // own events name the helper, and the host adds this one for the chat above it.
+    if (event.type === "approvals.changed") {
+      refreshSoon("state");
+      return;
+    }
     if (event.type === "permission.resolved") {
       const key = String(event.payload.request_id ?? "");
-      setDetail((prev) => (prev?.open_approvals?.includes(key) ? { ...prev, open_approvals: prev.open_approvals.filter((k) => k !== key) } : prev));
+      setDetail((prev) => (prev?.open_approvals?.includes(key) ? { ...prev, open_approvals: prev.open_approvals.filter((k) => k !== key), waiting: prev.waiting?.filter((r) => !(r.key === key && r.owner.session_id === id)) } : prev));
       refreshSoon("state");
       return;
     }
@@ -873,8 +869,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   const approve = useCallback(
     async (a: Approval) => {
       try {
-        await api.post(`/api/sessions/${id}/policy/grant`, { key: a.key });
-        setSeenCalls((k) => new Set(k).add(a.callId));
+        await api.post(`/api/sessions/${a.owner ?? id}/policy/grant`, { key: a.key });
+        setSeenCalls((k) => new Set(k).add(a.callId).add(requestCallId(a, id)));
       } catch (e) {
         toast(errorText(e));
       }
@@ -887,12 +883,14 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // The MCP server "Allow all from <server>" would allow, asked in the same call.
   const [grantServer, setGrantServer] = useState<{ key: string; name: string } | null>(null);
   const approvalKey = approval?.key ?? "";
+  // Asked of the session that owns the request: a helper's family is the helper's.
+  const approvalOwner = approval?.owner ?? id;
   useEffect(() => {
     setSimilar(null);
     setGrantServer(null);
     if (!approvalKey) return;
     let gone = false;
-    api.get<{ similar?: { label?: unknown } | null; server?: { name?: unknown } | null }>(`/api/sessions/${id}/policy/similar/${approvalKey}`)
+    api.get<{ similar?: { label?: unknown } | null; server?: { name?: unknown } | null }>(`/api/sessions/${approvalOwner}/policy/similar/${approvalKey}`)
       .then((r) => {
         const label = r?.similar?.label;
         if (!gone && typeof label === "string" && label) setSimilar({ key: approvalKey, label });
@@ -903,13 +901,13 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     return () => {
       gone = true;
     };
-  }, [id, approvalKey]);
+  }, [approvalOwner, approvalKey]);
   const approveSimilar = useCallback(
     async (a: Approval) => {
       try {
-        const r = await api.post<{ resolved?: unknown; similar?: { label?: unknown } }>(`/api/sessions/${id}/policy/grant-similar`, { key: a.key });
+        const r = await api.post<{ resolved?: unknown; similar?: { label?: unknown } }>(`/api/sessions/${a.owner ?? id}/policy/grant-similar`, { key: a.key });
         const answered = Array.isArray(r?.resolved) ? r.resolved.filter((k): k is string => typeof k === "string") : [];
-        setSeenCalls((k) => new Set(k).add(a.callId));
+        setSeenCalls((k) => new Set(k).add(a.callId).add(requestCallId(a, id)));
         // The other requests the family answered are closed on the host; until the next read says so,
         // they are taken off the list here, so the dock does not move on to one of them.
         if (answered.length) setDetail((prev) => (prev ? { ...prev, open_approvals: (prev.open_approvals ?? []).filter((k) => !answered.includes(k)) } : prev));
@@ -922,9 +920,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   const approveServer = useCallback(
     async (a: Approval, hours: number) => {
       try {
-        const r = await api.post<{ resolved?: unknown }>(`/api/sessions/${id}/policy/grant-server`, { key: a.key, hours });
+        const r = await api.post<{ resolved?: unknown }>(`/api/sessions/${a.owner ?? id}/policy/grant-server`, { key: a.key, hours });
         const answered = Array.isArray(r?.resolved) ? r.resolved.filter((k): k is string => typeof k === "string") : [];
-        setSeenCalls((k) => new Set(k).add(a.callId));
+        setSeenCalls((k) => new Set(k).add(a.callId).add(requestCallId(a, id)));
         // Every request of this server the grant answered is closed on the host; until the next read
         // says so they leave the list here, so the dock does not move on to one of them.
         if (answered.length) setDetail((prev) => (prev ? { ...prev, open_approvals: (prev.open_approvals ?? []).filter((k) => !answered.includes(k)) } : prev));
@@ -937,9 +935,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // Refusing tells the host too, so the request stops being open on every other front that shows it.
   const deny = useCallback(
     async (a: Approval) => {
-      setSeenCalls((k) => new Set(k).add(a.callId));
+      setSeenCalls((k) => new Set(k).add(a.callId).add(requestCallId(a, id)));
       try {
-        await api.post(`/api/sessions/${id}/policy/refuse`, { key: a.key });
+        await api.post(`/api/sessions/${a.owner ?? id}/policy/refuse`, { key: a.key });
       } catch (e) {
         toast(errorText(e));
       }
@@ -1834,6 +1832,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     ...(noTerminals ? [] : [{ id: "terminal", icon: "terminal", label: t("session.phone.terminal"), count: sessionTerminals.running.length, disabled: !!terminalDock.reason && sessionTerminals.running.length === 0, onSelect: () => terminalDock.setSheet(true) } as SessionTile]),
     ...(computer.view !== "hidden" && !visit ? [{ id: "computer", icon: "monitor" as IconName, label: t("cu.button"), attn: computer.view === "mine" || computer.view === "paused", onSelect: () => setComputerOpen(true) }] : []),
     ...(hasBrowser ? [{ id: "browser", icon: "globe" as IconName, label: t("panel.tab.browser"), attn: !!browserShown?.needs_you, onSelect: openBrowser }] : []),
+    ...(waitingRequests.length ? [{ id: "approvals", icon: "shield" as IconName, label: t("panel.tab.approvals"), count: waitingRequests.length, attn: true, onSelect: () => panel.open("approvals") }] : []),
     ...(questionsShown ? [{ id: "questions", icon: "ask" as IconName, label: t("panel.tab.questions"), count: waiting, attn: waiting > 0, onSelect: () => panel.open("questions") }] : []),
     ...(panelTabs.includes("files") && hasDetails ? [{ id: "files", icon: "folder" as IconName, label: t("panel.tab.files"), onSelect: () => panel.open("files") }] : []),
     ...(hasDetails ? [{ id: "details", icon: "settings" as IconName, label: t("panel.tab.details"), onSelect: () => { setDetailsFocus("session"); panel.open("details"); } }] : []),
@@ -1975,7 +1974,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     : { tab: "usage", kind: "spend", name: t("panel.tab.usage"), text: detail.usage.usd_today != null && detail.usage.usd_today > 0 ? `${fmtUsd(detail.usage.usd)} ${today!.short}` : fmtUsd(detail.usage.usd) };
   // What the Overview's block of differences is built from: what Details shows, plus what waits in the
   // composer. Its rows open the place their Details line opens.
-  const overviewFacts = detail ? { detail, conductor: orchestrating || main, schedules, approvals: detail.open_approvals?.length ?? 0, queued: queuedInput.length, moving: !!folderMove } : undefined;
+  const overviewFacts = detail ? { detail, conductor: orchestrating || main, schedules, approvals: waitingRequests.length, queued: queuedInput.length, moving: !!folderMove } : undefined;
   const openDifference = (target: DifferenceTarget) => {
     if (!target) return;
     if ("details" in target) {
@@ -1983,7 +1982,11 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
       panel.open("details");
       return;
     }
-    document.querySelector<HTMLElement>(target.composer === "approval" ? ".composer .approval-card button" : ".composer .steer button")?.focus();
+    if ("tab" in target) {
+      panel.open(target.tab);
+      return;
+    }
+    document.querySelector<HTMLElement>(".composer .steer button")?.focus();
   };
   const overviewRows: OverviewRow[] = !detail ? [] : [
     ...(questionsShown && waiting > 0 ? [{ tab: "questions" as PanelTab, name: t("panel.tab.questions"), text: plural("questions.line", waiting), tag: String(waiting), tone: "attn" as const }] : []),
@@ -2322,6 +2325,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
             server={grantServer && grantServer.key === approval?.key ? grantServer.name : null}
             onApproveServer={approveServer}
             onDeny={deny}
+            onShowApprovals={() => panel.open("approvals")}
             onPreviewFile={(file) => setPreview({ file })}
             phone={phone}
             toast={toast}
@@ -2347,7 +2351,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           onShowEntry={panel.showEntry}
           onCloseEntry={panel.closeEntry}
           onCloseTool={panel.closeTool}
-          attention={questionsShown && waiting > 0 ? ["questions"] : undefined}
+          attention={waitingRequests.length || (questionsShown && waiting > 0) ? [...(waitingRequests.length ? ["approvals" as PanelTab] : []), ...(questionsShown && waiting > 0 ? ["questions" as PanelTab] : [])] : undefined}
           alongside={boardOffered && boardFigures.open > 0 ? ["board"] : undefined}
           context={panelContext}
           figures={panelFigures}
@@ -2370,6 +2374,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
             ...(boardOffered && !focus ? { board: <ChatBoard sessionId={id} tasks={chatBoard.tasks} projectId={detail.project?.id ?? ""} leaderTitle={detail.subagent_of ? detail.leader_title ?? "" : null}
               taskId={panel.state.task} onTask={panel.openTask} onOpenSession={(chat) => navigate(sessionPath(chat))} toast={toast} /> } : {}),
             ...(questionScope ? { questions: <QuestionsPanel scope={questionScope} toast={toast} /> } : {}),
+            approvals: <ApprovalsList waiting={waitingRequests} phone={phone} toast={toast}
+              onOpenBrowser={(owner) => (owner === id ? openBrowser() : navigate(`${sessionPath(owner)}?panel=browser`))}
+              onAnswered={(r) => { setSeenCalls((k) => new Set(k).add(`request:${r.id}`)); refreshSoon("state"); }} />,
             sources: <SourcesPanel key={sourcesOf ?? ""} sources={shownSources} />,
             notes: <Suspense fallback={null}><NotesPanel sessionId={id} project={isProject(detail.project) ? { id: detail.project.id, name: detail.project.name } : null} phone={phone} toast={toast} /></Suspense>,
             browser: <BrowserTab groups={browsers.groups} toast={toast} phone={phone} sessionId={id ?? undefined} user={browsers.user} />,
@@ -2379,13 +2386,15 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
               selected={panel.state.sub}
               onSelect={panel.openSubagent}
               onOpenFull={(child) => navigate(sessionPath(child))}
+              asks={asksByHelper}
+              onAsks={() => panel.open("approvals")}
               toast={toast}
               chat={(child) => <SubagentTranscript key={child} id={child} onPreview={openPreview} toast={toast} />}
             />,
           }}
           // The tabs say how much is behind them: jobs still running, notes kept beside the chat.
           // The open Board says its "done of all" in its own heading; the tab says it only while closed.
-          badges={{ ...(boardOffered && boardFigures.all > 0 && panel.state.tab !== "board" ? { board: boardTag } : {}), ...(questionsShown && waiting ? { questions: waiting } : {}), ...(runningSubagents ? { subagents: runningSubagents } : {}), ...(talksWaiting ? { agents: talksWaiting } : {}), ...(detail.background_count ? { jobs: detail.background_count } : {}), ...(notesCount ? { notes: notesCount } : {}) }}
+          badges={{ ...(waitingRequests.length ? { approvals: waitingRequests.length } : {}), ...(boardOffered && boardFigures.all > 0 && panel.state.tab !== "board" ? { board: boardTag } : {}), ...(questionsShown && waiting ? { questions: waiting } : {}), ...(runningSubagents ? { subagents: runningSubagents } : {}), ...(talksWaiting ? { agents: talksWaiting } : {}), ...(detail.background_count ? { jobs: detail.background_count } : {}), ...(notesCount ? { notes: notesCount } : {}) }}
           marks={{ ...(browserShown ? { browser: browserShown.needs_you ? "attn" : browserShown.acting ? "busy" : undefined } : {}), ...(guestHeld.length > 0 || agentTalks.some((talk) => talk.state !== "closed" && talk.held > 0) ? { agents: "attn" as const } : {}) }}
           details={hasDetails ? (ids) =>
             <SessionDetails

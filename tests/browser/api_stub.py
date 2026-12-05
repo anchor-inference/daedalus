@@ -4717,7 +4717,8 @@ class FocusStub:
             "compacting": None, "housekeeping": False, "error": "",
             "workspace": root, "workspace_name": root.rsplit("/", 1)[-1], "workspace_own": False, "workspace_sessions": [],
             "project": {k: v for k, v in project.items() if k != "sessions"}, "folder_id": project["folders"][0]["id"], "folders": readable,
-            "pending": None, "model": "Claude Opus 5", "provider": "claude", "thinking": True, "reasoning_effort": "high",
+            # What waits on the operator here and in the helpers under it (``escalation.waiting`` on the host).
+            "pending": None, "waiting": [], "model": "Claude Opus 5", "provider": "claude", "thinking": True, "reasoning_effort": "high",
             # No subscription upstream: the model picker's account row stays out of the shots and of the
             # checks that find the effort's row by its class.
             "account": "", "account_upstream": "", "account_default": "",

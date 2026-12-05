@@ -210,6 +210,17 @@ class PermissionPending(TypedDict):
     ``reason``, the ``category`` and its ``level``."""
 
 
+class ApprovalsChanged(TypedDict):
+    """A request opened or closed in a helper under the event's session: the conversation the operator
+    looks at reads its list of waiting requests again. The helper's own ``permission.*`` and
+    ``browser.*`` events name the helper, which no screen of the operator's follows."""
+
+    owner_session_id: str
+    """The helper whose request it is, where its answer goes."""
+    request_id: str
+    change: Literal["pending", "resolved"]
+
+
 class PermissionResolved(TypedDict):
     request_id: str
     request_ref: str
@@ -898,6 +909,9 @@ REGISTRY: dict[str, EventSpec] = {
     "ask.side": EventSpec(AskSide),
     "permission.pending": EventSpec(PermissionPending),
     "permission.resolved": EventSpec(PermissionResolved),
+    # Not persisted: a screen that missed it reads the list on its next look, and a replay would only
+    # make every screen read it again.
+    "approvals.changed": EventSpec(ApprovalsChanged, persist=False),
     "terminal.created": EventSpec(TerminalCreated),
     "terminal.exited": EventSpec(TerminalExited),
     "terminal.title": EventSpec(TerminalTitle),

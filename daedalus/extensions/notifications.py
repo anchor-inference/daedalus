@@ -1049,6 +1049,13 @@ class NotificationRouter:
     def _session_link(session_id: str | None) -> str:
         return f"/app/agents/{session_id}" if session_id else ""
 
+    @staticmethod
+    def _request_session(event: AppEvent) -> str | None:
+        """Where a request is opened to be answered: the conversation above a helper, which lists it
+        and answers it there (``root_session_id``), else the session that asked. The entry itself
+        stays the asker's, so its buttons answer the asker and its deletion withdraws them."""
+        return str(event.payload.get("root_session_id") or "") or event.session_id
+
     def _telegram_handled(self, payload: Mapping[str, Any]) -> frozenset[str]:
         # The front shows the answer, the question keyboard, the approval buttons and the failure of
         # every session it delivers; the event says whether this one is such a session.
@@ -1152,7 +1159,7 @@ class NotificationRouter:
             "permission", render("permission", lang, title=str(p.get("title") or "")), f"{tool}: {text}" if tool else text,
             kind=str(p.get("kind") or "permission"), tone="warning", level="urgent",
             session_id=event.session_id, project_id=event.project_id, staff_id=event.staff_id, terminal_id=event.terminal_id,
-            link=await self.service.link_for(ref, self._session_link(event.session_id)), actions=actions, request_ref=ref, dedupe_key=ref,
+            link=await self.service.link_for(ref, self._session_link(self._request_session(event))), actions=actions, request_ref=ref, dedupe_key=ref,
             source=str(p.get("kind") or "policy"), handled=self._telegram_handled(p),
         ))
 
@@ -1174,7 +1181,7 @@ class NotificationRouter:
             "permission", render("rules.blocked", lang, title=str(p.get("title") or event.session_id or "")), body.strip()[:BODY_MAX],
             kind="rules_block", tone="warning", level="urgent",
             session_id=event.session_id, project_id=event.project_id, staff_id=event.staff_id,
-            link=await self.service.link_for(ref, self._session_link(event.session_id)),
+            link=await self.service.link_for(ref, self._session_link(self._request_session(event))),
             actions=(
                 Action("allow", render("allow.anyway", lang), "primary", description=render("allow.anyway.about", lang)),
                 Action("deny", render("rules.keep", lang), "default", description=render("rules.keep.about", lang)),

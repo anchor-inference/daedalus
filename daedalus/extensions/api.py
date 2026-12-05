@@ -187,6 +187,7 @@ from daedalus.host import (
     background_roles,
     capabilities,
     component_install,
+    escalation,
     git_branch,
     launcher_bridge,
     model_health,
@@ -2793,6 +2794,11 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # the transcript and offers it only when its key is here: read from the transcript alone,
             # every refusal in the last turns came back as an open card on each reload, answered or not.
             "open_approvals": list((state.metadata.get("policy_pending") or {}).keys()),
+            # Every request waiting on the operator in this conversation and in the helpers under it, each
+            # with the session that owns it (where the answer goes), who asked and what: a helper's
+            # request is answered from here, where the operator is. A live link's visitor gets the
+            # session's own alone: the helpers' routes are not the link's to answer.
+            "waiting": [r for r in await escalation.waiting(manager, session_id) if _.get("via") != "share" or r["owner"]["session_id"] == session_id],
             # The terminal a remote conversation's tools run on, its folder there, whether it is
             # connected, its guard and a turn waiting for it; null for every other session.
             "remote": (await api_remote.remote_views(app, [session_id])).get(session_id),
