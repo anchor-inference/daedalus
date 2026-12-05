@@ -59,8 +59,10 @@ POSIX = os.name != "nt"
 of them is used below for something that has a different answer there rather than no answer."""
 BOT_CMD = os.environ.get("DAEDALUS_BOT_CMD", "uv run --frozen python -m daedalus serve")
 BAKED_APP = Path(os.environ.get("DAEDALUS_BAKED_APP", "/opt/miniapp-dist"))
-"""The Mini App bundle built into the image. The runtime image carries no Node, so a checkout that
-has never been built gets this copy instead of a build that cannot run."""
+"""The Mini App bundle built into the image, or the one a desktop release carries beside its launcher.
+The runtime image carries no Node, so a checkout that has never been built gets this copy instead of
+a build that cannot run. A native installation has no image: there the bundle is only what the
+launcher names (``bundled_app``)."""
 REBUILD_TRIGGER_DIR = Path(os.environ.get("DAEDALUS_REBUILD_TRIGGER_DIR", "/run/daedalus-rebuild"))
 """Shared with the rebuilder sidecar (the only container that holds the docker socket)."""
 REBUILDER_HEARTBEAT = "alive"
@@ -615,9 +617,27 @@ def install_from_candidate(repo: Path) -> tuple[bool, str]:
     return True, out
 
 
+def bundled_app() -> Path | None:
+    """The app build handed over with the installation, or None.
+
+    Natively it is the launcher's to give, and the launcher gives it only to a checkout at or past
+    the release the build was made from. This supervisor cannot tell which commit the checkout was
+    published at; the launcher can, and an older supervisor — the one an installer leaves behind in a
+    checkout it did not move — copies whatever it is handed. A desktop installer run over an older
+    installation used to end exactly that way: the new app over the old host, and 404 for everything
+    the new app asked for that the old host did not have. So no image path is guessed at here."""
+    native = os.environ.get("DAEDALUS_NATIVE", "").lower() in ("1", "true", "yes", "on")
+    if native and not os.environ.get("DAEDALUS_BAKED_APP", "").strip():
+        return None
+    return BAKED_APP
+
+
 def baked_app_digest() -> str:
+    bundle = bundled_app()
+    if bundle is None:
+        return ""
     try:
-        return hashlib.sha256((BAKED_APP / "index.html").read_bytes()).hexdigest()
+        return hashlib.sha256((bundle / "index.html").read_bytes()).hexdigest()
     except OSError:
         return ""
 
@@ -648,12 +668,13 @@ def build_app_if_missing(repo: Path) -> None:
     native = os.environ.get("DAEDALUS_NATIVE", "").lower() in ("1", "true", "yes", "on")
     if (target / "index.html").is_file() and (not native or not baked or (stamp.is_file() and stamp.read_text(errors="ignore") == baked)):
         return
-    if baked:
+    bundle = bundled_app()
+    if baked and bundle is not None:
         log("the checkout's app build predates this installation; installing the bundled app")
         stage = miniapp / (".dist-next-" + secrets.token_hex(6))
         previous = miniapp / (".dist-previous-" + secrets.token_hex(6))
         try:
-            shutil.copytree(BAKED_APP, stage)
+            shutil.copytree(bundle, stage)
             (stage / ".daedalus-baked-index").write_text(baked)
             if target.exists():
                 target.rename(previous)

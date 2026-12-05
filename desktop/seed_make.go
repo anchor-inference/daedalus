@@ -105,6 +105,7 @@ func makeSeedCommand(ctx context.Context, argv []string) error {
 	platforms := flags.String("platforms", "", "the systems to make it for, comma-separated: windows/amd64,linux/arm64")
 	code := flags.String("code", "", "the daedalus tree: a gzipped git archive of the release's commit")
 	codeCommit := flags.String("code-commit", "", "the commit that archive is of")
+	codeHistory := flags.String("code-history", "", "every commit that commit was built on, one per line (git rev-list)")
 	if err := flags.Parse(argv); err != nil {
 		return err
 	}
@@ -128,6 +129,11 @@ func makeSeedCommand(ctx context.Context, argv []string) error {
 	}
 	if err := maker.code("daedalus", *code, defaultBotRemote, *codeCommit); err != nil {
 		return err
+	}
+	if *codeHistory != "" {
+		if err := maker.history("daedalus", *codeHistory, *codeCommit); err != nil {
+			return err
+		}
 	}
 	if maker.lock, err = dependencyDigest(filepath.Join(maker.tree, "daedalus")); err != nil {
 		return err
@@ -191,6 +197,38 @@ func (m *seedMaker) code(name, archive, remote, commit string) error {
 	m.manifest.Repos[name] = entry
 	m.log("%s at %s: %.1f MB", name, shortCommit(commit), float64(len(body))/1e6)
 	return unpackTarball(body, filepath.Join(m.tree, name))
+}
+
+// history puts the list of commits a checkout's code was built on into the seed, beside the code.
+// It is what tells a launcher installed over an older installation whether the checkout there is
+// behind its release or ahead of it (catchup.go); without it the launcher compares dates. The list
+// must hold the release's own commit, which is the first line git rev-list writes: a list made from
+// another commit than the code would say the wrong thing about every checkout.
+func (m *seedMaker) history(name, file, commit string) error {
+	body, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	lines := strings.Fields(string(body))
+	if len(lines) == 0 || !sameCommit(lines[0], commit) {
+		return fmt.Errorf("%s does not start at %s; it is not the history of the release's commit", file, commit)
+	}
+	for _, line := range lines {
+		if len(line) != 40 || strings.Trim(strings.ToLower(line), "0123456789abcdef") != "" {
+			return fmt.Errorf("%s holds %q, which is not a commit", file, line)
+		}
+	}
+	listed := []byte(strings.Join(lines, "\n") + "\n")
+	target := "code/" + name + ".history"
+	if err := m.write(target, listed); err != nil {
+		return err
+	}
+	entry := m.manifest.Repos[name]
+	history := seedEntry(target, listed)
+	entry.History = &history
+	m.manifest.Repos[name] = entry
+	m.log("%s: %d commits of history", name, len(lines))
+	return nil
 }
 
 // requirements is the release's lock as a list of exact versions with their hashes: what each

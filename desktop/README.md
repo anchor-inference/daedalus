@@ -371,7 +371,10 @@ the launcher passes `KEYPROXY_HOST=127.0.0.1` and a proxy that predates that var
 interface anyway.
 
 A first run from the seed is the exception: its checkout is the commit the launcher was built from,
-so the two agree from the start. The next update moves it to `main` like any other.
+so the two agree from the start. The next update moves it to `main` like any other. So is the first
+start after an installer was run over an older installation: a checkout older than the release is
+moved to the release's commit, with its environment and the app, before anything starts
+([UPDATES.md](UPDATES.md#an-installer-over-an-older-installation)).
 
 Release in the order **checkout → launcher**: publish the Python to the branch the launcher
 fetches first, and cut the `desktop-v*` tag afterwards. Where the two must be able to disagree —
@@ -830,7 +833,9 @@ Intel Mac, so one builds them, as it always did) sends the build online, from th
 
 The checkout a seed makes is the release's commit, not `main`: **Update** moves it to `main`
 whenever it is pressed, exactly as before, and a new release's package cache is laid over the old one
-on the start after the upgrade. A fork named by `DAEDALUS_GIT_REMOTE` is never given the release's code.
+on the start after the upgrade. A release installed over an older installation brings an older
+checkout to its own commit from the seed, offline, on its first start; a checkout already past it is
+left where it is. A fork named by `DAEDALUS_GIT_REMOTE` is never given the release's code.
 
 Measured on a Windows 11 desktop (i9-10900F), from an empty folder to the app answering, with the
 same harness both ways (`--shell`, as the application starts it):

@@ -17,8 +17,14 @@ import (
 // paths do exactly the same thing to the stack.
 type App struct {
 	paths Paths
-	// fetched are the checkouts' archives an update's prepare downloaded, for its move to apply.
-	fetched map[string][]byte
+	// fetched are the checkouts' archives an update's prepare downloaded, for its move to apply, and
+	// fetchedWhat is how the move's commit names them: empty for the published main, otherwise the
+	// release's own code a catch-up took from the installation (catchup.go).
+	fetched     map[string][]byte
+	fetchedWhat string
+	// moving is set while the checkout is being moved — an update, an upgrade's finish, a catch-up —
+	// so that the start at the end of that move does not begin a catch-up of its own.
+	moving bool
 	// mode is which of the two shapes this installation has. It is resolved before anything is
 	// started and every method below asks it once: the launcher does the same things either way,
 	// and only how it does them differs.
@@ -330,6 +336,27 @@ func (a *App) startNative(ctx context.Context) error {
 	a.mu.Lock()
 	a.startedAt, a.paired = time.Now(), false
 	a.mu.Unlock()
+	// An installer run over an older installation left its checkout where it was; it is brought to
+	// the release first (catchup.go), and when that cannot be done the installation starts as it was,
+	// its own app included, and says why.
+	moved, err := a.catchUp(ctx)
+	if moved {
+		return nil
+	}
+	if err != nil {
+		if errors.Is(err, errCatchUpHeld) {
+			a.log("the checkout stays on its earlier code, with its own app: %v", err)
+		} else {
+			line := fmt.Sprintf("the installation could not be brought to the release it was installed from, so it starts on its earlier code with its own app: %v", err)
+			a.log("%s", line)
+			shell.emit(shellEvent{Event: "notify", Title: "Daedalus", Body: line})
+		}
+		// A rollback that could not finish leaves its journal unresolved, and nothing starts on top
+		// of that: the refusal says what to do.
+		if err := interruptedUpgrade(a.paths, a.lock); err != nil {
+			return err
+		}
+	}
 	if err := a.native.Start(ctx); err != nil {
 		return err
 	}
@@ -518,16 +545,19 @@ func (a *App) Update(ctx context.Context) error {
 // which each hold a verified backup and a journal — call it.
 func (a *App) update(ctx context.Context) error {
 	if a.Native() {
+		a.moving = true
+		defer func() { a.moving = false }()
 		// The processes are stopped first: an update rewrites the tree they are running out of, and
 		// a running bot half-way through a file swap is a crash with a confusing log.
 		a.native.Stop(ctx)
-		if err := a.native.Ensure(ctx); err != nil {
+		// Only the tools: the environment is the next start's to build, for the tree it is moved to.
+		if err := a.native.EnsureTools(ctx); err != nil {
 			return err
 		}
 		// What prepareUpdate fetched, when it ran: the environment was built for exactly these trees.
 		a.mu.Lock()
-		archives := a.fetched
-		a.fetched = nil
+		archives, what := a.fetched, a.fetchedWhat
+		a.fetched, a.fetchedWhat = nil, ""
 		a.mu.Unlock()
 		if archives == nil {
 			var err error
@@ -535,7 +565,7 @@ func (a *App) update(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := ApplyRepos(ctx, a.paths, a.native.gitRunner(), a.log, archives); err != nil {
+		if err := ApplyRepos(ctx, a.paths, a.native.gitRunner(), a.log, archives, what); err != nil {
 			return err
 		}
 		return a.start(ctx)

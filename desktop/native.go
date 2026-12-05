@@ -336,6 +336,11 @@ type Native struct {
 	// seed is what the installation carries of its release (seed.go), opened on the first Ensure.
 	seed       *Seed
 	seedOpened bool
+	// release is the seed's code with its commit, its time and its history, read on the first start
+	// that compares the checkout with it (catchup.go).
+	release     releaseCode
+	releaseOK   bool
+	releaseRead bool
 }
 
 func NewNative(p Paths, log func(string, ...any)) *Native {
@@ -386,41 +391,11 @@ func uvBinary(p Paths) string {
 // need, then the environment the app runs in. Every step is a no-op once it has been done, so this
 // is also what a warm start runs, and on a warm start it costs one stat per tool.
 func (n *Native) Ensure(ctx context.Context) error {
-	if err := n.paths.EnsureNativeDirs(); err != nil {
+	downloaded, err := n.ensureTools(ctx)
+	if err != nil {
 		return err
 	}
-	n.enter(StageRuntime)
 	seed := n.openSeed()
-	uv, err := pick(uvDownloads, runtime.GOOS, runtime.GOARCH)
-	if err != nil {
-		return fmt.Errorf("uv: %w", err)
-	}
-	rg, err := pick(ripgrepDownloads, runtime.GOOS, runtime.GOARCH)
-	if err != nil {
-		return fmt.Errorf("ripgrep: %w", err)
-	}
-	// Each archive reports itself as it goes — its own bytes against its own pinned size, read from
-	// the network or from the installation's copy — so the page's bar is about the one thing that is
-	// moving rather than a total the copy taken from the installation would make jump.
-	var downloaded int64
-	got, err := installToolFrom(ctx, n.paths, uv, n.paths.RuntimeUV, n.log, n.activity, seed)
-	if err != nil {
-		return err
-	}
-	downloaded += got
-	got, err = installToolFrom(ctx, n.paths, rg, n.paths.RuntimeBin, n.log, n.activity, seed)
-	if err != nil {
-		return err
-	}
-	downloaded += got
-	gitPath, got, err := ensureGitFrom(ctx, n.paths, n.log, n.activity, seed)
-	if err != nil {
-		return err
-	}
-	n.git, downloaded = gitPath, downloaded+got
-	if err := n.ensurePython(ctx); err != nil {
-		return err
-	}
 	n.enter(StageCheckouts)
 	if err := ensureReposFrom(ctx, n.paths, n.gitRunner(), n.log, n.activity, seed); err != nil {
 		return err
@@ -436,6 +411,54 @@ func (n *Native) Ensure(ctx context.Context) error {
 		n.log("the runtime is installed: %.0f MB of archives downloaded into %s, plus the interpreter and the environment uv fetches", float64(downloaded)/1e6, n.paths.Runtime)
 	}
 	return nil
+}
+
+// EnsureTools is the part of Ensure a move of the checkout needs before it moves anything: uv, the
+// interpreter and git. The environment is left alone — it is built for the checkout as it is, and
+// a move is about to change that checkout; building it first, for the tree being left, cost an
+// update a sync of the old lock (offline, one that could not even succeed).
+func (n *Native) EnsureTools(ctx context.Context) error {
+	_, err := n.ensureTools(ctx)
+	return err
+}
+
+func (n *Native) ensureTools(ctx context.Context) (int64, error) {
+	if err := n.paths.EnsureNativeDirs(); err != nil {
+		return 0, err
+	}
+	n.enter(StageRuntime)
+	seed := n.openSeed()
+	uv, err := pick(uvDownloads, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return 0, fmt.Errorf("uv: %w", err)
+	}
+	rg, err := pick(ripgrepDownloads, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return 0, fmt.Errorf("ripgrep: %w", err)
+	}
+	// Each archive reports itself as it goes — its own bytes against its own pinned size, read from
+	// the network or from the installation's copy — so the page's bar is about the one thing that is
+	// moving rather than a total the copy taken from the installation would make jump.
+	var downloaded int64
+	got, err := installToolFrom(ctx, n.paths, uv, n.paths.RuntimeUV, n.log, n.activity, seed)
+	if err != nil {
+		return 0, err
+	}
+	downloaded += got
+	got, err = installToolFrom(ctx, n.paths, rg, n.paths.RuntimeBin, n.log, n.activity, seed)
+	if err != nil {
+		return 0, err
+	}
+	downloaded += got
+	gitPath, got, err := ensureGitFrom(ctx, n.paths, n.log, n.activity, seed)
+	if err != nil {
+		return 0, err
+	}
+	n.git, downloaded = gitPath, downloaded+got
+	if err := n.ensurePython(ctx); err != nil {
+		return 0, err
+	}
+	return downloaded, nil
 }
 
 // ensurePython asks uv for a managed CPython inside the runtime folder. uv checks its own downloads
@@ -583,17 +606,38 @@ func (n *Native) prepareEnv(ctx context.Context, project string) (string, error)
 	if dir == n.paths.RuntimeVenv {
 		return dir, nil
 	}
-	cmd := exec.CommandContext(ctx, uvBinary(n.paths), "sync", "--frozen", "--inexact", "--no-install-local")
-	cmd.Dir = project
 	env := n.runtimeEnv()
 	for i, kv := range env {
 		if strings.HasPrefix(kv, "UV_PROJECT_ENVIRONMENT=") {
 			env[i] = "UV_PROJECT_ENVIRONMENT=" + dir
 		}
 	}
-	cmd.Env = env
-	if out, err := runCmd(cmd); err != nil {
-		return "", fmt.Errorf("the next version's environment could not be prepared: %s", strings.TrimSpace(out))
+	sync := func(extra ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, uvBinary(n.paths), append([]string{"sync", "--frozen", "--inexact", "--no-install-local"}, extra...)...)
+		cmd.Dir = project
+		cmd.Env = env
+		return runCmd(cmd)
+	}
+	// The tree being prepared is the release's own when an installation is brought up to the release
+	// it was installed from (catchup.go): then every package, the agent core's wheel among them, is in
+	// the package cache the installation carries, and the environment is built with no network at all.
+	// Any other tree, or a cache that turns out to miss something, is built online from the same cache.
+	offline := false
+	seed := n.openSeed()
+	if wheels, ok := seed.wheels(); ok && wheels.Lock == digest {
+		offline = seedWheels(n.paths, seed, n.log, n.activity)
+	}
+	var out string
+	if offline {
+		n.log("building the next version's environment from the packages that came with the installation")
+		if out, err = sync("--offline"); err != nil {
+			n.log("the installation's packages were not enough (%s); building online", lastLine(out))
+		}
+	}
+	if !offline || err != nil {
+		if out, err = sync(); err != nil {
+			return "", fmt.Errorf("the next version's environment could not be prepared: %s", strings.TrimSpace(out))
+		}
 	}
 	now := time.Now()
 	_ = os.Chtimes(dir, now, now)
@@ -794,12 +838,6 @@ func supervisorEnv(p Paths, base []string, settings map[string]string) []string 
 	// The desktop daemon, the same way. Only its run directory: the operator's token, which grants
 	// the leases, is in its state directory, which the agent is never told about.
 	add("COMPUTER_HOST_DIR", deskdRunDir(p))
-	// The Mini App as a release archive carries it, beside the launcher. It is not the checkout's
-	// own miniapp/dist: that is the thing this would be a fallback for, and pointing one at the
-	// other makes the fallback a no-op that looks like a copy.
-	if bundle := bundledApp(); bundle != "" {
-		add("DAEDALUS_BAKED_APP", bundle)
-	}
 	add("DAEDALUS_BOT_CMD", quoteArgv(venvPython(p))+" -m daedalus serve")
 	add("DAEDALUS_PREFLIGHT_VENV", filepath.Join(p.Runtime, "preflight-venv"))
 	add("UV_PROJECT_ENVIRONMENT", p.RuntimeVenv)
@@ -900,7 +938,7 @@ func (n *Native) Start(ctx context.Context) error {
 			Name:    "supervisor",
 			Argv:    []string{n.venvPython(), filepath.Join(n.paths.Bot, "launcher", "supervisor.py")},
 			Dir:     n.paths.Bot,
-			Env:     append(guestHostEnv(n.paths, supervisorEnv(n.paths, base, settings), settings, n.guestDoor != nil, n.guestWall), "DAEDALUS_BOOT_ID="+n.bootID),
+			Env:     append(guestHostEnv(n.paths, supervisorEnv(n.paths, base, settings), settings, n.guestDoor != nil, n.guestWall), append(n.appBundleEnv(ctx), "DAEDALUS_BOOT_ID="+n.bootID)...),
 			LogPath: filepath.Join(n.paths.RuntimeLogs, "supervisor.log"),
 			Log:     n.log,
 			PidFile: filepath.Join(pidsDir(n.paths), "supervisor.json"),
@@ -1337,6 +1375,13 @@ func (a *App) prepareUpdate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return a.prepareFrom(ctx, archives, "")
+}
+
+// prepareFrom is prepareUpdate for archives already in hand: what was fetched, or the release's own
+// code the installation carries. what is how the move's commit names the tree ("" for the published
+// main).
+func (a *App) prepareFrom(ctx context.Context, archives map[string][]byte, what string) error {
 	staging, err := os.MkdirTemp(a.paths.Runtime, "staging-")
 	if err != nil {
 		if err := os.MkdirAll(a.paths.Runtime, 0o755); err != nil {
@@ -1353,7 +1398,7 @@ func (a *App) prepareUpdate(ctx context.Context) error {
 		}
 	}
 	if _, ok := archives["daedalus"]; ok {
-		if err := a.native.Ensure(ctx); err != nil {
+		if err := a.native.EnsureTools(ctx); err != nil {
 			return err
 		}
 		env, err := a.native.prepareEnv(ctx, filepath.Join(staging, "daedalus"))
@@ -1363,7 +1408,7 @@ func (a *App) prepareUpdate(ctx context.Context) error {
 		a.log("the next version's environment is ready: %s", env)
 	}
 	a.mu.Lock()
-	a.fetched = archives
+	a.fetched, a.fetchedWhat = archives, what
 	a.mu.Unlock()
 	return nil
 }

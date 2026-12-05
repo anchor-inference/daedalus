@@ -331,7 +331,7 @@ func chooseStack(app *App) upgradeStack {
 	if fixtureStack != nil && os.Getenv("DAEDALUS_UPGRADE_FIXTURE") != "" {
 		return fixtureStack(app.paths, app.log)
 	}
-	return appStack{app}
+	return appStack{app: app}
 }
 
 func (u *Upgrader) now() time.Time {
@@ -1562,8 +1562,14 @@ func (u *Upgrader) inheritedFinish(journal *Journal) (*InstallLock, error) {
 	return nil, errors.New("--finish is run by `upgrade`, which hands it the upgrade's lock; it was not handed one, so nothing was changed")
 }
 
-// appStack is the real stack, through the same App methods the buttons use.
-type appStack struct{ app *App }
+// appStack is the real stack, through the same App methods the buttons use. code, when set, is the
+// tree the update moves the checkouts to instead of what is published — the release's own code a
+// catch-up takes from the installation (catchup.go) — and what is how the move's commit names it.
+type appStack struct {
+	app  *App
+	code map[string][]byte
+	what string
+}
 
 func (s appStack) Configured() bool { return s.app.paths.Configured() }
 
@@ -1596,6 +1602,9 @@ func stopRecordedStack(ctx context.Context, p Paths, log func(string, ...any)) e
 func (s appStack) Prepare(ctx context.Context) error {
 	if !s.app.Native() {
 		return nil
+	}
+	if s.code != nil {
+		return s.app.prepareFrom(ctx, s.code, s.what)
 	}
 	return s.app.prepareUpdate(ctx)
 }

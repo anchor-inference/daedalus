@@ -13,11 +13,14 @@ package main
 // against the hashes pinned in runtime.go, the code and the package cache against the manifest — so
 // that a damaged copy is passed over for the network instead of unpacked.
 //
-// Only a first run reads it. An update still fetches the newest trees (repos.go); a new release
-// brings a new seed, whose package cache is laid over the old one on the next start.
+// A first run reads it, and so does the first start of a release installed over an older
+// installation, which brings a checkout behind the release to it (catchup.go). An update still
+// fetches the newest trees (repos.go); a new release brings a new seed, whose package cache is laid
+// over the old one on the next start.
 //
 //	seed/manifest.json
 //	seed/code/daedalus.tar.gz              git archive of the release's commit — the codeload tree
+//	seed/code/daedalus.history             every commit the release's commit was built on
 //	seed/<goos>-<goarch>/runtime/<file>    uv, ripgrep and on Windows MinGit, as their publishers ship them
 //	seed/<goos>-<goarch>/python/<release>/<file>   the interpreter, laid out as a uv mirror
 //	seed/<goos>-<goarch>/wheels.tar.gz     uv's cache holding every package of the release's uv.lock
@@ -66,6 +69,10 @@ type seedFile struct {
 	// Missing are the packages of that lock with no wheel for some machines of the platform, which
 	// such a machine fetches and builds itself; for the record, the launcher does not read it.
 	Missing []string `json:"missing,omitempty"`
+	// History is, for a checkout's code, the file listing every commit that code was built on. It is
+	// how a launcher installed over an older installation tells a checkout behind its release from
+	// one ahead of it (catchup.go).
+	History *seedFile `json:"history,omitempty"`
 }
 
 // Seed is an opened seed for this machine. A nil *Seed is no seed, and every method answers that
