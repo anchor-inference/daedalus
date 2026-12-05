@@ -285,8 +285,10 @@ function Install-Daedalus {
     # The per-user folder the application keeps its data in once an older installation's data\ has
     # been moved out of this folder.
     # The folder Windows calls %LOCALAPPDATA%, asked of .NET: the variable is unset when this runs
-    # under pwsh on Linux or macOS (the tests do), and Join-Path refused a null path there.
-    $standard = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Daedalus\data'
+    # under pwsh on Linux or macOS (the tests do), and Join-Path refused a null path there. DoNotVerify,
+    # because without it .NET answers an empty string for a folder that does not exist yet — a home
+    # with no ~/.local/share — and Join-Path refused that too.
+    $standard = Join-Path ([Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')) 'Daedalus\data'
     $moved = (-not (Test-Path $data)) -and ((Test-Path (Join-Path $standard '.env')) -or (Test-Path (Join-Path $standard 'mode')))
     # The data folder the bridge below upgrades, when it has to: under a launcher too old for upgrade
     # (v0.12.0 and before), or one that has it but cannot read $tag (0.25.0 and before, for a

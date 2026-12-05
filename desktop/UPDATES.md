@@ -20,7 +20,7 @@ promise it yet and is refused by all three.
 | What | Version | Moved by |
 |---|---|---|
 | the application (the Electron window, `Daedalus.exe`/`Daedalus.app`/`daedalus`) and the launcher beside it (`daedalus-desktop`, `ptyd`, `browserd`, `deskd`, `tunneld`, the Mini App build) | the `desktop-vX.Y.Z` release it came from | an installer (`Daedalus-Setup-x64.exe`, the `.dmg`, the `.deb`, the AppImage) or `install.sh` / `install.ps1` on a fresh machine; `daedalus-desktop upgrade` (the application's **Install and restart**, or the installers' bridge) afterwards |
-| the code the stack runs (the two checkouts, and in Docker mode the images) | on the first start, the release's own commit from the seed it carries (`seed.go`) — the tip of `main` for a launcher without one; afterwards the tip of `main` and `:latest` when fetched (`repos.go`, `docker.go`) | the first start; `daedalus-desktop update`; the last step of an upgrade |
+| the code the stack runs (the two checkouts, and in Docker mode the images) | on the first start, the release's own commit from the seed it carries (`seed.go`) — the tip of `main` for a launcher without one; afterwards the tip of `main` and `:latest` when fetched (`repos.go`, `docker.go`) | the first start; the first start after an installer was run over an older installation ([the catch-up](#an-installer-over-an-older-installation)); `daedalus-desktop update`; the last step of an upgrade |
 
 A release pins only where a first run starts: the seed in every package holds both checkouts at
 the release's commit, and the runtime and the packages for it, so a first run downloads nothing.
@@ -30,6 +30,43 @@ the checkouts `update` fetches are fetched over TLS and signed by nobody.
 
 The app's database migrations run on the start that follows a change of the checkouts. They are
 treated as irreversible: the only way back is the data as it was before.
+
+### An installer over an older installation
+
+`Daedalus-Setup-x64.exe`, the `.deb`, the `.dmg`, the AppImage and an archive unpacked by hand
+replace the application and nothing in the data folder. Until 1.0.0-rc.2 that left the checkout,
+its supervisor, its environment and its core where they were while the new app build went in over
+them: the new app over the old host, and 404 for everything the old host did not have. Now the
+first native start compares the checkout with the release the application carries (`catchup.go`)
+before it starts anything:
+
+- where the checkout was last brought to is the newest commit the launcher made in it — its
+  subject names the published commit (`the release's daedalus at …`, `the published main at …`)
+  and its author date is that commit's time; a launcher from before rc.2 dated it at the move;
+- the seed lists every commit the release was built on (`code/daedalus.history`). A checkout at
+  the release's commit is level; at one of the listed commits it is behind; at any other it is
+  ahead — a later `main`, or the agent's own — and is never moved back. A checkout whose commit
+  is not named is compared by date, behind only when its date is strictly earlier than the
+  release's; a pre-rc.2 date is the move's and never earlier than the tree it moved to, so the one
+  mistake possible is to leave an old checkout alone, never to move a newer one back;
+- behind, the checkout is moved by `update` itself with the seed's code in place of a download:
+  the environment is built beside the running one offline from the seed's package cache, the
+  agent core's wheel for the machine included; the stack is stopped and the data protected; the
+  agent's uncommitted edits to tracked files become a commit of their own and the release's tree
+  the next one; the new version must answer on its own boot id; a failure puts the data and the
+  checkout back. An installation from before the core became a wheel builds without its
+  `protocore-exp` folder, which is left on disk, and migrates its database on the same start;
+- the launcher hands its own app build to the supervisor (`DAEDALUS_BAKED_APP`) only for a checkout
+  level with the release or ahead of it, and a native supervisor uses no other: a checkout that
+  could not be moved keeps its own app with its own host. With no seed, or no launcher commit to
+  read, the build goes only to a checkout that has none;
+- a catch-up that failed is recorded in `runtime/installed/catch-up.json` and not tried again for
+  the same release — each attempt backs the data up first — and the page says why. Removing the
+  file tries again on the next start; **Update** moves the code over the network as before.
+
+Docker mode is not caught up: the launcher does not move a Docker installation's code at all yet
+(below), and its supervisor puts the image's app in place only in a checkout with no build, so an
+installer over a Docker installation leaves the old app with the old host.
 
 ### The guest door and the public address across versions
 

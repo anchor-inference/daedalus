@@ -133,6 +133,7 @@ def test_a_new_desktop_release_replaces_an_old_untracked_app_build(tmp_path: Pat
     (baked / "index.html").write_text("new interface")
     monkeypatch.setattr(sup, "BAKED_APP", baked)
     monkeypatch.setenv("DAEDALUS_NATIVE", "1")
+    monkeypatch.setenv("DAEDALUS_BAKED_APP", str(baked))
     sup.restore_owner = lambda repo: None
 
     sup.build_app_if_missing(repo)
@@ -145,6 +146,27 @@ def test_a_new_desktop_release_replaces_an_old_untracked_app_build(tmp_path: Pat
     (baked / "index.html").write_text("next release")
     sup.build_app_if_missing(repo)
     assert (dist / "index.html").read_text() == "next release"
+
+
+def test_a_native_checkout_keeps_its_build_when_the_launcher_hands_over_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launcher withholds its build from a checkout older than the release the build was made
+    from; an app build found anywhere else would put the new app over the old host all the same."""
+    sup = _load(tmp_path)
+    repo = tmp_path / "bot"
+    dist = repo / "miniapp" / "dist"
+    dist.mkdir(parents=True)
+    (repo / "miniapp" / "package.json").write_text("{}")
+    (dist / "index.html").write_text("the checkout's own build")
+    baked = tmp_path / "miniapp-dist"
+    baked.mkdir()
+    (baked / "index.html").write_text("a newer release's build")
+    monkeypatch.setattr(sup, "BAKED_APP", baked)
+    monkeypatch.setenv("DAEDALUS_NATIVE", "1")
+    monkeypatch.delenv("DAEDALUS_BAKED_APP", raising=False)
+    sup.restore_owner = lambda repo: None
+    sup.build_app_if_missing(repo)
+    assert (dist / "index.html").read_text() == "the checkout's own build"
+    assert sup.bundled_app() is None
 
 
 def test_container_restart_keeps_its_checkout_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
