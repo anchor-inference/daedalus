@@ -495,7 +495,9 @@ def _write_absent(root: Path, target: Path, content: str) -> bool:
         fd = open_file(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, nofollow=True)
     except FileExistsError:
         return False
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    # Untranslated, as the remote branch's ``cat`` writes it: a text file on Windows turned a seed's
+    # LF into CRLF, a whole-file diff in git and a broken ``.sh`` or ``.env``.
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
         handle.write(content)
     return True
 

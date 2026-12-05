@@ -109,7 +109,7 @@ class FileBlobStore(IBlobStore):
         _, meta_path = self._paths(tenant_id, ref)
         if not meta_path.exists():
             raise BlobNotFoundError(ref)
-        return BlobMetadata.model_validate_json(meta_path.read_text())
+        return BlobMetadata.model_validate_json(meta_path.read_bytes())  # written as UTF-8 bytes; not the locale's code page
 
     async def exists(self, tenant_id: str, ref: str) -> bool:
         data_path, _ = self._paths(tenant_id, ref)
@@ -131,7 +131,7 @@ class FileBlobStore(IBlobStore):
             return []
         out: list[BlobMetadata] = []
         for meta_path in sorted(base.glob("*.meta.json")):
-            meta = BlobMetadata.model_validate(json.loads(meta_path.read_text()))
+            meta = BlobMetadata.model_validate(json.loads(meta_path.read_bytes()))
             if meta.ref.startswith(prefix):
                 out.append(meta)
             if len(out) >= limit:

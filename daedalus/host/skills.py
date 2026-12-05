@@ -130,9 +130,7 @@ class DirectorySkillStore(ISkillStore):
     async def upsert(self, tenant_id: str, manifest: SkillManifest, body: str) -> None:
         skill_dir = self._dir(manifest.id)
         skill_dir.mkdir(parents=True, exist_ok=True)
-        (skill_dir / ENTRY).write_text(
-            render_skill_markdown(manifest.name, manifest.description, body), encoding="utf-8"
-        )
+        (skill_dir / ENTRY).write_bytes(render_skill_markdown(manifest.name, manifest.description, body).encode("utf-8"))
 
     async def create(self, tenant_id: str, payload: SkillUpsertInput) -> SkillIndexEntry:
         skill_id = re.sub(r"[^a-z0-9-]+", "-", payload.name.lower()).strip("-") or "skill"
@@ -480,9 +478,11 @@ def save_skill_draft(
     head = f"---\nname: {slug}\ndescription: {description}\n" + (f"params: {params.strip()}\n" if params and params.strip() else "")
     head += "".join(f"{key}: {value}\n" for key, value in (front or {}).items() if value)
     markdown = head + "---\n" + redact(body.strip()) + "\n"
-    (directory / ENTRY).write_text(markdown, encoding="utf-8")
+    # Bytes, not a text file: Python 3.12 writes a text file's line breaks as CRLF on Windows, and a
+    # draft's script handed to a Linux machine failed on its first ``\r``, its hash unlike Linux's.
+    (directory / ENTRY).write_bytes(markdown.encode("utf-8"))
     for path, text in (files or {}).items():
-        (directory / path).write_text(redact(text), encoding="utf-8")
+        (directory / path).write_bytes(redact(text).encode("utf-8"))
     return directory, slug, assess(slug, markdown, [], directory=directory)
 
 
