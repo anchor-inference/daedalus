@@ -26,7 +26,7 @@ Open it and a page asks the one question that matters, with what each answer cos
 | | **Native** — no Docker | **Docker** |
 |---|---|---|
 | Needs | nothing at all | Docker Desktop or Docker Engine |
-| First run fetches | **103 MB** on Linux, ~96 MB on macOS, ~148 MB on Windows — a pinned `uv`, a CPython, `rg` and the app's environment, each checked against the hash its publisher published | **114 MB** to pull one image (478 MB unpacked), plus Docker itself: a ~600 MB application with a VM disk behind it |
+| First run fetches | **103 MB** on Linux, ~96 MB on macOS, ~148 MB on Windows — a pinned `uv`, a CPython, `rg` and the app's environment, each checked against the hash its publisher published | **114 MB** to pull one image (478 MB unpacked), measured before LibreOffice and the office libraries joined the image, which add up to about half a gigabyte unpacked; plus Docker itself: a ~600 MB application with a VM disk behind it |
 | Ready in | 26 s from an empty folder, **4.3 s** warm | seconds, once Docker is up |
 | The agent is | a process under the launcher, which keeps it alive and stops it on quit | a container that comes back with the machine |
 | Isolation | the policy rules, and bubblewrap on Linux where it can actually run — see [what each gives up](#what-each-gives-up) | the container's own edge |
@@ -178,6 +178,11 @@ where that needs polkit, it prints the one `sudo loginctl enable-linger` to run)
   own logins — the `terminals-home` logins of the container terminals do not apply there. CLI staff and
   project folders on the host go through it as well (Docker installs only), and so do the git
   operations of staff worktrees in those folders.
+- **Its memory.** Everything the agent runs through it lives in the unit's control group, outside every
+  container's limit, so the unit caps it: Settings → Limits → *Memory for host commands*, 60% of the
+  machine by default, and at the cap the kernel kills the largest program and never the daemon. A unit
+  installed before the cap existed has no delegated group; the setting says so and names
+  `bash deploy/host-terminal.sh install`, which rewrites it.
 - **What is recorded.** Every attach and detach, with how the browser signed in and how many bytes it
   typed, and every write an agent makes. **What you type is never recorded**: it would hold every
   password typed at a `sudo` prompt.
