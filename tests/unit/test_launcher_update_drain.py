@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import http.server
 import importlib.util
-import sqlite3
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from daedalus.stores.database import Database
 from launcher.update_drain import DrainRefused, UpdateDrainClient, candidate_digest, checkpoint_refs_digest
 
 BOT = 'a' * 40
@@ -204,14 +208,59 @@ def _supervisor() -> Any:
     return module
 
 
-def test_client_reads_only_the_host_saved_api_credential(tmp_path: Path) -> None:
-    with sqlite3.connect(tmp_path / 'daedalus.sqlite') as conn:
-        conn.execute('CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
-        conn.execute("INSERT INTO kv VALUES ('api_token','saved-secret')")
-    (tmp_path / 'supervisor.token').write_text('launcher-secret\n')
+async def _host_state(path: Path) -> None:
+    """A state directory whose credential the host itself wrote, the way it keeps every kv value."""
+    db = Database(path / 'daedalus.sqlite')
+    await db.open()
+    try:
+        await db.kv_set('api_token', 'saved-secret')
+    finally:
+        await db.close()
+    (path / 'supervisor.token').write_text('launcher-secret\n')
+
+
+@pytest.mark.asyncio
+async def test_client_reads_only_the_host_saved_api_credential(tmp_path: Path) -> None:
+    """The token is stored JSON-encoded; read raw, it went out in quotes and the host refused it."""
+    await _host_state(tmp_path)
     client = UpdateDrainClient(tmp_path)
     assert client._token() == 'saved-secret'
     assert client._supervisor_token() == 'launcher-secret'
+
+
+@pytest.mark.asyncio
+async def test_client_authenticates_and_names_the_status_of_a_refusal(tmp_path: Path) -> None:
+    await _host_state(tmp_path)
+    seen: list[str | None] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 — the name http.server calls
+            seen.append(self.headers.get('x-daedalus-token'))
+            good = (self.headers.get('x-daedalus-token') == 'saved-secret'
+                    and self.headers.get('x-daedalus-supervisor-token') == 'launcher-secret')
+            body = b'{"drain": null}' if good else b'{"detail": "unauthorized"}'
+            self.send_response(200 if good else 401)
+            self.send_header('content-type', 'application/json')
+            self.send_header('content-length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = UpdateDrainClient(tmp_path, port=server.server_address[1])
+        assert await asyncio.to_thread(client._request, 'GET', '/api/runtime/updates/drain') == {'drain': None}
+        assert seen == ['saved-secret']
+        (tmp_path / 'supervisor.token').write_text('another-secret\n')
+        with pytest.raises(DrainRefused, match='did not confirm GET /api/runtime/updates/drain: HTTP 401'):
+            await asyncio.to_thread(client._request, 'GET', '/api/runtime/updates/drain')
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.mark.asyncio
@@ -284,3 +333,30 @@ async def test_refused_rollback_keeps_running_revision(monkeypatch: pytest.Monke
     supervisor.stop_child = stop_child
     assert 'drain refused' in await supervisor._rollback(0)
     assert events == []
+
+
+@pytest.mark.asyncio
+async def test_successor_recovery_does_not_wait_out_a_refused_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retried for two minutes after every start, a 401 read as a host still starting."""
+    module = _supervisor()
+    supervisor = module.Supervisor()
+    logged: list[str] = []
+    asked: list[int] = []
+
+    class Refused:
+        def __init__(self, _state: Path) -> None:
+            pass
+
+        async def recover(self, _bot: str, _core: str) -> None:
+            asked.append(1)
+            raise DrainRefused('the host did not confirm GET /api/runtime/updates/drain: HTTP 401')
+
+    monkeypatch.setattr(module.update_drain, 'UpdateDrainClient', Refused)
+    monkeypatch.setattr(module.update_drain, 'DrainRefused', DrainRefused)
+    monkeypatch.setattr(module, 'log', logged.append)
+    child = SimpleNamespace(returncode=None)
+    supervisor.child = child
+    await asyncio.wait_for(supervisor._recover_successor(child, BOT, CORE), 5)
+    assert asked == [1]
+    assert logged == ['update drain successor recovery refused: the host did not confirm'
+                      ' GET /api/runtime/updates/drain: HTTP 401']
