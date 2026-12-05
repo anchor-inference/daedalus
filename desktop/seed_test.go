@@ -428,6 +428,66 @@ func TestAPackageWithoutAWheelIsLeftToTheNetwork(t *testing.T) {
 	}
 }
 
+// A package the lock carries only as source is told apart from one that has wheels, so make-seed
+// builds the first kind into the cache instead of leaving every machine to download it.
+func TestAPackagePublishedOnlyAsSourceIsFoundInTheLock(t *testing.T) {
+	lock := `version = 1
+
+[[package]]
+name = "pyaes"
+version = "1.6.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://example.invalid/pyaes-1.6.1.tar.gz", hash = "sha256:aa" }
+
+[[package]]
+name = "Telethon"
+version = "1.46.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyaes" },
+]
+sdist = { url = "https://example.invalid/telethon-1.46.0.tar.gz", hash = "sha256:bb" }
+wheels = [
+    { url = "https://example.invalid/telethon-1.46.0-py3-none-any.whl", hash = "sha256:cc" },
+]
+
+[[package]]
+name = "daedalus"
+version = "0.1.0"
+source = { editable = "." }
+
+[package.metadata]
+requires-dist = [{ name = "telethon" }]
+`
+	got := sdistOnly(lock)
+	if len(got) != 1 || !got["pyaes"] {
+		t.Fatalf("the packages read as source only were %v", got)
+	}
+	requirements := "pyaes==1.6.1 \\\n    --hash=sha256:aa\n    # via telethon\ntelethon==1.46.0 \\\n    --hash=sha256:cc\n"
+	kept, picked := splitRequirement(requirements, "pyaes")
+	if picked != "pyaes==1.6.1 \\\n    --hash=sha256:aa\n    # via telethon\n" {
+		t.Fatalf("the package's own lines were %q", picked)
+	}
+	if strings.Contains(kept, "pyaes") || !strings.Contains(kept, "telethon==1.46.0") {
+		t.Fatalf("what was left was %q", kept)
+	}
+}
+
+// uv, standing in for a Windows machine, calls it x86_64 where Python on the machine says AMD64; the
+// seed's lock is spelled its way for that platform alone, or no package of it lands in the cache.
+func TestTheWindowsCacheIsFilledWithTheMachineNamedAsUVNamesIt(t *testing.T) {
+	requirements := "aiofiles==25.1.0 ; (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') \\\n    --hash=sha256:aa\nother==1 ; platform_machine != 'AMD64'\n"
+	got := machineMarkers(requirements, "windows/amd64")
+	if strings.Contains(got, "AMD64") || !strings.Contains(got, "(platform_machine == 'x86_64' and sys_platform == 'win32')") || !strings.Contains(got, "platform_machine != 'x86_64'") {
+		t.Fatalf("the Windows markers read %q", got)
+	}
+	for _, platform := range []string{"linux/amd64", "darwin/arm64", "windows/arm64"} {
+		if machineMarkers(requirements, platform) != requirements {
+			t.Fatalf("the markers for %s were changed", platform)
+		}
+	}
+}
+
 // The build backend is read from the projects themselves, so a project that changes it changes what
 // the seed carries.
 func TestTheBuildBackendIsReadFromTheProject(t *testing.T) {

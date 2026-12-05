@@ -21,6 +21,7 @@ import cases from "../../../ptyd/internal/emulator/conformance/testdata/cases.js
 import replies from "../../../ptyd/internal/answer/testdata/xterm-replies.json";
 import codex from "./testdata/codex-turns.json";
 import { keepScrolledHistory } from "./history";
+import { FALLBACK } from "./theme";
 import { CSI_QUERIES, OSC_COLOURS, WINDOW_REPORTS, swallowQueries } from "./queries";
 import { GHOSTTY_UNICODE_VERSION, ghosttyUnicode } from "./unicode";
 
@@ -139,6 +140,27 @@ describe("the daemon's answers, against xterm.js", () => {
     for (const query of all) {
       if (query.ptyd === undefined) continue;
       expect((query as { why?: string }).why, query.name).toBeTruthy();
+    }
+  });
+
+  // The colour cases were recorded from the browser build with the app's dark fallback, and the
+  // daemon answers with its own copy of that fallback. When the palette moved, the daemon's copy
+  // followed and these recordings did not, so the daemon's tests failed on a claim nobody here
+  // checked; this ties the recordings to the palette the app actually ships.
+  it("records the colour queries with the app's dark fallback", () => {
+    const xterm = (hex: string) => "rgb:" + [1, 3, 5].map((i) => hex.slice(i, i + 2).repeat(2)).join("/");
+    const expected: Record<string, string> = {
+      "10": xterm(FALLBACK.foreground),
+      "11": xterm(FALLBACK.background),
+      "12": xterm(FALLBACK.cursor),
+      ...Object.fromEntries(FALLBACK.ansi.map((hex, index) => [`4;${index}`, xterm(hex)])),
+    };
+    const recorded = all.filter((c) => c.source?.includes("dark fallback") && c.setup === "");
+    expect(recorded.length).toBeGreaterThan(0);
+    for (const query of recorded) {
+      for (const [, ident, value] of query.reply.matchAll(/\x1b\](\d+(?:;\d+)?);(rgb:[0-9a-f/]+)\x1b\\/g)) {
+        if (ident in expected) expect(value, `${query.name}: OSC ${ident}`).toBe(expected[ident]);
+      }
     }
   });
 

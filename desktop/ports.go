@@ -290,12 +290,27 @@ func portTaken(port int) bool {
 	listener.Close()
 	// Short, because Windows answers a connection to a closed loopback port by retrying for about a
 	// second instead of refusing at once, and a range is twenty of them.
-	conn, err := net.DialTimeout("tcp", address, 300*time.Millisecond)
+	return loopbackAnswers(address, 300*time.Millisecond)
+}
+
+// loopbackAnswers reports whether something accepts a connection at a loopback address, without the
+// probe itself leaving the port unusable.
+//
+// A port the system handed out as free is in the range it also takes outgoing ports from, so the
+// connection to it can be given that very port as its own source and connect to itself. Go notices,
+// closes it and tries again — and the closed self-connection then sat in TIME_WAIT on the port for a
+// minute, refusing the bind of whatever the port had just been chosen for. That is how a port
+// judged free failed to bind ("address already in use") straight after the probe. Every connection
+// made here is therefore closed with a reset, which leaves nothing behind, and a self-connection
+// that survives Go's retries counts as nobody answering.
+func loopbackAnswers(address string, timeout time.Duration) bool {
+	dialer := net.Dialer{Timeout: timeout, Control: resetOnClose}
+	conn, err := dialer.Dial("tcp", address)
 	if err != nil {
 		return false
 	}
-	conn.Close()
-	return true
+	defer conn.Close()
+	return conn.LocalAddr().String() != conn.RemoteAddr().String()
 }
 
 // systemPort is a port the operating system says is free right now.

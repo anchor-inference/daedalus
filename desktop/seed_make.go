@@ -59,9 +59,11 @@ func (w wheelTarget) String() string {
 	return w.platform
 }
 
+// manylinux starts at glibc 2.28 because the agent core's wheel is manylinux_2_28: a machine with an
+// older C library cannot install the core at all, and uv refused the whole 2.17 variant for it.
 func manylinux(arch string) []wheelTarget {
 	var out []wheelTarget
-	for _, glibc := range []string{"2_17", "2_28", "2_31", "2_32", "2_33", "2_34", "2_35", "2_36", "2_37", "2_38", "2_39", "2_40"} {
+	for _, glibc := range []string{"2_28", "2_31", "2_32", "2_33", "2_34", "2_35", "2_36", "2_37", "2_38", "2_39", "2_40"} {
 		out = append(out, wheelTarget{platform: arch + "-manylinux_" + glibc})
 	}
 	return out
@@ -310,6 +312,11 @@ func (m *seedMaker) wheels(ctx context.Context, platform, dir string) error {
 	if err != nil {
 		return err
 	}
+	lockFile, err := os.ReadFile(filepath.Join(m.tree, "daedalus", "uv.lock"))
+	if err != nil {
+		return err
+	}
+	sourceOnly := sdistOnly(string(lockFile))
 	missing := map[string]bool{}
 	for i, target := range targets {
 		// A folder of its own for each variant: uv skips a package already installed in the target,
@@ -329,7 +336,7 @@ func (m *seedMaker) wheels(ctx context.Context, platform, dir string) error {
 			cmd.Env = append(env, "NO_COLOR=1")
 			return runCmd(cmd)
 		}
-		requirements := string(lock)
+		requirements := machineMarkers(string(lock), platform)
 		for {
 			file := filepath.Join(m.work, "requirements-"+dir+".txt")
 			if err := os.WriteFile(file, []byte(requirements), 0o644); err != nil {
@@ -346,20 +353,45 @@ func (m *seedMaker) wheels(ctx context.Context, platform, dir string) error {
 			if name == "" {
 				return fmt.Errorf("%s: %s", target, strings.TrimSpace(out))
 			}
-			var dropped bool
-			if requirements, dropped = dropRequirement(requirements, name); !dropped {
+			kept, picked := splitRequirement(requirements, name)
+			if picked == "" {
 				return fmt.Errorf("%s: %s has no wheel and could not be left out: %s", target, name, strings.TrimSpace(out))
+			}
+			requirements = kept
+			// A package published only as source, with no wheel for any machine, is built here once,
+			// into the cache, when what it builds is pure Python and so fits every machine. Left to
+			// the machines, it was the one package every first run had to download: telethon's pyaes
+			// made the offline check below fail, and with it every seed.
+			if sourceOnly[normalizeName(name)] {
+				built, err := m.buildPure(ctx, scratch, env, picked)
+				if err == nil {
+					m.log("%s: %s is published only as source; built here as %s", target, name, built)
+					continue
+				}
+				m.log("%s: %s is published only as source and was not built here: %v", target, name, err)
 			}
 			missing[name] = true
 			m.log("%s: no wheel of %s; a machine of that kind fetches and builds it itself", target, name)
+		}
+		// A lock whose markers hold for no machine uv pretends to be installs nothing and fails
+		// nothing: the Windows cache once came out at 0.4 MB, the build backend alone, and only a
+		// first run on Windows would have found out.
+		if installed, _ := filepath.Glob(filepath.Join(scratch, "*.dist-info")); len(installed) == 0 {
+			return fmt.Errorf("%s: no package of the lock applies to this machine as uv names it", target)
 		}
 		if out, err := install(backends...); err != nil {
 			return fmt.Errorf("%s: %s", target, strings.TrimSpace(out))
 		}
 	}
-	// What a sync reads is the unpacked packages, the entries pointing at them and the index pages
-	// the build backend is resolved from; the rest is uv's own bookkeeping on this machine.
-	body, err := packCache(cache, []string{"archive-v0", "wheels-v6", "simple-v25", "CACHEDIR.TAG"})
+	// What a sync reads is the unpacked packages, the entries pointing at them, the index pages the
+	// build backend is resolved from and the wheels built here from source, which uv keeps beside
+	// the source they came from; the rest is uv's own bookkeeping on this machine.
+	parts := []string{"archive-v0", "wheels-v6", "simple-v25"}
+	sdists, _ := filepath.Glob(filepath.Join(cache, "sdists-v*"))
+	for _, bucket := range sdists {
+		parts = append(parts, filepath.Base(bucket))
+	}
+	body, err := packCache(cache, append(parts, "CACHEDIR.TAG"))
 	if err != nil {
 		return err
 	}
@@ -378,6 +410,19 @@ func (m *seedMaker) wheels(ctx context.Context, platform, dir string) error {
 	return nil
 }
 
+// machineMarkers is an exported lock with its markers spelled as uv evaluates them for a platform it
+// only pretends to be. Python on a 64-bit Intel Windows machine names the machine "AMD64", so the
+// lock says platform_machine == 'AMD64' — and uv, asked for x86_64-pc-windows-msvc, takes the
+// machine to be "x86_64", finds that no package applies and installs none of them without a word.
+func machineMarkers(requirements, platform string) string {
+	if platform == "windows/amd64" {
+		return windowsMachine.ReplaceAllString(requirements, "platform_machine $1 'x86_64'")
+	}
+	return requirements
+}
+
+var windowsMachine = regexp.MustCompile(`platform_machine (==|!=) 'AMD64'`)
+
 // wheellessPattern is how uv says a pinned package has no wheel for the platform it was asked about.
 //
 //	Because cbor2==6.1.4 has no usable wheels and you require ...
@@ -395,19 +440,104 @@ func wheelless(out string) string {
 // dropRequirement takes one package out of an exported requirements file: its line, its hashes and
 // the comment under it.
 func dropRequirement(requirements, name string) (string, bool) {
-	var kept []string
-	dropping, dropped := false, false
+	kept, picked := splitRequirement(requirements, name)
+	return kept, picked != ""
+}
+
+// splitRequirement is an exported requirements file without one package, and that package's own
+// lines (empty when the file does not pin it).
+func splitRequirement(requirements, name string) (string, string) {
+	var kept, picked []string
+	dropping := false
 	for _, line := range strings.Split(requirements, "\n") {
 		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "#") {
 			pinned, _, _ := strings.Cut(line, "==")
 			dropping = strings.EqualFold(normalizeName(pinned), normalizeName(name))
-			dropped = dropped || dropping
 		}
-		if !dropping {
+		if dropping {
+			picked = append(picked, line)
+		} else {
 			kept = append(kept, line)
 		}
 	}
-	return strings.Join(kept, "\n"), dropped
+	if len(picked) == 0 {
+		return requirements, ""
+	}
+	return strings.Join(kept, "\n"), strings.Join(picked, "\n") + "\n"
+}
+
+// buildPure builds one package from its source into the cache, checked against the lock's hash, and
+// says what it built. A build whose wheel is not pure Python is refused: a wheel built on this Linux
+// runner for a C extension fits this runner, not the machine the cache is for.
+func (m *seedMaker) buildPure(ctx context.Context, scratch string, env []string, requirement string) (string, error) {
+	file := filepath.Join(m.work, "requirement-source.txt")
+	if err := os.WriteFile(file, []byte(requirement), 0o644); err != nil {
+		return "", err
+	}
+	// A folder of its own, so that the tags read below are this package's and nothing else's.
+	target := filepath.Join(scratch, "source-build")
+	defer os.RemoveAll(target)
+	cmd := exec.CommandContext(ctx, m.uv, "pip", "install", "--quiet", "--no-deps", "--require-hashes", "--python-version", pythonVersion, "--target", target, "-r", file)
+	cmd.Env = append(env, "NO_COLOR=1")
+	if out, err := runCmd(cmd); err != nil {
+		return "", errors.New(strings.TrimSpace(out))
+	}
+	wheels, _ := filepath.Glob(filepath.Join(target, "*.dist-info", "WHEEL"))
+	if len(wheels) != 1 {
+		return "", fmt.Errorf("the build left %d wheel records", len(wheels))
+	}
+	body, err := os.ReadFile(wheels[0])
+	if err != nil {
+		return "", err
+	}
+	var tags []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if tag, ok := strings.CutPrefix(strings.TrimSpace(line), "Tag:"); ok {
+			tags = append(tags, strings.TrimSpace(tag))
+		}
+	}
+	if len(tags) == 0 {
+		return "", errors.New("the built wheel names no tag")
+	}
+	for _, tag := range tags {
+		if !strings.HasSuffix(tag, "-none-any") {
+			return "", fmt.Errorf("the built wheel is %s, not pure Python", tag)
+		}
+	}
+	return strings.Join(tags, "."), nil
+}
+
+// sdistOnly is the packages a uv.lock carries only as source, with no wheel for any machine, by
+// normalized name. It reads the lock's own layout: a [[package]] table per package, with sdist and
+// wheels as keys of it.
+func sdistOnly(lock string) map[string]bool {
+	out := map[string]bool{}
+	name, sdist, wheels := "", false, false
+	flush := func() {
+		if name != "" && sdist && !wheels {
+			out[normalizeName(name)] = true
+		}
+		name, sdist, wheels = "", false, false
+	}
+	for _, line := range strings.Split(lock, "\n") {
+		switch {
+		case strings.HasPrefix(line, "[[package]]"):
+			flush()
+		case strings.HasPrefix(line, "["):
+			// Another table: a package's own sub-tables do not end it, anything at the top does.
+			if !strings.HasPrefix(line, "[package.") {
+				flush()
+			}
+		case strings.HasPrefix(line, "name = "):
+			name = strings.Trim(strings.TrimPrefix(line, "name = "), `"`)
+		case strings.HasPrefix(line, "sdist = "):
+			sdist = true
+		case strings.HasPrefix(line, "wheels = "):
+			wheels = true
+		}
+	}
+	flush()
+	return out
 }
 
 // normalizeName is a package name as PyPI compares them.
