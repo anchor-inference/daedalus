@@ -4,6 +4,7 @@ package rpc_test
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,23 @@ func (p *person) waitText(want string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// loopbackOrigin is the test server's address as the recording's URLs carry it.
+var loopbackOrigin = regexp.MustCompile(`127\.0\.0\.1:[0-9]+`)
+
+// recordedWords is a recording as JSON with what varies from run to run taken out: the times, the
+// recording's random id and the test server's port. A check that a typed or chosen value was not
+// kept searches this, not the plain JSON: a millisecond clock passes through every four-digit
+// number in turn, and "at":1795998419819 once failed the check for the year 1981 with no year kept.
+func recordedWords(wf workflow.Workflow) string {
+	wf.ID, wf.StartedAt, wf.StoppedAt = "", 0, 0
+	wf.Steps = append([]workflow.Step(nil), wf.Steps...)
+	for i := range wf.Steps {
+		wf.Steps[i].At = 0
+	}
+	raw, _ := json.Marshal(wf)
+	return loopbackOrigin.ReplaceAllString(string(raw), "127.0.0.1:port")
 }
 
 func stepsOf(t *testing.T, wf workflow.Workflow, action string) []workflow.Step {
@@ -182,8 +200,9 @@ func TestARecordingIsTheOperatorsStepsInTheAgentsWordsAndNoSecret(t *testing.T) 
 	}
 
 	// Nothing secret, personal or long-numbered is anywhere in it, nor any length of it.
+	words := recordedWords(wf)
 	for _, secret := range []string{"hunter2", "someone@example.com", "4111", "492817", "555 123", "SECRETTOKEN", "text_len", "length"} {
-		if strings.Contains(string(raw), secret) {
+		if strings.Contains(words, secret) {
 			t.Fatalf("the recording holds %q", secret)
 		}
 	}
@@ -427,9 +446,8 @@ func TestAPersonalChoiceIsABlankEvenWithValuesKept(t *testing.T) {
 	if len(sel) != 1 || sel[0].Option != "" || sel[0].Slot != "birth_year" {
 		t.Fatalf("the birth year's step: %+v in %+v", sel, wf.Steps)
 	}
-	raw, _ := json.Marshal(wf)
-	if strings.Contains(string(raw), "1981") {
-		t.Fatalf("the recording kept the year: %s", raw)
+	if words := recordedWords(wf); strings.Contains(words, "1981") {
+		t.Fatalf("the recording kept the year: %s", words)
 	}
 }
 
