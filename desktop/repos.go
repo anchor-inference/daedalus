@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The repository the stack runs. The agent core it is built on is not a checkout: it is a fixed,
@@ -255,26 +256,98 @@ func gitArgs(p Paths, args ...string) []string {
 	return append(append(run, "--entrypoint", "git", agentImage()), args...)
 }
 
+// launcherAuthor is who the launcher's own commits in a checkout are by. Finding the last of them is
+// how a later launcher learns which published commit the checkout was last brought to (codeMark).
+const launcherAuthor = "daedalus-desktop@localhost"
+
 // commitAll records the tree as one commit. The checkouts have a real history and no remote: that
 // is what local self-development works against — the agent commits, and a bad commit is undone by
 // going back to the one before it — and an update is the next commit on top, so the history stays
 // linear and nothing the agent did is thrown away by a fetch.
 func commitAll(ctx context.Context, git gitRunner, name, message string) error {
+	return commitMove(ctx, git, name, message, time.Time{})
+}
+
+// commitMove is commitAll for a move to a published tree. The commit is made even when the tree
+// did not change, and its author date is the published commit's own time when the archive says it:
+// the commit is the checkout's record of where it was brought to, and a launcher installed over it
+// later compares that time with its own release's (catchup.go). The committer date stays the moment
+// of the move, so the history still says when it happened.
+func commitMove(ctx context.Context, git gitRunner, name, message string, published time.Time) error {
 	if _, err := git(ctx, name, "add", "-A"); err != nil {
 		return err
 	}
-	pending, err := git(ctx, name, "status", "--porcelain")
-	if err != nil {
+	args := []string{
+		"-c", "user.name=daedalus-desktop",
+		"-c", "user.email=" + launcherAuthor,
+		"commit", "-q", "-m", message}
+	if published.IsZero() {
+		pending, err := git(ctx, name, "status", "--porcelain")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(pending) == "" {
+			return nil
+		}
+	} else {
+		args = append(args, "--allow-empty", "--date="+published.UTC().Format(time.RFC3339))
+	}
+	_, err := git(ctx, name, args...)
+	return err
+}
+
+// saveWork records the changes to tracked files a checkout holds as a commit of their own, before a
+// move replaces those files. Without it a move threw the edits away: removeTracked deleted the files
+// and the published ones took their place, and nothing in the history had ever held what the agent
+// had written. Untracked files are left untracked — the move keeps them where they are anyway.
+func saveWork(ctx context.Context, git gitRunner, name string) error {
+	if _, err := git(ctx, name, "add", "-u"); err != nil {
 		return err
 	}
-	if strings.TrimSpace(pending) == "" {
+	if _, err := git(ctx, name, "diff", "--cached", "--quiet"); err == nil {
 		return nil
 	}
-	_, err = git(ctx, name,
+	_, err := git(ctx, name,
 		"-c", "user.name=daedalus-desktop",
-		"-c", "user.email=daedalus-desktop@localhost",
-		"commit", "-q", "-m", message)
+		"-c", "user.email="+launcherAuthor,
+		"commit", "-q", "-m", "the work in progress the checkout held before it was moved")
 	return err
+}
+
+// archiveMark is the commit a git archive was made from and that commit's time. git archive (and so
+// codeload, and the seed's code) writes the commit into a pax global header and gives every entry the
+// commit's time; an archive without either answers with what it has, empty and zero.
+func archiveMark(archive []byte) (string, time.Time) {
+	zipped, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return "", time.Time{}
+	}
+	defer zipped.Close()
+	reader := tar.NewReader(zipped)
+	commit := ""
+	for i := 0; i < 8; i++ {
+		header, err := reader.Next()
+		if err != nil {
+			break
+		}
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			commit = strings.TrimSpace(header.PAXRecords["comment"])
+			continue
+		}
+		if header.ModTime.Unix() > 0 {
+			return commit, header.ModTime.UTC()
+		}
+	}
+	return commit, time.Time{}
+}
+
+// moveMessage is the subject of the commit a move makes: which tree it is, and the commit it was made
+// from when that is known. codeMark reads the commit back out of it.
+func moveMessage(what, commit string) string {
+	if commit == "" {
+		return what
+	}
+	return what + " at " + commit
 }
 
 // removeTracked deletes everything the last commit holds, so files dropped upstream do not survive
@@ -329,8 +402,9 @@ func repos(p Paths) []repo {
 	}
 }
 
-// EnsureRepos makes what is missing. An existing checkout is left as it is — it may hold the
-// agent's own work in progress — and is only moved by Update.
+// EnsureRepos makes what is missing. An existing checkout is left as it is here — it may hold the
+// agent's own work in progress — and is moved by Update, or, when it is older than the release the
+// launcher was installed from, by the catch-up a native start makes first (catchup.go).
 func EnsureRepos(ctx context.Context, p Paths, git gitRunner, log func(string, ...any)) error {
 	return ensureReposFrom(ctx, p, git, log, nil, nil)
 }
@@ -349,7 +423,8 @@ func ensureReposFrom(ctx context.Context, p Paths, git gitRunner, log func(strin
 			continue
 		}
 		var archive []byte
-		message := "the published " + branch
+		what := "the published " + branch
+		commit := ""
 		if carried, ok := seed.repo(r.name, r.remote); ok {
 			log("%s comes with the installation (commit %s)", r.name, shortCommit(carried.Commit))
 			body, err := seed.read(carried, r.name, report)
@@ -357,7 +432,7 @@ func ensureReposFrom(ctx context.Context, p Paths, git gitRunner, log func(strin
 				log("the installation's copy of %s is not usable (%v); downloading it instead", r.name, err)
 			} else {
 				archive = body
-				message = "the release's " + r.name + " at " + carried.Commit
+				what, commit = "the release's "+r.name, carried.Commit
 			}
 		}
 		if archive == nil {
@@ -378,7 +453,11 @@ func ensureReposFrom(ctx context.Context, p Paths, git gitRunner, log func(strin
 		if _, err := git(ctx, r.name, "init", "-q", "-b", branch); err != nil {
 			return err
 		}
-		if err := commitAll(ctx, git, r.name, message); err != nil {
+		inside, published := archiveMark(archive)
+		if commit == "" {
+			commit = inside
+		}
+		if err := commitMove(ctx, git, r.name, moveMessage(what, commit), published); err != nil {
 			return err
 		}
 	}
@@ -400,7 +479,7 @@ func UpdateRepos(ctx context.Context, p Paths, git gitRunner, log func(string, .
 	if err != nil {
 		return err
 	}
-	return ApplyRepos(ctx, p, git, log, archives)
+	return ApplyRepos(ctx, p, git, log, archives, "")
 }
 
 // fixtureTarball is set by fixture_stack.go in a build tagged upgradefixture, and nil otherwise: it
@@ -431,21 +510,31 @@ func FetchRepos(ctx context.Context, p Paths) (map[string][]byte, error) {
 	return archives, nil
 }
 
-// ApplyRepos moves each checkout to its fetched archive, as a commit on top of what it holds.
-func ApplyRepos(ctx context.Context, p Paths, git gitRunner, log func(string, ...any), archives map[string][]byte) error {
+// ApplyRepos moves each checkout to its fetched archive, as a commit on top of what it holds: first
+// the agent's uncommitted edits as a commit of their own, then the published tree. what names the
+// tree in the commit's subject — the published main unless the caller says otherwise — and the
+// archive's own commit and time are recorded with it (commitMove).
+func ApplyRepos(ctx context.Context, p Paths, git gitRunner, log func(string, ...any), archives map[string][]byte, what string) error {
+	if what == "" {
+		what = "the published " + branch
+	}
 	for _, r := range repos(p) {
 		archive, ok := archives[r.name]
 		if !ok || !exists(r.dir) {
 			continue
 		}
 		log("updating %s", r.name)
+		if err := saveWork(ctx, git, r.name); err != nil {
+			return err
+		}
 		if err := removeTracked(ctx, git, r.dir, r.name); err != nil {
 			return err
 		}
 		if err := unpackTarball(archive, r.dir); err != nil {
 			return err
 		}
-		if err := commitAll(ctx, git, r.name, "the published "+branch); err != nil {
+		commit, published := archiveMark(archive)
+		if err := commitMove(ctx, git, r.name, moveMessage(what, commit), published); err != nil {
 			return err
 		}
 	}

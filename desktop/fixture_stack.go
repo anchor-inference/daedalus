@@ -48,7 +48,7 @@ func init() {
 	fixtureStack = func(p Paths, log func(string, ...any)) upgradeStack {
 		if !exists(filepath.Join(p.Data, fixtureMarker)) {
 			log("DAEDALUS_UPGRADE_FIXTURE is ignored: %s has no %s", p.Data, fixtureMarker)
-			return appStack{NewApp(p)}
+			return appStack{app: NewApp(p)}
 		}
 		return &fixture{p: p, log: log}
 	}

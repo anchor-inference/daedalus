@@ -246,11 +246,17 @@ func TestTheWindowsInstallerBridgesALauncherThatCannotReadTheTag(t *testing.T) {
 			}))
 			defer server.Close()
 			target := filepath.Join(t.TempDir(), "Daedalus")
-			dataHome := t.TempDir()
+			// The script asks .NET for LocalApplicationData. Away from Windows that folder is under
+			// the home directory — ~/.local/share (or XDG_DATA_HOME) on Linux, but ~/Library/Application
+			// Support on macOS, which ignores XDG_DATA_HOME: planting the data under XDG_DATA_HOME
+			// alone put it where the script never looks on a Mac, and the per-user cases found no
+			// installation there. So the script runs with a home of its own, and pwsh itself is asked
+			// where that puts the folder.
+			home := t.TempDir()
+			env := append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
 			data := filepath.Join(target, "data")
 			if c.perUser {
-				// What .NET calls LocalApplicationData away from Windows.
-				data = filepath.Join(dataHome, "Daedalus", "data")
+				data = filepath.Join(localAppData(t, ps, env), "Daedalus", "data")
 			}
 			os.MkdirAll(data, 0o700)
 			os.WriteFile(filepath.Join(data, "mode"), []byte("native\n"), 0o600)
@@ -258,8 +264,8 @@ func TestTheWindowsInstallerBridgesALauncherThatCannotReadTheTag(t *testing.T) {
 			os.WriteFile(filepath.Join(target, "daedalus-desktop.exe"), program, 0o755)
 			report := filepath.Join(t.TempDir(), "report")
 			cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installer)
-			cmd.Env = append(os.Environ(), "DAEDALUS_RELEASES_API="+server.URL, "DAEDALUS_DOWNLOAD_BASE="+server.URL+"/download",
-				"DAEDALUS_DIR="+target, "DAEDALUS_UPGRADE_YES=1", "XDG_DATA_HOME="+dataHome,
+			cmd.Env = append(env, "DAEDALUS_RELEASES_API="+server.URL, "DAEDALUS_DOWNLOAD_BASE="+server.URL+"/download",
+				"DAEDALUS_DIR="+target, "DAEDALUS_UPGRADE_YES=1",
 				helperEnv+"=fake-launcher", "HELPER_VERSION="+c.installed, "HELPER_REPORT="+report)
 			if os.Getenv("PROCESSOR_ARCHITECTURE") == "" {
 				cmd.Env = append(cmd.Env, "PROCESSOR_ARCHITECTURE=AMD64")
@@ -283,4 +289,18 @@ func TestTheWindowsInstallerBridgesALauncherThatCannotReadTheTag(t *testing.T) {
 			}
 		})
 	}
+}
+
+// localAppData is the folder .NET calls LocalApplicationData for a pwsh run with env, asked as
+// install.ps1 asks it: the one the script looks for an installation's moved data in.
+func localAppData(t *testing.T, ps string, env []string) string {
+	t.Helper()
+	cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')")
+	cmd.Env = env
+	out, err := cmd.Output()
+	folder := strings.TrimSpace(string(out))
+	if err != nil || folder == "" {
+		t.Fatalf("pwsh did not say where LocalApplicationData is (%v): %q", err, out)
+	}
+	return folder
 }

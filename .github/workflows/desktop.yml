@@ -397,7 +397,11 @@ jobs:
     needs: [test]
     runs-on: ubuntu-latest
     steps:
+      # The whole history: the seed lists every commit the release's code was built on, which is how
+      # a launcher installed over an older installation tells a checkout behind it from one ahead.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
@@ -406,10 +410,11 @@ jobs:
         run: |
           mkdir -p seed-src
           git archive --format=tar.gz --prefix="daedalus-$GITHUB_SHA/" -o seed-src/daedalus.tar.gz "$GITHUB_SHA"
+          git rev-list "$GITHUB_SHA" > seed-src/daedalus.history
           cd desktop
           go run . make-seed --out "$GITHUB_WORKSPACE/seed" \
             --platforms windows/amd64,darwin/arm64,darwin/amd64,linux/amd64,linux/arm64 \
-            --code ../seed-src/daedalus.tar.gz --code-commit "$GITHUB_SHA"
+            --code ../seed-src/daedalus.tar.gz --code-commit "$GITHUB_SHA" --code-history ../seed-src/daedalus.history
           du -sh ../seed/*
           cat ../seed/manifest.json
       - uses: actions/upload-artifact@v4
