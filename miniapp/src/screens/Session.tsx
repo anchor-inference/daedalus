@@ -39,7 +39,7 @@ import { SavedToMemory } from "../memory/savedchip";
 import { conversationMedia, galleryFor, toolImageSource, toolSource, viewerTarget, type HostSource } from "../mediaroute";
 import { Answer, Composer, ComposerHandle, type ComposerSave } from "../composerbox";
 import type { AgentLangChoice } from "../agentlang";
-import { Approval, QueuedMessage, ReturnedMessage, pendingApproval, queuedAfter, questionsKey, readQueued, readReturned, returnedDraft, returnedNoticeKey, settledIds, withQueued } from "../composer";
+import { Approval, QueuedMessage, ReturnedMessage, helperApproval, pendingApproval, queuedAfter, questionsKey, readQueued, readReturned, returnedDraft, returnedNoticeKey, settledIds, withQueued } from "../composer";
 import { ModelChoice } from "../modelselect";
 import { effortWord } from "../effortselect";
 import { MoveSessionSheet } from "../projects";
@@ -817,9 +817,34 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   );
 
   // A tool call the policy refused, waiting on the operator: the dock above the pill offers it once.
-  const approval = useMemo(
+  const ownApproval = useMemo(
     () => pendingApproval(detail?.messages ?? [], seenCalls, { open: detail?.open_approvals, runId: detail?.run_id }),
     [detail?.messages, seenCalls, detail?.open_approvals, detail?.run_id],
+  );
+  // An open request no refusal of this conversation explains is a quick agent's, asked inside a call
+  // that is still running: its helper is asked what it waits for, and the card is drawn from that.
+  const orphanKeys = !ownApproval && !!detail?.open_approvals?.length;
+  const [helperWait, setHelperWait] = useState<{ helper: string; wait: QuickWait } | null>(null);
+  useEffect(() => {
+    if (!id || !orphanKeys) { setHelperWait(null); return; }
+    let gone = false;
+    let timer: number | undefined;
+    const look = () => {
+      api.get<{ quick_agents?: QuickAgentRow[] }>(`/api/sessions/${encodeURIComponent(id)}/quick-agents`)
+        .then((r) => {
+          if (gone) return;
+          const row = (r?.quick_agents ?? []).find((q) => q.running && q.waiting);
+          setHelperWait(row?.waiting ? { helper: row.session_id, wait: row.waiting } : null);
+        })
+        .catch(() => undefined)
+        .finally(() => { if (!gone) timer = window.setTimeout(look, QUICK_WAIT_MS); });
+    };
+    look();
+    return () => { gone = true; if (timer) window.clearTimeout(timer); };
+  }, [id, orphanKeys]);
+  const approval = useMemo(
+    () => ownApproval ?? (helperWait ? helperApproval(detail?.open_approvals, helperWait.wait, helperWait.helper, seenCalls) : null),
+    [ownApproval, helperWait, detail?.open_approvals, seenCalls],
   );
   // A request answered somewhere else — another device, Telegram, the Chrome panel — or closed by the
   // host leaves this screen at once: the session's own stream does not carry the answer, and an idle

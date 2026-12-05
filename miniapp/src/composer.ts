@@ -314,6 +314,24 @@ type MessageLike = { run_id?: string | null; tool_calls: CallLike[]; tool_result
 
 /** What the host says about the session's requests: the keys still waiting on the operator, and the
  *  newest run it knows of. */
+/**
+ * The request a quick agent made inside the leader's call, as the leader's own card.
+ *
+ * The helper's refusal is in the helper's conversation, not in this one, so reading the end of this
+ * history never finds it: the host listed the key as open, the line under the call said "answer the
+ * request below the conversation", and nothing was there to answer. The key is the open one no refusal
+ * of this conversation accounts for; the call id is made of the helper and the key, so an answer given
+ * here is remembered as any other.
+ */
+export function helperApproval(open: readonly string[] | null | undefined, wait: { kind: string; what: string } | null, helper: string, seen: ReadonlySet<string>): Approval | null {
+  const key = open?.[open.length - 1];
+  if (!key || !wait || wait.kind !== "chrome") return null;
+  const callId = `quick:${helper}:${key}`;
+  if (seen.has(callId)) return null;
+  const reason = wait.what.trim().slice(0, 300);
+  return { key, callId, tool: CHROME_ASK_TOOL, detail: reason, chrome: { name: /«([^»]{1,80})»/.exec(wait.what)?.[1] ?? "Chrome", reason } };
+}
+
 export type ApprovalState = { open: readonly string[] | null | undefined; runId?: string | null };
 
 /**
