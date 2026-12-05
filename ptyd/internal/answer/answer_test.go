@@ -92,7 +92,7 @@ func TestColoursFollowTheTheme(t *testing.T) {
 		Cursor: emulator.RGB{R: 1, G: 2, B: 3}, Palette: []emulator.RGB{{R: 9, G: 9, B: 9}}}
 	e.(emulator.Querier).SetTheme(light)
 	if got := answerAll(e, "\x1b[?996n\x1b]11;?\x07\x1b]4;0;?;1;?\x07", Owner{}); got !=
-		"\x1b[?997;2n\x1b]11;rgb:fafa/fafa/fafa\x1b\\\x1b]4;0;rgb:0909/0909/0909\x1b\\\x1b]4;1;rgb:f0f0/6262/5d5d\x1b\\" {
+		"\x1b[?997;2n\x1b]11;rgb:fafa/fafa/fafa\x1b\\\x1b]4;0;rgb:0909/0909/0909\x1b\\\x1b]4;1;rgb:f8f8/6a6a/6b6b\x1b\\" {
 		t.Fatalf("light theme: %q", got)
 	}
 	if got := answerAll(e, "\x1b]10;#ffffff\x07\x1b]11;#000000\x07\x1b[?996n\x1b]10;?\x07", Owner{}); got !=

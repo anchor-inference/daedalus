@@ -1327,7 +1327,7 @@
    "query": "\u001b]10;?\u001b\\",
    "cols": 80,
    "rows": 24,
-   "reply": "\u001b]10;rgb:eded/eded/efef\u001b\\",
+   "reply": "\u001b]10;rgb:eded/eded/eded\u001b\\",
    "source": "xterm.js browser source, theme = the app's dark fallback"
   },
   {
@@ -1336,7 +1336,7 @@
    "query": "\u001b]11;?\u0007",
    "cols": 80,
    "rows": 24,
-   "reply": "\u001b]11;rgb:0909/0909/0b0b\u001b\\",
+   "reply": "\u001b]11;rgb:1010/1010/1010\u001b\\",
    "source": "xterm.js browser source, theme = the app's dark fallback"
   },
   {
@@ -1345,7 +1345,7 @@
    "query": "\u001b]12;?\u001b\\",
    "cols": 80,
    "rows": 24,
-   "reply": "\u001b]12;rgb:2d2d/d4d4/bfbf\u001b\\",
+   "reply": "\u001b]12;rgb:a9a9/9898/ffff\u001b\\",
    "source": "xterm.js browser source, theme = the app's dark fallback"
   },
   {
@@ -1354,7 +1354,7 @@
    "query": "\u001b]10;?;?\u001b\\",
    "cols": 80,
    "rows": 24,
-   "reply": "\u001b]10;rgb:eded/eded/efef\u001b\\\u001b]11;rgb:0909/0909/0b0b\u001b\\",
+   "reply": "\u001b]10;rgb:eded/eded/eded\u001b\\\u001b]11;rgb:1010/1010/1010\u001b\\",
    "source": "xterm.js browser source, theme = the app's dark fallback"
   },
   {
@@ -1363,7 +1363,7 @@
    "query": "\u001b]4;1;?;200;?\u001b\\",
    "cols": 80,
    "rows": 24,
-   "reply": "\u001b]4;1;rgb:f0f0/6262/5d5d\u001b\\\u001b]4;200;rgb:ffff/0000/d7d7\u001b\\",
+   "reply": "\u001b]4;1;rgb:f8f8/6a6a/6b6b\u001b\\\u001b]4;200;rgb:ffff/0000/d7d7\u001b\\",
    "source": "xterm.js browser source, theme = the app's dark fallback"
   },
   {
