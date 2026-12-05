@@ -15,28 +15,143 @@ import (
 	"time"
 )
 
-func TestOnlyAPlainReleaseTagIsAVersion(t *testing.T) {
-	for tag, ok := range map[string]bool{
-		"desktop-v0.12.0":        true,
-		"desktop-v1.0.0":         true,
-		"desktop-v1.0":           false,
-		"desktop-v1.0.0-preview": false,
-		"desktop-v01.0.0":        false,
-		"v1.0.0":                 false,
-		"dev":                    false,
-		"desktop-v1.0.0.1":       false,
-		"desktop-v1.-1.0":        false,
-		"desktop-v0.0.0-local":   false,
-		"desktop-v+1.0.0":        false,
+func TestAReleaseTagIsAVersion(t *testing.T) {
+	for _, c := range []struct {
+		tag  string
+		ok   bool
+		pre  bool
+		core [3]int
+	}{
+		{"desktop-v0.12.0", true, false, [3]int{0, 12, 0}},
+		{"desktop-v1.0.0", true, false, [3]int{1, 0, 0}},
+		{" desktop-v1.0.0\n", true, false, [3]int{1, 0, 0}},
+		// The candidates: a launcher built from one of these tags must read its own version.
+		{"desktop-v1.0.0-rc.1", true, true, [3]int{1, 0, 0}},
+		{"desktop-v1.0.0-rc.10", true, true, [3]int{1, 0, 0}},
+		{"desktop-v0.16.0-rc1", true, true, [3]int{0, 16, 0}},
+		{"desktop-v1.0.0-preview", true, true, [3]int{1, 0, 0}},
+		{"desktop-v1.0.0-beta.2.x-y", true, true, [3]int{1, 0, 0}},
+		{"desktop-v1.0.0-0", true, true, [3]int{1, 0, 0}},
+		{"desktop-v1.0", false, false, [3]int{}},
+		{"desktop-v01.0.0", false, false, [3]int{}},
+		{"v1.0.0", false, false, [3]int{}},
+		{"1.0.0-rc.1", false, false, [3]int{}},
+		{"dev", false, false, [3]int{}},
+		{"dev-0123456789ab", false, false, [3]int{}},
+		{"desktop-v1.0.0.1", false, false, [3]int{}},
+		{"desktop-v1.-1.0", false, false, [3]int{}},
+		{"desktop-v+1.0.0", false, false, [3]int{}},
+		{"desktop-v1.0.0-", false, false, [3]int{}},
+		{"desktop-v1.0.0-rc.", false, false, [3]int{}},
+		{"desktop-v1.0.0-rc..1", false, false, [3]int{}},
+		{"desktop-v1.0.0-rc.01", false, false, [3]int{}},
+		{"desktop-v1.0.0-rc_1", false, false, [3]int{}},
+		{"desktop-v1.0.0+build.5", false, false, [3]int{}},
+		{"desktop-v1.0.0-rc.1+build.5", false, false, [3]int{}},
+		{"desktop-v1.0.0-rc.1 daedalus@abc", false, false, [3]int{}},
 	} {
-		if got := parseVersion(tag).ok; got != ok {
-			t.Errorf("%s: parsed %v, want %v", tag, got, ok)
+		v := parseVersion(c.tag)
+		if v.ok != c.ok {
+			t.Errorf("%q: parsed %v, want %v", c.tag, v.ok, c.ok)
+			continue
+		}
+		if v.ok && (v.prerelease() != c.pre || [3]int{v.major, v.minor, v.patch} != c.core) {
+			t.Errorf("%q: read as %+v", c.tag, v)
 		}
 	}
-	if !parseVersion("desktop-v0.13.0").newerThan(parseVersion("desktop-v0.12.9")) ||
-		!parseVersion("desktop-v1.0.0").newerThan(parseVersion("desktop-v0.99.99")) ||
-		parseVersion("desktop-v0.12.0").newerThan(parseVersion("desktop-v0.12.0")) {
-		t.Fatal("versions compare wrong")
+}
+
+// The order is semver's precedence, each pair older first.
+func TestVersionsCompareBySemverPrecedence(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"desktop-v0.12.9", "desktop-v0.13.0"},
+		{"desktop-v0.99.99", "desktop-v1.0.0"},
+		{"desktop-v0.26.0", "desktop-v1.0.0-rc.1"},
+		{"desktop-v1.0.0-rc.1", "desktop-v1.0.0"},
+		{"desktop-v1.0.0-rc.1", "desktop-v1.0.0-rc.2"},
+		{"desktop-v1.0.0-rc.2", "desktop-v1.0.0-rc.10"},
+		{"desktop-v1.0.0-rc.1", "desktop-v1.0.0-rc.1.1"},
+		{"desktop-v1.0.0-1", "desktop-v1.0.0-rc"},
+		{"desktop-v1.0.0-alpha", "desktop-v1.0.0-beta"},
+		{"desktop-v1.0.0-beta.11", "desktop-v1.0.0-rc.1"},
+		{"desktop-v1.0.0", "desktop-v1.0.1-rc.1"},
+		{"desktop-v1.0.1-rc.1", "desktop-v1.0.1"},
+	} {
+		older, newer := parseVersion(pair[0]), parseVersion(pair[1])
+		if !older.ok || !newer.ok {
+			t.Fatalf("%v: not versions", pair)
+		}
+		if !newer.newerThan(older) || older.newerThan(newer) || newer.compare(older) != 1 || older.compare(newer) != -1 {
+			t.Errorf("%s is not older than %s", pair[0], pair[1])
+		}
+	}
+	for _, tag := range []string{"desktop-v0.12.0", "desktop-v1.0.0-rc.1"} {
+		if parseVersion(tag).newerThan(parseVersion(tag)) || parseVersion(tag).compare(parseVersion(tag)) != 0 {
+			t.Errorf("%s is newer than itself", tag)
+		}
+	}
+}
+
+// Who is offered what: a stable launcher stable releases only, a launcher on a candidate the final
+// (or anything stable after it) and, while there is no final, a later candidate of its own line.
+func TestACandidateIsOfferedTheFinalOrTheNextCandidate(t *testing.T) {
+	asset, err := platformAsset(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skip(err)
+	}
+	complete := assetsFor(asset, "SHA256SUMS", signatureAsset)
+	release := func(tag string) map[string]any {
+		return map[string]any{"tag_name": tag, "prerelease": parseVersion(tag).prerelease(), "assets": complete}
+	}
+	for _, c := range []struct {
+		name     string
+		running  string
+		releases []map[string]any
+		want     string
+	}{
+		{"a stable launcher is never offered a candidate", "desktop-v0.25.0",
+			[]map[string]any{release("desktop-v1.0.0-rc.1"), release("desktop-v0.25.0")}, ""},
+		{"nor one that GitHub was not told is a pre-release", "desktop-v0.25.0",
+			[]map[string]any{{"tag_name": "desktop-v1.0.0-rc.1", "assets": complete}}, ""},
+		{"a stable launcher still gets the stable release below a candidate", "desktop-v0.25.0",
+			[]map[string]any{release("desktop-v1.0.0-rc.1"), release("desktop-v0.25.1")}, "desktop-v0.25.1"},
+		{"a candidate is offered the next candidate", "desktop-v1.0.0-rc.1",
+			[]map[string]any{release("desktop-v1.0.0-rc.2"), release("desktop-v1.0.0-rc.1")}, "desktop-v1.0.0-rc.2"},
+		{"rc.10 is after rc.9", "desktop-v1.0.0-rc.9",
+			[]map[string]any{release("desktop-v1.0.0-rc.10")}, "desktop-v1.0.0-rc.10"},
+		{"a candidate is offered the final over a later candidate", "desktop-v1.0.0-rc.1",
+			[]map[string]any{release("desktop-v1.0.0-rc.2"), release("desktop-v1.0.0")}, "desktop-v1.0.0"},
+		{"and any stable release after the final", "desktop-v1.0.0-rc.1",
+			[]map[string]any{release("desktop-v1.0.1"), release("desktop-v1.0.0")}, "desktop-v1.0.1"},
+		{"a release older than the candidate is not offered", "desktop-v1.0.0-rc.1",
+			[]map[string]any{release("desktop-v0.26.0")}, ""},
+		{"nor an earlier candidate", "desktop-v1.0.0-rc.2",
+			[]map[string]any{release("desktop-v1.0.0-rc.1")}, ""},
+		{"nor a candidate of another line", "desktop-v1.0.0-rc.1",
+			[]map[string]any{release("desktop-v1.1.0-rc.1")}, ""},
+		{"a final still uploading leaves the candidate waiting for it", "desktop-v1.0.0-rc.1",
+			[]map[string]any{{"tag_name": "desktop-v1.0.0", "assets": assetsFor("SHA256SUMS")}, release("desktop-v1.0.0-rc.2")}, ""},
+		{"a plain tag marked a pre-release by hand is offered to nobody", "desktop-v1.0.0-rc.1",
+			[]map[string]any{{"tag_name": "desktop-v1.0.0", "prerelease": true, "assets": complete}}, ""},
+		{"a draft candidate is not offered", "desktop-v1.0.0-rc.1",
+			[]map[string]any{{"tag_name": "desktop-v1.0.0-rc.2", "draft": true, "prerelease": true, "assets": complete}}, ""},
+		{"the final is not offered its next candidate", "desktop-v1.0.0",
+			[]map[string]any{release("desktop-v1.0.1-rc.1")}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			releaseServer(t, c.releases)
+			offer, _, err := FindUpgrade(context.Background(), c.running)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if offer != nil {
+				got = offer.To
+			}
+			if got != c.want {
+				t.Fatalf("%s was offered %q, want %q", c.running, got, c.want)
+			}
+		})
 	}
 }
 

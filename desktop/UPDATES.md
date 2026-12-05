@@ -50,9 +50,12 @@ goes dark for the length of an upgrade.
 ## Finding out
 
 - A running launcher checks the repository's releases 30 s after it starts and every 12 h after
-  that, anonymously, at `https://api.github.com/repos/<owner>/<repo>/releases`. Only a plain
-  `desktop-vX.Y.Z` tag counts, newer than the running one, not a draft, not a prerelease, and with
-  this machine's archive **and** `SHA256SUMS` attached.
+  that, anonymously, at `https://api.github.com/repos/<owner>/<repo>/releases`. A release counts
+  when it is newer than the running one by semver precedence, not a draft, and has this machine's
+  archive **and** `SHA256SUMS` attached. A stable launcher counts only a plain `desktop-vX.Y.Z` tag
+  that is not marked a prerelease. A launcher on a release candidate (`desktop-v1.0.0-rc.1`) counts
+  those too — `1.0.0` is newer than `1.0.0-rc.1` — and, while no such stable release is out, a
+  later candidate of its own version (`rc.2`); never a candidate of another version.
 - What the operator sees — every one of them with the **exact command for this machine**, the
   launcher's own path and data folder quoted for its shell (`'…/daedalus-desktop' upgrade --data
   '…/data'`, on Windows `& '…\daedalus-desktop.exe' upgrade --data '…\data'`):
@@ -391,8 +394,8 @@ pull over a rolled-back image (pinned image tags do that).
 
 `install.sh` (macOS, Linux) and `install.ps1` (Windows) do the same thing:
 
-- pick the release the launcher would: the highest plain `desktop-vX.Y.Z` that is neither a draft
-  nor a prerelease (`install.sh` reads the listing without a JSON parser, whatever the order of its
+- pick the release a stable launcher would: the highest plain `desktop-vX.Y.Z` that is neither a draft
+  nor a prerelease, so never a release candidate (`install.sh` reads the listing without a JSON parser, whatever the order of its
   keys; tested with GitHub's order, sorted keys, and three awks);
 - download the archive and `SHA256SUMS` and compare;
 - **fresh folder**: unpack into `./Daedalus` (`DAEDALUS_DIR`);

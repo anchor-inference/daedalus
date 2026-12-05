@@ -97,3 +97,18 @@ def test_offline_command_writes_evidence_and_refuses_mismatch(tmp_path):
     assert failed.returncode != 0
     assert "version_mismatch" in failed.stderr
     assert json.loads(output.read_text()) == evidence
+
+
+def test_a_release_candidate_is_recorded_on_its_own_channel(tmp_path):
+    package, launcher = fixture(tmp_path, "desktop-v1.0.0-rc.1")
+    evidence = MODULE.record(
+        package, launcher, "linux-amd64", "candidate", "desktop-v1.0.0-rc.1", MODULE.CHECKS, system="Linux", machine="x86_64"
+    )
+    assert evidence["observed_version"] == "desktop-v1.0.0-rc.1"
+    assert evidence["channel"] == "candidate"
+    assert evidence["stable_eligible"] is False
+
+    with pytest.raises(MODULE.InvalidEvidence, match="invalid_channel"):
+        MODULE.record(package, launcher, "linux-amd64", "stable", "desktop-v1.0.0-rc.1", system="Linux", machine="x86_64")
+    with pytest.raises(MODULE.InvalidEvidence, match="invalid_version"):
+        MODULE.record(package, launcher, "linux-amd64", "candidate", "desktop-v1.0.0-rc..1", system="Linux", machine="x86_64")

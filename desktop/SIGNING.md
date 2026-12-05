@@ -75,7 +75,8 @@ preview — is signed before it is published, like every release after it.
    launcher's `upgrade` installs from, and `SHA256SUMS` over all of them into a **draft** release,
    and signs nothing. It refuses to touch a release that is already published: new files under a
    signature over the old `SHA256SUMS` would be refused everywhere, and replacing both is a new
-   release.
+   release. A release candidate's tag, `desktop-vX.Y.Z-rc.N`, goes the same way, and its draft is
+   marked a pre-release.
 2. **Sign, on the operator's machine** — with `gh` signed in and `minisign` installed:
 
    ```sh

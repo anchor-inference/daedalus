@@ -166,6 +166,8 @@ function Install-Daedalus {
 
     Write-Host "Looking for the newest desktop release of $repo..."
     $releases = Invoke-RestMethod -UseBasicParsing -Uri "$api/releases?per_page=30" -Headers @{ 'User-Agent' = 'daedalus-install' }
+    # As a stable launcher chooses (release.go): a release candidate (desktop-v1.0.0-rc.1, marked a
+    # prerelease) is never chosen, and the plain tags left are the only ones [version] can read.
     $release = @($releases) |
         Where-Object { -not (Prop $_ 'draft') -and -not (Prop $_ 'prerelease') -and "$(Prop $_ 'tag_name')" -match '^desktop-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' } |
         Sort-Object { [version]($_.tag_name -replace '^desktop-v', '') } -Descending |
