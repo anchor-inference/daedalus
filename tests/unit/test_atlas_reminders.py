@@ -231,9 +231,12 @@ async def test_quiet_hours_hold_the_briefs_telegram_and_push_until_they_end_and_
     push says only that the brief is ready while Telegram carries the outside text."""
     await planted(store)
     host = Host(db)
-    # Noon of today, so the quiet hours end the same day whatever the clock says when the suite runs.
-    now = datetime.now(UTC).replace(hour=12, minute=0)
-    host.config.notifications.quiet_hours = "11:00-14:00"
+    # An hour of today whose quiet hours end the same day, and far from the hour the suite runs at: the
+    # brief's delivery is asked with this "now", but the router that sends the push reads the real clock,
+    # so with the quiet hours fixed around noon the push was held whenever the suite itself ran inside them.
+    hour = 18 if 9 <= datetime.now(UTC).hour <= 14 else 12
+    now = datetime.now(UTC).replace(hour=hour, minute=0)
+    host.config.notifications.quiet_hours = f"{hour - 1}:00-{hour + 2}:00"
     host.config.atlas.brief_telegram = True
     host.config.atlas.brief_push = True
     await brief_stored(host, store)
