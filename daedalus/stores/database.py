@@ -5051,6 +5051,47 @@ async def _update_drain_core_version(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _update_drain_core_version))
 
+
+# The Antigravity provider is gone: it reached a Google subscription through an internal API by
+# presenting as Google's own client, and Google disables the accounts it catches doing that. What only
+# served that route leaves with it: the subscription's quota readings (a forecast for a plan nothing
+# can reach), the context windows its model list reported, and the check results and broken marks of
+# its presets, which would go on reading "ok" for a route that no longer answers. What happened stays:
+# messages, usage and cost rows and failure observations keep naming the provider and its models, so an
+# old conversation still opens and says which model answered. The logins themselves were never in this
+# database (the key proxy read them from the CLI's folder), and the operator's presets live in
+# config.toml, left as he wrote them: without the provider they are presets of an endpoint that is not
+# configured, which no automatic choice takes and a run on them refuses by name.
+GONE_PROVIDER = "antigravity"
+
+
+async def _drop_antigravity(conn: aiosqlite.Connection) -> None:
+    await conn.execute("DELETE FROM quota_samples WHERE account = ? OR account LIKE ?", (GONE_PROVIDER, GONE_PROVIDER + "@%"))
+    for key in ("context_windows", "model_health"):
+        row = await (await conn.execute("SELECT value FROM kv WHERE key = ?", (key,))).fetchone()
+        try:
+            data = json.loads(row[0]) if row is not None else None
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        before = json.dumps(data, sort_keys=True)
+        if key == "context_windows":
+            for table in ("listed", "refused"):
+                if isinstance(data.get(table), dict):
+                    data[table].pop(GONE_PROVIDER, None)
+        else:
+            if isinstance(data.get("broken"), list):
+                data["broken"] = [mark for mark in data["broken"] if not (isinstance(mark, dict) and mark.get("provider") == GONE_PROVIDER)]
+            if isinstance(data.get("checks"), dict):
+                # Checks are kept by preset id, and a preset's id is ``<provider>.<model>`` unless renamed by hand.
+                data["checks"] = {pid: check for pid, check in data["checks"].items() if not str(pid).startswith(GONE_PROVIDER + ".")}
+        if json.dumps(data, sort_keys=True) != before:
+            await conn.execute("UPDATE kv SET value = ? WHERE key = ?", (json.dumps(data), key))
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _drop_antigravity))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

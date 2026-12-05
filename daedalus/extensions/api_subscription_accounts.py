@@ -38,7 +38,6 @@ LOGINS = {
     "claude": (".claude", "CLAUDE_CONFIG_DIR"),
     "codex": (".codex", "CODEX_HOME"),
     "grok": (".grok", "GROK_HOME"),
-    "antigravity": (".gemini/antigravity-cli", ""),
 }
 SIGN_IN_ENV = "host"
 """Where the sign-in terminal opens: the operator's machine, whose home the key proxy reads the logins from
@@ -83,20 +82,11 @@ def account_home(home: str, upstream: str, account: str) -> str:
 
 
 def _sign_in_argv(upstream: str, account: str, home: str) -> list[str]:
-    if upstream == "antigravity":
-        if account == DEFAULT_ACCOUNT:
-            return ["agy"]
-        return ["agy", "--app-data-dir", account_home(home, upstream, account)]
     return list(tooling(upstream).sign_in)
 
 
 def sign_in_command(upstream: str, account: str, home: str) -> str:
     """The sign-in as one line the operator can run in a terminal of their own, when none can be opened here."""
-    if upstream == "antigravity":
-        if account == DEFAULT_ACCOUNT:
-            return "agy"
-        path = account_home(home or "~", upstream, account)
-        return f'agy --app-data-dir "{path}"'
     argv = " ".join(tooling(upstream).sign_in)
     if account == DEFAULT_ACCOUNT:
         return argv

@@ -46,10 +46,10 @@ CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 SHOTS = Path(os.environ["SHOTS"]) if os.environ.get("SHOTS") else None
 WORDS = {"en": {"resets": "Resets", "in": "in ", "unmetered": "unmetered", "usage": "Usage", "hours": "5 hours", "weekly": "Weekly"},
          "ru": {"resets": "Обновится", "in": "через ", "unmetered": "без оплаты", "usage": "Расход", "hours": "5 часов", "weekly": "Неделя"}}
-# Three windows with long names, the way Google's subscription reports them through the key proxy.
-GOOGLE_WINDOWS = [("Gemini 3.5 Pro (high and low)", 6), ("Gemini 4 Argon (preview, shared)", 6), ("Claude / GPT-OSS on Antigravity", 0)]
-GOOGLE = {"provider": "antigravity", "today": {"calls": 4, "input_tokens": 1000, "output_tokens": 200, "cost_usd": 0},
-          "subscription": {"logged_in": True, "plan": "pro", "windows": [{"name": name, "used_percent": used, "resets_at": shots.ahead(hours=2, minutes=14 + i)} for i, (name, used) in enumerate(GOOGLE_WINDOWS)]},
+# Three windows with long names, the way a plan that limits each model reports them through the key proxy.
+LONG_WINDOWS = [("DeepSeek V4.1 Flash (high and low)", 6), ("GLM 5.3 Thinking (preview, shared)", 6), ("Kimi K3 / Qwen 3.8 on OpenCode Go", 0)]
+LONG = {"provider": "opencode", "today": {"calls": 4, "input_tokens": 1000, "output_tokens": 200, "cost_usd": 0},
+          "subscription": {"logged_in": True, "plan": "pro", "windows": [{"name": name, "used_percent": used, "resets_at": shots.ahead(hours=2, minutes=14 + i)} for i, (name, used) in enumerate(LONG_WINDOWS)]},
           "balance": None}
 # The browser's own measure of a cut: text wider than its box, or a box that clips its first line.
 CUT = "e => e.scrollWidth > e.clientWidth + 1"
@@ -337,12 +337,12 @@ def run() -> int:
                     problems.append(f"{where}: the Usage tool does not draw the windows with the same lines")
             context.close()
 
-            # Google's subscription: a long provider name and three long window names, none of them cut
-            # in the 520 px panel, the 410 px one or the phone's sheet.
-            for size, name in (((1920, 1080), "google"), ((1366, 768), "google-1366"), ((390, 844), "google-phone")):
+            # A plan with a long provider name and three long window names, none of them cut in the
+            # 520 px panel, the 410 px one or the phone's sheet.
+            for size, name in (((1920, 1080), "long"), ((1366, 768), "long-1366"), ((390, 844), "long-phone")):
                 where = f"{lang} {name}"
-                context, page = overview(browser, lang, GOOGLE, name, size=size, detail=lambda d: {**d, "provider": "antigravity", "model": "gemini-3.5-pro"})
-                problems += usage_block(page, where, words, "Google (Antigravity)", [(label, used / 100) for label, used in GOOGLE_WINDOWS], plan="Pro")
+                context, page = overview(browser, lang, LONG, name, size=size, detail=lambda d: {**d, "provider": "opencode", "model": "deepseek-v4.1-flash"})
+                problems += usage_block(page, where, words, "OpenCode Go", [(label, used / 100) for label, used in LONG_WINDOWS], plan="Pro")
                 context.close()
 
             where = f"{lang} near the limit"

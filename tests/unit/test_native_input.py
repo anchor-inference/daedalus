@@ -365,15 +365,6 @@ async def test_codex_route_sends_the_picture_as_an_input_image_after_the_output(
                for item in after for part in (item.get("content") or []) if isinstance(part, dict))
 
 
-async def test_gemini_route_sends_the_picture_as_inline_data(session: Any) -> None:
-    antigravity = _keyproxy("antigravity")
-    request = antigravity.chat_to_antigravity(await _image_body(session), project="p")
-    contents = request["request"]["contents"]
-    parts = [part for content in contents for part in content.get("parts", [])]
-    assert any(part.get("functionResponse") for part in parts)
-    assert any(part.get("inlineData", {}).get("mimeType") == "image/png" for part in parts)
-
-
 async def test_openrouter_and_plain_servers_get_the_carrier_turn_as_it_is(session: Any) -> None:
     body = await _image_body(session)
     carrier = _carrier(body["messages"])

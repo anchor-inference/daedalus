@@ -31,7 +31,7 @@ CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 ROUNDS = 30
 THROTTLE = 4
 LONGEST_TASK_MS = 1000
-PROVIDERS = ["deepseek", "claude", "anthropic", "openai", "codex", "google", "antigravity", "openrouter", "opencode", "zai", "grok", "vllm", "ollama", "lmstudio"]
+PROVIDERS = ["deepseek", "claude", "anthropic", "openai", "codex", "google", "openrouter", "opencode", "zai", "grok", "vllm", "ollama", "lmstudio"]
 
 
 def catalogue() -> dict:

@@ -22,8 +22,8 @@ cache it costs (the same reasoning, and the same numbers, as ``[tools.results]``
 never touched: the run in flight is still working from what it just wrote, and an ``Edit``'s
 ``old_string`` is written from it.
 
-Where: only where nothing after the cut carries signed reasoning. Claude (login and key), Codex and
-Antigravity replay the model's thinking as ``reasoning_details`` signed over the conversation before it;
+Where: only where nothing after the cut carries signed reasoning. Claude (login and key) and Codex
+replay the model's thinking as ``reasoning_details`` signed over the conversation before it;
 a change ahead of such a block is refused as "bound to a different conversation", and the key proxy then
 drops that thinking and every later block and asks again. So on those routes, with thinking replayed,
 nothing is cut; on every other route (DeepSeek, OpenRouter, OpenCode, local servers) and on those routes

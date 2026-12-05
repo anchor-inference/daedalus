@@ -2,7 +2,7 @@
 
 Real-world mimicry with textured surfaces, 3D effects, and familiar physical metaphors for intuitive digital interfaces.
 
-# Skeumorphism Design System Skill (Antigravity)
+# Skeumorphism Design System Skill
 
 ## Mission
 

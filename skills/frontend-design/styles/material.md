@@ -2,7 +2,7 @@
 
 Google's Material Design with layered surfaces, dynamic theming, built-in motion, and responsive cross-platform patterns.
 
-# Material Design System Skill (Antigravity)
+# Material Design System Skill
 
 ## Mission
 

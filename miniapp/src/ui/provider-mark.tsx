@@ -7,11 +7,11 @@ import { ICON_STROKE } from "../icons";
 const NAMES: Record<string, string> = {
   anthropic:"Anthropic", claude:"Anthropic", openai:"OpenAI", deepseek:"DeepSeek",
   codex:"OpenAI / Codex", grok:"xAI", xai:"xAI", opencode:"OpenCode Go", openrouter:"OpenRouter", zai:"Z.ai", zhipu:"Z.ai",
-  google:"Google", gemini:"Google", antigravity:"Google", vllm:"vLLM", llamacpp:"llama.cpp", ollama:"Ollama",
+  google:"Google", gemini:"Google", vllm:"vLLM", llamacpp:"llama.cpp", ollama:"Ollama",
 };
 
 /** The families with a mark of their own; every other endpoint is a letter tile when named. */
-const BRANDS = new Set(["anthropic", "claude", "openai", "codex", "deepseek", "google", "gemini", "antigravity", "openrouter", "opencode", "zai", "zhipu", "grok", "xai"]);
+const BRANDS = new Set(["anthropic", "claude", "openai", "codex", "deepseek", "google", "gemini", "openrouter", "opencode", "zai", "zhipu", "grok", "xai"]);
 
 function family(id: string, kind?: string): string {
   const key = id.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -58,7 +58,7 @@ const DRAWINGS: Record<string, ReactNode> = {
   anthropic: ANTHROPIC, claude: ANTHROPIC,
   deepseek: <path d="M4 12c1-5 7-7 12-3l4-3v6c0 5-5 8-10 6-3-1-5-3-6-6zM8 11h.01M11 7l-1-3M13 17l-2 3" />,
   openai: OPENAI, codex: OPENAI,
-  google: GOOGLE, gemini: GOOGLE, antigravity: GOOGLE,
+  google: GOOGLE, gemini: GOOGLE,
   openrouter: <path d="M4 12h6l8-7M10 12l8 7M14 5h4v4M14 19h4v-4" />,
   opencode: <path d="M9 6l-6 6 6 6M15 6l6 6-6 6M14 4l-4 16" />,
   zai: ZAI, zhipu: ZAI,
