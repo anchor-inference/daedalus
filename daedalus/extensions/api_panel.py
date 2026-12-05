@@ -253,7 +253,7 @@ def register(api: FastAPI, app: Application, *, new_body: type[BaseModel]) -> No
                     "title": row["title"],
                     "status": row["status"],
                     "last_message_at": row["last_message_at"],
-                    "needs_you": row["status"] in ("waiting", "failed") or waits_for_operator(manager.live_state(row["id"])),
+                    "needs_you": row["status"] in ("waiting", "failed") or waits_for_operator(manager.live_state(row["id"]), helpers=int(row.get("helpers_waiting") or 0)),
                     "group": group_id(Owner("session", row["id"], session_id=row["id"]), env=USER, chrome=device),
                 }
                 for row in rows

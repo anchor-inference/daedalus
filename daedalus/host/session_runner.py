@@ -100,6 +100,7 @@ from daedalus.host import (
     attached_files,
     call_scope,
     capabilities,
+    escalation,
     guest_turns,
     launcher_bridge,
     nested_rules,
@@ -2317,6 +2318,7 @@ class SessionManager:
         rows = await self.sessions.list_sessions(TENANT, limit=limit, ids=ids)
         projects = await self.projects.by_session()
         kinds = await self.sessions.kinds([session.id for session in rows] if ids is not None else None)
+        under = escalation.counts_under(self)
         out: list[dict[str, Any]] = []
         for session in rows:
             if prompt_coach.hidden(session.metadata):
@@ -2325,10 +2327,15 @@ class SessionManager:
                 continue
             state = self._states.get(session.id)
             status = _status_word(state) if state is not None else "idle"
-            if status in ("idle", "failed") and (state.metadata if state is not None else session.metadata).get("policy_pending"):
+            if status in ("idle", "failed") and ((state.metadata if state is not None else session.metadata).get("policy_pending") or under.get(session.id)):
                 # A turn that ended on a refusal waits on the operator as surely as one parked on a
                 # question, and the lists are where they look for what waits on them. Only here: the
                 # session's own status keeps meaning a question, which a message sent now would answer.
+                # A helper's request counts for the conversation above it: the helper is in no list.
+                status = "waiting"
+            elif status == "running" and under.get(session.id):
+                # A leader sitting in the call of a helper that waits on the operator goes nowhere until
+                # they answer, so the lists say it waits for them rather than that it works.
                 status = "waiting"
             out.append(
                 {
@@ -2342,6 +2349,7 @@ class SessionManager:
                     "project_id": projects.get(session.id),
                     "kind": kinds.get(session.id, "chat"),
                     "controlling": self.control_marks.of(session.id),
+                    "helpers_waiting": under.get(session.id, 0),
                 }
             )
         return out
@@ -8537,7 +8545,9 @@ class SessionManager:
             return False
         pending = dict(state.metadata.get("policy_pending") or {})
         fresh = key not in pending
-        pending[key] = {**(extra or {}), "tool": tool, "text": self.redactor.redact(text)[:800], "at": datetime.now(UTC).isoformat(), "on_answer": on_answer}
+        # The card is kept with the request, not only announced: the leader's screen draws a helper's
+        # request from this list, and the helper's transcript, where the ask is, is not read there.
+        pending[key] = {**(extra or {}), "tool": tool, "text": self.redactor.redact(text)[:800], "at": datetime.now(UTC).isoformat(), "on_answer": on_answer, **({"card": card} if card else {})}
         for meta in (state.metadata, state.session.metadata):
             meta["policy_pending"] = dict(list(pending.items())[-20:])
         self._spawn_background(self.sessions.update_metadata(session_id, state.session.metadata), f"operator-ask:{session_id}")
@@ -8641,7 +8651,7 @@ class SessionManager:
         # A rule about the machine itself (the operator's home, the installation) is answered in the
         # app, never from a lock screen: whoever holds the phone should not be the whole check.
         elevated = decision.rule.startswith("host.") or agent_talk.touch_of(state.metadata) is not None
-        return {
+        payload: dict[str, Any] = {
             "request_id": decision.key,
             "request_ref": f"policy:{state.session.id}:{decision.key}",
             "kind": "policy",
@@ -8652,6 +8662,18 @@ class SessionManager:
             "quick": not elevated,
             "telegram": self._telegram_delivers(state),
         }
+        # A helper's request is told as the conversation the operator knows, with who in it asks: the
+        # helper's own title ("[sub] lint") named a chat they never opened, and its link led there.
+        asker = self._states.get(str(refused.get("asked_by") or "")) or state
+        if asker.metadata.get("subagent_of"):
+            root_id = escalation.root_of_live(self, asker.session.id)
+            root = self._states.get(root_id)
+            name = escalation.name_of(asker.metadata, asker.session.title)
+            payload["asker"] = {"session_id": asker.session.id, "name": name, "kind": escalation.kind_of(asker.metadata, top=False)}
+            payload["root_session_id"] = root_id
+            if root is not None and root_id != asker.session.id:
+                payload["title"] = f"{root.session.title} · {name}"
+        return payload
 
     @staticmethod
     def _approval_key(key: str) -> str:
