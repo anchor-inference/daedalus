@@ -63,8 +63,6 @@ RUN apt-get update \
 
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-# The lock names the core's wheel by a path under vendor/ until it names a release URL.
-COPY vendor ./vendor
 # The last step stamps the environment with what it was built for. The runtime mounts a volume over
 # /srv/venv and Docker seeds it from here, so the first start finds the stamp already matching the checkout
 # and runs no uv at all; a checkout that later declares different dependencies no longer matches it, and
