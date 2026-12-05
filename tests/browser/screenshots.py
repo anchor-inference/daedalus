@@ -195,7 +195,11 @@ def listing(view: str = "all") -> dict:
         "working": lambda s: s["status"] in ("running", "waiting", "compacting"),
         "archive": lambda s: s.get("archived"),
     }.get(view, lambda s: not s.get("archived"))
-    return {"sessions": [s for s in SESSIONS if keeps(s)], "projects": folders}
+    # The README's hero (``stub.settled``) is a finished conversation: the host words the row and the
+    # Details panel from the one run state, so the row says the chat is idle as the panel does. Every
+    # other picture keeps the bakery chat working in the list, as the browser and sidebar pictures need.
+    rows = [s | {"status": "idle", "run_id": None} if s["id"] == S1 and getattr(stub, "settled", False) else s for s in SESSIONS]
+    return {"sessions": [s for s in rows if keeps(s)], "projects": folders}
 
 # The bakery chat is the README's first picture, in both languages: the Russian set reads the same
 # work in Russian, where an English conversation under Russian chrome read as a half-translated app.
@@ -2099,7 +2103,9 @@ def run_workspace() -> int:
         desk.add_init_script("try { localStorage.setItem('daedalus.session.panel', 'details'); localStorage.setItem('agents.groupBy', 'workspace'); } catch (e) {}")
         page = desk.new_page()
         page.route("**/api/**", stub)
+        stub.settled = True  # type: ignore[attr-defined]
         shot(page, "session", f"agents/{S1}", wait=".chat-scroll .timeline", before=expand_steps, settle=300)
+        stub.settled = False  # type: ignore[attr-defined]
         shot(page, "session-panel-files", f"agents/{S1}", before=open_panel_files)
         shot(page, "session-panel-preview", f"agents/{S1}", before=open_panel_preview)
         workspace_shots(page)
@@ -2734,7 +2740,14 @@ def run_atlas() -> int:
 
         shot(page, "atlas-mode-menu", "agents", wait="nav.sidebar .sb-mode", before=mode_menu, settle=500)
         shot(page, "atlas-settings", "atlas/settings", wait=".atlas-settings [data-alpha-note]", settle=900)
-        for name, route, wait in (("atlas-today", "atlas", ".atlas-today-day"), ("atlas-stream", "atlas/sources/incoming", ".atlas-drop"),
+        # The conversation opens at its newest end, which cut the day's first card off at the top of
+        # the picture; the page is shown from its start, as the docs speak of it card by card.
+        def from_top(pg: Page) -> None:
+            pg.wait_for_timeout(900)
+            pg.evaluate("() => document.querySelectorAll('.atlas-today .chat-scroll').forEach((el) => { el.scrollTop = 0; })")
+
+        shot(page, "atlas-today", "atlas", wait=".atlas-today-day", before=from_top, settle=600)
+        for name, route, wait in (("atlas-stream", "atlas/sources/incoming", ".atlas-drop"),
                                   ("atlas-wiki", "atlas/memory/pages/tokyo-trip-2027", ".atlas-article"), ("atlas-graph", "atlas/memory/graph", ".atlas-graph-canvas canvas"),
                                   ("atlas-journal", "atlas/memory/journal", ".atlas-run"), ("atlas-people", "atlas/people", ".atlas-person-pane"),
                                   ("atlas-timeline", "atlas/timeline", ".atlas-episode"), ("atlas-sources", "atlas/sources/telegram", ".atlas-src-card")):
@@ -2743,7 +2756,7 @@ def run_atlas() -> int:
         phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
         page.route("**/api/**", stub)
-        shot(page, "phone-atlas-today", "atlas", wait=".atlas-daycard", settle=900)
+        shot(page, "phone-atlas-today", "atlas", wait=".atlas-daycard", before=from_top, settle=600)
         shot(page, "phone-atlas-stream", "atlas/sources/incoming", wait=".atlas-drop", settle=900)
         phone.close()
         browser.close()
@@ -2862,7 +2875,9 @@ def run() -> int:
         opened.close()
         page = desk.new_page()
         page.route("**/api/**", stub)
+        stub.settled = True  # type: ignore[attr-defined]
         shot(page, "session", f"agents/{S1}", wait=".chat-scroll .timeline", before=expand_steps, settle=300)
+        stub.settled = False  # type: ignore[attr-defined]
         shot(page, "session-panel-files", f"agents/{S1}", wait=".chat-scroll .timeline", before=open_panel_files, settle=800)
         shot(page, "session-panel-preview", f"agents/{S1}", wait=".chat-scroll .timeline", before=open_panel_preview, settle=1200)
         workspace_shots(page)
