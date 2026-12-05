@@ -29,10 +29,15 @@ def record(package, launcher, target, channel, expected_version, passed=(), *, s
     """Bind observed version and lifecycle checks to package bytes and runner architecture."""
     if target not in TARGETS:
         raise InvalidEvidence("unsupported_target")
-    if channel not in ("stable", "canary"):
+    if channel not in ("stable", "candidate", "canary"):
         raise InvalidEvidence("invalid_channel")
-    if not re.fullmatch(r"(?:desktop-v\d+\.\d+\.\d+|dev-[0-9a-f]{12})", expected_version):
+    # A release candidate's tag carries a pre-release after the patch number (desktop-v1.0.0-rc.1);
+    # refusing it here failed the candidate's packaging after every installer had been built.
+    if not re.fullmatch(r"(?:desktop-v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|dev-[0-9a-f]{12})", expected_version):
         raise InvalidEvidence("invalid_version")
+    # A candidate is never evidence for a stable package.
+    if channel == "stable" and "-" in expected_version.removeprefix("desktop-v"):
+        raise InvalidEvidence("invalid_channel")
     if set(passed) - set(CHECKS):
         raise InvalidEvidence("invalid_check")
     package = Path(package)

@@ -221,6 +221,44 @@ func TestTheReleaseIsSignedTheWayTheLauncherVerifies(t *testing.T) {
 	}
 }
 
+// The script signs exactly the tags the launcher reads as versions: a candidate's tag included, since
+// a candidate the operator cannot sign is a candidate nobody can install. Each one it takes is signed
+// over that tag, and the signature holds for it.
+func TestTheScriptSignsTheTagsTheLauncherReads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sign-release.sh is run on the operator's Unix machine")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := base64.StdEncoding.EncodeToString(append(append([]byte("Ed"), []byte("key00001")...), pub...))
+	keyFile := filepath.Join(t.TempDir(), "daedalus.key")
+	os.WriteFile(keyFile, []byte("key00001 "+hex.EncodeToString(priv.Seed())+"\n"), 0o600)
+	tools := signTools(t, true)
+	for _, tag := range []string{
+		"desktop-v1.0.0-rc.1", "desktop-v1.0.0-rc.10", "desktop-v0.16.0-rc1", "desktop-v1.0.0-0", "desktop-v1.0.0-x-y.2",
+		"desktop-v1.0.0-rc.01", "desktop-v1.0.0-00", "desktop-v1.0.0-rc..1", "desktop-v1.0.0-", "desktop-v1.0.0-rc_1",
+		"desktop-v1.0.0-rc.1+build", "desktop-v1.0", "desktop-v01.0.0",
+	} {
+		r := newSignRun(t, public)
+		out, err := r.run(t, tools, tag, keyFile)
+		if !parseVersion(tag).ok {
+			if err == nil || !strings.Contains(out, "is not a desktop-vX.Y.Z tag") || len(r.uploaded()) > 0 {
+				t.Errorf("%s: signed a tag the launcher does not read (%v):\n%s", tag, err, out)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: refused (%v):\n%s", tag, err, out)
+			continue
+		}
+		if checked, err := verifyRelease(releaseMessage(tag, r.sums), r.uploaded(), []string{public}); !checked || err != nil {
+			t.Errorf("%s: the uploaded signature does not verify over the tag: %v", tag, err)
+		}
+	}
+}
+
 // The real minisign, when it is installed: a key made for the run, no password.
 func TestTheReleaseIsSignedByTheRealMinisign(t *testing.T) {
 	if runtime.GOOS == "windows" {

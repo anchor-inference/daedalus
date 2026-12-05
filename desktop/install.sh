@@ -80,10 +80,11 @@ else
   asset="daedalus-desktop-linux-$arch.tar.gz"
 fi
 
-# The newest release whose tag names the launcher, chosen exactly as the launcher's own check
+# The newest release whose tag names the launcher, chosen exactly as a stable launcher's own check
 # chooses (release.go): a plain desktop-vX.Y.Z tag with no leading zeros, not a draft, not a prerelease, and the highest
 # version - not the first in the listing, which is ordered by date and puts a backport of an older
-# line above a newer release. The listing is JSON and this has no JSON parser: it is cut at commas
+# line above a newer release. A release candidate (desktop-v1.0.0-rc.1) is never chosen: whoever
+# wants one takes it from the release page, and only its own launcher is then offered the next. The listing is JSON and this has no JSON parser: it is cut at commas
 # and at braces, and "tag_name", "draft" and "prerelease" are read from the stretch between two
 # braces, in whatever order they come - in a release object they sit between the nested objects
 # (author, assets), never inside them. Escaped quotes (inside a release's text) never match.

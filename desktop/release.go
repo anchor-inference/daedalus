@@ -17,7 +17,8 @@ import (
 	"time"
 )
 
-// A release of the launcher is a GitHub release whose tag is desktop-v<major>.<minor>.<patch>. The
+// A release of the launcher is a GitHub release whose tag is desktop-v<major>.<minor>.<patch>, or
+// desktop-v<major>.<minor>.<patch>-<pre-release> for a candidate (semver below). The
 // launcher asks for the list the same way install.sh does, anonymously, and never installs what it
 // finds on its own: the check only tells the operator, and `daedalus-desktop upgrade` is what
 // installs — after a yes, and with the data protected first (protect.go, upgrade.go).
@@ -63,10 +64,17 @@ type ReleaseAsset struct {
 	Size int64  `json:"size"`
 }
 
-// semver is major.minor.patch. A tag with anything after the patch number — -rc1, -preview — is a
-// prerelease and is never offered as an upgrade: an operator who wants one installs it by hand.
+// semver is major.minor.patch with an optional pre-release after a hyphen — desktop-v1.0.0-rc.1 —
+// compared by semver's precedence: a pre-release sorts below its own release (1.0.0-rc.1 < 1.0.0)
+// and above everything with a lower core (0.26.0 < 1.0.0-rc.1); between two pre-releases of one core
+// the dot-separated identifiers decide, numbers numerically and below any word (rc.2 < rc.10). A
+// launcher built from a candidate tag has to read its own version: when it could not, it called
+// itself "not a release build" and was never offered the final release or the next candidate.
+// Build metadata (+…) is not accepted: no release tag carries it, and semver would have it ignored
+// in the comparison, which would make two different tags equal.
 type semver struct {
 	major, minor, patch int
+	pre                 []string
 	ok                  bool
 }
 
@@ -75,30 +83,116 @@ func parseVersion(tag string) semver {
 	if !found {
 		return semver{}
 	}
-	parts := strings.Split(rest, ".")
+	core, pre, hasPre := strings.Cut(rest, "-")
+	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
 		return semver{}
 	}
 	numbers := [3]int{}
 	for i, part := range parts {
-		// Digits only: Atoi takes a sign, and "+1" is not a version any installer would accept.
-		n, err := strconv.Atoi(part)
-		if err != nil || n < 0 || part == "" || strings.Trim(part, "0123456789") != "" || (len(part) > 1 && part[0] == '0') {
+		n, ok := numericIdentifier(part)
+		if !ok {
 			return semver{}
 		}
 		numbers[i] = n
 	}
-	return semver{numbers[0], numbers[1], numbers[2], true}
+	v := semver{major: numbers[0], minor: numbers[1], patch: numbers[2], ok: true}
+	if hasPre {
+		for _, identifier := range strings.Split(pre, ".") {
+			if identifier == "" || strings.Trim(identifier, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-") != "" {
+				return semver{}
+			}
+			// A number with a leading zero is refused here as in the core: "rc.01" and "rc.1" would
+			// otherwise be two tags of one precedence.
+			if strings.Trim(identifier, "0123456789") == "" {
+				if _, ok := numericIdentifier(identifier); !ok {
+					return semver{}
+				}
+			}
+			v.pre = append(v.pre, identifier)
+		}
+	}
+	return v
 }
 
-func (v semver) newerThan(other semver) bool {
-	if v.major != other.major {
-		return v.major > other.major
+// numericIdentifier reads digits only, with no leading zero: Atoi takes a sign, and "+1" is not a
+// version any installer would accept.
+func numericIdentifier(part string) (int, bool) {
+	if part == "" || strings.Trim(part, "0123456789") != "" || (len(part) > 1 && part[0] == '0') {
+		return 0, false
 	}
-	if v.minor != other.minor {
-		return v.minor > other.minor
+	n, err := strconv.Atoi(part)
+	return n, err == nil
+}
+
+// prerelease says whether the version carries anything after the patch number.
+func (v semver) prerelease() bool { return len(v.pre) > 0 }
+
+func (v semver) sameCore(other semver) bool {
+	return v.major == other.major && v.minor == other.minor && v.patch == other.patch
+}
+
+func (v semver) newerThan(other semver) bool { return v.compare(other) > 0 }
+
+// compare is semver's precedence: negative, zero or positive as v is older than, equal to or newer
+// than other.
+func (v semver) compare(other semver) int {
+	for _, pair := range [3][2]int{{v.major, other.major}, {v.minor, other.minor}, {v.patch, other.patch}} {
+		if pair[0] != pair[1] {
+			return compareInts(pair[0], pair[1])
+		}
 	}
-	return v.patch > other.patch
+	switch {
+	case !v.prerelease() && !other.prerelease():
+		return 0
+	case !v.prerelease():
+		return 1
+	case !other.prerelease():
+		return -1
+	}
+	for i := 0; i < len(v.pre) && i < len(other.pre); i++ {
+		left, right := v.pre[i], other.pre[i]
+		leftNumber, leftIsNumber := numericIdentifier(left)
+		rightNumber, rightIsNumber := numericIdentifier(right)
+		switch {
+		case leftIsNumber && rightIsNumber:
+			if leftNumber != rightNumber {
+				return compareInts(leftNumber, rightNumber)
+			}
+		case leftIsNumber:
+			return -1
+		case rightIsNumber:
+			return 1
+		case left != right:
+			return strings.Compare(left, right)
+		}
+	}
+	return compareInts(len(v.pre), len(other.pre))
+}
+
+func compareInts(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+// offeredTo is the rule for which release a running launcher is offered, given that the release is
+// newer than it. A stable launcher is offered stable releases only: a candidate is never pushed on
+// someone who did not choose one. A launcher on a candidate (X.Y.Z-rc.N) is offered a stable release
+// newer than it — 1.0.0, or anything after — and also a later candidate of its own X.Y.Z, so that a
+// person who opted into the candidate stays on that line until the final; a candidate of another
+// line is someone else's choice and is not offered. GitHub's prerelease mark agrees with the tag on
+// every release the workflow makes; a plain tag marked prerelease by hand is taken at its mark and
+// offered to nobody, and a suffixed tag is a pre-release whether or not it was marked.
+func offeredTo(running semver, release Release) bool {
+	if !release.version.prerelease() {
+		return !release.Pre
+	}
+	return running.prerelease() && release.version.sameCore(running)
 }
 
 // releasesAPI is the repository API the check reads. DAEDALUS_RELEASES_API points it elsewhere — a
@@ -179,7 +273,8 @@ func getLimited(ctx context.Context, raw string, limit int64) ([]byte, error) {
 }
 
 // FetchReleases lists the published launcher releases, newest version first. Drafts (which the
-// anonymous API does not return anyway) and prereleases are left out.
+// anonymous API does not return anyway) are left out; pre-releases are kept, and FindUpgrade
+// decides who is offered one (offeredTo).
 func FetchReleases(ctx context.Context) ([]Release, error) {
 	body, err := getLimited(ctx, releasesAPI()+"/releases?per_page=30", releaseBodyLimit)
 	if err != nil {
@@ -192,7 +287,7 @@ func FetchReleases(ctx context.Context) ([]Release, error) {
 	var out []Release
 	for _, release := range all {
 		release.version = parseVersion(release.Tag)
-		if release.Draft || release.Pre || !release.version.ok {
+		if release.Draft || !release.version.ok {
 			continue
 		}
 		out = append(out, release)
@@ -334,10 +429,20 @@ func FindUpgrade(ctx context.Context, current string) (*Offer, *Release, error) 
 		}
 		return nil, nil, nil
 	}
+	// The listing is newest first, so the first release offered is the newest. A stable release
+	// newer than a candidate ends the candidate line even while it is still uploading or unsigned:
+	// the candidate is then waiting for the final, not moved to an older candidate beside it.
+	stableSeen := false
 	for i := range releases {
 		release := releases[i]
 		if !release.version.newerThan(running) {
 			return nothing()
+		}
+		if !offeredTo(running, release) || (stableSeen && release.version.prerelease()) {
+			continue
+		}
+		if !release.version.prerelease() {
+			stableSeen = true
 		}
 		if _, ok := release.asset(name); !ok {
 			continue

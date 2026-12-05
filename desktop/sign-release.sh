@@ -22,7 +22,7 @@
 set -eu
 
 usage() {
-  echo "usage: $0 <desktop-vX.Y.Z tag> [secret key file] [--publish]" >&2
+  echo "usage: $0 <desktop-vX.Y.Z or desktop-vX.Y.Z-rc.N tag> [secret key file] [--publish]" >&2
   exit 2
 }
 
@@ -44,9 +44,12 @@ for arg in "$@"; do
   esac
 done
 [ -n "$tag" ] || usage
-# The same tags the launcher calls versions (release.go): no leading zeros, nothing after.
-printf '%s\n' "$tag" | grep -Eq '^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
-  fail "$tag is not a desktop-vX.Y.Z tag."
+# The same tags the launcher calls versions (release.go): no leading zeros, and after the patch number
+# at most a pre-release - dot-separated identifiers of letters, digits and hyphens, a number among
+# them without a leading zero - which is what a candidate's tag (desktop-v1.0.0-rc.1) carries.
+identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+printf '%s\n' "$tag" | grep -Eq "^desktop-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-$identifier(\\.$identifier)*)?\$" ||
+  fail "$tag is not a desktop-vX.Y.Z tag, nor a desktop-vX.Y.Z-rc.N candidate's."
 repo="${DAEDALUS_REPO:-anchor-inference/daedalus}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
