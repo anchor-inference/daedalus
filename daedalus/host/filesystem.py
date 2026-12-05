@@ -103,6 +103,34 @@ def _kind(mode: int) -> str:
     return "not a regular file"
 
 
+FILE_OPEN_FLAGS = getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+"""What every descriptor of a file adds to the flags its caller asks for.
+
+``O_BINARY`` exists only on Windows, and it is the one that matters: ``os.open`` without it gives a
+descriptor in the C runtime's text mode, where ``os.read`` stops at the first Ctrl-Z byte (0x1A) as
+if the file ended there and turns CRLF into LF, and ``os.write`` turns LF into CRLF. ``fstat`` still
+reports the whole size. Every picture, sound and archive the agent attached on a native Windows
+install was stored as its first few bytes that way: a PNG's seventh byte is 0x1A, and so is the
+27th of a zip whose first entry has a 26-character name. Wrapping the descriptor in ``os.fdopen``
+happens to repair it, since CPython's ``FileIO`` switches any descriptor it is given to binary, but a
+raw ``os.read`` or ``os.write`` before or instead of that is not repaired by anything."""
+
+
+def open_file(path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None, nofollow: bool = False, nonblock: bool = False) -> int:
+    """``os.open`` for a file whose bytes pass through the descriptor: always binary and close-on-exec.
+
+    ``nofollow`` and ``nonblock`` ask for ``O_NOFOLLOW`` and ``O_NONBLOCK`` where the system has them;
+    Windows has neither, and spelling ``os.O_NOFOLLOW`` directly raised ``AttributeError`` there before
+    the file was even opened. A directory is opened with ``os.open`` itself, since a directory has no
+    bytes to translate; ``tests/unit/test_binary_open.py`` holds every other ``os.open`` to this."""
+    flags |= FILE_OPEN_FLAGS
+    if nofollow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    if nonblock:
+        flags |= getattr(os, "O_NONBLOCK", 0)
+    return os.open(path, flags, mode, dir_fd=dir_fd)
+
+
 def open_regular(path: Path) -> BinaryIO:
     """``path`` opened for reading, refused unless it is a regular file.
 
@@ -115,7 +143,7 @@ def open_regular(path: Path) -> BinaryIO:
     before = os.stat(path)
     if not stat.S_ISREG(before.st_mode):
         raise NotRegularFile(f"{path} is {_kind(before.st_mode)}; only a regular file can be read")
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+    descriptor = open_file(path, os.O_RDONLY, nonblock=True)
     try:
         after = os.fstat(descriptor)
         if not stat.S_ISREG(after.st_mode):
@@ -326,7 +354,7 @@ def write_atomically(path: Path, data: bytes) -> None:
         # Created with the mode a plain open would give a new file (0666 less the umask), then given
         # the old file's mode and owner while still empty, so the content is never readable wider
         # than the file it replaces.
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0), 0o666)
+        descriptor = open_file(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     except OSError:
         _write_in_place(target, data)
         return

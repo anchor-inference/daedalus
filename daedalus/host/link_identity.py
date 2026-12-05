@@ -38,6 +38,8 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from daedalus.host.filesystem import open_file
+
 KEY_FILE = "agent-link-identity.key"
 DOMAIN = "daedalus-agent-link-v1"
 REPLAY_SKEW_MS = 10 * 60 * 1000
@@ -194,7 +196,7 @@ def load(path: Path) -> Identity:
     with contextlib.suppress(OSError):  # a filesystem without modes: Windows keeps the folder in the user's profile
         path.parent.chmod(0o700)
     private = Ed25519PrivateKey.generate()
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = open_file(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(private.private_bytes_raw())
         handle.flush()

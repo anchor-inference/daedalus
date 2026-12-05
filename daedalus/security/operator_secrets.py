@@ -37,6 +37,8 @@ from typing import Any, Protocol
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from daedalus.host.filesystem import open_file
+
 logger = logging.getLogger(__name__)
 
 NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
@@ -177,7 +179,7 @@ def load_key(path: Path) -> bytes:
     except OSError:  # pragma: no cover — a filesystem without modes (Windows keeps the folder in the user's profile)
         pass
     key = AESGCM.generate_key(bit_length=256)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = open_file(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(key)
         handle.flush()
@@ -305,8 +307,9 @@ class OperatorSecrets:
             for path, value in wanted.items():
                 path.parent.mkdir(mode=0o700, exist_ok=True)
                 temporary = path.with_name(f".{path.name}.tmp")
-                descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                descriptor = open_file(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                # The value exactly as stored: a text file on Windows wrote a key's line breaks as CRLF.
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
                     handle.write(value)
                 os.replace(temporary, path)
         except OSError:

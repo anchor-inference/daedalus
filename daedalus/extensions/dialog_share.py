@@ -22,7 +22,7 @@ from daedalus import public_address
 from daedalus.extensions.services import SHARE_MODES
 from daedalus.host import attached_files
 from daedalus.security import redact
-from daedalus.stores.media import MEDIA_TENANT
+from daedalus.stores.media import MEDIA_TENANT, intact
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -82,7 +82,8 @@ def _media(raw: Any, slug: str) -> list[dict[str, Any]]:
             continue
         items: list[dict[str, Any]] = []
         for item in presentation.get("items") or []:
-            if not isinstance(item, dict) or not item.get("id"):
+            # A file stored damaged is left off a public page: its reader cannot ask for it again.
+            if not isinstance(item, dict) or not item.get("id") or item.get("damaged"):
                 continue
             remote = str(item.get("url") or "")
             if remote.startswith(("https://", "http://")):
@@ -257,7 +258,7 @@ class DialogShares:
         if remote.startswith(("https://", "http://")):
             return str(item.get("mime_type") or "application/octet-stream"), remote
         path = manager.blobs.path_of(MEDIA_TENANT, str(item.get("blob_ref") or ""))
-        if not path.is_file():
+        if not path.is_file() or not intact(item, path):
             return None
         return str(item.get("mime_type") or "application/octet-stream"), str(path)
 

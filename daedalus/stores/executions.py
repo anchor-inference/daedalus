@@ -16,6 +16,7 @@ from typing import Any
 
 import aiosqlite
 
+from daedalus.host.filesystem import open_file
 from daedalus.stores.comparison_funding import ComparisonFunding
 from daedalus.stores.comparisons import AdmissionProof, admit_attempt
 from daedalus.stores.control import ControlDenied, ControlStore, Principal, Scope, canonical, now, one
@@ -49,7 +50,7 @@ class ExecutionStore:
             return
         path = self.db.path.with_suffix(self.db.path.suffix + ".execution.lock")
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        descriptor = open_file(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if os.name == "nt":
                 import msvcrt  # Lazy: this lock implementation exists only on Windows.

@@ -5092,6 +5092,67 @@ async def _drop_antigravity(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _drop_antigravity))
 
+
+def _damaged_media(db: Database) -> DataMigration:
+    """Mark the attached files whose stored bytes are not the file, so the card says so.
+
+    On native Windows the attach step read its source through a text-mode descriptor, which stops at
+    the first Ctrl-Z byte and folds CRLF, and stored a WAV as 1294 of its 403244 bytes, a zip as 26,
+    while the row kept the real size. The app played those as 0:00 and saved a 26-byte "download".
+    A blob whose size differs from its row's ``byte_size`` is that damage on any platform.
+
+    They are marked, not repaired: the blob's digest is of the truncated read, so nothing can prove a
+    file found at the old path today is the one attached then, and the path itself was resolved
+    through the session's own services (a remote terminal, a delivery folder), which a migration does
+    not have. The operator asks for the file again; the card now says to. The view each answer keeps
+    of its files is rewritten too, since that copy is what the app draws from. Run again it finds the
+    same rows and writes the same marks."""
+    root = db.path.parent / "blobs"
+
+    async def step(conn: aiosqlite.Connection) -> None:
+        from daedalus.stores.blobs import blob_paths  # Lazy: the stores import this module.
+        from daedalus.stores.media import MEDIA_TENANT  # Lazy: media imports this module.
+
+        rows = await (await conn.execute(
+            "SELECT i.id, i.blob_ref, i.byte_size, p.session_id FROM media_items i JOIN media_presentations p ON p.id = i.presentation_id"
+            " WHERE i.blob_ref != '' AND i.source_url = ''"
+        )).fetchall()
+        damaged: dict[str, str] = {}
+        for row in rows:
+            try:
+                size = blob_paths(root, MEDIA_TENANT, str(row["blob_ref"]))[0].stat().st_size
+            except OSError:
+                continue  # bytes that are gone already answer "gone"
+            if size != int(row["byte_size"]):
+                damaged[str(row["id"])] = str(row["session_id"])
+        for item_id in damaged:
+            await conn.execute("UPDATE media_items SET damaged = 1 WHERE id = ?", (item_id,))
+        rewritten = 0
+        for session_id in set(damaged.values()):
+            ids = [item for item, owner in damaged.items() if owner == session_id]
+            for transcript in await (await conn.execute(
+                "SELECT seq, message FROM transcript WHERE session_id = ? AND message LIKE '%daedalus.media%'", (session_id,)
+            )).fetchall():
+                if not any(item in transcript["message"] for item in ids):
+                    continue
+                message = json.loads(transcript["message"])
+                changed = False
+                for presentation in (message.get("metadata") or {}).get("daedalus.media") or []:
+                    for item in presentation.get("items") or [] if isinstance(presentation, dict) else []:
+                        if isinstance(item, dict) and item.get("id") in damaged and not item.get("damaged"):
+                            item["damaged"] = True
+                            changed = True
+                if changed:
+                    await conn.execute("UPDATE transcript SET message = ?, view = NULL, view_key = '' WHERE seq = ?", (json.dumps(message, ensure_ascii=False), transcript["seq"]))
+                    rewritten += 1
+        if damaged:
+            logger.warning("%d attached file(s) were stored damaged and are marked for sending again (%d answer(s) updated)", len(damaged), rewritten)
+
+    return DataMigration("ALTER TABLE media_items ADD COLUMN damaged INTEGER NOT NULL DEFAULT 0;", step)
+
+
+MIGRATIONS.append(_damaged_media)
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

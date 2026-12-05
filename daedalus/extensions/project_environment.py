@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from daedalus.harness.contract import HandedSkill, ToolSetSpec
+from daedalus.host.filesystem import open_file
 from daedalus.host.policy import ASK, DENY
 from daedalus.host.skills import handover_files
 from daedalus.host.worktrees import SetupResult, WorktreeError
@@ -491,7 +492,7 @@ def _write_absent(root: Path, target: Path, content: str) -> bool:
         raise PrepareFailed(f"{target} would be written outside {root} through a link")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        fd = open_file(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, nofollow=True)
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as handle:

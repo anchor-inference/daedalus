@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from daedalus.host.filesystem import open_file
+
 MAX_SELECTED_FILES = 1000
 MAX_SELECTED_FILE_BYTES = 64 << 20
 MAX_SELECTED_TOTAL_BYTES = 192 << 20
@@ -50,7 +52,7 @@ def read_selected(root: Path, path: str) -> bytes:
         for part in parts[:-1]:
             descriptor = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             opened.append(descriptor)
-        descriptor = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+        descriptor = open_file(parts[-1], os.O_RDONLY, dir_fd=descriptor, nofollow=True, nonblock=True)
         opened.append(descriptor)
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_SELECTED_FILE_BYTES:

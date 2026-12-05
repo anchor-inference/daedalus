@@ -6,6 +6,7 @@ import os
 import stat
 from pathlib import Path
 
+from daedalus.host.filesystem import open_file
 from daedalus.stores.control import ControlDenied
 
 MAX_ATTACHMENT_BYTES = 25_000_000
@@ -36,8 +37,7 @@ def read_project_file(name: str, roots: list[str]) -> tuple[str, bytes]:
             for part in (*root.parts[1:], *relative.parts[:-1]):
                 parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                 descriptors.append(parent)
-            file_fd = os.open(relative.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                              dir_fd=parent)
+            file_fd = open_file(relative.parts[-1], os.O_RDONLY, dir_fd=parent, nofollow=True, nonblock=True)
             descriptors.append(file_fd)
             before = os.fstat(file_fd)
             if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_ATTACHMENT_BYTES:

@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from daedalus.host.filesystem import open_file
 from daedalus.stores.database import Database
 
 KEY = "canvas_frame_key"
@@ -214,11 +215,11 @@ def read_served(root: Path, path: str) -> tuple[bytes, str] | None:
             directory = os.open(part, _DIRECTORY, dir_fd=directory)
             opened.append(directory)
         name = parts[-1] if parts else "index.html"
-        handle = os.open(name, _FILE, dir_fd=directory)
+        handle = open_file(name, _FILE, dir_fd=directory)
         opened.append(handle)
         info = os.fstat(handle)
         if stat.S_ISDIR(info.st_mode):
-            handle = os.open("index.html", _FILE, dir_fd=handle)
+            handle = open_file("index.html", _FILE, dir_fd=handle)
             opened.append(handle)
             info, name = os.fstat(handle), "index.html"
         if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or info.st_size > MAX_FILE_BYTES:

@@ -180,6 +180,15 @@ function VideoPlayer({ src, autoPlay }: { src: string; autoPlay?: boolean }) {
   </div>;
 }
 
+/**
+ * An item whose stored bytes are not the whole file: on native Windows the attach step once kept a
+ * sound or an archive as its first few bytes, and the card played 0:00 or saved those as the file.
+ * Nothing here plays or saves; the card says what happened and what to do.
+ */
+function DamagedItem({ item }: { item: MediaItem }) {
+  return <div className="inline-media-damaged" role="note"><Icon name="alert" /><span>{t("media.damaged", { name: item.filename })}</span></div>;
+}
+
 function MediaElement({ sessionId, presentation, item, src, autoPlay, onOpen }: { sessionId: string; presentation: MediaPresentation; item: MediaItem; src: string; autoPlay?: boolean; onOpen: () => void }) {
   const save = mediaSave(sessionId, presentation.id, item);
   if (item.kind === "image" || item.kind === "animation" || (item.kind === "video" && presentation.layout === "album")) {
@@ -379,7 +388,7 @@ export function FileGallery({ sources, start, onClose, onPanel }: { sources: Hos
 }
 
 function presentationItems(sessionId: string, presentation: MediaPresentation): ViewerItem[] {
-  return presentation.items.map((item) => {
+  return presentation.items.filter((item) => !item.damaged).map((item) => {
     const save = mediaSave(sessionId, presentation.id, item);
     const shown = { key: item.id, kind: item.kind === "video" ? "video" as const : "image" as const, name: item.alt || item.filename, filename: item.filename, download: save.href, outside: save.outside };
     return inPanel() && !item.url ? { ...shown, source: attachedSource(sessionId, presentation.id, item) } : { ...shown, url: source(sessionId, presentation.id, item) };
@@ -438,6 +447,7 @@ export function InlineMedia({ sessionId, presentation, onPreview }: { sessionId:
     requestMediaAccess().then(() => setAccess("ready")).catch(() => setAccess("error"));
   };
   useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps -- one credential upgrade per mount
+  if (file?.damaged) return <DamagedItem item={file} />;
   if (file) return <AttachedFile sessionId={sessionId} presentation={presentation} item={file} onPreview={onPreview} />;
   if (access === "loading") return <div className="inline-media-loading" aria-label={t("media.loading")} />;
   if (access === "error") return <button type="button" className="inline-media-error" onClick={load}>{t("media.retry")}</button>;
@@ -445,9 +455,14 @@ export function InlineMedia({ sessionId, presentation, onPreview }: { sessionId:
   return <>
     <div className={`inline-media ${presentation.layout} items-${Math.min(4, presentation.items.length)}`} style={ratio ? { "--album-ratio": ratio } as CSSProperties : undefined}>
       <div className="inline-media-track" ref={rail}>
-        {presentation.items.map((item, index) => panel
-          ? <PanelElement key={item.id} sessionId={sessionId} presentation={presentation} item={item} onOpen={() => setOpen(index)} />
-          : <MediaElement key={item.id} sessionId={sessionId} presentation={presentation} item={item} src={source(sessionId, presentation.id, item)} onOpen={() => setOpen(index)} />)}
+        {presentation.items.map((item) => {
+          if (item.damaged) return <DamagedItem key={item.id} item={item} />;
+          // The viewer pages through the whole items only, so its index skips the damaged ones.
+          const open = () => setOpen(presentation.items.filter((other) => !other.damaged).indexOf(item));
+          return panel
+            ? <PanelElement key={item.id} sessionId={sessionId} presentation={presentation} item={item} onOpen={open} />
+            : <MediaElement key={item.id} sessionId={sessionId} presentation={presentation} item={item} src={source(sessionId, presentation.id, item)} onOpen={open} />;
+        })}
       </div>
       {presentation.layout === "album" && presentation.items.length > 3 && <>
         <button type="button" className="inline-media-nav previous" onClick={() => rail.current?.scrollBy({ left: -rail.current.clientWidth * .8, behavior: "smooth" })} aria-label={t("media.previous")}><Icon name="back" /></button>

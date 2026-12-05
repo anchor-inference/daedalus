@@ -1175,6 +1175,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "media.fullscreen": { en: "Full screen", ru: "На весь экран" },
   "media.panel": { en: "Open in the files panel", ru: "Открыть в панели файлов" },
   "media.download": { en: "Download {name}", ru: "Скачать {name}" },
+  "media.damaged": { en: "{name} was stored damaged and cannot be opened. Ask for it to be sent again.", ru: "{name} сохранён повреждённым и не откроется. Попросите отправить его заново." },
 
   // ── one word for a state, the same word everywhere ─────────────────────────────────────
   "status.idle": { en: "Idle", ru: "Без дела" },
