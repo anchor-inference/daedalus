@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -412,6 +412,11 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def asks_operator(metadata: Mapping[str, Any]) -> bool:
+    """Whether a session holds a request only the operator answers: a refused call, a hand-over."""
+    return bool(metadata.get("policy_pending") or metadata.get("policy_handoffs"))
+
+
 def _set_event() -> asyncio.Event:
     """An event that starts raised: a session with no run behind it has nothing to wait for."""
     event = asyncio.Event()
@@ -635,6 +640,9 @@ class SessionState:
     """Set while the operator's grant starts the agent's next run. That run carries the answer to one
     request and closes none of the others still open: closing them refused, with no word from the
     operator, the second of two cards they were about to answer one after the other."""
+    ended_asking: tuple[str, bool] = ("", False)
+    """The last run to end, and whether a request of it still waited on the operator when it did (see
+    :meth:`SessionManager.ended_asking`)."""
 
     @property
     def running(self) -> bool:
@@ -2169,6 +2177,22 @@ class SessionManager:
     def live_state(self, session_id: str) -> SessionState | None:
         """The state of a session this process already holds; ``None`` for one it would have to load."""
         return self._states.get(session_id)
+
+    def ended_asking(self, session_id: str, run_id: str) -> bool:
+        """Whether the run ended with a request still waiting on the operator: a refusal, a hand-over.
+
+        As it was when the run ended, not as it is when someone asks. The run-finished callbacks run on
+        the settling task, behind the snapshot, and the operator's Allow can land in between: it closes
+        the request and starts the next run. A subagent judged by the request as it stood by then read
+        as done; it was reported finished and deleted, and the run the Allow started died on the deleted
+        session, so the grant was lost. A run this process did not see end (or one a later run has
+        since followed) is judged by what is open now."""
+        state = self._states.get(session_id)
+        if state is None:
+            return False
+        if state.ended_asking[0] == run_id:
+            return state.ended_asking[1]
+        return asks_operator(state.metadata)
 
     def loaded_states(self) -> list[tuple[str, SessionState]]:
         """Every session this process holds, as a list it may change while the caller walks it."""
@@ -6513,6 +6537,9 @@ class SessionManager:
                 TurnEvent(type=EventType.ERROR, run_id=run_id, payload={"message": f"{type(exc).__name__}: {exc}"}),
             )
         finally:
+            # First, before anything here waits: from the next await on, the operator's answer can close
+            # the request, and what this run is judged by afterwards is how it ended.
+            state.ended_asking = (run_id, asks_operator(state.metadata))
             if status != "awaiting" and state.provider_hold is not None:
                 state.provider_hold.close()
                 state.provider_hold = None

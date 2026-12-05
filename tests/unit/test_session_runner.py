@@ -43,9 +43,13 @@ class ScriptedProvider(ILLMProvider):
 
     endpoint = _Endpoint()
 
+    def next_step(self, request: LLMRequest) -> dict[str, Any]:
+        """The entry this request is answered with; a subclass may keep its script another way."""
+        return self.script.pop(0) if self.script else {"text": "nothing left"}
+
     async def stream_with_tools(self, request: LLMRequest) -> AsyncIterator[ProviderDelta]:
         self.requests.append(request)
-        step = self.script.pop(0) if self.script else {"text": "nothing left"}
+        step = self.next_step(request)
         usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0}
         if "tool" in step:
             call_id = f"call_{len(self.requests)}"

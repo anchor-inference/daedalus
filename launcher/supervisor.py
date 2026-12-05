@@ -226,9 +226,15 @@ def install_ssh() -> None:
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, timeout: int = 1800, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run a command and return its exit code and the tail of what it printed.
+
+    The output is read as UTF-8 with bad bytes replaced. Read in the locale's encoding, strictly, a
+    Windows console on a code page other than UTF-8 (git and uv print in it) made the read raise on the
+    first byte it could not decode, and the restart that ran the command crashed over a line of log."""
     try:
         proc = subprocess.run(
-            cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, env=env or bot_env()
+            cmd, cwd=str(cwd) if cwd else None, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
+            env=env or bot_env(),
         )
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s: {' '.join(cmd)}"

@@ -117,8 +117,9 @@ def verify_candidate_checkpoints(state: Path, candidate_bot: Path, preflight_ven
         raise DrainRefused('the checkpoint reference list is invalid')
     def pinned() -> Path:
         try:
+            # Bad bytes replaced rather than raised on, as every command the launcher reads (see ``supervisor.run``).
             observed = subprocess.run(['git', '-C', str(candidate_bot), 'rev-parse', 'HEAD'],
-                                      capture_output=True, text=True, timeout=5, check=False)
+                                      capture_output=True, encoding='utf-8', errors='replace', timeout=5, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise DrainRefused('the candidate checkout cannot be verified') from exc
         if observed.returncode or observed.stdout.strip() != bot_sha:
@@ -187,8 +188,8 @@ def verify_candidate_checkpoints(state: Path, candidate_bot: Path, preflight_ven
         command.extend(['--ro-bind', str(runtime_root), str(runtime_root)])
     command.extend(['/venv/bin/python', '-I', '-S', '-B', '/probe.py', '/snapshot.py'])
     try:
-        probe = subprocess.run(command, input=json.dumps(entries), capture_output=True,
-                               text=True, timeout=30, cwd='/', env={'PYTHONUTF8': '1'}, check=False)
+        probe = subprocess.run(command, input=json.dumps(entries), capture_output=True, encoding='utf-8',
+                               errors='replace', timeout=30, cwd='/', env={'PYTHONUTF8': '1'}, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DrainRefused('the pinned candidate checkpoint decoder did not finish') from exc
     if probe.returncode:
