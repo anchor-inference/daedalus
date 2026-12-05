@@ -878,19 +878,19 @@ jobs:
           # never touched: new files under a signature over the old SHA256SUMS would be refused by
           # every launcher, and replacing both is a new release, not a re-run.
           #
-          # A tag with anything after the patch number (desktop-v1.0.0-rc.1) is a release candidate
-          # and its draft is marked a pre-release: the one-line installers pass it over, and a
-          # launcher offers it only to one already on a candidate of the same version (release.go).
-          prerelease=false
-          case "${GITHUB_REF_NAME#desktop-v}" in *-*) prerelease=true ;; esac
+          # The draft is never flagged a pre-release here, whatever the tag: a suffixed tag
+          # (desktop-v1.0.0-rc.1) published unflagged is a full release, which the one-line installers
+          # install and every older launcher is offered (release.go). Flagging is the operator's
+          # switch, ticked by hand on the draft when he wants a release withheld, and a re-run edits
+          # only the notes so that it never undoes his choice.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
               echo "$GITHUB_REF_NAME is already published; its files are not replaced" >&2
               exit 1
             fi
-            gh release edit "$GITHUB_REF_NAME" --notes-file dist/notes.md --prerelease="$prerelease"
+            gh release edit "$GITHUB_REF_NAME" --notes-file dist/notes.md
           else
-            gh release create "$GITHUB_REF_NAME" --draft --prerelease="$prerelease" --title "$GITHUB_REF_NAME" --notes-file dist/notes.md
+            gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes-file dist/notes.md
           fi
           # A re-run over a draft that was already signed replaces the files and SHA256SUMS; the old
           # signature would then cover checksums that are gone, and every launcher refuses the

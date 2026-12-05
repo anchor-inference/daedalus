@@ -71,6 +71,24 @@ func TestMain(m *testing.M) {
 		fmt.Println("locked", lock.Token())
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "fake-launcher":
+		// An installed launcher, or a release's, for the installers' tests (installer_ps_run_test.go):
+		// it has upgrade, says the version it is given, and records every other run, by which file.
+		switch {
+		case len(os.Args) > 1 && os.Args[1] == "--version":
+			fmt.Println(os.Getenv("HELPER_VERSION"))
+		case len(os.Args) > 1 && os.Args[1] == "--help":
+			fmt.Println("  upgrade   upgrade the launcher")
+		default:
+			exe, _ := os.Executable()
+			report, err := os.OpenFile(os.Getenv("HELPER_REPORT"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			if err != nil {
+				os.Exit(3)
+			}
+			fmt.Fprintf(report, "%s|%s\n", exe, strings.Join(os.Args[1:], " "))
+			report.Close()
+		}
+		os.Exit(0)
 	case "minisign":
 		// sign_release_test.go's stand-in for minisign.
 		os.Exit(fakeMinisign(os.Args[1:]))

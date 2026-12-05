@@ -128,10 +128,6 @@ func numericIdentifier(part string) (int, bool) {
 // prerelease says whether the version carries anything after the patch number.
 func (v semver) prerelease() bool { return len(v.pre) > 0 }
 
-func (v semver) sameCore(other semver) bool {
-	return v.major == other.major && v.minor == other.minor && v.patch == other.patch
-}
-
 func (v semver) newerThan(other semver) bool { return v.compare(other) > 0 }
 
 // compare is semver's precedence: negative, zero or positive as v is older than, equal to or newer
@@ -181,18 +177,16 @@ func compareInts(a, b int) int {
 }
 
 // offeredTo is the rule for which release a running launcher is offered, given that the release is
-// newer than it. A stable launcher is offered stable releases only: a candidate is never pushed on
-// someone who did not choose one. A launcher on a candidate (X.Y.Z-rc.N) is offered a stable release
-// newer than it — 1.0.0, or anything after — and also a later candidate of its own X.Y.Z, so that a
-// person who opted into the candidate stays on that line until the final; a candidate of another
-// line is someone else's choice and is not offered. GitHub's prerelease mark agrees with the tag on
-// every release the workflow makes; a plain tag marked prerelease by hand is taken at its mark and
-// offered to nobody, and a suffixed tag is a pre-release whether or not it was marked.
-func offeredTo(running semver, release Release) bool {
-	if !release.version.prerelease() {
-		return !release.Pre
-	}
-	return running.prerelease() && release.version.sameCore(running)
+// newer than it: any release GitHub does not flag as a pre-release, whatever its tag says. The flag
+// is the operator's switch and the only one. A suffixed tag published without it
+// (desktop-v1.0.0-rc.1 was, as the release everyone should take) is a full release, offered to any
+// older launcher by semver precedence like a plain one: 0.26.0 is offered 1.0.0-rc.1, 1.0.0-rc.1 is
+// offered 1.0.0-rc.2 and 1.0.0, and 1.0.0 is never offered 1.0.0-rc.2, which is older. A release he
+// flags — a plain tag or a suffixed one — is offered to nobody. An earlier rule read the suffix
+// itself as "pre-release" and kept a candidate from every stable launcher, which withheld the
+// release the operator had published as the one to install.
+func offeredTo(release Release) bool {
+	return !release.Pre
 }
 
 // releasesAPI is the repository API the check reads. DAEDALUS_RELEASES_API points it elsewhere — a
@@ -273,8 +267,8 @@ func getLimited(ctx context.Context, raw string, limit int64) ([]byte, error) {
 }
 
 // FetchReleases lists the published launcher releases, newest version first. Drafts (which the
-// anonymous API does not return anyway) are left out; pre-releases are kept, and FindUpgrade
-// decides who is offered one (offeredTo).
+// anonymous API does not return anyway) are left out; releases flagged pre-release are kept, and
+// FindUpgrade passes over them (offeredTo).
 func FetchReleases(ctx context.Context) ([]Release, error) {
 	body, err := getLimited(ctx, releasesAPI()+"/releases?per_page=30", releaseBodyLimit)
 	if err != nil {
@@ -429,20 +423,16 @@ func FindUpgrade(ctx context.Context, current string) (*Offer, *Release, error) 
 		}
 		return nil, nil, nil
 	}
-	// The listing is newest first, so the first release offered is the newest. A stable release
-	// newer than a candidate ends the candidate line even while it is still uploading or unsigned:
-	// the candidate is then waiting for the final, not moved to an older candidate beside it.
-	stableSeen := false
+	// The listing is newest first, so the first release offered is the newest. One still uploading
+	// is passed over for the next newest that is complete, a candidate or not: every release offered
+	// is a full one (offeredTo), and the newer one is offered at the next check once it is complete.
 	for i := range releases {
 		release := releases[i]
 		if !release.version.newerThan(running) {
 			return nothing()
 		}
-		if !offeredTo(running, release) || (stableSeen && release.version.prerelease()) {
+		if !offeredTo(release) {
 			continue
-		}
-		if !release.version.prerelease() {
-			stableSeen = true
 		}
 		if _, ok := release.asset(name); !ok {
 			continue

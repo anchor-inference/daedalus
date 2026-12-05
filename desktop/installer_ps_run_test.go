@@ -164,3 +164,123 @@ func TestTheWindowsInstallerRunsAndRefuses(t *testing.T) {
 		}
 	}
 }
+
+// install.ps1 chooses as install.sh does, from the same listings (installerChoices): the highest
+// version by semver precedence, a suffixed tag included, that is neither a draft nor flagged
+// prerelease. [version], which the script sorted with before, cannot read a suffix at all.
+func TestTheWindowsInstallerPicksTheReleaseTheLauncherWould(t *testing.T) {
+	ps := powerShell(t)
+	for _, c := range installerChoices() {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/releases" {
+					w.Write([]byte(c.listing))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "install.ps1")
+			cmd.Env = append(os.Environ(), "DAEDALUS_CHOOSE_ONLY=1", "DAEDALUS_RELEASES_API="+server.URL,
+				"DAEDALUS_DOWNLOAD_BASE="+server.URL+"/download", "DAEDALUS_DIR="+filepath.Join(t.TempDir(), "Daedalus"))
+			if os.Getenv("PROCESSOR_ARCHITECTURE") == "" {
+				cmd.Env = append(cmd.Env, "PROCESSOR_ARCHITECTURE=AMD64")
+			}
+			out, err := cmd.CombinedOutput()
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+			if chosen := strings.TrimSpace(lines[len(lines)-1]); err != nil || chosen != c.want {
+				t.Fatalf("install.ps1 chose %q, want %q (%v)\n%s", chosen, c.want, err, out)
+			}
+		})
+	}
+}
+
+// A launcher that has upgrade is handed over to only when it can read the tag install.ps1 chose; one
+// of 0.25.0 or before, handed a release candidate's tag, would find nothing newer, so the launcher
+// just downloaded upgrades it as a bridge. Both launchers are this test binary in its fake-launcher
+// mode, which records who ran with what.
+func TestTheWindowsInstallerBridgesALauncherThatCannotReadTheTag(t *testing.T) {
+	ps := powerShell(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, sign := testKey(t, "key00001")
+	installer := installerPSWithKey(t, keyLine(record))
+	const asset = "daedalus-desktop-windows-amd64.zip"
+	archive := makeArchive(t, asset, []archiveEntry{{name: "daedalus-desktop.exe", body: string(program)}})
+	sums := []byte(fmt.Sprintf("%s  %s\n", hexSum(archive), asset))
+	for _, c := range []struct {
+		name, installed, tag string
+		perUser, bridge      bool
+	}{
+		{"0.25.0 with its data beside it, and a candidate", "desktop-v0.25.0", "desktop-v1.0.0-rc.1", false, true},
+		{"0.25.0 with its data in the per-user folder, and a candidate", "desktop-v0.25.0", "desktop-v1.0.0-rc.1", true, true},
+		{"0.25.0 and a plain tag", "desktop-v0.25.0", "desktop-v1.0.0", false, false},
+		{"the candidate and the next candidate", "desktop-v1.0.0-rc.1", "desktop-v1.0.0-rc.2", false, false},
+		{"the candidate in the per-user folder and the final", "desktop-v1.0.0-rc.1", "desktop-v1.0.0", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.perUser && runtime.GOOS == "windows" {
+				// The per-user folder is the real %LOCALAPPDATA% there, which no test writes into.
+				t.Skip("the per-user folder is this user's own on Windows")
+			}
+			sig := sign(releaseMessage(c.tag, sums))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/releases":
+					json.NewEncoder(w).Encode([]map[string]any{{"tag_name": c.tag, "draft": false, "prerelease": false}})
+				case "/download/" + c.tag + "/" + asset:
+					w.Write(archive)
+				case "/download/" + c.tag + "/SHA256SUMS":
+					w.Write(sums)
+				case "/download/" + c.tag + "/SHA256SUMS.sig":
+					w.Write(sig)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			target := filepath.Join(t.TempDir(), "Daedalus")
+			dataHome := t.TempDir()
+			data := filepath.Join(target, "data")
+			if c.perUser {
+				// What .NET calls LocalApplicationData away from Windows.
+				data = filepath.Join(dataHome, "Daedalus", "data")
+			}
+			os.MkdirAll(data, 0o700)
+			os.WriteFile(filepath.Join(data, "mode"), []byte("native\n"), 0o600)
+			os.MkdirAll(target, 0o755)
+			os.WriteFile(filepath.Join(target, "daedalus-desktop.exe"), program, 0o755)
+			report := filepath.Join(t.TempDir(), "report")
+			cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", installer)
+			cmd.Env = append(os.Environ(), "DAEDALUS_RELEASES_API="+server.URL, "DAEDALUS_DOWNLOAD_BASE="+server.URL+"/download",
+				"DAEDALUS_DIR="+target, "DAEDALUS_UPGRADE_YES=1", "XDG_DATA_HOME="+dataHome,
+				helperEnv+"=fake-launcher", "HELPER_VERSION="+c.installed, "HELPER_REPORT="+report)
+			if os.Getenv("PROCESSOR_ARCHITECTURE") == "" {
+				cmd.Env = append(cmd.Env, "PROCESSOR_ARCHITECTURE=AMD64")
+			}
+			out, err := cmd.CombinedOutput()
+			ran, _ := os.ReadFile(report)
+			runs := strings.Split(strings.TrimSpace(string(ran)), "\n")
+			if err != nil || len(runs) != 1 || !strings.Contains(runs[0], "|") {
+				t.Fatalf("not one launcher run (%v):\n%s\nran: %s", err, out, ran)
+			}
+			args := strings.TrimSpace(strings.SplitN(runs[0], "|", 2)[1])
+			if !c.bridge {
+				if args != "upgrade --data "+data || !strings.Contains(string(out), "handing over to its launcher's upgrade") {
+					t.Fatalf("%s was not handed %s:\n%s\nran: %s", c.installed, c.tag, out, ran)
+				}
+				return
+			}
+			if !strings.HasPrefix(args, "upgrade --bridge --root "+target+" --data "+data+" ") || !strings.HasSuffix(args, " --yes") ||
+				!strings.Contains(string(out), "cannot read the tag "+c.tag) {
+				t.Fatalf("%s was not bridged to %s with its data:\n%s\nran: %s", c.installed, c.tag, out, ran)
+			}
+		})
+	}
+}

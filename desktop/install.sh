@@ -7,7 +7,8 @@
 # is the one that needs no browser and no administrator, and the one an older installation from an
 # archive is upgraded with.
 #
-# It takes the newest desktop-v* release, downloads the archive for this machine, checks it against
+# It takes the newest desktop-v* release GitHub does not flag as a pre-release - a release candidate's
+# tag (desktop-v1.0.0-rc.1) included - downloads the archive for this machine, checks it against
 # the release's SHA256SUMS, and unpacks it into ./Daedalus (or $DAEDALUS_DIR). The application keeps
 # what the installation owns - the checkouts, the keys, the database - in the per-user folder
 # (~/.local/share/daedalus/data on Linux, ~/Library/Application Support/Daedalus/data on macOS), and,
@@ -16,8 +17,9 @@
 # the first start.
 #
 # Run it again over an installation that already has data and it never replaces anything itself.
-# A launcher that has `daedalus-desktop upgrade` is handed over to. One too old for that (v0.12.0
-# and before) is upgraded by the launcher this script just downloaded and checked, as a bridge
+# A launcher that has `daedalus-desktop upgrade` is handed over to when it can read the chosen tag.
+# One too old for that command (v0.12.0 and before), or too old to read a release candidate's tag
+# (v0.25.0 and before), is upgraded by the launcher this script just downloaded and checked, as a bridge
 # (`upgrade --bridge`): the same yes, the same protection of the data first - a kept whole copy of the
 # data folder on Linux with ext4, a checked backup elsewhere - with the old launcher's files kept
 # aside, before anything is replaced, and the same rollback. Where that cannot be
@@ -80,34 +82,80 @@ else
   asset="daedalus-desktop-linux-$arch.tar.gz"
 fi
 
-# The newest release whose tag names the launcher, chosen exactly as a stable launcher's own check
-# chooses (release.go): a plain desktop-vX.Y.Z tag with no leading zeros, not a draft, not a prerelease, and the highest
-# version - not the first in the listing, which is ordered by date and puts a backport of an older
-# line above a newer release. A release candidate (desktop-v1.0.0-rc.1) is never chosen: whoever
-# wants one takes it from the release page, and only its own launcher is then offered the next. The listing is JSON and this has no JSON parser: it is cut at commas
-# and at braces, and "tag_name", "draft" and "prerelease" are read from the stretch between two
-# braces, in whatever order they come - in a release object they sit between the nested objects
-# (author, assets), never inside them. Escaped quotes (inside a release's text) never match.
+# semver_awk holds the awk functions that read and order release tags exactly as the launcher does
+# (release.go, parseVersion and compare): desktop-vX.Y.Z with no leading zeros, optionally followed
+# by a pre-release - dot-separated identifiers of letters, digits and hyphens, a number among them
+# without a leading zero - and no build metadata. version_ok(tag) says whether a tag is one;
+# version_cmp(a, b) is semver's precedence, negative, zero or positive: a pre-release sorts below its
+# own X.Y.Z and above every lower one, numbers compare as numbers and below any word, so
+# 0.25.0 < 1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0-rc.10 < 1.0.0. Words compare byte by byte (LC_ALL=C), and
+# every string comparison is forced to be one by concatenating "": awk would otherwise compare two
+# identifiers that look like numbers ("1e5") as numbers.
+semver_awk='
+  function version_ok(tag,   rest, at, count, ids, i) {
+    if (tag !~ /^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/) return 0
+    rest = substr(tag, 10); at = index(rest, "-")
+    if (at == 0) return 1
+    count = split(substr(rest, at + 1), ids, ".")
+    for (i = 1; i <= count; i++) if (ids[i] ~ /^0[0-9]+$/) return 0
+    return 1
+  }
+  function version_cmp(a, b,   ra, rb, pa, pb, ca, cb, va, vb, xa, xb, na, nb, i, x, y) {
+    ra = substr(a, 10); rb = substr(b, 10)
+    pa = index(ra, "-"); pb = index(rb, "-")
+    if (pa) { ca = substr(ra, 1, pa - 1); na = split(substr(ra, pa + 1), xa, ".") } else { ca = ra; na = 0 }
+    if (pb) { cb = substr(rb, 1, pb - 1); nb = split(substr(rb, pb + 1), xb, ".") } else { cb = rb; nb = 0 }
+    split(ca, va, "."); split(cb, vb, ".")
+    for (i = 1; i <= 3; i++) if (va[i] + 0 != vb[i] + 0) return (va[i] + 0 < vb[i] + 0) ? -1 : 1
+    if (na == 0 || nb == 0) return (na == nb) ? 0 : (na == 0 ? 1 : -1)
+    for (i = 1; i <= na && i <= nb; i++) {
+      x = xa[i]; y = xb[i]
+      if (x ~ /^[0-9]+$/ && y ~ /^[0-9]+$/) { if (x + 0 != y + 0) return (x + 0 < y + 0) ? -1 : 1 }
+      else if (x ~ /^[0-9]+$/) return -1
+      else if (y ~ /^[0-9]+$/) return 1
+      else if ((x "") != (y "")) return ((x "") < (y "")) ? -1 : 1
+    }
+    return (na == nb) ? 0 : (na < nb ? -1 : 1)
+  }
+'
+
+# choose_release: reads GitHub's release listing on standard input and prints the tag the launcher's
+# own check would offer an older launcher (release.go, offeredTo): the highest version by the rule
+# above among releases that are not drafts and not flagged "prerelease" - not the first in the
+# listing, which is ordered by date and puts a backport of an older line above a newer release. A
+# suffixed tag (desktop-v1.0.0-rc.1) is chosen like any other: published unflagged it is a full
+# release. GitHub's prerelease flag is the operator's switch, and a release he flags is never chosen.
+# The listing is JSON and this has no JSON parser: it is cut at commas and at braces, and
+# "tag_name", "draft" and "prerelease" are read from the stretch between two braces, in whatever
+# order they come - in a release object they sit between the nested objects (author, assets), never
+# inside them. Escaped quotes (inside a release's text) never match.
+choose_release() {
+  tr ',' '\n' | LC_ALL=C awk "$semver_awk"'
+    function value(text) { sub(/^[^:]*:[[:space:]]*"/, "", text); sub(/".*$/, "", text); return text }
+    function flush() {
+      if (version_ok(tag) && draft != "true" && pre != "true" && (best == "" || version_cmp(tag, best) > 0)) best = tag
+      tag = ""; draft = ""; pre = ""
+    }
+    function field(text) {
+      if (text ~ /^[[:space:]]*"tag_name"[[:space:]]*:/) tag = value(text)
+      else if (text ~ /^[[:space:]]*"draft"[[:space:]]*:/) draft = (text ~ /true/) ? "true" : "false"
+      else if (text ~ /^[[:space:]]*"prerelease"[[:space:]]*:/) pre = (text ~ /true/) ? "true" : "false"
+    }
+    { n = split($0, parts, /[{}]/); for (i = 1; i <= n; i++) { if (i > 1) flush(); field(parts[i]) } }
+    END { flush(); if (best != "") print best }
+  '
+}
+
+# DAEDALUS_CHOOSE_ONLY=1 prints the tag this would install and stops before anything is downloaded
+# or written: the release-choosing part alone, to check against the real listing.
 say "Looking for the newest desktop release of ${repo}..."
 listing="$(curl -fsSL "$api/releases?per_page=30")" || fail "Could not read the list of releases of $repo."
-tag="$(printf '%s\n' "$listing" | tr ',' '\n' | awk '
-  function value(text) { sub(/^[^:]*:[[:space:]]*"/, "", text); sub(/".*$/, "", text); return text }
-  function flush() {
-    if (tag ~ /^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && draft != "true" && pre != "true") {
-      split(substr(tag, 10), v, ".")
-      print v[1], v[2], v[3], tag
-    }
-    tag = ""; draft = ""; pre = ""
-  }
-  function field(text) {
-    if (text ~ /^[[:space:]]*"tag_name"[[:space:]]*:/) tag = value(text)
-    else if (text ~ /^[[:space:]]*"draft"[[:space:]]*:/) draft = (text ~ /true/) ? "true" : "false"
-    else if (text ~ /^[[:space:]]*"prerelease"[[:space:]]*:/) pre = (text ~ /true/) ? "true" : "false"
-  }
-  { n = split($0, parts, /[{}]/); for (i = 1; i <= n; i++) { if (i > 1) flush(); field(parts[i]) } }
-  END { flush() }
-' | sort -k1,1n -k2,2n -k3,3n | tail -n 1 | awk '{ print $4 }')"
+tag="$(printf '%s\n' "$listing" | choose_release)"
 [ -n "$tag" ] || fail "No desktop-v* release found in $repo."
+if [ "${DAEDALUS_CHOOSE_ONLY:-}" = "1" ]; then
+  say "$tag"
+  exit 0
+fi
 
 base="$downloads/$tag"
 
@@ -130,15 +178,35 @@ elif [ -e "$standard/.env" ] || [ -e "$standard/mode" ]; then
   data="$standard"
 fi
 
+# reads_tag <launcher>: whether that launcher can read $tag, and so find it with its own upgrade. A
+# plain tag every launcher reads. A suffixed one only a launcher of desktop-v1.0.0-rc.1 or later
+# reads; anything older (0.25.0 and before) does not take it for a release at all, and handed over
+# to, its upgrade said "This is the newest launcher release; nothing to do" and the installer
+# installed nothing.
+reads_tag() {
+  case "${tag#desktop-v}" in *-*) ;; *) return 0 ;; esac
+  installed="$("$1" --version 2>/dev/null | awk 'NR == 1 { print $1 }')"
+  LC_ALL=C awk -v installed="$installed" "$semver_awk"'BEGIN { exit !(version_ok(installed) && version_cmp(installed, "desktop-v1.0.0-rc.1") >= 0) }'
+}
+
 # An installation with data is upgraded by its own launcher when that launcher knows how: it asks,
 # protects the data (a kept copy or a checked backup), and rolls back on failure. The question needs a terminal,
-# and under `curl | sh` standard input is the script, so it is asked on /dev/tty.
+# and under `curl | sh` standard input is the script, so it is asked on /dev/tty. A launcher that has
+# upgrade but cannot read $tag is upgraded by the bridge below instead, as one that predates upgrade is.
+bridge_data=""
 if [ -n "$data" ] && [ -x "$launcher" ] && "$launcher" --help 2>/dev/null | grep -q '^  upgrade '; then
-  say "An installation with data is already in ${target}; handing over to its launcher's upgrade."
-  if (exec </dev/tty) 2>/dev/null; then
-    exec "$launcher" upgrade --data "$data" </dev/tty
+  if reads_tag "$launcher"; then
+    say "An installation with data is already in ${target}; handing over to its launcher's upgrade."
+    if (exec </dev/tty) 2>/dev/null; then
+      exec "$launcher" upgrade --data "$data" </dev/tty
+    fi
+    fail "Run this in a terminal:  '$launcher' upgrade --data '$data'"
   fi
-  fail "Run this in a terminal:  '$launcher' upgrade --data '$data'"
+  bridge_data="$data"
+  bridge_why="under a launcher (${installed:-of no known version}) that cannot read the tag ${tag}"
+elif [ -d "$target/data" ]; then
+  bridge_data="$target/data"
+  bridge_why="under a launcher that predates upgrade"
 fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT INT TERM
@@ -244,12 +312,13 @@ launcher_running() {
   pgrep -f "$want" >/dev/null 2>&1
 }
 
-# The same folder again, under a launcher too old to have `upgrade` (v0.12.0 and before): this
-# script does not replace anything itself. The launcher just downloaded and checked does the whole
-# upgrade as a bridge - it asks, protects the data and keeps the old launcher's files aside before
-# replacing anything, starts the stack on the new code, and puts both back if that fails. When it cannot go ahead (Docker mode, a launcher still running, no yes) it changes
-# nothing, and neither does this script.
-if [ -d "$target/data" ]; then
+# The same folder again, under a launcher too old to have `upgrade` (v0.12.0 and before) or too old
+# to read $tag: this script does not replace anything itself. The launcher just downloaded and
+# checked does the whole upgrade as a bridge - it asks, protects the data and keeps the old
+# launcher's files aside before replacing anything, starts the stack on the new code, and puts both
+# back if that fails. When it cannot go ahead (Docker mode, a launcher still running, no yes) it
+# changes nothing, and neither does this script.
+if [ -n "$bridge_data" ]; then
   [ -e "$launcher" ] || fail "${target}/data exists but there is no launcher beside it; not touching it."
   if launcher_running "$launcher"; then
     fail "The launcher in ${target} is running; close it and run this again. Nothing was changed."
@@ -264,15 +333,15 @@ if [ -d "$target/data" ]; then
     bridge="$stage/daedalus-desktop"
   fi
   [ -x "$bridge" ] || fail "The archive has no launcher; nothing was changed."
-  say "An installation with data is already in ${target}, under a launcher that predates upgrade."
+  say "An installation with data is already in ${target}, ${bridge_why}."
   say "The ${tag} launcher will upgrade it, keeping the data and the launcher from before so that a failure puts both back."
   yes=""
   if [ "${DAEDALUS_UPGRADE_YES:-}" = "1" ]; then yes="--yes"; fi
   status=0
   if [ -n "$yes" ]; then
-    "$bridge" upgrade --bridge --yes --root "$target" --data "$target/data" --archive "$work/$asset" --sums "$work/SHA256SUMS" </dev/null || status=$?
+    "$bridge" upgrade --bridge --yes --root "$target" --data "$bridge_data" --archive "$work/$asset" --sums "$work/SHA256SUMS" </dev/null || status=$?
   elif (exec </dev/tty) 2>/dev/null; then
-    "$bridge" upgrade --bridge --root "$target" --data "$target/data" --archive "$work/$asset" --sums "$work/SHA256SUMS" </dev/tty || status=$?
+    "$bridge" upgrade --bridge --root "$target" --data "$bridge_data" --archive "$work/$asset" --sums "$work/SHA256SUMS" </dev/tty || status=$?
   else
     fail "The upgrade asks for a yes, and there is no terminal to ask on. Run this in a terminal (or with DAEDALUS_UPGRADE_YES=1). Nothing was changed."
   fi
