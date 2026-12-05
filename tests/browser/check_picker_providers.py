@@ -60,10 +60,10 @@ PROVIDERS: list[tuple[str, str, str | None, int, bool]] = [
     ("openrouter", "openrouter", "OpenRouter", 4, True),
     ("custom", "openai_compat", "Custom", 2, False),
     ("lab-llamacpp", "llamacpp", "Lab llama.cpp", 2, False),
-    ("antigravity", "openai_compat", "Antigravity", 7, True),
+    ("google", "openai_compat", "Google AI", 7, True),
     ("ollama-box", "ollama", "Ollama box", 2, False),
 ]
-THIRTEENTH = "antigravity"
+THIRTEENTH = "google"
 MISSING_KEY = "opencode"
 
 
@@ -83,7 +83,7 @@ def catalogue() -> dict:
         for i in range(models):
             model = LONG_ID if prov == THIRTEENTH and i == 6 else f"{prov}-model-{i}"
             preset = {"provider": prov, "model": model, "label": "" if model == LONG_ID else f"{(name or prov).split()[0].title()} {['Flash', 'Pro', 'Mini', 'Max', 'Lite', 'Ultra', 'Nano'][i]}",
-                      "thinking": i % 2 == 0, "reasoning_effort": "medium", "images": False, "favourite": i == 0 and prov in ("claude", "deepseek", "antigravity"),
+                      "thinking": i % 2 == 0, "reasoning_effort": "medium", "images": False, "favourite": i == 0 and prov in ("claude", "deepseek", "google"),
                       "context_window": 128000 + i * 64000, "max_output_tokens": 8192}
             settings["presets"][f"{prov}-{i}"] = preset
     # The configured default the operator saw cut: "Global default  deepseek-v4.1-fla…".
@@ -258,7 +258,7 @@ def desktop(browser, problems: list[str]) -> None:  # type: ignore[no-untyped-de
         sizes.add(size(page))
     expect(page.locator(".model-picker [role=option]")).to_have_count(1)
     meta = page.locator(".model-picker [role=option] .model-row-meta").first.text_content()
-    if meta != "Antigravity":
+    if meta != "Google AI":
         problems.append(f"the match does not name its provider: {meta!r}")
     rows = provider_rows(page)
     counted = {row["id"]: (row["count"], row["none"]) for row in rows}

@@ -360,6 +360,13 @@ class ProviderRegistry:
                 continue
             rungs.append((provider, preset.model))
         if not rungs:
+            # A preset outlives its endpoint when the operator removes a provider and keeps its models; the
+            # bare sentence below sent him looking at every preset for the one that was chosen.
+            chosen = config.presets.get(first_id)
+            if chosen is not None and chosen.provider not in self._providers:
+                raise RuntimeError(
+                    f"no usable model: {chosen.display(first_id)!r} runs on the provider {chosen.provider!r}, which is not configured or has no key; choose another model"
+                )
             raise RuntimeError("no usable model: every preset points at a client without a URL or key")
         return rungs
 
