@@ -64,6 +64,7 @@ from api_stub import (  # noqa: E402
     folders,
     fulfil_shared,
     job_log,
+    launcher_state,
     notification_preferences,
     session_tasks,
     session_tool_groups,
@@ -196,7 +197,9 @@ def listing(view: str = "all") -> dict:
     }.get(view, lambda s: not s.get("archived"))
     return {"sessions": [s for s in SESSIONS if keeps(s)], "projects": folders}
 
-ANSWER = """The menu page is live and checked on a phone.
+# The bakery chat is the README's first picture, in both languages: the Russian set reads the same
+# work in Russian, where an English conversation under Russian chrome read as a half-translated app.
+ANSWER = {"en": """The menu page is live and checked on a phone.
 
 **What changed**
 
@@ -218,20 +221,53 @@ const price = (cents) =>
 | links | 41 ok, 0 broken |
 | menu items | 27, matches the sheet |
 
-The preview runs at the address in the panel. Next I would wire the order form to the sheet; say the word."""
+The preview runs at the address in the panel. Next I would wire the order form to the sheet; say the word.""",
+          "ru": """Страница меню обновлена и проверена на телефоне.
+
+**Что изменилось**
+
+- `menu.html` — сезонный раздел берётся из `data/menu.json`, так что владелица правит один файл
+- цены форматируются из того же JSON; никаких `€`, вписанных в разметку руками
+- главная картинка теперь 46 КБ (было 1,9 МБ), кадр тот же
+
+```javascript
+const price = (cents) =>
+  new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" })
+    .format(cents / 100);
+```
+
+**Проверки**
+
+| проверка | результат |
+|---|---|
+| Lighthouse, телефон | 98 / 100 / 100 / 100 |
+| ссылки | 41 в порядке, 0 битых |
+| позиции меню | 27, совпадают с таблицей |
+
+Предпросмотр открыт по адресу в панели. Следующим шагом подключил бы форму заказа к таблице — скажите, если нужно."""}[LANG]
+S1_WORDS = {
+    "en": {"ask": "Rebuild the menu page from the owner's sheet: seasonal items on top, prices from the sheet, and make the hero image smaller. Check it on a phone.",
+           "think": "The sheet has three sections; seasonal is the third. I will move it first and generate the page from JSON so the owner never edits markup.",
+           "look": "Is the seasonal section first and readable at 390 px?",
+           "seen": "Yes: 'Seasonal' is the first heading under the hero, three items with prices aligned right, nothing overflows the viewport."},
+    "ru": {"ask": "Пересобери страницу меню по таблице владелицы: сезонное наверх, цены из таблицы, а главную картинку сделай легче. Проверь на телефоне.",
+           "think": "В таблице три раздела, сезонный третий. Подниму его наверх и буду собирать страницу из JSON, чтобы владелица не трогала разметку.",
+           "look": "Сезонный раздел идёт первым и читается на 390 px?",
+           "seen": "Да: «Сезонное» — первый заголовок под картинкой, три позиции с ценами справа, ничего не вылезает за экран."},
+}[LANG]
 
 IMAGE_CALL, SEND_CALL = "toolu_img1", "toolu_send1"
 
 MESSAGES = [
-    {"role": "user", "seq": 401, "text": "Rebuild the menu page from the owner's sheet: seasonal items on top, prices from the sheet, and make the hero image smaller. Check it on a phone.", "thinking": "", "tool_calls": [], "tool_results": [], "created_at": ago(minutes=9)},
-    {"role": "assistant", "seq": 402, "text": "", "thinking": "The sheet has three sections; seasonal is the third. I will move it first and generate the page from JSON so the owner never edits markup.", "tool_calls": [{"id": "toolu_1", "name": "Read", "arguments": {"path": "data/menu.csv"}}, {"id": "toolu_2", "name": "Read", "arguments": {"path": "menu.html"}}], "tool_results": [], "created_at": ago(minutes=9)},
+    {"role": "user", "seq": 401, "text": S1_WORDS["ask"], "thinking": "", "tool_calls": [], "tool_results": [], "created_at": ago(minutes=9)},
+    {"role": "assistant", "seq": 402, "text": "", "thinking": S1_WORDS["think"], "tool_calls": [{"id": "toolu_1", "name": "Read", "arguments": {"path": "data/menu.csv"}}, {"id": "toolu_2", "name": "Read", "arguments": {"path": "menu.html"}}], "tool_results": [], "created_at": ago(minutes=9)},
     {"role": "tool", "seq": 403, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": "toolu_1", "content": "section,name,price,note\nseasonal,Pumpkin loaf,4.80,October\nseasonal,Fig tart,5.20,\nbread,Sourdough,6.50,\n… 24 more rows", "is_error": False, "length": 1412}, {"id": "toolu_2", "content": "<!doctype html>\n<html lang=\"en\">…\n<section id=\"menu\">…</section>", "is_error": False, "length": 6120}], "created_at": ago(minutes=8, seconds=57)},
     {"role": "assistant", "seq": 404, "text": "", "thinking": "", "tool_calls": [{"id": "toolu_3", "name": "Write", "arguments": {"path": "data/menu.json", "content": "[{\"section\": \"seasonal\", \"items\": […]}]"}}, {"id": "toolu_4", "name": "Edit", "arguments": {"path": "menu.html", "old": "<section id=\"menu\">", "new": "<section id=\"menu\" data-source=\"data/menu.json\">"}}], "tool_results": [], "created_at": ago(minutes=8)},
     {"role": "tool", "seq": 405, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": "toolu_3", "content": "wrote data/menu.json (27 items)", "is_error": False}, {"id": "toolu_4", "content": "menu.html: 1 replacement", "is_error": False}], "created_at": ago(minutes=7, seconds=58)},
     {"role": "assistant", "seq": 406, "text": "", "thinking": "", "tool_calls": [{"id": "toolu_5", "name": "Exec", "arguments": {"command": "convert images/hero.jpg -resize 1600x -quality 78 images/hero.jpg && ls -la images/hero.jpg"}}], "tool_results": [], "created_at": ago(minutes=7)},
     {"role": "tool", "seq": 407, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": "toolu_5", "content": "exit_code=0 elapsed=0.8s cwd=/srv/workspaces/a1b2c3d4e5f6 sandbox=workspace\n-rw-r--r-- 1 agent agent 46812 images/hero.jpg", "is_error": False}], "created_at": ago(minutes=6, seconds=52)},
-    {"role": "assistant", "seq": 408, "text": "", "thinking": "", "tool_calls": [{"id": IMAGE_CALL, "name": "ImageView", "arguments": {"path": "shots/menu-phone.png", "question": "Is the seasonal section first and readable at 390 px?"}}], "tool_results": [], "created_at": ago(minutes=6)},
-    {"role": "tool", "seq": 409, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": IMAGE_CALL, "content": "Yes: 'Seasonal' is the first heading under the hero, three items with prices aligned right, nothing overflows the viewport.", "is_error": False}], "created_at": ago(minutes=5, seconds=54)},
+    {"role": "assistant", "seq": 408, "text": "", "thinking": "", "tool_calls": [{"id": IMAGE_CALL, "name": "ImageView", "arguments": {"path": "shots/menu-phone.png", "question": S1_WORDS["look"]}}], "tool_results": [], "created_at": ago(minutes=6)},
+    {"role": "tool", "seq": 409, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": IMAGE_CALL, "content": S1_WORDS["seen"], "is_error": False}], "created_at": ago(minutes=5, seconds=54)},
     {"role": "assistant", "seq": 410, "text": "", "thinking": "", "tool_calls": [{"id": "toolu_7", "name": "Verify", "arguments": {"command": "npx lighthouse http://127.0.0.1:8100/menu.html --preset=mobile --quiet", "criterion": "performance ≥ 90"}}, {"id": SEND_CALL, "name": "SendFile", "arguments": {"path": "reports/menu-check.md", "caption": "the check report"}}], "tool_results": [], "created_at": ago(minutes=4)},
     {"role": "tool", "seq": 411, "text": "", "thinking": "", "tool_calls": [], "tool_results": [{"id": "toolu_7", "content": "receipt v212: performance 98, accessibility 100, best-practices 100, seo 100 — PASS", "is_error": False}, {"id": SEND_CALL, "content": "sent reports/menu-check.md (3.1 KB)", "is_error": False}], "created_at": ago(minutes=3, seconds=41)},
     {"role": "assistant", "seq": 412, "text": ANSWER, "thinking": "", "tool_calls": [], "tool_results": [], "created_at": ago(minutes=3)},
@@ -363,6 +399,24 @@ def asked_turn() -> list[dict]:
     ]
 
 
+HELPER_ASKS = {"link-check": ("0c4e5d6f7a8b", "npx linkinator site --recurse --skip shop.example", 6), "photo-alt": ("9a8b7c6d5e4f", "rsync -az photos/ deploy@shop:/var/www/menu/photos/", 2)}
+
+
+def helper_requests() -> list[dict]:
+    """The requests two helpers of the bakery chat wait on, as the host lists them in the leader's
+    ``waiting``: each owned by the helper that asked, oldest first."""
+    out = []
+    for s in SESSIONS:
+        name = s["metadata"].get("subagent_name")
+        if s["metadata"].get("subagent_of") != S1 or name not in HELPER_ASKS:
+            continue
+        key, command, minutes = HELPER_ASKS[name]
+        who = {"session_id": s["id"], "name": name, "kind": "subagent"}
+        out.append({"id": f"policy:{s['id']}:{key}", "type": "policy", "key": key, "owner": who, "asker": who, "tool": "Exec", "text": command,
+                    "at": ago(minutes=minutes), "similar": command.split(" ", 1)[0] + "*"})
+    return sorted(out, key=lambda r: r["at"])
+
+
 def detail(id_: str) -> dict:
     s = next(x for x in SESSIONS if x["id"] == id_)
     messages = MESSAGES if id_ == S1 else MESSAGES_S2 if id_ == S2 else MESSAGES_S3 if id_ == S3 else subagent_messages(id_) if s["metadata"].get("subagent_of") == S1 else [{"role": "user", "seq": 1, "text": "Start.", "thinking": "", "tool_calls": [], "tool_results": [], "created_at": ago(hours=1)}, {"role": "assistant", "seq": 2, "text": "Started. Waiting for the sheet.", "thinking": "", "tool_calls": [], "tool_results": [], "created_at": ago(hours=1)}]
@@ -384,6 +438,9 @@ def detail(id_: str) -> dict:
     asked = id_ == S1 and getattr(stub, "approval", False) and not blocked
     if asked:
         messages = [*messages, *asked_turn()]
+    # Two helpers of the bakery chat waiting on the operator (``helpers_ask``): the card under the
+    # conversation names the newest asker, and the panel's Approvals tab lists both.
+    waiting = helper_requests() if id_ == S1 and getattr(stub, "helpers_ask", False) else []
     helper = bool(s["metadata"].get("subagent_of"))
     running = (id_ == S1 and getattr(stub, "running", False)) or (helper and s["status"] == "running")
     status = "running" if running else "waiting" if id_ == S4 else "failed" if helper and s["status"] == "failed" else "idle"
@@ -392,7 +449,7 @@ def detail(id_: str) -> dict:
         # When the run began (the host reads it live) and the branch of the folder; the second chat shares the first's.
         # Every chat's folder is a repository: the changes stub answers each with the same listing.
         "run_started_at": ago(minutes=7) if running else None, "branch": "main" if id_ in (S1, S2) else None, "repository": True,
-        "yagni": yagni, "open_approvals": [BLOCK_KEY] if blocked else [ASK_KEY] if asked else [],
+        "yagni": yagni, "open_approvals": [BLOCK_KEY] if blocked else [ASK_KEY] if asked else [], "waiting": waiting,
         "workspace": workspace, "workspace_name": workspace.rsplit("/", 1)[-1], "workspace_own": s["workspace_own"],
         "project": project,
         "workspace_sessions": [{"id": S2, "title": "Bakery site: photos"}] if id_ == S1 else [{"id": S1, "title": "Bakery site"}] if id_ == S2 else [],
@@ -1108,6 +1165,11 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         # What the approval card offers for the deploy: calls like it, for the bakery project.
         return respond(route, {"similar": {"tool": "Exec", "rule": "egress.allowlist", "kind": "prefix", "value": "rsync", "hosts": ["shop"], "label": "rsync* (shop)"}, "server": None,
                                "project": {"available": True, "project": {"id": PROJECTS[0]["id"], "name": PROJECTS[0]["name"]}}})
+    if request.method == "GET" and "/policy/similar/" in rel and any(rel.endswith("/" + key) for key, _, _ in HELPER_ASKS.values()):
+        # What the card offers for a helper's request: calls like it, in the helper's own session.
+        command = next(c for key, c, _ in HELPER_ASKS.values() if rel.endswith("/" + key))
+        return respond(route, {"similar": {"tool": "Exec", "rule": "egress.allowlist", "kind": "prefix", "value": command.split(" ", 1)[0], "label": command.split(" ", 1)[0] + "*"},
+                               "server": None, "project": {"available": True, "project": {"id": PROJECTS[0]["id"], "name": PROJECTS[0]["name"]}}})
     if request.method == "GET" and rel == f"/api/sessions/{S1}/attachments":
         # The first chat's attachments: its operator's pictures and document, and a file the agent sent.
         return respond(route, {"attachments": [
@@ -1441,7 +1503,13 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if rel == "/api/capabilities":
         return respond(route, CAPABILITIES)
     if rel == "/api/status":
-        return respond(route, {"ok": True, "core_version": "2.0.0b9"})
+        # About's runtime group as an installation run by its supervisor shows it: the providers signed
+        # in, the core's pinned version and the commit the bot runs.
+        return respond(route, {"ok": True, "core_version": "2.0.0b9", "providers": ["claude", "opencode", "openrouter"],
+                               "supervisor": {"bot": "3f9c2a7e1b4d", "child_running": True}})
+    if rel == "/api/system/launcher":
+        # The desktop application of the release the pictures are taken for, up to date.
+        return respond(route, launcher_state(version="0.25.0"))
     if rel == "/api/push/subscriptions":
         return respond(route, {"subscriptions": PUSH_DEVICES})
     if rel == "/api/notifications/preferences":
@@ -1534,7 +1602,7 @@ PHONE = {"width": 390, "height": 844}
 # The handful of words these helpers click on, in the language the run is in. Everything else is
 # picked by class or by data, which no translation moves.
 WORDS = {
-    "en": {"steps": "8 steps", "panel": "Panel", "access": "Access", "actions": "Session actions", "details": "Details", "role": "Writes the delivery page",
+    "en": {"steps": "8 steps", "about.core": "Core", "panel": "Panel", "access": "Access", "actions": "Session actions", "details": "Details", "role": "Writes the delivery page",
            "permission": "waiting for permission · 1 min", "answer": "Answer", "checkout": "Checkout page", "q.note": "like last spring",
            "queued": "Then put the opening hours from the shop calendar in the footer.", "steered": "Keep the old prices on the archive page.",
            "project.name": "ESP32 firmware", "agent.link": "Agent link…",
@@ -1543,7 +1611,7 @@ WORDS = {
            "block.ask": "Check the menu at a phone's width as well.", "block.reason": "the operator asked to check the menu, not to publish it",
            "block.said": "The auto-review stopped the push; the card under this has Allow anyway if you want it out.",
            "ask.ask": "Put the new menu on the shop's site.", "ask.reason": "a host outside the allowlist: shop"},
-    "ru": {"steps": "8 шагов", "panel": "Панель", "access": "Доступ", "actions": "Действия с сессией", "details": "Сведения", "role": "Пишет страницу доставки",
+    "ru": {"steps": "8 шагов", "about.core": "Ядро", "panel": "Панель", "access": "Доступ", "actions": "Действия с сессией", "details": "Сведения", "role": "Пишет страницу доставки",
            "permission": "ждёт разрешения · 1 мин", "answer": "Ответить", "checkout": "Оформление заказа", "q.note": "как прошлой весной",
            "queued": "Потом добавь в подвал часы работы из календаря магазина.", "steered": "На странице архива оставь старые цены.",
            "project.name": "Прошивка ESP32", "agent.link": "Ссылка для агента…",
@@ -1771,7 +1839,10 @@ def open_new_project(page: Page) -> None:
     page.locator(".projects-new").click()
     page.wait_for_selector(".sheet.np-sheet", timeout=5000)
     page.locator("#project-name").fill(word("project.name"))
-    page.locator(".np-card").nth(1).click()
+    # The folder cards are three in a Docker installation (new, on the host, in the container), and the
+    # repository the picture chooses is in the container's projects: picked by place, not by position,
+    # which moved when the host became a card of its own.
+    page.locator(".np-card[data-place='container']").click()
     page.locator(".fb-place.fb-fav").first.click()
     page.locator(".fb-row", has_text="esp32-door").click()
     page.wait_for_selector(".fb-foot[data-chosen]", timeout=5000)
@@ -1782,7 +1853,10 @@ def open_phone_new_project(page: Page) -> None:
     page.evaluate("window.dispatchEvent(new CustomEvent('daedalus:new-project', { detail: { kind: 'agents' } }))")
     page.wait_for_selector(".sheet.np-sheet", timeout=5000)
     page.locator("#project-name").fill(word("project.name"))
-    page.locator(".np-card").nth(1).click()
+    # The folder cards are three in a Docker installation (new, on the host, in the container), and the
+    # repository the picture chooses is in the container's projects: picked by place, not by position,
+    # which moved when the host became a card of its own.
+    page.locator(".np-card[data-place='container']").click()
     page.locator(".fb-place.fb-fav").first.click()
     page.locator(".fb-row", has_text="esp32-door").click()
 
@@ -2652,6 +2726,14 @@ def run_atlas() -> int:
         desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
         page = desk.new_page()
         page.route("**/api/**", stub)
+        # The mode menu over the agents' list, Atlas in it with its Alpha mark, and Atlas's settings
+        # opening with the line that says what alpha means.
+        def mode_menu(pg: Page) -> None:
+            pg.locator("nav.sidebar .sidebar-head .sb-mode").click()
+            pg.wait_for_selector(".menu [role=menuitem] [data-alpha]", timeout=5000)
+
+        shot(page, "atlas-mode-menu", "agents", wait="nav.sidebar .sb-mode", before=mode_menu, settle=500)
+        shot(page, "atlas-settings", "atlas/settings", wait=".atlas-settings [data-alpha-note]", settle=900)
         for name, route, wait in (("atlas-today", "atlas", ".atlas-today-day"), ("atlas-stream", "atlas/sources/incoming", ".atlas-drop"),
                                   ("atlas-wiki", "atlas/memory/pages/tokyo-trip-2027", ".atlas-article"), ("atlas-graph", "atlas/memory/graph", ".atlas-graph-canvas canvas"),
                                   ("atlas-journal", "atlas/memory/journal", ".atlas-run"), ("atlas-people", "atlas/people", ".atlas-person-pane"),
@@ -2881,7 +2963,9 @@ def run() -> int:
     notes = run_notes()
     canvas = run_canvas()
     features = run_features()
-    return run_focus() or canvas or features or notifications or phone or staff or harnesses or main or browser or imports or selfdev or details or modes or voice or notes
+    candidate = run_candidate()
+    atlas = run_atlas()
+    return candidate or atlas or run_focus() or canvas or features or notifications or phone or staff or harnesses or main or browser or imports or selfdev or details or modes or voice or notes
 
 
 def run_notes() -> int:
@@ -3154,6 +3238,49 @@ def run_features() -> int:
         # Last: the pasted picture stays in the chat's saved draft, and would sit in every later composer.
         shot(page, "composer-markup", f"agents/{S1}", wait=".chat-scroll .timeline", before=markup, settle=700)
         desk.close()
+        browser.close()
+    return UNHANDLED.report()
+
+
+def run_candidate() -> int:
+    """The screens the release candidate's last changes made, one picture each (``ONLY=candidate``):
+    two helpers' requests answered under the leader's conversation and listed in the panel's
+    Approvals tab, the start screen's "New project…", and Settings → About naming the core's version."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROMIUM)
+        desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
+        desk.add_init_script("try { localStorage.setItem('agents.groupBy', 'workspace'); } catch (e) {}")
+        page = desk.new_page()
+        page.route("**/api/**", stub)
+        stub.helpers_ask = True  # type: ignore[attr-defined]
+        try:
+            shot(page, "session-approvals", f"agents/{S1}?panel=approvals", wait=".composer .approval-card", before=lambda pg: pg.wait_for_selector(".reqs .req"), settle=900)
+        finally:
+            stub.helpers_ask = False  # type: ignore[attr-defined]
+
+        def pick_project(pg: Page) -> None:
+            pg.locator(".composer-project").first.click()
+            pg.wait_for_selector(".project-menu [data-action='new-project']", timeout=5000)
+
+        shot(page, "start-new-project", "agents", wait=".composer-project", before=pick_project, settle=600)
+
+        def about(pg: Page) -> None:
+            # The runtime group, where the core's version is, sits under the desktop app's card.
+            pg.get_by_text(word("about.core"), exact=True).first.scroll_into_view_if_needed()
+
+        shot(page, "settings-about", "settings/about", wait=".settings-page", before=about, settle=700)
+        desk.close()
+
+        phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
+        page = phone.new_page()
+        page.route("**/api/**", stub)
+        stub.helpers_ask = True  # type: ignore[attr-defined]
+        try:
+            shot(page, "phone-session-approvals", f"agents/{S1}", wait=".composer .approval-card", settle=900)
+        finally:
+            stub.helpers_ask = False  # type: ignore[attr-defined]
+        phone.close()
         browser.close()
     return UNHANDLED.report()
 
@@ -3452,4 +3579,4 @@ if __name__ == "__main__":
     # Before anything is driven: is the address the built app, or whatever else holds the port?
     expect_app(BASE)
     only = os.environ.get("ONLY")
-    sys.exit(run_atlas() if only == "atlas" else run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())
+    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())

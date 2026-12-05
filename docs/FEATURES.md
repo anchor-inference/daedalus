@@ -261,6 +261,14 @@ account and can never write. Sensitive pages never leave the mode. See [ATLAS.md
 <td align="center"><sub>A call the auto-review blocked — the reason, and Allow anyway for this one call</sub></td>
 <td align="center"><sub>MCP servers — a local server runs in the container or on the host machine</sub></td>
 </tr>
+<tr>
+<td><img src="screenshots/session-approvals.png" alt="Two helpers of a chat waiting for permission: the card under the conversation names the helper and says 1 of 2 with Show all, and the panel's Approvals tab lists both requests with Refuse, Allow similar and Allow once" /></td>
+<td><img src="screenshots/start-new-project.png" alt="The start screen's project picker: no project, the projects with their folders, and New project… at the end of the list" /></td>
+</tr>
+<tr>
+<td align="center"><sub>A helper's request — answered under the leader's chat; the Approvals tab lists every one that waits</sub></td>
+<td align="center"><sub>Start a chat in a folder — New project… makes one from the start screen's picker</sub></td>
+</tr>
 </table>
 
 <p align="center">
