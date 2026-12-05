@@ -311,3 +311,70 @@ func TestTheInstallerSeesALauncherStartedByARelativePath(t *testing.T) {
 		t.Fatal("the bridge ran over a running launcher")
 	}
 }
+
+// A launcher that has upgrade is handed over to only when it can read the tag the installer chose.
+// One of 0.25.0 or before reads no suffixed tag: handed a release candidate, its own upgrade said
+// "This is the newest launcher release; nothing to do" and nothing was installed. Such an
+// installation is upgraded by the bridge instead — the launcher just downloaded — with the data
+// folder wherever it is, beside the launcher or in the per-user folder.
+func TestTheInstallerBridgesALauncherThatCannotReadTheTag(t *testing.T) {
+	requireInstallerTools(t)
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("no setsid")
+	}
+	record, sign := testKey(t, "key00001")
+	installer := installerWithKey(t, keyLine(record))
+	asset, _ := platformAsset(runtime.GOOS, runtime.GOARCH)
+	for _, c := range []struct {
+		name, installed, tag string
+		perUser, bridge      bool
+	}{
+		{"0.25.0 with its data in the per-user folder, and a candidate", "desktop-v0.25.0", "desktop-v1.0.0-rc.1", true, true},
+		{"0.25.0 with its data beside it, and a candidate", "desktop-v0.25.0", "desktop-v1.0.0-rc.1", false, true},
+		{"a build of no release, and a candidate", "dev-0123456789ab", "desktop-v1.0.0-rc.1", true, true},
+		{"0.25.0 and a plain tag", "desktop-v0.25.0", "desktop-v1.0.0", true, false},
+		{"the candidate and the next candidate", "desktop-v1.0.0-rc.1", "desktop-v1.0.0-rc.2", true, false},
+		{"the candidate and the final", "desktop-v1.0.0-rc.1", "desktop-v1.0.0", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			report := filepath.Join(t.TempDir(), "report")
+			bridge := "#!/bin/sh\necho \"bridge $*\" >>" + report + "\n"
+			release := &sigRelease{tag: c.tag, report: report}
+			release.archive = makeArchive(t, asset, []archiveEntry{{name: "daedalus-desktop", body: bridge}})
+			release.sums = []byte(fmt.Sprintf("%s  %s\n", hexSum(release.archive), asset))
+			release.sig = sign(releaseMessage(c.tag, release.sums))
+			server := release.serve(t)
+			target := filepath.Join(t.TempDir(), "Daedalus")
+			dataHome := t.TempDir()
+			data := filepath.Join(target, "data")
+			if c.perUser {
+				data = filepath.Join(dataHome, "daedalus", "data")
+			}
+			os.MkdirAll(data, 0o700)
+			os.WriteFile(filepath.Join(data, "mode"), []byte("native\n"), 0o600)
+			installed := "#!/bin/sh\n" +
+				"case \"$1\" in --version) echo " + c.installed + " ;; --help) echo '  upgrade   x' ;; *) echo \"installed $*\" >>" + report + " ;; esac\n"
+			os.MkdirAll(target, 0o755)
+			os.WriteFile(filepath.Join(target, "daedalus-desktop"), []byte(installed), 0o755)
+			cmd := exec.Command("setsid", "sh", installer)
+			cmd.Env = append(os.Environ(), "DAEDALUS_RELEASES_API="+server.URL, "DAEDALUS_DOWNLOAD_BASE="+server.URL+"/download",
+				"DAEDALUS_DIR="+target, "DAEDALUS_UPGRADE_YES=1", "XDG_DATA_HOME="+dataHome)
+			out, _ := cmd.CombinedOutput()
+			ran, _ := os.ReadFile(report)
+			if !c.bridge {
+				// No terminal under setsid, so the hand-over stops at telling what to run.
+				if !strings.Contains(string(out), "handing over to its launcher's upgrade") || strings.Contains(string(ran), "bridge") {
+					t.Fatalf("%s was not handed %s:\n%s\nran: %s", c.installed, c.tag, out, ran)
+				}
+				return
+			}
+			want := "bridge upgrade --bridge --yes --root " + target + " --data " + data + " "
+			if !strings.Contains(string(out), "cannot read the tag "+c.tag) || !strings.HasPrefix(string(ran), want) {
+				t.Fatalf("%s was not bridged to %s with its data (want %q):\n%s\nran: %s", c.installed, c.tag, want, out, ran)
+			}
+			if strings.Contains(string(out), "handing over") {
+				t.Fatalf("handed over to a launcher that cannot read %s:\n%s", c.tag, out)
+			}
+		})
+	}
+}

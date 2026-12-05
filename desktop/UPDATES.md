@@ -52,10 +52,13 @@ goes dark for the length of an upgrade.
 - A running launcher checks the repository's releases 30 s after it starts and every 12 h after
   that, anonymously, at `https://api.github.com/repos/<owner>/<repo>/releases`. A release counts
   when it is newer than the running one by semver precedence, not a draft, and has this machine's
-  archive **and** `SHA256SUMS` attached. A stable launcher counts only a plain `desktop-vX.Y.Z` tag
-  that is not marked a prerelease. A launcher on a release candidate (`desktop-v1.0.0-rc.1`) counts
-  those too — `1.0.0` is newer than `1.0.0-rc.1` — and, while no such stable release is out, a
-  later candidate of its own version (`rc.2`); never a candidate of another version.
+  archive **and** `SHA256SUMS` attached, and not flagged a pre-release on GitHub. The tag may carry
+  a pre-release suffix (`desktop-v1.0.0-rc.1`): unflagged, it is a full release, offered to any
+  older launcher — `0.26.0` is offered `1.0.0-rc.1`, `1.0.0-rc.1` is offered `1.0.0-rc.2` and
+  `1.0.0`, `1.0.0` is not offered `1.0.0-rc.2` — and the newest complete one wins. GitHub's
+  pre-release flag is the operator's switch: a release he flags, plain or suffixed, is offered to
+  nobody. Launchers on 0.25.0 and older read only a plain `desktop-vX.Y.Z` and never see a suffixed
+  tag.
 - What the operator sees — every one of them with the **exact command for this machine**, the
   launcher's own path and data folder quoted for its shell (`'…/daedalus-desktop' upgrade --data
   '…/data'`, on Windows `& '…\daedalus-desktop.exe' upgrade --data '…\data'`):
@@ -394,13 +397,18 @@ pull over a rolled-back image (pinned image tags do that).
 
 `install.sh` (macOS, Linux) and `install.ps1` (Windows) do the same thing:
 
-- pick the release a stable launcher would: the highest plain `desktop-vX.Y.Z` that is neither a draft
-  nor a prerelease, so never a release candidate (`install.sh` reads the listing without a JSON parser, whatever the order of its
-  keys; tested with GitHub's order, sorted keys, and three awks);
+- pick the release the launcher would offer: the highest `desktop-vX.Y.Z`, with or without a
+  pre-release suffix, by semver precedence (`0.25.0 < 1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0-rc.10 <
+  1.0.0`), that is neither a draft nor flagged a pre-release on GitHub (`install.sh` reads the
+  listing without a JSON parser, whatever the order of its keys; tested with GitHub's order, sorted
+  keys, and three awks);
 - download the archive and `SHA256SUMS` and compare;
 - **fresh folder**: unpack into `./Daedalus` (`DAEDALUS_DIR`);
 - **installation with data, launcher has `upgrade`**: hand over to it and change nothing — the data
   beside the launcher, or in the per-user folder once a start has moved it there;
+- **installation with data, launcher has `upgrade` but cannot read the chosen tag** (a suffixed tag,
+  and a launcher older than `desktop-v1.0.0-rc.1`, the first that reads one): its own `upgrade` would
+  find nothing newer, so the bridge does it instead, with the same yes, protection and rollback;
 - **installation with data, launcher predates `upgrade`**: the bridge, above;
 - they never replace a file of an installation with data themselves, and never kill a running
   launcher (they refuse instead).

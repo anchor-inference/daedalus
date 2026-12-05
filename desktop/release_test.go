@@ -92,16 +92,20 @@ func TestVersionsCompareBySemverPrecedence(t *testing.T) {
 	}
 }
 
-// Who is offered what: a stable launcher stable releases only, a launcher on a candidate the final
-// (or anything stable after it) and, while there is no final, a later candidate of its own line.
-func TestACandidateIsOfferedTheFinalOrTheNextCandidate(t *testing.T) {
+// Who is offered what: every release GitHub does not flag as a pre-release, a suffixed tag
+// included, when it is newer than the running launcher by semver precedence; the newest complete one
+// wins. A flagged release is offered to nobody, a draft never.
+func TestAnyUnflaggedNewerReleaseIsOffered(t *testing.T) {
 	asset, err := platformAsset(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		t.Skip(err)
 	}
 	complete := assetsFor(asset, "SHA256SUMS", signatureAsset)
 	release := func(tag string) map[string]any {
-		return map[string]any{"tag_name": tag, "prerelease": parseVersion(tag).prerelease(), "assets": complete}
+		return map[string]any{"tag_name": tag, "prerelease": false, "assets": complete}
+	}
+	flagged := func(tag string) map[string]any {
+		return map[string]any{"tag_name": tag, "prerelease": true, "assets": complete}
 	}
 	for _, c := range []struct {
 		name     string
@@ -109,34 +113,40 @@ func TestACandidateIsOfferedTheFinalOrTheNextCandidate(t *testing.T) {
 		releases []map[string]any
 		want     string
 	}{
-		{"a stable launcher is never offered a candidate", "desktop-v0.25.0",
-			[]map[string]any{release("desktop-v1.0.0-rc.1"), release("desktop-v0.25.0")}, ""},
-		{"nor one that GitHub was not told is a pre-release", "desktop-v0.25.0",
-			[]map[string]any{{"tag_name": "desktop-v1.0.0-rc.1", "assets": complete}}, ""},
-		{"a stable launcher still gets the stable release below a candidate", "desktop-v0.25.0",
-			[]map[string]any{release("desktop-v1.0.0-rc.1"), release("desktop-v0.25.1")}, "desktop-v0.25.1"},
+		{"a stable launcher is offered a candidate published as a full release", "desktop-v0.26.0",
+			[]map[string]any{release("desktop-v1.0.0-rc.1"), release("desktop-v0.26.0")}, "desktop-v1.0.0-rc.1"},
+		{"the candidate over an older stable release below it", "desktop-v0.25.0",
+			[]map[string]any{release("desktop-v1.0.0-rc.1"), release("desktop-v0.25.1")}, "desktop-v1.0.0-rc.1"},
+		{"a candidate flagged pre-release is offered to nobody", "desktop-v0.25.0",
+			[]map[string]any{flagged("desktop-v1.0.0-rc.1"), release("desktop-v0.25.0")}, ""},
+		{"a stable launcher still gets the stable release below a flagged candidate", "desktop-v0.25.0",
+			[]map[string]any{flagged("desktop-v1.0.0-rc.1"), release("desktop-v0.25.1")}, "desktop-v0.25.1"},
 		{"a candidate is offered the next candidate", "desktop-v1.0.0-rc.1",
 			[]map[string]any{release("desktop-v1.0.0-rc.2"), release("desktop-v1.0.0-rc.1")}, "desktop-v1.0.0-rc.2"},
 		{"rc.10 is after rc.9", "desktop-v1.0.0-rc.9",
-			[]map[string]any{release("desktop-v1.0.0-rc.10")}, "desktop-v1.0.0-rc.10"},
+			[]map[string]any{release("desktop-v1.0.0-rc.10"), release("desktop-v1.0.0-rc.2")}, "desktop-v1.0.0-rc.10"},
 		{"a candidate is offered the final over a later candidate", "desktop-v1.0.0-rc.1",
 			[]map[string]any{release("desktop-v1.0.0-rc.2"), release("desktop-v1.0.0")}, "desktop-v1.0.0"},
-		{"and any stable release after the final", "desktop-v1.0.0-rc.1",
-			[]map[string]any{release("desktop-v1.0.1"), release("desktop-v1.0.0")}, "desktop-v1.0.1"},
+		{"and any release after the final, a candidate of another line too", "desktop-v1.0.0-rc.1",
+			[]map[string]any{release("desktop-v1.1.0-rc.1"), release("desktop-v1.0.1"), release("desktop-v1.0.0")}, "desktop-v1.1.0-rc.1"},
+		{"the final is not offered an older candidate of its own line", "desktop-v1.0.0",
+			[]map[string]any{release("desktop-v1.0.0-rc.2")}, ""},
+		{"but is offered the next line's candidate", "desktop-v1.0.0",
+			[]map[string]any{release("desktop-v1.0.1-rc.1")}, "desktop-v1.0.1-rc.1"},
 		{"a release older than the candidate is not offered", "desktop-v1.0.0-rc.1",
 			[]map[string]any{release("desktop-v0.26.0")}, ""},
 		{"nor an earlier candidate", "desktop-v1.0.0-rc.2",
 			[]map[string]any{release("desktop-v1.0.0-rc.1")}, ""},
-		{"nor a candidate of another line", "desktop-v1.0.0-rc.1",
-			[]map[string]any{release("desktop-v1.1.0-rc.1")}, ""},
-		{"a final still uploading leaves the candidate waiting for it", "desktop-v1.0.0-rc.1",
-			[]map[string]any{{"tag_name": "desktop-v1.0.0", "assets": assetsFor("SHA256SUMS")}, release("desktop-v1.0.0-rc.2")}, ""},
-		{"a plain tag marked a pre-release by hand is offered to nobody", "desktop-v1.0.0-rc.1",
-			[]map[string]any{{"tag_name": "desktop-v1.0.0", "prerelease": true, "assets": complete}}, ""},
-		{"a draft candidate is not offered", "desktop-v1.0.0-rc.1",
-			[]map[string]any{{"tag_name": "desktop-v1.0.0-rc.2", "draft": true, "prerelease": true, "assets": complete}}, ""},
-		{"the final is not offered its next candidate", "desktop-v1.0.0",
-			[]map[string]any{release("desktop-v1.0.1-rc.1")}, ""},
+		{"a final still uploading leaves the complete candidate below it offered", "desktop-v1.0.0-rc.1",
+			[]map[string]any{{"tag_name": "desktop-v1.0.0", "assets": assetsFor("SHA256SUMS")}, release("desktop-v1.0.0-rc.2")}, "desktop-v1.0.0-rc.2"},
+		{"a plain tag flagged pre-release by hand is offered to nobody", "desktop-v1.0.0-rc.1",
+			[]map[string]any{flagged("desktop-v1.0.0")}, ""},
+		{"nor a flagged candidate to a launcher on a candidate", "desktop-v1.0.0-rc.1",
+			[]map[string]any{flagged("desktop-v1.0.0-rc.2")}, ""},
+		{"a draft is not offered", "desktop-v1.0.0-rc.1",
+			[]map[string]any{{"tag_name": "desktop-v1.0.0-rc.2", "draft": true, "prerelease": false, "assets": complete}}, ""},
+		{"a flagged newest is passed over for the newest unflagged one", "desktop-v0.25.0",
+			[]map[string]any{flagged("desktop-v1.0.0-rc.2"), release("desktop-v1.0.0-rc.1")}, "desktop-v1.0.0-rc.1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			releaseServer(t, c.releases)
@@ -209,7 +219,8 @@ func TestTheNewestCompleteReleaseIsOffered(t *testing.T) {
 	releaseServer(t, []map[string]any{
 		// Newest by version but still uploading: no archive yet, so not offered.
 		{"tag_name": "desktop-v0.15.0", "assets": assetsFor("SHA256SUMS")},
-		{"tag_name": "desktop-v0.16.0-rc1", "assets": assetsFor(asset, "SHA256SUMS", signatureAsset)},
+		// A candidate flagged pre-release, newer and complete: the flag withholds it.
+		{"tag_name": "desktop-v0.16.0-rc1", "prerelease": true, "assets": assetsFor(asset, "SHA256SUMS", signatureAsset)},
 		{"tag_name": "desktop-v0.17.0", "prerelease": true, "assets": assetsFor(asset, "SHA256SUMS", signatureAsset)},
 		{"tag_name": "desktop-v0.18.0", "draft": true, "assets": assetsFor(asset, "SHA256SUMS", signatureAsset)},
 		{"tag_name": "desktop-v0.13.0", "assets": assetsFor(asset, "SHA256SUMS", signatureAsset)},

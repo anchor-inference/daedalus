@@ -95,11 +95,14 @@ On Windows, the same in PowerShell (run on Windows by the release workflow's tes
 irm https://raw.githubusercontent.com/anchor-inference/daedalus/main/desktop/install.ps1 | iex
 ```
 
-Both print the release key's fingerprint before they install anything. `DAEDALUS_DIR=/somewhere/else`
-puts it elsewhere. Run over an installation that already has data, neither script replaces anything
-itself: the launcher's `upgrade` does it — the installed one, or for a launcher older than that
-command the one just downloaded — after a yes and with the data protected first (a kept copy of the
-data folder on Linux with ext4, a checked backup elsewhere), and it rolls back on failure.
+Both take the newest release GitHub does not flag as a pre-release, a release candidate's tag
+(`desktop-v1.0.0-rc.1`) included, and print the release key's fingerprint before they install
+anything. `DAEDALUS_DIR=/somewhere/else` puts it elsewhere. Run over an installation that already
+has data, neither script replaces anything itself: the launcher's `upgrade` does it — the installed
+one, or, for a launcher older than that command or too old to read the release's tag (0.25.0 and
+before, given a candidate's), the one just downloaded — after a yes and with the data protected
+first (a kept copy of the data folder on Linux with ext4, a checked backup elsewhere), and it rolls
+back on failure.
 [UPDATES.md](UPDATES.md) has the whole of it.
 
 The archives they fetch — `daedalus-desktop-windows-amd64.zip`, `Daedalus-macOS.zip`,

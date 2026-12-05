@@ -8,13 +8,15 @@
 # The application keeps its data in %LOCALAPPDATA%\Daedalus\data either way; an older installation
 # that kept data\ inside its folder is moved there by its first start.
 #
-# It takes the newest desktop-vX.Y.Z release, downloads daedalus-desktop-windows-amd64.zip, checks it
+# It takes the newest desktop-v* release GitHub does not flag as a pre-release - a release
+# candidate's tag (desktop-v1.0.0-rc.1) included - downloads daedalus-desktop-windows-amd64.zip, checks it
 # against the release's SHA256SUMS, refuses an archive with a path that would land outside the
 # folder, and unpacks it into .\Daedalus (or $env:DAEDALUS_DIR).
 #
 # Run again over an installation that already has data, it never replaces anything itself: a
-# launcher that has `daedalus-desktop.exe upgrade` is handed over to, and one too old for that
-# (v0.12.0 and before) is upgraded by the launcher just downloaded and checked, as a bridge
+# launcher that has `daedalus-desktop.exe upgrade` and can read the chosen tag is handed over to, and
+# one too old for that command (v0.12.0 and before) or for a release candidate's tag (v0.25.0 and
+# before) is upgraded by the launcher just downloaded and checked, as a bridge
 # (`upgrade --bridge`) — the same yes, the same protection of the data (a checked backup, on
 # Windows) with the old launcher's files kept aside before anything is replaced, and the same
 # rollback.
@@ -54,6 +56,106 @@ function Prop($object, [string]$name) {
     $property = $object.PSObject.Properties[$name]
     if ($property) { return $property.Value }
     return $null
+}
+
+# Get-ReleaseVersion reads a tag exactly as the launcher does (release.go, parseVersion), or answers
+# $null: desktop-vX.Y.Z with no leading zeros, optionally followed by a pre-release - dot-separated
+# identifiers of letters, digits and hyphens, a number among them without a leading zero - and no
+# build metadata. [version] cannot read a suffix at all, which is why the tags are not sorted with it
+# any more. [0-9] rather than \d, which .NET lets match any Unicode digit, and -cmatch, so that the
+# prefix is the launcher's in its case too.
+function Get-ReleaseVersion([string]$tag) {
+    # -cmatch, not -cnotmatch: $Matches is filled only by a match that answers true.
+    if (-not ($tag -cmatch '^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$')) { return $null }
+    try {
+        $core = [long[]]@([long]::Parse($Matches[1]), [long]::Parse($Matches[2]), [long]::Parse($Matches[3]))
+    } catch {
+        return $null
+    }
+    $pre = [string[]]@()
+    if ($Matches[4]) {
+        $pre = [string[]]($Matches[4] -split '\.')
+        foreach ($identifier in $pre) {
+            if ($identifier -cmatch '^0[0-9]+$') { return $null }
+        }
+    }
+    return [pscustomobject]@{ Core = $core; Pre = $pre }
+}
+
+# Compare-ReleaseVersion is semver's precedence, as release.go compares: -1, 0 or 1 as $a is older
+# than, equal to or newer than $b. A pre-release sorts below its own X.Y.Z and above every lower one,
+# numbers compare as numbers and below any word, words byte by byte: 0.25.0 < 1.0.0-rc.1 <
+# 1.0.0-rc.2 < 1.0.0-rc.10 < 1.0.0.
+function Compare-ReleaseVersion($a, $b) {
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($a.Core[$i] -ne $b.Core[$i]) { if ($a.Core[$i] -lt $b.Core[$i]) { return -1 } else { return 1 } }
+    }
+    if ($a.Pre.Count -eq 0 -or $b.Pre.Count -eq 0) {
+        if ($a.Pre.Count -eq $b.Pre.Count) { return 0 }
+        if ($a.Pre.Count -eq 0) { return 1 } else { return -1 }
+    }
+    for ($i = 0; $i -lt $a.Pre.Count -and $i -lt $b.Pre.Count; $i++) {
+        $x = $a.Pre[$i]
+        $y = $b.Pre[$i]
+        $xNumber = $x -cmatch '^[0-9]+$'
+        $yNumber = $y -cmatch '^[0-9]+$'
+        if ($xNumber -and $yNumber) {
+            $xValue = [decimal]::Parse($x)
+            $yValue = [decimal]::Parse($y)
+            if ($xValue -ne $yValue) { if ($xValue -lt $yValue) { return -1 } else { return 1 } }
+        } elseif ($xNumber) {
+            return -1
+        } elseif ($yNumber) {
+            return 1
+        } else {
+            $order = [string]::CompareOrdinal($x, $y)
+            if ($order -ne 0) { if ($order -lt 0) { return -1 } else { return 1 } }
+        }
+    }
+    if ($a.Pre.Count -eq $b.Pre.Count) { return 0 }
+    if ($a.Pre.Count -lt $b.Pre.Count) { return -1 } else { return 1 }
+}
+
+# Select-Release is the release the launcher's own check would offer an older launcher (release.go,
+# offeredTo): the highest version among releases that are not drafts and not flagged prerelease -
+# not the first in the listing, which is ordered by date. A suffixed tag (desktop-v1.0.0-rc.1) is
+# chosen like any other: published unflagged it is a full release. GitHub's prerelease flag is the
+# operator's switch, and a release he flags is never chosen.
+function Select-Release($releases) {
+    $chosen = $null
+    $best = $null
+    foreach ($release in @($releases)) {
+        if ((Prop $release 'draft') -or (Prop $release 'prerelease')) { continue }
+        $version = Get-ReleaseVersion "$(Prop $release 'tag_name')"
+        if ($null -eq $version) { continue }
+        if ($null -eq $best -or (Compare-ReleaseVersion $version $best) -gt 0) {
+            $chosen = $release
+            $best = $version
+        }
+    }
+    return $chosen
+}
+
+# Test-LauncherReadsTag says whether an installed launcher can read $tag, and so find it with its own
+# upgrade. A plain tag every launcher reads; a suffixed one only desktop-v1.0.0-rc.1 and later. An
+# older launcher (0.25.0 and before) does not take a suffixed tag for a release at all: handed over
+# to, its upgrade would say there is nothing newer, and nothing would be installed.
+function Test-LauncherReadsTag([string]$exe, [string]$tag) {
+    $version = Get-ReleaseVersion $tag
+    if ($version.Pre.Count -eq 0) { return $true }
+    # Windows PowerShell 5.1 turns a native program's stderr into a terminating error under Stop;
+    # whatever the launcher says there, only the first word it prints decides.
+    $saved = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $said = (& $exe --version 2>$null | Out-String).Trim()
+    } catch {
+        $said = ''
+    } finally {
+        $ErrorActionPreference = $saved
+    }
+    $installed = Get-ReleaseVersion (($said -split '\s+')[0])
+    return ($null -ne $installed) -and ((Compare-ReleaseVersion $installed (Get-ReleaseVersion 'desktop-v1.0.0-rc.1')) -ge 0)
 }
 
 # ConvertTo-WindowsArgument quotes one argument so the program's C runtime (CommandLineToArgvW
@@ -166,14 +268,15 @@ function Install-Daedalus {
 
     Write-Host "Looking for the newest desktop release of $repo..."
     $releases = Invoke-RestMethod -UseBasicParsing -Uri "$api/releases?per_page=30" -Headers @{ 'User-Agent' = 'daedalus-install' }
-    # As a stable launcher chooses (release.go): a release candidate (desktop-v1.0.0-rc.1, marked a
-    # prerelease) is never chosen, and the plain tags left are the only ones [version] can read.
-    $release = @($releases) |
-        Where-Object { -not (Prop $_ 'draft') -and -not (Prop $_ 'prerelease') -and "$(Prop $_ 'tag_name')" -match '^desktop-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' } |
-        Sort-Object { [version]($_.tag_name -replace '^desktop-v', '') } -Descending |
-        Select-Object -First 1
+    $release = Select-Release $releases
     if (-not $release) { Fail "No desktop-v* release found in $repo." }
     $tag = $release.tag_name
+    # DAEDALUS_CHOOSE_ONLY=1 prints the tag this would install and stops before anything is
+    # downloaded or written: the release-choosing part alone, to check against the real listing.
+    if ($env:DAEDALUS_CHOOSE_ONLY -eq '1') {
+        Write-Host $tag
+        return 0
+    }
 
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $target = (Resolve-Path $dir).Path
@@ -185,30 +288,44 @@ function Install-Daedalus {
     # under pwsh on Linux or macOS (the tests do), and Join-Path refused a null path there.
     $standard = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Daedalus\data'
     $moved = (-not (Test-Path $data)) -and ((Test-Path (Join-Path $standard '.env')) -or (Test-Path (Join-Path $standard 'mode')))
+    # The data folder the bridge below upgrades, when it has to: under a launcher too old for upgrade
+    # (v0.12.0 and before), or one that has it but cannot read $tag (0.25.0 and before, for a
+    # release candidate's tag). The launcher downloaded below does it then, after the same yes and
+    # the same checked backup of the data, with the old launcher's files kept aside.
+    $bridgeData = $null
+    $bridgeWhy = ''
     if ($moved -and (Test-Path $launcher)) {
         $help = & $launcher --help 2>$null | Out-String
         if ($help -match '(?m)^  upgrade ') {
-            Write-Host "An installation with data in $standard runs from $target; handing over to its launcher's upgrade."
-            return (Run-Launcher $launcher @('upgrade', '--data', $standard))
+            if (Test-LauncherReadsTag $launcher $tag) {
+                Write-Host "An installation with data in $standard runs from $target; handing over to its launcher's upgrade."
+                return (Run-Launcher $launcher @('upgrade', '--data', $standard))
+            }
+            $bridgeData = $standard
+            $bridgeWhy = "under a launcher that cannot read the tag $tag"
         }
     }
 
-    if ((Test-Path $data) -and (Test-Path $launcher)) {
+    if ($bridgeData) {
+    } elseif ((Test-Path $data) -and (Test-Path $launcher)) {
         $help = & $launcher --help 2>$null | Out-String
         if ($help -match '(?m)^  upgrade ') {
-            Write-Host "An installation with data is already in $target; handing over to its launcher's upgrade."
-            return (Run-Launcher $launcher @('upgrade', '--data', $data))
+            if (Test-LauncherReadsTag $launcher $tag) {
+                Write-Host "An installation with data is already in $target; handing over to its launcher's upgrade."
+                return (Run-Launcher $launcher @('upgrade', '--data', $data))
+            }
+            $bridgeWhy = "under a launcher that cannot read the tag $tag"
+        } else {
+            $bridgeWhy = 'under a launcher that predates upgrade'
         }
+        $bridgeData = $data
+    } elseif (Test-Path $data) {
+        Fail "$data exists but there is no launcher beside it; not touching it."
+    }
+    if ($bridgeData) {
         $running = Get-Process -Name 'daedalus-desktop' -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and $_.Path.StartsWith($target, [StringComparison]::OrdinalIgnoreCase) }
         if ($running) { Fail "The launcher in $target is running; close it and run this again. Nothing was changed." }
-        # Too old for upgrade (v0.12.0 and before): the launcher downloaded below does it as a bridge,
-        # after the same yes and the same checked backup of the data, with the old launcher's files kept aside.
-        $bridgeNeeded = $true
-    } elseif (Test-Path $data) {
-        Fail "$data exists but there is no launcher beside it; not touching it."
-    } else {
-        $bridgeNeeded = $false
     }
 
     $work = Join-Path ([IO.Path]::GetTempPath()) ("daedalus-install-" + [guid]::NewGuid())
@@ -267,12 +384,12 @@ function Install-Daedalus {
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $staged)
         if (-not (Test-Path (Join-Path $staged 'daedalus-desktop.exe'))) { Fail 'The archive has no daedalus-desktop.exe.' }
 
-        if ($bridgeNeeded) {
+        if ($bridgeData) {
             # This script replaces nothing over an installation with data. The new launcher does it, and
             # changes nothing when it cannot back up first (Docker mode, for now) or is not told yes.
-            Write-Host "An installation with data is already in $target, under a launcher that predates upgrade."
+            Write-Host "An installation with data is already in $target, $bridgeWhy."
             Write-Host "The $tag launcher will upgrade it, keeping the data and the launcher from before so that a failure puts both back."
-            $bridgeArgs = @('upgrade', '--bridge', '--root', $target, '--data', $data, '--archive', $zip, '--sums', $sums)
+            $bridgeArgs = @('upgrade', '--bridge', '--root', $target, '--data', $bridgeData, '--archive', $zip, '--sums', $sums)
             if ($env:DAEDALUS_UPGRADE_YES -eq '1') { $bridgeArgs += '--yes' }
             return (Run-Launcher (Join-Path $staged 'daedalus-desktop.exe') $bridgeArgs)
         }
