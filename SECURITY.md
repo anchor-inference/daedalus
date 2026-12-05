@@ -10,7 +10,8 @@ a hole in it.
   the key proxy injects them, meters every call, and refuses calls above the daily cap.
 - **Self-change is reviewed.** The agent edits its own code in a git worktree and opens a pull request;
   nothing reaches `main` without the operator. The supervisor (outside the agent's reach) runs the
-  preflight and rolls back a build that fails it.
+  preflight and rolls back a build that fails it. The agent core is not part of what the agent changes:
+  it is `protocore-rust`, a pinned wheel the lock names with its hash.
 - **A policy sits in front of every tool call** (`daedalus/host/policy.py`): commands that act on the
   machine, the operator's paths or the operator's checkouts are refused; a forced push, deleting a
   workspace or a host outside the egress allowlist wait for the operator's approval key. The built-in
@@ -22,6 +23,13 @@ a hole in it.
   no origin at all, never on the app's; and the session cookie counts only on a request the app itself
   made, because a port or a sibling subdomain is another origin but not another site, and a browser
   attaches the cookie there. A custom page, by contrast, is the operator's own and has the whole API.
+- **A live link holds the session it shares and nothing past it.** Whoever holds the link drives that one
+  session with the operator's powers, so the link can ask for a password (guesses are slowed per link),
+  limits the models a visitor's turn may use and what it may spend, and while it lives every tool that
+  reaches past the session is withheld from every turn, the operator's included: other chats, long-term
+  memory, other agents and projects, Daedalus's own code and settings, MCP servers, the calendar, the
+  desktop and messages in the operator's name. What stays is a list, so a tool added later is withheld until
+  it is decided on.
 - **`WebFetch` reads the public internet only.** Every address a name resolves to must be public, the connection goes
   to the address that was checked, and every redirect is checked again, by the policy as well, so a page cannot turn
   the fetch towards the router, the cloud's metadata address or the app's own API under its public name. The one

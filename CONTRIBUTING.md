@@ -26,6 +26,9 @@ the agent gets.
 - `skills/` — skills (`<id>/SKILL.md`); `personas/` — stances a subagent can take.
 - `bench/` — recorded tasks for `daedalus-server bench`; `daedalus/bench/harbor.py` — the Harbor adapter.
 - `launcher/` — the supervisor; it is outside the agent's reach in the container.
+- The agent loop itself is not here: it is the core, [`protocore-rust`](https://github.com/anchor-inference/protocore-rust),
+  a pinned dependency installed from its release (`pyproject.toml` names the wheel for each platform). A change
+  to the loop goes to that repository first and reaches Daedalus as a new pinned version.
 
 ## Tests
 
