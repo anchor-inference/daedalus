@@ -16,6 +16,7 @@ from daedalus.extensions.runtime_observations import (
     adopt_surviving_cli,
     observe_exit,
     settle_previous_host,
+    settle_previous_hosts,
 )
 from daedalus.staff_runtime import BoardTask
 from daedalus.stores.control import ControlConflict, ControlDenied, ControlStore, Entity, Principal, Scope
@@ -23,6 +24,7 @@ from daedalus.stores.database import Database
 from daedalus.stores.lifecycle import record_owned_exit
 from daedalus.stores.outbox import OutboxStore
 from daedalus.stores.staff import StaffStore
+from daedalus.stores.writer_leases import WriterLeases
 from tests.unit.test_execution_ownership import owner
 
 
@@ -421,5 +423,104 @@ async def test_an_attempt_is_taken_up_only_on_proof_its_runtime_is_the_same_and_
         await db.execute(change)
         assert not await adopt_surviving_cli(app, "staff-session")
         assert (await db.fetchone("SELECT state FROM execution_attempts WHERE id = ?", (identity.id,)))[0] == "recovering"
+    finally:
+        store.release()
+
+
+class FakeTerminals:
+    """The terminal service as the settling sees it: which environments' daemons run which terminals."""
+
+    def __init__(self, running: dict[str, set[str]] | None = None) -> None:
+        self.running = running if running is not None else {"host": set(), "container": set()}
+        self.asked: list[tuple[str, str]] = []
+
+    async def runs_nowhere(self, env: str, terminal_id: str) -> bool:
+        self.asked.append((env, terminal_id))
+        return env in self.running and terminal_id not in self.running[env]
+
+
+async def vanished_cli(db: Database, store) -> None:
+    """The stand's attempt: a Claude Code member of an earlier host, its session ended while the host
+    was away, its terminal row pruned since, and no exit the daemon ever recorded for it."""
+    await db.execute("UPDATE staff_sessions SET kind = 'cli',terminal_id = 'terminal' WHERE id = 'staff-session'")
+    await db.execute("UPDATE execution_attempts SET runtime_kind = 'cli',provider_session_ref = 'terminal:terminal',"
+                     "runtime_instance = 'daemon-one',state = 'running'")
+    await db.execute("INSERT INTO harness_launches(launch_id,staff_session_id,harness,env,terminal_id,started_at,ended_at)"
+                     " VALUES ('launch','staff-session','claude','host','terminal','2026-10-26','2026-10-26')")
+    await restart(store)
+    await db.execute("UPDATE staff_sessions SET ended_at = 'now',status = 'exited',"
+                     "end_reason = 'Claude Code ended while the host was away' WHERE id = 'staff-session'")
+
+
+async def test_an_attempt_whose_terminal_vanished_stops_blocking_every_contained_writer(db: Database) -> None:
+    """Forty days recovering: no terminal row, no exit observation, and every contained writer in
+    every project refused because of it, until the row was closed by hand."""
+    store, identity, _ = await owner(db)
+    terminals = FakeTerminals()
+    app = SimpleNamespace(db=db, executions=store, extensions={"terminals": terminals})
+    try:
+        await vanished_cli(db, store)
+        with pytest.raises(ControlConflict, match='uncontained writable worker has not ended: member "Worker"'
+                           ' on task "Work" in project "Work", attempt attempt started .* ago and recovering'
+                           " since an earlier host start for"):
+            await WriterLeases(store).acquire("project")
+        assert await settle_previous_hosts(app) == 1
+        assert terminals.asked == [("host", "terminal")]
+        row = await db.fetchone("SELECT state FROM execution_attempts WHERE id = ?", (identity.id,))
+        assert row["state"] == "cancelled"
+        observation = await db.fetchone("SELECT runtime_ref,runtime_instance,observed_status FROM runtime_exit_observations")
+        assert tuple(observation) == ("terminal", "daemon-one", "gone")
+        assert (await db.fetchone("SELECT kind FROM attempt_faults WHERE attempt_id = ?", (identity.id,)))[0] == "cancelled"
+        assert (await WriterLeases(store).acquire("project")).revision == 1
+        assert await settle_previous_hosts(app) == 0
+    finally:
+        store.release()
+
+
+@pytest.mark.parametrize("case", ["daemon runs it", "daemon unreachable", "row still running", "session open",
+                                  "contained", "environment unknown", "this host's attempt"])
+async def test_a_vanished_terminal_is_proof_only_when_the_live_daemon_says_so(db: Database, case: str) -> None:
+    store, identity, _ = await owner(db)
+    terminals = FakeTerminals({"host": {"terminal"}} if case == "daemon runs it" else
+                              {"container": set()} if case == "daemon unreachable" else None)
+    app = SimpleNamespace(db=db, executions=store, extensions={"terminals": terminals})
+    try:
+        await vanished_cli(db, store)
+        if case == "row still running":
+            await db.execute("INSERT INTO terminals(id,env,owner_kind,cwd,status,created_at,ptyd_instance)"
+                             " VALUES ('terminal','host','staff','/tmp','running','now','daemon-one')")
+        elif case == "session open":
+            await db.execute("UPDATE staff_sessions SET ended_at = NULL WHERE id = 'staff-session'")
+        elif case == "contained":
+            await db.execute("PRAGMA foreign_keys = OFF")  # the folder it would name is beside the point
+            await db.execute("INSERT INTO writer_attempt_bindings(attempt_id,project_id,host_generation,env,"
+                             "daemon_instance,folder_id,folder_path_digest,launch_workspace_digest,state,"
+                             "created_at,updated_at) VALUES ('attempt','project','1','host','daemon-one','folder',"
+                             "'digest','digest','reserved','now','now')")
+            await db.execute("PRAGMA foreign_keys = ON")
+        elif case == "environment unknown":
+            await db.execute("DELETE FROM harness_launches")
+        elif case == "this host's attempt":
+            await db.execute("UPDATE execution_attempts SET host_generation = ?", (store.generation,))
+        assert await settle_previous_hosts(app) == 0
+        assert not await settle_previous_host(app, "task")
+        assert (await db.fetchone("SELECT state FROM execution_attempts WHERE id = ?", (identity.id,)))[0] == "recovering"
+        assert (await db.fetchone("SELECT count(*) FROM runtime_exit_observations"))[0] == 0
+    finally:
+        store.release()
+
+
+async def test_an_exited_terminal_row_settles_through_its_environment(db: Database) -> None:
+    """A row kept but marked lost (its daemon was replaced) carries no exit observation either."""
+    store, identity, _ = await owner(db)
+    app = SimpleNamespace(db=db, executions=store, extensions={"terminals": FakeTerminals()})
+    try:
+        await vanished_cli(db, store)
+        await db.execute("DELETE FROM harness_launches")
+        await db.execute("INSERT INTO terminals(id,env,owner_kind,cwd,status,created_at,ptyd_instance)"
+                         " VALUES ('terminal','container','staff','/tmp','lost','now','daemon-one')")
+        assert await settle_previous_host(app, "task")
+        assert app.extensions["terminals"].asked == [("container", "terminal")]
+        assert (await db.fetchone("SELECT state FROM execution_attempts WHERE id = ?", (identity.id,)))[0] == "cancelled"
     finally:
         store.release()

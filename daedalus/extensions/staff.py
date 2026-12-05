@@ -97,7 +97,7 @@ from daedalus.stores.staff import (
     StaffSession,
 )
 from daedalus.stores.staff_context import ContextPinRefused, pin_staff_context
-from daedalus.stores.writer_leases import WriterLease, WriterLeases
+from daedalus.stores.writer_leases import UncontainedPreparation, WriterLease, WriterLeases
 from daedalus.terminals.bridge import HostBridge
 
 if TYPE_CHECKING:
@@ -953,9 +953,20 @@ class Team:
                 # Preparation precedes its attempt row. Keep a contained claim from entering
                 # between this check and the first durable attempt observation.
                 async with leases.uncontained_start():
-                    return await self._start(member, task, principal=principal, check_authority=check_authority,
-                                             by=by, resume_from=resume_from, capacity_slot_id=capacity_slot_id,
-                                             resources=resources, source_head=source_head, writer_lease=None)
+                    preparation = UncontainedPreparation()
+                    try:
+                        return await self._start(member, task, principal=principal, check_authority=check_authority,
+                                                 by=by, resume_from=resume_from, capacity_slot_id=capacity_slot_id,
+                                                 resources=resources, source_head=source_head, writer_lease=None,
+                                                 preparation=preparation)
+                    except (Exception, asyncio.CancelledError):
+                        # A start refused before its attempt ("still working", no worktree to give)
+                        # left its reservation behind, and that refused contained writers for good.
+                        try:
+                            await leases.abandon_uncontained_preparation(preparation)
+                        except Exception:  # noqa: BLE001 — the start's own failure is the one to raise
+                            logger.exception("the failed start's preparation reservation was kept")
+                        raise
             lease = await leases.acquire(member.project_id) if member.isolation != "readonly" else None
             try:
                 return await self._start(member, task, principal=principal, check_authority=check_authority,
@@ -969,8 +980,10 @@ class Team:
                      check_authority: Callable[[], Awaitable[None]], by: str,
                      resume_from: str | None, capacity_slot_id: str | None,
                      resources: dict[str, Any] | None = None, source_head: str | None = None,
-                     writer_lease: WriterLease | None = None) -> LiveSession:
+                     writer_lease: WriterLease | None = None,
+                     preparation: UncontainedPreparation | None = None) -> LiveSession:
         """Start a session of ``member`` for ``task`` now; the launch queue calls this once it admits it."""
+        preparation = preparation if preparation is not None else UncontainedPreparation()
         if principal.origin_class != "operator" and not principal.grant_id:
             raise StaffError("a host-attested launch principal is required")
         if capacity_slot_id is not None and (member.harness != "daedalus" or member.isolation != "worktree"):
@@ -1012,6 +1025,7 @@ class Team:
             # unresolved write even though no execution attempt was ever created.
             uncontained_token = await WriterLeases(self.app.executions).begin_uncontained_preparation(
                 member.project_id, member.id)
+            preparation.token = uncontained_token
             await WriterLeases(self.app.executions).enter_uncontained_preparation(
                 uncontained_token, project_id=member.project_id, staff_id=member.id)
         if previous is not None:
@@ -1055,17 +1069,21 @@ class Team:
             # What prepare refuses past that point (a worktree left with uncommitted changes) is the
             # worktree's state, not the folder's, and is said as such.
             try:
-                worktree = await self.worktrees.prepare(folder, member.name, task.id, task.title, expected_head=source_head)
+                with preparation.write():
+                    worktree = await self.worktrees.prepare(folder, member.name, task.id, task.title, expected_head=source_head)
             except WorktreeError as exc:
                 raise StaffError(f"no worktree for {member.name} in {folder.path}: {exc}") from exc
             if source and (str(worktree.path) != source.session.worktree_path or worktree.branch != source.session.branch):
                 raise StaffError("the selected CLI session was launched in another worktree or branch")
             if source and source.session.launch_cwd and str(worktree.cwd) != source.session.launch_cwd:
                 raise StaffError("the selected CLI session was launched from another worktree folder")
-            await self._set_up(member, task, project, worktree)
+            with preparation.write():
+                await self._set_up(member, task, project, worktree)
         # Before the session exists: the brief names these copies, so a start whose files cannot be
         # put in place does not start at all.
-        delivered = await self.hand_files(member, await self.manager.files.of_task(task.id), folder=folder, cwd=str(worktree.cwd if worktree else folder.path), task_id=task.id, by=by)
+        task_files = await self.manager.files.of_task(task.id)
+        with preparation.write():
+            delivered = await self.hand_files(member, task_files, folder=folder, cwd=str(worktree.cwd if worktree else folder.path), task_id=task.id, by=by)
         try:
             context_packet = await assemble_task_context(self.app.db, task.id, role="worker",
                                                          role_hint=member.role)

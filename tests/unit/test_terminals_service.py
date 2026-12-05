@@ -653,3 +653,26 @@ def test_the_owners_hide_the_installation_natively_and_nothing_elsewhere(tmp_pat
     assert owners.sandbox_hidden("container") == [], "another environment's filesystem has none of these"
     settings.native = False
     assert owners.sandbox_hidden("host") == [], "a container's state is not on the host's daemon's filesystem"
+
+
+async def test_a_terminal_runs_nowhere_only_on_the_live_daemons_word(service: Terminals, daemon: FakePtyd, db: Database) -> None:
+    """The proof that lets an earlier host's attempt go when its terminal vanished: the one daemon
+    that can run in the environment answers, and it does not run that terminal."""
+    view = await service.create(TerminalSpec(env="container", owner=Owner("free"), cwd="/tmp"))
+    assert not await service.runs_nowhere("container", view["id"])  # running in this daemon
+    assert not await service.runs_nowhere("host", view["id"])  # no daemon answers there
+    daemon.exit(view["id"], 0)
+    await wait_until(lambda: _status(db, view["id"]), "exited")
+    assert await service.runs_nowhere("container", view["id"])  # listed, and exited
+    del daemon.terminals[view["id"]]
+    assert await service.runs_nowhere("container", view["id"])  # ended and forgotten
+    survivor = await service.create(TerminalSpec(env="container", owner=Owner("free"), cwd="/tmp"))
+    await daemon.restart()  # a new instance with none of the old terminals: they died with the old one
+    await wait_until(lambda: _status(db, survivor["id"]), "lost", timeout=15)
+    assert await service.runs_nowhere("container", survivor["id"])
+    await daemon.stop()
+    async def available() -> bool:
+        return service.links["container"].available
+
+    await wait_until(available, False, timeout=15)
+    assert not await service.runs_nowhere("container", survivor["id"])  # nobody to ask is no proof

@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from daedalus.extensions.runtime_observations import observe_no_entry_in
+from daedalus.extensions.runtime_observations import observe_no_entry_in, sweep_previous_hosts
 from daedalus.stores.attempt_faults import record_fault
 from daedalus.stores.control import ControlDenied, one
 from daedalus.stores.lifecycle import record_owned_no_entry
@@ -112,4 +112,7 @@ class PhaseExpiry:
 async def install(app: Application) -> list[asyncio.Task[None]]:
     service = PhaseExpiry(app)
     app.extensions["phase_expiry"] = service
-    return [asyncio.create_task(service.sweep(), name="attempt-phase-expiry")]
+    # Beside the deadline sweep, the slow one for attempts an earlier host left recovering: settled
+    # only when their card was touched, one stayed for forty days and refused every contained writer.
+    return [asyncio.create_task(service.sweep(), name="attempt-phase-expiry"),
+            asyncio.create_task(sweep_previous_hosts(app), name="previous-host-attempts")]

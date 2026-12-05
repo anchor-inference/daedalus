@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import AsyncExitStack
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from daedalus.extensions.resource_runtime import binding, reconcile
 from daedalus.stores.attempt_faults import record_fault
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from daedalus.host.events import EventBus
 
 logger = logging.getLogger(__name__)
+# Slow on purpose: what it waits for (a session that ends, a daemon that is replaced) is rare, and
+# each pass asks a terminal service about every attempt it cannot settle from the database alone.
+PREVIOUS_HOST_SWEEP_SECONDS = 600.0
 
 
 async def enter_runtime(app: Application, identity: AttemptIdentity, *, capacity_slot_id: str | None) -> None:
@@ -238,48 +242,144 @@ async def observe_exit(app: Application, *, staff_session_id: str, runtime_ref: 
 
 
 async def settle_previous_host(app: Application, task_id: str) -> bool:
-    """Close the card's attempt when an earlier host left it recovering and its runtime is gone.
+    """Close the card's attempt when an earlier host left it recovering and its runtime is gone."""
+    row = await app.db.fetchone("SELECT current_attempt_id FROM board_tasks WHERE id = ?", (task_id,))
+    if row is None or not row["current_attempt_id"]:
+        return False
+    return await settle_previous_attempt(app, row["current_attempt_id"])
+
+
+async def settle_previous_attempt(app: Application, attempt_id: str) -> bool:
+    """Close an attempt an earlier host left recovering, once its runtime is proved gone.
 
     A restart marks every live attempt recovering, and only an exit observed under the current
     generation used to release one. A member released after the restart, or a native run that died
     with the old process, therefore held its card for good: every reassignment was refused with
     "stop or reconcile the current execution". The attempt is closed only on proof — its session
-    ended and, for a terminal, the daemon recorded the exit of that exact instance; a native run
-    lives inside the host process, so an earlier generation's run cannot still be running.
+    ended and its runtime cannot be running: a native run lives inside the host process, so an
+    earlier generation's run cannot still be running; a terminal either has the daemon's recorded
+    exit of that exact instance, or the one daemon that now answers for its environment does not run
+    it (see ``Terminals.runs_nowhere``).
+
+    The second proof for a terminal exists because the first can never arrive for a terminal whose
+    row was pruned, or whose daemon was restarted while no host was watching: such an attempt stayed
+    recovering for forty days and, being an unended writer, refused every contained writer in every
+    project. A terminal whose row still says running is left to the daemon reconcile, which settles
+    it within a minute; a contained attempt is left to its own containment proof.
     """
+    candidate = await _previous_host_candidate(app, attempt_id)
+    if candidate is None:
+        return False
+    if candidate["runtime_kind"] == "daedalus":
+        runtime_ref, observed, proof = candidate["native_run_id"] or "", "cancelled", "its native run ended with that host"
+    elif candidate["exit_proof"]:
+        runtime_ref, observed, proof = candidate["terminal_id"], "exited", "its terminal's daemon recorded the exit"
+    elif (candidate["contained"] or (candidate["terminal_status"] or "missing") == "running"
+          or not candidate["env"] or not await _runs_nowhere(app, candidate["env"], candidate["terminal_id"])):
+        return False
+    else:
+        runtime_ref, observed = candidate["terminal_id"], "gone"
+        proof = f"the {candidate['env']} terminal service does not run its terminal"
     async with app.db.transaction() as conn:
-        generation = await app.executions._host(conn)
-        row = await one(conn, "SELECT a.id,a.state,a.host_generation,a.runtime_kind,a.provider_session_ref,a.runtime_instance,"
-                        "a.native_run_id,a.staff_session_id,a.contract_revision,s.ended_at,s.terminal_id"
-                        " FROM board_tasks t JOIN execution_attempts a ON a.id = t.current_attempt_id"
-                        " LEFT JOIN staff_sessions s ON s.id = a.staff_session_id WHERE t.id = ?", (task_id,))
-        if (row is None or row["state"] != "recovering" or row["host_generation"] >= generation
-                or not row["staff_session_id"] or not row["ended_at"]):
-            return False
-        if row["runtime_kind"] == "cli":
-            terminal_id = (row["provider_session_ref"] or "").removeprefix("terminal:")
-            proof = await one(conn, "SELECT 1 FROM terminal_exit_observations WHERE terminal_id = ? AND runtime_instance = ?",
-                              (terminal_id, row["runtime_instance"]))
-            if not terminal_id or not row["runtime_instance"] or proof is None:
-                return False
-            runtime_ref, observed = terminal_id, "exited"
-        elif row["runtime_kind"] == "daedalus":
-            runtime_ref, observed = row["native_run_id"] or "", "cancelled"
-        else:
+        current = await _previous_host_candidate_in(app, conn, attempt_id)
+        if (current is None or current["host_generation"] != candidate["host_generation"]
+                or (observed == "gone" and current["terminal_status"] == "running")):
             return False
         await conn.execute("INSERT OR IGNORE INTO runtime_exit_observations(attempt_id,runtime_ref,provider_session_ref,"
                            "staff_session_id,contract_revision,host_generation,runtime_kind,runtime_instance,"
                            "observed_status,observed_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                           (row["id"], runtime_ref, row["provider_session_ref"], row["staff_session_id"],
-                            row["contract_revision"], row["host_generation"], row["runtime_kind"],
-                            row["runtime_instance"], observed, now()))
+                           (current["id"], runtime_ref, current["provider_session_ref"], current["staff_session_id"],
+                            current["contract_revision"], current["host_generation"], current["runtime_kind"],
+                            current["runtime_instance"], observed, now()))
         changed = await conn.execute("UPDATE execution_attempts SET state = 'cancelled',updated_at = ?"
-                                     " WHERE id = ? AND state = 'recovering'", (now(), row["id"]))
+                                     " WHERE id = ? AND state = 'recovering'", (now(), current["id"]))
         if changed.rowcount != 1:
             return False
-        await record_fault(conn, row["id"], "cancelled", cancelled_by="system")
-    logger.info("closed attempt %s of task %s, left recovering by host generation %s", row["id"], task_id, row["host_generation"])
+        await record_fault(conn, current["id"], "cancelled", cancelled_by="system")
+    logger.info("closed attempt %s of task %s in project %s (member %s), left recovering by host generation %s"
+                " since %s: %s", current["id"], current["task_id"], current["project_id"], current["staff_id"],
+                current["host_generation"], current["updated_at"], proof)
     return True
+
+
+async def settle_previous_hosts(app: Application) -> int:
+    """Try every attempt an earlier host left recovering; returns how many were closed.
+
+    Settling only when a card was touched left an attempt nobody reassigned recovering for good,
+    and it refused contained writers in every other project while it did."""
+    async with app.db.transaction() as conn:
+        generation = await app.executions._host(conn)
+        async with conn.execute("SELECT id FROM execution_attempts WHERE state = 'recovering' AND host_generation < ?"
+                                " ORDER BY updated_at,id", (generation,)) as cursor:
+            attempts = [row["id"] for row in await cursor.fetchall()]
+    closed = 0
+    for attempt_id in attempts:
+        try:
+            closed += await settle_previous_attempt(app, attempt_id)
+        except Exception:
+            logger.exception("the recovering attempt %s could not be settled", attempt_id)
+    return closed
+
+
+async def sweep_previous_hosts(app: Application, *, interval: float = PREVIOUS_HOST_SWEEP_SECONDS) -> None:
+    """Settle earlier hosts' attempts at start, once the terminal services had their chance to
+    connect, and then slowly: a session ends, or a daemon is replaced, long after the start."""
+    terminals = getattr(app, "extensions", {}).get("terminals")
+    if terminals is not None:
+        for env, link in terminals.links.items():
+            if link.run_dir is not None:
+                await terminals.wait_available(env, timeout=60.0)
+    while True:
+        try:
+            await settle_previous_hosts(app)
+        except Exception:
+            logger.exception("the sweep of earlier hosts' attempts failed")
+        await asyncio.sleep(interval)
+
+
+async def _runs_nowhere(app: Application, env: str, terminal_id: str) -> bool:
+    terminals = getattr(app, "extensions", {}).get("terminals")
+    return terminals is not None and await terminals.runs_nowhere(env, terminal_id)
+
+
+async def _previous_host_candidate(app: Application, attempt_id: str) -> dict[str, Any] | None:
+    async with app.db.transaction() as conn:
+        return await _previous_host_candidate_in(app, conn, attempt_id)
+
+
+async def _previous_host_candidate_in(app: Application, conn: aiosqlite.Connection,
+                                      attempt_id: str) -> dict[str, Any] | None:
+    """The attempt, when an earlier host left it recovering and its session has ended; else None."""
+    generation = await app.executions._host(conn)
+    row = await one(conn,
+        "SELECT a.id,a.task_id,a.state,a.host_generation,a.runtime_kind,a.provider_session_ref,a.runtime_instance,"
+        "a.native_run_id,a.staff_session_id,a.contract_revision,a.updated_at,s.ended_at,s.staff_id,t.project_id"
+        " FROM execution_attempts a LEFT JOIN staff_sessions s ON s.id = a.staff_session_id"
+        " LEFT JOIN board_tasks t ON t.id = a.task_id WHERE a.id = ?", (attempt_id,))
+    if (row is None or row["state"] != "recovering" or row["host_generation"] >= generation
+            or not row["staff_session_id"] or not row["ended_at"]):
+        return None
+    found = dict(row)
+    if row["runtime_kind"] == "daedalus":
+        return found
+    terminal_id = (row["provider_session_ref"] or "").removeprefix("terminal:")
+    if row["runtime_kind"] != "cli" or not terminal_id:
+        return None
+    terminal = await one(conn, "SELECT env,status FROM terminals WHERE id = ?", (terminal_id,))
+    launch = await one(conn, "SELECT env FROM harness_launches WHERE staff_session_id = ? AND terminal_id = ?"
+                       " ORDER BY started_at DESC LIMIT 1", (row["staff_session_id"], terminal_id))
+    found.update(
+        terminal_id=terminal_id,
+        terminal_status=terminal["status"] if terminal is not None else None,
+        env=terminal["env"] if terminal is not None else launch["env"] if launch is not None else None,
+        exit_proof=bool(row["runtime_instance"]) and await one(
+            conn, "SELECT 1 FROM terminal_exit_observations WHERE terminal_id = ? AND runtime_instance = ?",
+            (terminal_id, row["runtime_instance"])) is not None,
+        contained=await one(conn, "SELECT 1 FROM attempt_resource_bindings WHERE attempt_id = ?"
+                            " UNION ALL SELECT 1 FROM writer_attempt_bindings WHERE attempt_id = ?",
+                            (attempt_id, attempt_id)) is not None,
+    )
+    return found
 
 
 async def settle_ended(app: Application, staff_session_id: str) -> bool:
