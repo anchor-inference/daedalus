@@ -307,7 +307,7 @@ async def test_a_codex_session_from_its_start_to_its_release(settings: Settings,
         # The TUI attached once the host named the thread, and follows it from there.
         attached = await s.terminals.wait_for(row.terminal_id, regex=f"resumed thread {row.cli_session_id}", timeout=10)
         assert attached["matched"] == "regex", "\n".join((await s.terminals.read_screen(row.terminal_id, scrollback=100))["lines"])
-        [report] = await s.events("staff.report", staff_id=ada.id)
+        [report] = await s.reports(ada)
         assert report.payload["kind"] == "turn_done" and report.payload["implicit"] is True and "the menu is written" in report.payload["text"]
         last = await s.runtime.read(await s.team.live(row.id), ReadRequest("last"))  # type: ignore[arg-type]
         assert last.text == "the menu is written"
