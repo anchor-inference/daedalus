@@ -22,6 +22,7 @@ from protocore.contracts.types import Message, MessageRole, StopReason, TextBloc
 
 from daedalus.config import ModelPresetConfig, RuntimeConfig, Settings, VisionConfig
 from daedalus.host.setting_refs import VISION_OUTPUT
+from daedalus.providers import effort
 from daedalus.providers.registry import ProviderRegistry
 from daedalus.stores import blobs as blob_module
 from daedalus.stores.blobs import FileBlobStore
@@ -93,7 +94,10 @@ async def test_the_picture_reaches_a_subscription_route_with_the_configured_outp
     body = sent[0]
     assert body["model"] == model and body["max_tokens"] == 16384
     # Not asked to think: on a Claude route that is said outright ("none"), since leaving it out still thinks.
-    assert body.get("reasoning_effort", "none") == "none", "a perception task asked the route to think"
+    # A model that cannot stop thinking (Codex, Grok 4.7) is asked for the least it has, never left to its
+    # own default, which is medium or high.
+    least = effort.sent_as("openai_compat", model, "off")
+    assert body.get("reasoning_effort", "none") == ("none" if least == "off" else least), "a perception task asked the route to think"
     parts = [part for message in body["messages"] if isinstance(message.get("content"), list) for part in message["content"]]
     images = [part["image_url"]["url"] for part in parts if part.get("type") == "image_url"]
     assert images == ["data:image/png;base64," + base64.b64encode(PICTURE).decode()]

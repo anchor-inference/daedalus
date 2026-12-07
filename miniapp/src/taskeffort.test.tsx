@@ -25,10 +25,18 @@ describe("the words", () => {
   it("offers off and the efforts the model picker offers, in its words", () => {
     setLang("en");
     const items = taskEffortItems();
-    expect(items.map((item) => item.id)).toEqual(["none", "low", "medium", "high", "xhigh"]);
-    expect(items.map((item) => item.label)).toEqual(["Off", "Low", "Medium", "High", "Max"]);
+    expect(items.map((item) => item.id)).toEqual(["none", "low", "medium", "high", "xhigh", "max"]);
+    expect(items.map((item) => item.label)).toEqual(["Off", "Low", "Medium", "High", "Extra high", "Max"]);
+    expect(items.every((item) => item.hint === undefined)).toBe(true);
     setLang("ru");
-    expect(taskEffortItems().map((item) => item.label)).toEqual(["Выкл", "Низкое", "Среднее", "Высокое", "Максимум"]);
+    expect(taskEffortItems().map((item) => item.label)).toEqual(["Выкл", "Низкое", "Среднее", "Высокое", "Очень высокое", "Максимум"]);
+  });
+
+  it("names the level a task's model is really sent when it lacks the one chosen", () => {
+    setLang("en");
+    const grok = { off: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
+    const hints = Object.fromEntries(taskEffortItems(grok).map((item) => [item.id, item.hint]));
+    expect(hints).toEqual({ none: "sent as Low", low: undefined, medium: undefined, high: undefined, xhigh: undefined, max: "sent as Extra high" });
   });
 });
 

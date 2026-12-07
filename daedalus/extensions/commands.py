@@ -45,7 +45,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("clear", "", "start over with an empty history; project files, brief and settings stay", confirm=True),
     CommandSpec("stop", "", "stop the current run"),
     CommandSpec("model", "[preset | provider/model | default]", "the model for this session (no argument: list)"),
-    CommandSpec("thinking", "on|off|low|medium|high|xhigh", "thinking for this session"),
+    CommandSpec("thinking", "on|off|low|medium|high|xhigh|max", "thinking for this session"),
     CommandSpec("yagni", "[on|off]", "YAGNI rules for this session: the smallest change that does the job (no argument: switch)"),
     CommandSpec("goal", "<objective> | pause | resume | clear", "work on until a judge finds the goal reached (no argument: show it)"),
     CommandSpec("rename", "<title>", "rename this session and its topic"),

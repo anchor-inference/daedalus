@@ -225,6 +225,7 @@ from daedalus.memory import privacy
 from daedalus.model_capabilities import known_image_input
 from daedalus.processes import end_tree
 from daedalus.providers import connection_probe, openrouter_routes
+from daedalus.providers import effort as effort_levels
 from daedalus.providers.context_window import catalog_window, table_window, window_from_entry
 from daedalus.providers.free_catalog import approved_endpoint, probe_agent_cycle
 from daedalus.providers.free_catalog import catalog as free_catalog
@@ -5556,6 +5557,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 "max_output_tokens": preset.max_output_tokens,
                 "provider_kind": str((providers.get(preset.provider) or {}).get("kind") or ""),
                 "billing": str((providers.get(preset.provider) or {}).get("billing") or ""),
+                "effort_levels": _effort_plan(preset.provider, preset.model),
             }
             for pid, preset in app.config.presets.items()
         ]
@@ -6998,6 +7000,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         data["background_roles"] = background_roles.describe(app.config, manager.providers, ready=manager.providers.available(), health=manager.model_health)
         # Which models are broken or slow, so Settings → Models and providers and every model picker can mark them.
         data["model_health"] = await manager.model_health.view(app.config)
+        # What each level is sent as on each preset's model, so every place a level is chosen can name the
+        # level a model that lacks it really gets.
+        data["effort_levels"] = {pid: _effort_plan(preset.provider, preset.model) for pid, preset in app.config.presets.items()}
         # What a preset left to its model does with the on-demand tool groups, so the switch can say it.
         data["on_demand_defaults"] = {pid: on_demand_tool_groups_for(None, preset.model) for pid, preset in app.config.presets.items()}
         # What each preset costs and where that comes from, so its settings can say which source wins.
@@ -7015,6 +7020,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 # The proxy's key is the only one that signs a call through it.
                 entry["api_key_set"] = state["key_held"] is True and state["key_kind"] == "api_key"
         return masked
+
+    def _effort_plan(provider: str, model: str) -> dict[str, str]:
+        endpoint = app.config.providers.get(provider)
+        return effort_levels.plan(endpoint.kind if endpoint is not None else "", model)
+
+    @api.get("/api/effort-levels")
+    async def effort_levels_for(provider: str = "", model: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, str]:
+        """What each level is sent as for a model not saved yet (Add a model); empty for a model nothing knows."""
+        return _effort_plan(provider, model)
 
     def _key_state(view: dict[str, Any]) -> dict[str, Any]:
         return {name: view[name] for name in ("via_proxy", "key_held", "key_kind", "ready")}

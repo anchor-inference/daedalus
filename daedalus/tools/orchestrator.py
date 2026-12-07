@@ -345,7 +345,7 @@ async def project_report(context: ToolContext, text: str, title: str = "", kind:
         "(daedalus, or a command-line agent: claude, codex, cursor, grok, opencode, pi — Harnesses shows what is installed and "
         "what each offers; empty takes the project's member route, whose other runtimes are the member's fallbacks when "
         "a launch is refused for a spent usage window, a missing sign-in or a missing CLI), agent (a persona for daedalus, the CLI's agent otherwise), model (a preset for daedalus, "
-        "the CLI's model otherwise), effort (Daedalus: off, low, medium, high or xhigh; empty inherits the preset), permission_mode (CLI only), env (container or host), folder (their "
+        "the CLI's model otherwise), effort (Daedalus: off, low, medium, high, xhigh or max; empty inherits the preset), permission_mode (CLI only), env (container or host), folder (their "
         "default folder), isolation (worktree: their own branch, the default in a git folder; shared; readonly), "
         "instructions (standing guidance), one_off=true for a helper dismissed when their task is done. Hire for a "
         "lasting need; a team of a few well-briefed members beats a crowd."
@@ -449,7 +449,7 @@ async def dismiss(context: ToolContext, staff: str, release: bool = False, keep_
         "stands when left out. resume_from is an optional "
         "session id from StaffSessions: "
         "it resumes that CLI conversation only in the same launch folder and worktree branch. "
-        "effort overrides a Daedalus member's default for this assignment: off, low, medium, high or xhigh. "
+        "effort overrides a Daedalus member's default for this assignment: off, low, medium, high, xhigh or max. "
         "secrets: names of the operator's secrets this chat may use (router_admin), handed to the member by name; "
         "their launch carries the values. Never write a password or key into a brief or a message."
     ),

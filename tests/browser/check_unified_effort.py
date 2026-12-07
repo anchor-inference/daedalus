@@ -1,7 +1,7 @@
 """The reasoning is one row of choices inside the model picker, at every size, through its existing API.
 
 It was a child panel that floated beside the picker and was pushed against the foot of the window, away
-from its row. Now: Off and the four efforts in one segmented row, the arrows walk them, a pick reaches
+from its row. Now: Off and the five efforts in one segmented row, the arrows walk them, a pick reaches
 the host as the session's thinking and effort and leaves the box open and the same size.
 """
 from __future__ import annotations
@@ -28,13 +28,13 @@ def main() -> int:
             trigger.click()
             page.wait_for_selector(".model-picker [role=option]")
             choices = page.locator(".model-picker .model-effort-seg [role='radio']")
-            expect(choices).to_have_count(5)
-            expect(choices).to_have_text(["Off", "Low", "Medium", "High", "Max"])
+            expect(choices).to_have_count(6)
+            expect(choices).to_have_text(["Off", "Low", "Medium", "High", "Extra high", "Max"])
             expect(choices.nth(3)).to_have_attribute("aria-checked", "true")
             size = page.locator(".menu.model-picker").bounding_box() if width > 1024 else None
             before = len(composer.posts("/model"))
             if width < 1024:
-                choices.last.click()
+                choices.nth(4).click()
             else:
                 # From the keyboard: Tab from the search crosses the providers' column and reaches the
                 # chosen effort; the arrow moves on.

@@ -226,7 +226,7 @@ async def queue_launch(app: Application, task_id: str, principal: Principal, *, 
         if member is None or member["project_id"] != task["project_id"] or member["archived_at"]:
             raise ControlDenied("the worker is not an active member of this project")
         if effort is not None and (member["harness"] != "daedalus" or effort not in DAEDALUS_EFFORTS[1:]):
-            raise ControlConflict("an assignment's effort is a Daedalus effort: off, low, medium, high or xhigh")
+            raise ControlConflict("an assignment's effort is a Daedalus effort: off, low, medium, high, xhigh or max")
         folder = None
         for folder_id in (task["folder_id"], member["default_folder_id"]):
             if folder_id:

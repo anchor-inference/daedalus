@@ -22,8 +22,9 @@ export type ModelEntry = {
   pricing?: { input?: number; output?: number; cache_hit?: number };
 };
 
-/** Efforts a preset or a session may ask for. Hosted vendors map these onto their own names. */
-export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+/** Efforts a preset or a session may ask for; with "off" they are the six levels offered everywhere. The
+ *  host sends a model that lacks one the nearest it has (see effortlevels.ts). */
+export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
 /** Index on the effort slider; an unknown or empty value sits on medium, the preset default. */

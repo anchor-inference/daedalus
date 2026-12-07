@@ -284,14 +284,34 @@ describe("the box", () => {
     expect(api.put).toHaveBeenCalledWith("/api/presets/opus", { favourite: false });
   });
 
+  it("names the level a model that lacks the chosen one is really sent, in the tooltip and under the row", async () => {
+    (answers["/api/settings"] as { effort_levels?: unknown }).effort_levels = {
+      opus: { off: "low", low: "low", medium: "medium", high: "high", xhigh: "high", max: "max" },
+    };
+    await open({ effort: "xhigh" });
+    const choices = [...document.querySelectorAll<HTMLButtonElement>(".model-effort-seg [role=radio]")];
+    expect(choices.map((c) => c.textContent)).toEqual(["Off", "Low", "Medium", "High", "Extra high", "Max"]);
+    expect(choices.map((c) => c.title)).toEqual(["This model cannot stop thinking: Off is sent as Low.", "", "", "", "This model has no Extra high: it is sent as High.", ""]);
+    // Every level stays on offer: the rule is to send the nearest one, not to grey the missing one out.
+    expect(choices.every((c) => !c.disabled)).toBe(true);
+    const note = document.querySelector<HTMLElement>(".model-effort-sent")!;
+    expect(note.textContent).toBe("This model has no Extra high: it is sent as High.");
+    expect(note.dataset.sent).toBe("high");
+  });
+
   it("offers the reasoning as one row: off first for a model that reasons, and keeps the box open", async () => {
     const props = await open();
     const choices = [...document.querySelectorAll<HTMLButtonElement>(".model-effort-seg [role=radio]")];
-    expect(choices.map((c) => c.textContent)).toEqual(["Off", "Low", "Medium", "High", "Max"]);
+    expect(choices.map((c) => c.textContent)).toEqual(["Off", "Low", "Medium", "High", "Extra high", "Max"]);
     expect(choices[3].getAttribute("aria-checked")).toBe("true");
     await act(async () => choices[4].click());
     expect(props.onChooseEffort).toHaveBeenCalledWith("xhigh");
+    await act(async () => choices[5].click());
+    expect(props.onChooseEffort).toHaveBeenCalledWith("max");
     expect(props.onOpenChange).not.toHaveBeenCalled();
+    // Nothing in the settings says a level moves on this model, so nothing is named.
+    expect(choices.every((c) => !c.title)).toBe(true);
+    expect(document.querySelector(".model-effort-sent")).toBeNull();
     // A model that does not reason has nothing to set, and the row says so.
     await open({ model: "DeepSeek Flash", thinking: false });
     expect(document.querySelector(".model-effort-seg")).toBeNull();

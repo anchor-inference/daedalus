@@ -353,7 +353,7 @@ async def test_the_model_list_names_no_address_or_key(rig: Rig) -> None:
     _, token = await rig.pair()
     models = (await rig.client.get("/api/models", headers=device(token))).json()
     assert models["presets"] and models["default"] in {p["id"] for p in models["presets"]}
-    assert models["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert models["efforts"] == ["low", "medium", "high", "xhigh", "max"]
     text = json.dumps(models)
     assert "http" not in text and "api_key" not in text and "base_url" not in text
 

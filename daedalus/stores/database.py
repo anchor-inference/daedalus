@@ -5222,6 +5222,19 @@ async def _goals_replace_autopilot(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration(GOALS_SQL, _goals_replace_autopilot))
 
+# The app's top reasoning level, labelled "Max", was stored as ``xhigh`` and sent as xhigh; ``max`` is a
+# level of its own now, with xhigh below it. What the operator picked as the top level stays the top level
+# he gets: a session's effort, a Daedalus staff member's and a project orchestrator's at ``xhigh`` become
+# ``max``. A CLI member's effort is the CLI's own word, where xhigh always meant xhigh, so it is left alone;
+# the settings file is lifted the same way when it is read (``config._migrate_top_effort``).
+MIGRATIONS.append("""
+UPDATE live_control SET reasoning_effort = 'max' WHERE reasoning_effort = 'xhigh';
+UPDATE live_control SET vision_effort = 'max' WHERE vision_effort = 'xhigh';
+UPDATE staff SET effort = 'max' WHERE harness = 'daedalus' AND effort = 'xhigh';
+UPDATE projects SET settings = json_set(settings, '$.orchestrator.effort', 'max')
+    WHERE json_valid(settings) AND json_extract(settings, '$.orchestrator.effort') = 'xhigh';
+""")
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

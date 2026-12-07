@@ -422,6 +422,27 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+CODEX_EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+
+def fit_codex_effort(responses_body: dict[str, Any], offered: Any) -> None:
+    """Send a level the model's catalogue entry lists: the nearest one, the higher of two equally near.
+
+    The CLI's catalogue (``supported_reasoning_levels``) is what the backend takes for each model, and a
+    level outside it is refused. The bot already sends a level the model has; this keeps another caller,
+    or a model the catalogue changed under, from a 400. A level is never moved down to ``none``, and a
+    model the catalogue does not describe is sent the level as asked."""
+    reasoning = responses_body.get("reasoning")
+    if not isinstance(reasoning, dict) or not isinstance(offered, list):
+        return
+    effort = str(reasoning.get("effort") or "")
+    levels = [level for level in offered if level in CODEX_EFFORT_ORDER and (level != "none" or effort == "none")]
+    if not effort or effort in offered or effort not in CODEX_EFFORT_ORDER or not levels:
+        return
+    want = CODEX_EFFORT_ORDER.index(effort)
+    reasoning["effort"] = min(levels, key=lambda have: (abs(CODEX_EFFORT_ORDER.index(have) - want), -CODEX_EFFORT_ORDER.index(have)))
+
+
 def _chunk(completion_id: str, model: str, delta: dict[str, Any], finish: str | None = None, usage: dict[str, Any] | None = None) -> str:
     payload: dict[str, Any] = {"id": completion_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
     if usage is not None:
@@ -723,6 +744,7 @@ __all__ = [
     "codex_headers",
     "codex_usage_view",
     "collect_completion",
+    "fit_codex_effort",
     "grok_usage_view",
     "grok_version",
     "KEEPALIVE",

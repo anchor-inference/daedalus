@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import sys
@@ -30,6 +31,7 @@ import urllib.request
 import zipfile
 import zlib
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlsplit
 
 from atlas_stub import AtlasStub
@@ -54,6 +56,20 @@ DEFAULT_APP = f"http://127.0.0.1:{DEFAULT_PORT}/app"
 VISION_DEFAULT = {"vision_default": "gpt-5.6-luna", "vision_default_label": "GPT-5.6 Luna"}
 """The global vision model every stubbed session follows until its Details chooses one of its own: the
 image-capable preset ``screenshots.SETTINGS`` names under ``vision``."""
+
+
+def _effort_table():  # type: ignore[no-untyped-def]
+    """The host's effort table, read from this checkout by its path: it imports nothing, and the harness
+    may run on another checkout's Python, whose ``daedalus`` is not this one."""
+    spec = importlib.util.spec_from_file_location("stub_effort", Path(__file__).resolve().parents[2] / "daedalus" / "providers" / "effort.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up while it is being made
+    spec.loader.exec_module(module)
+    return module
+
+
+EFFORT = _effort_table()
 
 
 def folder(path: str, *, position: int = 0, label: str = "", env: str = "container", reach: str = "agents", reachable: bool = True, writable: bool | None = None, readonly: bool = False, is_git: bool = False) -> dict[str, object]:
@@ -750,7 +766,7 @@ GATES: dict[str, object] = {
     # The model list outside the app's settings (the terminal's /model): no address, no key.
     "/api/models": {"default": "default", "presets": [{"id": "default", "label": "Test model", "provider": "keyproxy", "model": "test-model", "thinking": True, "reasoning_effort": "medium", "images": False, "favourite": False, "context_window": 128000, "max_output_tokens": 32000, "provider_kind": "openai", "billing": ""},
                 {"id": "starred", "label": "Starred model", "provider": "keyproxy", "model": "starred-model", "thinking": True, "reasoning_effort": "high", "images": True, "favourite": True, "context_window": 200000, "max_output_tokens": 32000, "provider_kind": "openai", "billing": ""}],
-                    "providers": [{"id": "keyproxy", "kind": "openai", "name": "Key proxy", "billing": ""}], "efforts": ["low", "medium", "high", "xhigh"]},
+                    "providers": [{"id": "keyproxy", "kind": "openai", "name": "Key proxy", "billing": ""}], "efforts": ["low", "medium", "high", "xhigh", "max"]},
     # The composer's palette offers these next to the slash commands.
     "/api/skills": [{"id": "web-design-reviewer", "name": "web-design-reviewer", "description": "Review a page's layout and accessibility"}],
     "/api/asr": {"configured": False, "reason": "", "provider": "", "model": "", "max_seconds": 120, "autosend": False},
@@ -2079,18 +2095,18 @@ def link_export(method: str, parts: list[str]) -> tuple[int, str, str | bytes] |
 # that does not scroll, a long label cut off).
 LIVE_PROVIDERS: list[tuple[str, str, str, list[tuple[str, str]], list[tuple[str, str, list[str]]]]] = [
     ("claude", "Claude (подписка Max)", "subscription", [("acc-100", "$100"), ("acc-200", "$200"), ("acc-team", "$200 команда")],
-     [("claude-opus-5", "claude/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh"]), ("claude-sonnet-5", "claude/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh"]),
-      ("claude-haiku-5", "claude/claude-haiku-5-1", []), ("claude-opus-5-1m", "claude/claude-opus-5-5[1m]", ["none", "low", "medium", "high", "xhigh"])]),
+     [("claude-opus-5", "claude/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh", "max"]), ("claude-sonnet-5", "claude/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh", "max"]),
+      ("claude-haiku-5", "claude/claude-haiku-5-1", []), ("claude-opus-5-1m", "claude/claude-opus-5-5[1m]", ["none", "low", "medium", "high", "xhigh", "max"])]),
     ("codex", "ChatGPT Pro (Codex)", "subscription", [("cx-200", "$200"), ("cx-20", "$20")],
-     [("gpt-6-codex", "codex/gpt-6-codex", ["none", "low", "medium", "high", "xhigh"]), ("gpt-6", "codex/gpt-6", ["none", "low", "medium", "high", "xhigh"]), ("gpt-6-mini", "codex/gpt-6-mini", ["none", "low", "medium", "high", "xhigh"])]),
-    ("openrouter", "OpenRouter", "metered", [], [("or-deepseek-v4", "openrouter/deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh"]), ("or-qwen-4-max", "openrouter/qwen/qwen-4-max", []),
+     [("gpt-6-codex", "codex/gpt-6-codex", ["none", "low", "medium", "high", "xhigh", "max"]), ("gpt-6", "codex/gpt-6", ["none", "low", "medium", "high", "xhigh", "max"]), ("gpt-6-mini", "codex/gpt-6-mini", ["none", "low", "medium", "high", "xhigh", "max"])]),
+    ("openrouter", "OpenRouter", "metered", [], [("or-deepseek-v4", "openrouter/deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh", "max"]), ("or-qwen-4-max", "openrouter/qwen/qwen-4-max", []),
       ("or-llama-5-405b", "openrouter/meta-llama/llama-5-405b-instruct", []), ("or-mistral-large-3", "openrouter/mistralai/mistral-large-3", []),
-      ("or-kimi-k3", "openrouter/moonshotai/kimi-k3-thinking", ["none", "low", "medium", "high", "xhigh"]), ("or-glm-5", "openrouter/z-ai/glm-5", [])]),
-    ("anthropic-api", "Anthropic API (по ключу)", "metered", [], [("api-opus-5", "anthropic/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh"]), ("api-sonnet-5", "anthropic/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh"])]),
-    ("openai", "OpenAI API", "metered", [], [("oa-gpt-6", "openai/gpt-6", ["none", "low", "medium", "high", "xhigh"]), ("oa-gpt-6-mini", "openai/gpt-6-mini", []), ("oa-o5", "openai/o5", ["none", "low", "medium", "high", "xhigh"])]),
-    ("gemini", "Google Gemini", "metered", [], [("gem-3-pro", "gemini/gemini-3-pro", ["none", "low", "medium", "high", "xhigh"]), ("gem-3-flash", "gemini/gemini-3-flash", []), ("gem-3-flash-lite", "gemini/gemini-3-flash-lite", [])]),
-    ("deepseek", "DeepSeek", "metered", [], [("ds-v4", "deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh"]), ("ds-v4-flash", "deepseek/deepseek-v4-flash", [])]),
-    ("xai", "xAI Grok", "metered", [], [("grok-5", "xai/grok-5", ["none", "low", "medium", "high", "xhigh"]), ("grok-5-fast", "xai/grok-5-fast", [])]),
+      ("or-kimi-k3", "openrouter/moonshotai/kimi-k3-thinking", ["none", "low", "medium", "high", "xhigh", "max"]), ("or-glm-5", "openrouter/z-ai/glm-5", [])]),
+    ("anthropic-api", "Anthropic API (по ключу)", "metered", [], [("api-opus-5", "anthropic/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh", "max"]), ("api-sonnet-5", "anthropic/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh", "max"])]),
+    ("openai", "OpenAI API", "metered", [], [("oa-gpt-6", "openai/gpt-6", ["none", "low", "medium", "high", "xhigh", "max"]), ("oa-gpt-6-mini", "openai/gpt-6-mini", []), ("oa-o5", "openai/o5", ["none", "low", "medium", "high", "xhigh", "max"])]),
+    ("gemini", "Google Gemini", "metered", [], [("gem-3-pro", "gemini/gemini-3-pro", ["none", "low", "medium", "high", "xhigh", "max"]), ("gem-3-flash", "gemini/gemini-3-flash", []), ("gem-3-flash-lite", "gemini/gemini-3-flash-lite", [])]),
+    ("deepseek", "DeepSeek", "metered", [], [("ds-v4", "deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh", "max"]), ("ds-v4-flash", "deepseek/deepseek-v4-flash", [])]),
+    ("xai", "xAI Grok", "metered", [], [("grok-5", "xai/grok-5", ["none", "low", "medium", "high", "xhigh", "max"]), ("grok-5-fast", "xai/grok-5-fast", [])]),
     ("mistral", "Mistral", "metered", [], [("mi-large-3", "mistral/mistral-large-3", []), ("mi-codestral-3", "mistral/codestral-3", [])]),
     ("groq", "Groq", "metered", [], [("gq-llama-5-70b", "groq/llama-5-70b", []), ("gq-qwen-4-32b", "groq/qwen-4-32b", [])]),
     ("together", "Together AI", "metered", [], [("tg-qwen-4-coder", "together/qwen-4-coder-480b", []), ("tg-deepseek-v4", "together/deepseek-v4", [])]),
@@ -2300,6 +2316,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
     path = path[path.index("/api/"):] if "/api/" in path else path
     if method.upper() == "GET" and path == EVENTS:
         return 200, "text/event-stream", event_stream_hello()
+    if method.upper() == "GET" and path == "/api/effort-levels":
+        # Add a model asks what each level is sent as on the model being added; the host's own table answers.
+        asked = dict(pair.split("=", 1) for pair in query.split("&") if "=" in pair)
+        return 200, "application/json", json.dumps(EFFORT.plan("", unquote_plus(asked.get("model", ""))))
     if method.upper() == "GET" and path == "/api/settings":
         # The sidebar reads the settings on every screen, to leave a mode that is switched off out of its
         # menu. A harness with settings of its own answers before it asks here; the rest have none to show.

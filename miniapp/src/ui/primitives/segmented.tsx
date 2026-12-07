@@ -7,7 +7,8 @@ import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
 import type { ReactNode } from "react";
 
-export type SegmentedOption<T extends string> = { id: T; label: ReactNode; badge?: ReactNode; disabled?: boolean };
+/** `title` is the choice's tooltip: what it does beyond its name (an effort the model receives as another). */
+export type SegmentedOption<T extends string> = { id: T; label: ReactNode; badge?: ReactNode; disabled?: boolean; title?: string };
 
 export function Segmented<T extends string>({ value, options, onChange, label, size = "sm", className = "" }: { value: T; options: SegmentedOption<T>[]; onChange: (id: T) => void; label?: string; size?: "sm" | "md"; className?: string }) {
   return (
@@ -21,7 +22,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, s
     >
       {options.map((option) => (
         <Toggle key={option.id} value={option.id} disabled={option.disabled} className={value === option.id ? "on" : ""}
-          role="radio" aria-checked={value === option.id} aria-pressed={undefined}>
+          role="radio" aria-checked={value === option.id} aria-pressed={undefined} title={option.title} data-value={option.id}>
           <span className="segmented-label">{option.label}</span>
           {option.badge}
         </Toggle>

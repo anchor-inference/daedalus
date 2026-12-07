@@ -218,7 +218,7 @@ describe("the keys the code asks for", () => {
       ["panel.tab.", listed("./panel.ts", "ALL_TABS")],
       ["panel.group.", listed("./panel.ts", "TOOL_GROUPS")],
       ["voice.phase.", listed("./voice.ts", "VOICE_PHASES")],
-      ["add.effort.", ["low", "medium", "high", "xhigh"]],
+      ["add.effort.", ["off", "low", "medium", "high", "xhigh", "max"]],
       ["lang.name.", [...LANGS]],
       ["status.", ["idle", "running", "waiting", "compacting", "failed", "done", "paused", "stopped", "pending", "merged", "approved", "rejected", "closed", "dead"]],
       ["fmt.dow.", ["0", "1", "2", "3", "4", "5", "6"]],

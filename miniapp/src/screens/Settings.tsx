@@ -423,7 +423,7 @@ function HeartbeatTab({ s, toast }: { s: Settings; toast: (t: string) => void })
         </Row>
         <NumRow id="heartbeat-max" setting="heartbeat.max_runs_per_day" title={t("settings.heartbeat.max")} value={hb.max_runs_per_day} min={0} onSave={(v) => put({ max_runs_per_day: v })} />
         <Row title={t("settings.heartbeat.preset")} stack data-setting="heartbeat.preset">
-          <WithEffort id="heartbeat-effort" value={hb.effort} onChange={(effort) => put({ effort })} fallback="model">
+          <WithEffort id="heartbeat-effort" value={hb.effort} onChange={(effort) => put({ effort })} fallback="model" plan={s.effort_levels?.[hb.preset || s.model.preset]}>
             <ModelChoice id="heartbeat-preset" label={t("settings.heartbeat.preset")} catalogue={s} value={hb.preset} onChange={(preset) => put({ preset })} defaultOption={{ label: t("settings.heartbeat.default") }} />
           </WithEffort>
         </Row>
@@ -806,7 +806,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
             {Object.keys(s.presets ?? {}).length > 0 && (
               <SetGroup title={t("settings.orchestrator.title")} help={t("settings.orchestrator.sub")}>
                 <Row title={t("settings.orchestrator.model")} desc={t("settings.orchestrator.hint")} stack data-setting="orchestrator.preset">
-                  <WithEffort id="orchestrator-effort" value={s.orchestrator?.effort} onChange={(effort) => save({ orchestrator: { effort } as Settings["orchestrator"] })} fallback="model">
+                  <WithEffort id="orchestrator-effort" value={s.orchestrator?.effort} onChange={(effort) => save({ orchestrator: { effort } as Settings["orchestrator"] })} fallback="model"
+                    plan={s.effort_levels?.[orchestratorPreset(s.presets, s.orchestrator?.preset, s.orchestrator?.strongest)]}>
                     <ModelPicker
                       id="orchestrator-preset"
                       label={t("settings.orchestrator.title")}
@@ -822,7 +823,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
             {Object.keys(s.presets ?? {}).length > 0 && (
               <SetGroup title={t("settings.main.title")} help={t("settings.main.sub")} data-card="main-orchestrator">
                 <Row title={t("settings.orchestrator.model")} desc={t("settings.main.hint")} stack data-setting="dispatcher.preset">
-                  <WithEffort id="main-effort" value={s.dispatcher?.effort} onChange={(effort) => save({ dispatcher: { effort } as Settings["dispatcher"] })} fallback="model">
+                  <WithEffort id="main-effort" value={s.dispatcher?.effort} onChange={(effort) => save({ dispatcher: { effort } as Settings["dispatcher"] })} fallback="model"
+                    plan={s.effort_levels?.[mainPreset(s.presets, s.dispatcher?.preset, s.dispatcher?.middle)]}>
                     <ModelPicker
                       id="main-preset"
                       label={t("settings.main.title")}

@@ -771,6 +771,14 @@ SETTINGS = {
         "qwen-local": {"provider": "vllm", "model": "Qwen3.8", "label": "Local Qwen3.8", "thinking": False, "reasoning_effort": "", "images": False, "context_window": 65536, "context_window_source": "provider", "max_output_tokens": 4096},
     },
     "on_demand_defaults": {"deepseek-flash": True, "claude-opus-5": True, "gpt-5.6-luna": True, "qwen-local": False},
+    # What each level is sent as, as the host's effort table writes it: DeepSeek has no medium or xhigh,
+    # GPT-5.6 cannot stop thinking, the local vLLM model takes no level, Opus 5 takes all six.
+    "effort_levels": {
+        "deepseek-flash": {"off": "off", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"},
+        "claude-opus-5": {"off": "off", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"},
+        "gpt-5.6-luna": {"off": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"},
+        "qwen-local": {"off": "off", "low": "on", "medium": "on", "high": "on", "xhigh": "on", "max": "on"},
+    },
     # What each model costs: DeepSeek's built-in price overridden by hand, Claude's login a plan at zero,
     # Luna on a prepaid provider, the local model with no price at all.
     "prices": {
