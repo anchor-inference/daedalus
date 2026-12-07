@@ -681,11 +681,18 @@ SUBSCRIPTION_ACCOUNTS: dict[str, object] = {
         {"upstream": "zai_coding", "providers": ["zai_coding"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
             _account("zai_coding", "default", "", default=True, plan="GLM Coding Lite", windows=(("5h", 12.0), ("weekly", 40.52))),
         ]},
+        {"upstream": "minimax_plan", "providers": ["minimax_plan"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
+            _account("minimax_plan", "default", "", default=True, windows=(("5h", 34.0), ("weekly", 12.0))),
+        ]},
+        {"upstream": "kimi_coding", "providers": ["kimi_coding"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
+            _account("kimi_coding", "default", "", default=True, windows=(("5h", 30.0), ("weekly", 20.0), ("monthly", 40.0))),
+        ]},
     ],
 }
 """Settings → Models → Providers → Subscription accounts: Claude with its own sign-in spent and resting, a work account
 answering, and a third not signed in yet; Codex with one account; OpenCode Go with a second key and fallover off; the Z.AI
-Coding Plan with its 5-hour and weekly windows."""
+Coding Plan with its 5-hour and weekly windows; the MiniMax plan with its 5-hour and weekly windows and Kimi Code with its
+monthly one too, neither naming a tier, since neither vendor's usage answer has one."""
 
 
 

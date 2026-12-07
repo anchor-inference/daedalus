@@ -6609,9 +6609,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         return {"provider": provider_id, "today": dict(row) if row else {}, "subscription": sub, "balance": balances.get(provider_id)}
 
     async def subscription_usage() -> dict[str, Any]:
-        """Quota windows of the Codex, Grok and Claude subscriptions and the OpenCode Go and Z.AI plans,
-        read from the key proxy that holds their logins and keys; each read is kept as a reading for the
-        windows' forecast."""
+        """Quota windows of the Codex, Grok and Claude subscriptions and the OpenCode Go, Z.AI, MiniMax and
+        Kimi plans, read from the key proxy that holds their logins and keys; each read is kept as a reading
+        for the windows' forecast."""
         return await fetch_subscriptions(app)  # type: ignore[arg-type]
 
     @api.get("/api/balance")

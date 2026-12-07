@@ -850,3 +850,271 @@ async def test_proxy_reports_a_zai_plan_without_a_key_as_not_connected(monkeypat
     async with TestClient(TestServer(app)) as client:
         usage = await (await client.get("/subscriptions/usage")).json()
     assert usage["zai_coding"] == {"provider": "zai_coding", "logged_in": False}
+
+
+def _no_logins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(proxy, "CODEX_AUTH", subs.CodexAuth(tmp_path / "no-codex.json"))
+    monkeypatch.setattr(proxy, "GROK_AUTH", subs.GrokAuth(tmp_path / "no-grok.json"))
+    monkeypatch.setattr(proxy, "CLAUDE_AUTH", claude_mod.ClaudeAuth(tmp_path / "no-claude.json"))
+    monkeypatch.setattr(proxy, "_usage_cache", {})
+
+
+async def _usage_through_proxy(vendor: Any, *, times: int = 1) -> dict[str, Any]:
+    """The proxy's ``/subscriptions/usage`` answer against ``vendor``, asked ``times`` times; the last answer."""
+    app = proxy.make_app()
+    await app["client"].aclose()
+    app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(vendor))
+    async with TestClient(TestServer(app)) as client:
+        for _ in range(times):
+            answer = await (await client.get("/subscriptions/usage")).json()
+    return answer
+
+
+MINIMAX_COUNTS = {
+    # MiniMax's own CLI test fixture (MiniMax-AI/cli, test/fixtures/quota-response.json), its first entry as
+    # published and a speech entry of the same keys: the older count shape, times in milliseconds, and
+    # ``usage_count`` the calls LEFT (228 of 1500 left is 84.8 % spent).
+    "base_resp": {"status_code": 0, "status_msg": "success"},
+    "model_remains": [
+        {"model_name": "MiniMax-M*", "start_time": 1776355200000, "end_time": 1776373200000, "remains_time": 7151954,
+         "current_interval_total_count": 1500, "current_interval_usage_count": 228,
+         "current_weekly_total_count": 0, "current_weekly_usage_count": 0,
+         "weekly_start_time": 1776009600000, "weekly_end_time": 1776614400000, "weekly_remains_time": 248351954},
+        {"model_name": "speech-hd", "start_time": 1776297600000, "end_time": 1776384000000, "remains_time": 18000000,
+         "current_interval_total_count": 4000, "current_interval_usage_count": 3000,
+         "current_weekly_total_count": 0, "current_weekly_usage_count": 0},
+    ],
+}
+
+MINIMAX_PERCENT = {
+    # CodexBar's test of the current Token Plan answer (steipete/CodexBar, MiniMaxCurrentTokenPlanResponseTests.swift),
+    # with the ``video`` entry MiniMax's CLI issue #173 pasted for a model outside the plan (status 3, nothing
+    # allowed). The counts are 0 and the shares LEFT are the figures; one share arrives as a string, as there.
+    "model_remains": [
+        {"start_time": 1780279200000, "end_time": 1780297200000, "remains_time": 16659830,
+         "current_interval_total_count": 0, "current_interval_usage_count": 0, "model_name": "general",
+         "current_weekly_total_count": 0, "current_weekly_usage_count": 0,
+         "weekly_start_time": 1780243200000, "weekly_end_time": 1780848000000, "weekly_remains_time": 567459830,
+         "current_interval_status": 1, "current_interval_remaining_percent": "96",
+         "current_weekly_status": 1, "current_weekly_remaining_percent": 99},
+        {"model_name": "video", "start_time": 1780848000000, "end_time": 1780934400000, "remains_time": 23965834,
+         "current_interval_total_count": 0, "current_interval_usage_count": 0,
+         "current_weekly_total_count": 0, "current_weekly_usage_count": 0,
+         "current_interval_status": 3, "current_weekly_status": 3,
+         "current_interval_remaining_percent": 100, "current_weekly_remaining_percent": 100},
+    ],
+    "base_resp": {"status_code": 0, "status_msg": "success"},
+}
+
+
+def test_minimax_usage_view_reads_the_shares_left_of_the_current_plan() -> None:
+    view = subs.minimax_usage_view(MINIMAX_PERCENT)
+    assert view["provider"] == "minimax_plan" and view["limit_reached"] is False
+    assert view["windows"] == [
+        {"name": "5h", "used_percent": 4.0, "resets_at": 1780297200.0, "window_seconds": 18000},
+        {"name": "weekly", "used_percent": 1.0, "resets_at": 1780848000.0, "window_seconds": 7 * 86400},
+    ], "a model outside the plan (status 3, nothing allowed) has no bar"
+
+
+def test_minimax_usage_view_reads_usage_count_as_what_is_left() -> None:
+    view = subs.minimax_usage_view(MINIMAX_COUNTS)
+    five, speech = view["windows"]
+    assert five == {"name": "5h", "used_percent": 84.8, "resets_at": 1776373200.0, "window_seconds": 18000}
+    assert speech["name"] == "speech-hd · 1d" and speech["used_percent"] == 25.0
+    assert [w["name"] for w in view["windows"]] == ["5h", "speech-hd · 1d"], "a weekly window with no allowance and no share is not drawn"
+
+
+def test_minimax_usage_view_takes_a_wrapped_answer_a_spent_window_and_no_times() -> None:
+    wrapped = {"data": {"base_resp": {"status_code": 0}, "model_remains": [
+        {"model_name": "general", "current_interval_status": 2, "current_weekly_status": 1, "current_weekly_remaining_percent": 30},
+    ]}}
+    view = subs.minimax_usage_view(wrapped)
+    assert view["windows"] == [
+        {"name": "5h", "used_percent": 100.0, "resets_at": None, "window_seconds": None},
+        {"name": "weekly", "used_percent": 70.0, "resets_at": None, "window_seconds": 7 * 86400},
+    ]
+    assert view["limit_reached"] is True
+    weekly_only = subs.minimax_usage_view({"model_remains": [{"model_name": "general", "current_interval_status": 3, "current_weekly_remaining_percent": 55}]})
+    assert [w["name"] for w in weekly_only["windows"]] == ["weekly"], "a plan with no 5-hour limit has no 5-hour bar"
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    # The codes are MiniMax's error table (platform.minimax.io/docs/api-reference/errorcode); the 1004 body is
+    # the one CodexBar's tests hold.
+    ({"base_resp": {"status_code": 1004, "status_msg": "cookie is missing, log in again"}}, "MiniMax refused the key (code 1004)"),
+    ({"base_resp": {"status_code": 2049, "status_msg": "invalid api key"}}, "MiniMax refused the key (code 2049)"),
+    ({"base_resp": {"status_code": 2057, "status_msg": "not token plan token"}}, "MiniMax refused the key (code 2057): it is not a plan key"),
+    ({"base_resp": {"status_code": 2062, "status_msg": "x"}}, "MiniMax: no active plan behind this key"),
+    ({"base_resp": {"status_code": 1002, "status_msg": "rate limit"}}, "MiniMax usage: rate limit (code 1002)"),
+    ({"base_resp": {"status_code": 0}}, "MiniMax: could not read the plan's usage: the answer has no model_remains list"),
+    ({"model_remains": [{"model_name": "general"}, "junk"]}, "MiniMax: could not read the plan's usage: no model in the answer has a limit"),
+    ({"model_remains": [{"model_name": "general", "current_interval_total_count": 0, "current_interval_usage_count": 0}]}, "MiniMax: could not read the plan's usage"),
+])
+def test_minimax_usage_view_says_why_there_are_no_windows(answer: dict[str, Any], words: str) -> None:
+    with pytest.raises(subs.SubscriptionError) as caught:
+        subs.minimax_usage_view(answer)
+    assert str(caught.value).startswith(words)
+
+
+async def test_proxy_reads_the_minimax_plan_of_every_account_and_falls_back_to_the_old_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        key = request.headers["authorization"]
+        new = request.url.path == "/v1/token_plan/remains"
+        if key == "Bearer mm-old":
+            # An older plan's key: refused on the new path (Pulse's notes), read on the old one.
+            return httpx.Response(401) if new else httpx.Response(200, json=MINIMAX_COUNTS)
+        if key == "Bearer mm-payg":
+            return httpx.Response(200, json={"base_resp": {"status_code": 2057, "status_msg": "not token plan token"}})
+        return httpx.Response(200, json=MINIMAX_PERCENT) if new else httpx.Response(404)
+
+    monkeypatch.setenv("MINIMAX_PLAN_API_KEY", "mm-main")
+    monkeypatch.setenv("MINIMAX_PLAN_API_KEY__OLD", "mm-old")
+    monkeypatch.setenv("MINIMAX_PLAN_API_KEY__PAYG", "mm-payg")
+    _no_logins(monkeypatch, tmp_path)
+    usage = await _usage_through_proxy(vendor, times=2)
+    minimax = usage["minimax_plan"]
+    assert minimax["logged_in"] is True and [w["name"] for w in minimax["windows"]] == ["5h", "weekly"]
+    assert minimax["accounts"]["old"]["windows"][0]["used_percent"] == 84.8
+    assert minimax["accounts"]["payg"]["error"].startswith("MiniMax refused the key (code 2057)"), "the documented path's reason is the one shown"
+    assert str(seen[0].url) == "https://api.minimax.io/v1/token_plan/remains" and seen[0].headers["authorization"] == "Bearer mm-main"
+    assert [r.url.path for r in seen if r.headers["authorization"] == "Bearer mm-old"] == ["/v1/token_plan/remains", "/v1/api/openplatform/coding_plan/remains"]
+    assert len([r for r in seen if r.headers["authorization"] == "Bearer mm-main"]) == 1, "a minute's readings come from the cache"
+
+
+async def test_proxy_reads_the_minimax_plan_on_its_mainland_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json=MINIMAX_PERCENT)
+
+    monkeypatch.setenv("MINIMAX_PLAN_API_KEY", "mm-main")
+    monkeypatch.setenv("KEYPROXY_UPSTREAM_MINIMAX_PLAN", "https://api.minimaxi.com/v1")
+    _no_logins(monkeypatch, tmp_path)
+    usage = await _usage_through_proxy(vendor)
+    assert usage["minimax_plan"]["windows"][0]["used_percent"] == 4.0
+    assert seen == ["https://api.minimaxi.com/v1/token_plan/remains"]
+
+
+KIMI_POOLS = {
+    # Moonshot's own client test (MoonshotAI/kimi-code, packages/oauth/test/managed-usage.test.ts): the current
+    # ratio pools, a used fraction and an ISO reset each. ``limit_month_code`` is the code share inside the
+    # monthly total, which the vendor client subtracts from it rather than showing as an allowance.
+    "goods_version": 2,
+    "usages": {
+        "limit_5h": {"used_ratio": 0.3, "reset_time": "2026-09-11T18:00:00Z"},
+        "limit_7d": {"used_ratio": 0.2, "reset_time": "2026-09-17T00:00:00Z"},
+        "limit_month_total": {"used_ratio": 0.4, "reset_time": "2026-10-01T00:00:00Z"},
+        "limit_month_code": {"used_ratio": 0.25, "reset_time": "2026-10-01T00:00:00Z"},
+    },
+}
+
+KIMI_BOTH = {
+    # A live answer a community tool kept as its fixture (bernardopg/AiOverviewControl, kimi-code-live-usages.json):
+    # both shapes in one body, the 5-hour pool at 0 while its counts said 68 of 100, a nanosecond reset.
+    "limits": [{"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": {"limit": "100", "used": "68", "remaining": "32", "resetTime": "2026-09-30T04:20:09.284739Z"}}],
+    "usages": {"limit_5h": {"used_ratio": 0, "reset_time": "2026-09-30T04:20:09Z"},
+               "limit_month_total": {"used_ratio": 0.2252, "reset_time": "2026-10-21T00:00:00Z"},
+               "limit_month_code": {"used_ratio": 0, "reset_time": "2026-10-21T00:00:00Z"}},
+}
+
+KIMI_COUNTS = {
+    # The older count shape as CodexBar documents it (steipete/CodexBar, docs/kimi.md): ``usage`` is what Moonshot's
+    # Python CLI labelled the weekly limit; ``used`` is missing from the limit here on purpose, to be taken
+    # from ``remaining``.
+    "usage": {"limit": "2048", "used": "214", "remaining": "1834", "resetTime": "2026-01-09T15:23:13.716839300Z"},
+    "limits": [{"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": {"limit": "200", "remaining": "61", "resetTime": "2026-01-06T13:33:02.717479433Z"}}],
+}
+
+
+def test_kimi_usage_view_reads_the_ratio_pools() -> None:
+    view = subs.kimi_usage_view(KIMI_POOLS)
+    assert view["provider"] == "kimi_coding" and view["limit_reached"] is False
+    assert [(w["name"], w["used_percent"], w["window_seconds"]) for w in view["windows"]] == [("5h", 30.0, 18000), ("weekly", 20.0, 7 * 86400), ("monthly", 40.0, 30 * 86400)]
+    assert view["windows"][0]["resets_at"] == 1789149600.0
+
+
+def test_kimi_usage_view_prefers_the_counts_where_both_shapes_name_a_window() -> None:
+    view = subs.kimi_usage_view(KIMI_BOTH)
+    assert [(w["name"], w["used_percent"]) for w in view["windows"]] == [("5h", 68.0), ("monthly", 22.52)]
+    assert view["windows"][0]["resets_at"] == pytest.approx(1790742009.284739), "nanoseconds are cut, not refused"
+
+
+def test_kimi_usage_view_reads_the_older_counts() -> None:
+    view = subs.kimi_usage_view(KIMI_COUNTS)
+    five, week = view["windows"]
+    assert five["name"] == "5h" and five["used_percent"] == 69.5, "used is the limit less what remains"
+    assert week == {"name": "weekly", "used_percent": 10.45, "resets_at": pytest.approx(1767972193.716839), "window_seconds": 7 * 86400}
+
+
+def test_kimi_usage_view_ignores_what_it_does_not_know() -> None:
+    view = subs.kimi_usage_view({"usages": {"limit_5h": {"used_ratio": "1"}, "limit_quarter": {"used_ratio": 0.5}, "limit_7d": {"used_ratio": None}},
+                                 "limits": [{"window": {"duration": 3, "timeUnit": "TIME_UNIT_FORTNIGHT"}, "detail": {"limit": "1", "used": "1"}}, "junk"]})
+    assert view["windows"] == [{"name": "5h", "used_percent": 100.0, "resets_at": None, "window_seconds": 18000}]
+    assert view["limit_reached"] is True
+
+
+@pytest.mark.parametrize("answer", [{"usages": {}}, {"usages": {"limit_month_code": {"used_ratio": 0.1}}}, {"limits": [{"window": {}, "detail": {}}]}, []])
+def test_kimi_usage_view_says_it_could_not_read_an_answer_without_limits(answer: Any) -> None:
+    # ``{"usages": {}}`` is what the vendor's own test kit answers for an account with nothing to show.
+    with pytest.raises(subs.SubscriptionError) as caught:
+        subs.kimi_usage_view(answer)
+    assert str(caught.value).startswith("Kimi Code: could not read the plan's usage:")
+
+
+async def test_proxy_reads_the_kimi_plan_of_every_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        key = request.headers["authorization"]
+        if key == "Bearer kimi-expired":
+            # The body Moonshot's test kit stubs for a refused token.
+            return httpx.Response(401, json={"message": "invalid access token"})
+        if key == "Bearer kimi-removed":
+            return httpx.Response(400, json={"error": {"message": "business member removed", "code": "REASON_BUSINESS_MEMBER_REMOVED"}})
+        if key == "Bearer kimi-page":
+            return httpx.Response(200, text="<html>not json</html>")
+        return httpx.Response(200, json=KIMI_POOLS)
+
+    monkeypatch.setenv("KIMI_CODING_API_KEY", "kimi-main")
+    monkeypatch.setenv("KIMI_CODING_API_KEY__OLD", "kimi-expired")
+    monkeypatch.setenv("KIMI_CODING_API_KEY__TEAM", "kimi-removed")
+    monkeypatch.setenv("KIMI_CODING_API_KEY__ODD", "kimi-page")
+    _no_logins(monkeypatch, tmp_path)
+    usage = await _usage_through_proxy(vendor)
+    kimi = usage["kimi_coding"]
+    assert kimi["logged_in"] is True and [w["name"] for w in kimi["windows"]] == ["5h", "weekly", "monthly"]
+    assert kimi["accounts"]["old"]["error"].startswith("Kimi Code refused the key (HTTP 401)")
+    assert kimi["accounts"]["team"]["error"] == "Kimi Code usage: HTTP 400: business member removed"
+    assert kimi["accounts"]["odd"]["error"] == "Kimi Code: could not read the plan's usage: the answer is not JSON (text/plain; charset=utf-8)"
+    first = seen[0]
+    assert str(first.url) == "https://api.kimi.ai/coding/v1/usages"
+    assert first.headers["authorization"] == "Bearer kimi-main" and first.headers["accept"] == "application/json"
+
+
+async def test_proxy_reads_the_kimi_plan_where_its_address_points(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(404, json={"message": "not found"})
+
+    monkeypatch.setenv("KIMI_CODING_API_KEY", "kimi-main")
+    monkeypatch.setenv("KEYPROXY_UPSTREAM_KIMI_CODING", "https://api.kimi.com/coding/v1/")
+    _no_logins(monkeypatch, tmp_path)
+    usage = await _usage_through_proxy(vendor)
+    assert seen == ["https://api.kimi.com/coding/v1/usages"]
+    assert usage["kimi_coding"]["error"] == "Kimi Code usage: HTTP 404: the plan's address should end in /coding/v1"
+
+
+async def test_proxy_reports_minimax_and_kimi_plans_without_a_key_as_not_connected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("MINIMAX_PLAN_API_KEY", raising=False)
+    monkeypatch.delenv("KIMI_CODING_API_KEY", raising=False)
+    _no_logins(monkeypatch, tmp_path)
+    usage = await _usage_through_proxy(lambda request: httpx.Response(500))
+    assert usage["minimax_plan"] == {"provider": "minimax_plan", "logged_in": False}
+    assert usage["kimi_coding"] == {"provider": "kimi_coding", "logged_in": False}

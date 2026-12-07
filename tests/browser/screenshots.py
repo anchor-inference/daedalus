@@ -729,6 +729,9 @@ def usage_data() -> dict:
         "opencode": {"provider": "opencode", "logged_in": True, "plan": "go", "windows": [{"name": "5h", "used_percent": 8, "resets_at": ahead(hours=1)}, {"name": "weekly", "used_percent": 12, "resets_at": ahead(days=6)}, {"name": "monthly", "used_percent": 31, "resets_at": ahead(days=17)}]},
         # The Z.AI plan as its quota endpoint reads: a 5-hour window not opened yet has no reset, and the tool calls count per month.
         "zai_coding": {"provider": "zai_coding", "logged_in": True, "plan": "GLM Coding Pro", "windows": [{"name": "5h", "used_percent": 0, "resets_at": None}, {"name": "weekly", "used_percent": 40.52, "resets_at": ahead(days=5)}, {"name": "tools", "used_percent": 7, "resets_at": ahead(days=22)}]},
+        # MiniMax and Kimi as their usage endpoints read: no tier named, MiniMax's reset at each window's end, Kimi's monthly pool.
+        "minimax_plan": {"provider": "minimax_plan", "logged_in": True, "plan": "", "windows": [{"name": "5h", "used_percent": 34, "resets_at": ahead(hours=2)}, {"name": "weekly", "used_percent": 12, "resets_at": ahead(days=4)}]},
+        "kimi_coding": {"provider": "kimi_coding", "logged_in": True, "plan": "", "windows": [{"name": "5h", "used_percent": 30, "resets_at": ahead(hours=4)}, {"name": "weekly", "used_percent": 20, "resets_at": ahead(days=3)}, {"name": "monthly", "used_percent": 40, "resets_at": ahead(days=23)}]},
     }
     def forecast(account: str, window: str, used: float, status: str, *, burn: float | None = None, eta: dict | None = None,
                  band: tuple[dict, dict | None] | None = None, resets: dict | None = None, samples: int = 9) -> dict:

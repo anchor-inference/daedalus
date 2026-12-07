@@ -5973,6 +5973,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "quota.window.weekly": { en: "Weekly", ru: "Неделя" },
   "quota.window.monthly": { en: "Monthly", ru: "Месяц" },
   "quota.window.tools": { en: "Tool calls, monthly", ru: "Вызовы инструментов, месяц" },
+  "quota.window.interval": { en: "Short window", ru: "Короткое окно" },
   "quota.resets.title": { en: "Resets {when} ({at})", ru: "Обновится {when} ({at})" },
   "session.context.part.instructions": { en: "Instructions", ru: "Инструкции" },
   "session.context.part.tools": { en: "Tools", ru: "Инструменты" },
