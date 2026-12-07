@@ -4,7 +4,8 @@
 // once (Enter, the primary). It used to be a dock above the field with the field still under it, so
 // the page asked two things at once; the draft is kept underneath and comes back with the field.
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { PaneKeys } from "./splitstore";
 import { api, ApiError } from "./api";
 import type { Approval } from "./composer";
 import { Icon } from "./icons";
@@ -84,8 +85,11 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
     }
   };
   // Enter allows once and Escape refuses, as the buttons say, while nothing else has the keyboard: a
-  // field being typed in, or a menu or sheet above the card, keeps its own keys.
+  // field being typed in, or a menu or sheet above the card, keeps its own keys. In the split view
+  // only the focused pane's card does: one Enter answered every pane's request at once.
+  const ownsKeys = useContext(PaneKeys);
   useEffect(() => {
+    if (!ownsKeys) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || layerOpen()) return;
       const target = e.target as HTMLElement | null;

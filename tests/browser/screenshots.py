@@ -1664,6 +1664,18 @@ def shot(page: Page, name: str, route: str, *, wait: str = ".screen, .chat, .ph-
     print("wrote", name)
 
 
+# Four chats in the split view, a helper among them, the bakery chat focused with its panel beside the grid.
+SPLIT = {"columns": [{"panes": [S1], "width": 0.4, "split": 0.5}, {"panes": [S2, S12], "width": 0.3, "split": 0.55}, {"panes": [S3], "width": 0.3, "split": 0.5}], "focus": S1, "zoom": None}
+
+
+def split_shot(page: Page, **kwargs) -> None:  # type: ignore[no-untyped-def]
+    """The split view. Its arrangement is the window's own storage: put there before the address is
+    opened, and taken away after, so the pictures that follow show a chat alone."""
+    page.evaluate(f"() => sessionStorage.setItem('daedalus.split', {json.dumps(json.dumps(SPLIT))})")
+    shot(page, "split", f"agents/{S1}", **kwargs)
+    page.evaluate("() => sessionStorage.removeItem('daedalus.split')")
+
+
 SILENT_MIC = """
 (() => {
   const devices = navigator.mediaDevices;
@@ -2128,7 +2140,7 @@ def run_workspace() -> int:
         workspace_shots(page)
         shot(page, "session-menu", f"agents/{S1}", before=open_menu)
         shot(page, "session-folded", f"agents/{S1}", before=fold_sidebar)
-        shot(page, "dual", f"agents/{S1}?with={S2}", settle=1500)
+        split_shot(page, settle=1500)
         shot(page, "session-share", f"agents/{S1}", before=open_share)
         desk.close()
         phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
@@ -2901,7 +2913,7 @@ def run() -> int:
         shot(page, "session-menu", f"agents/{S1}", wait=".chat-scroll .timeline", before=open_menu, settle=500)
         # The fold is remembered: every desktop picture from here on has the sidebar as the strip.
         shot(page, "session-folded", f"agents/{S1}", wait=".chat-scroll .timeline", before=fold_sidebar, settle=500)
-        shot(page, "dual", f"agents/{S1}?with={S2}", wait=".chat-scroll .timeline", settle=1500)
+        split_shot(page, wait=".chat-scroll .timeline", settle=1500)
         shot(page, "session-share", f"agents/{S1}", wait=".chat-scroll .timeline", before=open_share, settle=800)
         dock_shots(desk)
         terminals_shots(desk)

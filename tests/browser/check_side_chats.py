@@ -38,6 +38,8 @@ BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 SHOTS = os.environ.get("SHOTS", "")
 CHAT = "chat-1"
+# A second chat of the operator's, beside the first in the split view.
+OTHER = "chat-2"
 SIDE = "btw-1"
 COACH = "coach-1"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHklEQVR4nGP4z8BAEmIY1TCqYVTDqIZRDaMaBkEDAGgbH+F3ngLvAAAAAElFTkSuQmCC")
@@ -75,6 +77,8 @@ class Host:
 
     def detail(self, sid: str) -> dict:
         ru = self.lang == "ru"
+        if sid == OTHER:
+            return {**self.detail(CHAT), "id": OTHER, "title": "Courier rates", "status": "idle", "run_id": None}
         if sid == CHAT:
             messages = [message(1, "user", "Сделай меню с ценами" if ru else "Make the menu show prices"), message(2, "assistant", "Работаю над этим." if ru else "Working on it.")]
         elif sid == COACH:
@@ -131,9 +135,9 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         body = {"user_id": 1, "via": "token"}
     elif rel == f"/api/sessions/{CHAT}/coach":
         body = {"coach": {"session_id": COACH, "parent_id": CHAT, "finished": False, "result": None}}
-    elif rel in (f"/api/sessions/{CHAT}", f"/api/sessions/{SIDE}", f"/api/sessions/{COACH}"):
+    elif rel in (f"/api/sessions/{CHAT}", f"/api/sessions/{SIDE}", f"/api/sessions/{COACH}", f"/api/sessions/{OTHER}"):
         body = HOST.detail(rel.rsplit("/", 1)[1])
-    elif any(rel.startswith(f"/api/sessions/{sid}/") for sid in (CHAT, SIDE, COACH)):
+    elif any(rel.startswith(f"/api/sessions/{sid}/") for sid in (CHAT, SIDE, COACH, OTHER)):
         body = []
     elif rel == "/api/settings":
         body = {"model": {"preset": "opus"}, "presets": PRESETS}
@@ -500,6 +504,60 @@ def run_phone(page: Page, words: dict, viewport: dict, say, shot) -> None:  # ty
         say("closing the phone's sheet did not end the side question on the host")
 
 
+def run_grid(browser, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """A side chat in a pane of the split view. The one panel column is the focused pane's, so a docked
+    side chat is in it while its pane has the focus; when another pane takes the focus the chat waits,
+    alive and out of sight, and comes back with what was typed in it when its pane is focused again. A
+    detached window stays on the screen whichever pane has the focus."""
+    global HOST
+    HOST = Host("en")
+    say = lambda text: problems.append(f"split view: {text}")  # noqa: E731
+    context = browser.new_context(viewport={"width": 1600, "height": 900}, color_scheme="dark")
+    grid = {"columns": [{"panes": [CHAT], "width": 0.5, "split": 0.5}, {"panes": [OTHER], "width": 0.5, "split": 0.5}], "focus": CHAT, "zoom": None}
+    context.add_init_script(f"try {{ sessionStorage.setItem('daedalus.split', {json.dumps(json.dumps(grid))}); for (const k of ['daedalus.sidechat.split', 'daedalus.sidechat.window']) localStorage.removeItem(k); localStorage.setItem('daedalus.session.panel', '0'); }} catch (e) {{}}")
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/api/**", stub)
+    page.goto(f"{BASE}/agents/{CHAT}?token=t&scheme=dark&lang=en")
+    page.wait_for_selector(f".split-cell[data-pane='{CHAT}'] .composer .roundbtn.primary", timeout=15000)
+    mine = f".split-cell[data-pane='{CHAT}']"
+    docked = ".split-panel .panel .panel-lower .side-chat-docked"
+    page.locator(f"{mine} .composer .plus").first.click()
+    page.locator(".menu.attach-menu [data-action='coach']").click()
+    try:
+        page.wait_for_selector(f"{docked} [data-side-chat=coach] .composer .composer-field", timeout=10000)
+    except Exception:  # noqa: BLE001 - reported
+        say("the coach did not open docked in the grid's panel")
+        context.close()
+        return
+    page.locator(f"{docked} [data-side-chat=coach] .composer .composer-field").first.fill("keep this draft")
+    page.locator(f".split-cell[data-pane='{OTHER}'] .chat-scroll").click(position={"x": 30, "y": 30})
+    page.wait_for_timeout(500)
+    print("focus on the other pane:", page.url, "docked", page.locator(".side-chat-docked").count())
+    if f"/agents/{OTHER}" not in page.url or page.locator(".side-chat-docked").count():
+        say("the first pane's docked coach stayed in the panel after the other pane took the focus")
+    page.locator(f"{mine} .chat-scroll").click(position={"x": 30, "y": 30})
+    try:
+        page.wait_for_selector(f"{docked} [data-side-chat=coach] .composer .composer-field", timeout=5000)
+        kept = page.locator(f"{docked} [data-side-chat=coach] .composer .composer-field").first.inner_text().strip()
+    except Exception:  # noqa: BLE001 - reported
+        kept = None
+    print("focus back:", page.url, "draft", repr(kept))
+    if kept != "keep this draft":
+        say(f"the coach did not come back with its pane's focus and its draft ({kept!r})")
+    # Detached, it is a window over the page, whichever pane has the focus.
+    page.locator(f"{docked} [data-side=place]").click()
+    page.wait_for_selector(".side-window", timeout=5000)
+    page.locator(f".split-cell[data-pane='{OTHER}'] .chat-scroll").click(position={"x": 30, "y": 30})
+    page.wait_for_timeout(500)
+    if not page.locator(".side-window").count():
+        say("the detached coach closed when another pane took the focus")
+    if errors:
+        say(f"page errors: {errors[:3]}")
+    context.close()
+
+
 def main() -> int:
     expect_app(BASE)
     problems: list[str] = []
@@ -508,6 +566,7 @@ def main() -> int:
         for lang in ("en", "ru"):
             for phone in (False, True):
                 run(browser, lang, phone, "dark", problems)
+        run_grid(browser, problems)
         if SHOTS:
             for lang in ("en", "ru"):
                 run(browser, lang, False, "light", problems, wide=True)

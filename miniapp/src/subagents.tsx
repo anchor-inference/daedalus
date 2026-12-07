@@ -18,6 +18,7 @@ import { fmtUsd, statusWord } from "./ui/components";
 import { ProviderMark } from "./ui/provider-mark";
 import { RichText } from "./sources";
 import { errorText, fmtTok } from "./ui";
+import { startPaneDrag } from "./splitstore";
 
 /** Several events of one run arrive together; the list is read once for the burst. */
 export const SUBAGENTS_EVENT_DEBOUNCE_MS = 250;
@@ -265,7 +266,8 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
               const phase = subagentPhase(child);
               const name = child.name || child.title || child.session_id;
               return (
-                <button key={child.session_id} type="button" className="subagent-rail-row" data-subagent={child.session_id} aria-current={child.session_id === selected ? "true" : undefined} title={subagentLine(child, Date.now())} onClick={() => pick(child.session_id)}>
+                <button key={child.session_id} type="button" className="subagent-rail-row" data-subagent={child.session_id} aria-current={child.session_id === selected ? "true" : undefined} title={subagentLine(child, Date.now())} onClick={() => pick(child.session_id)}
+                  draggable onDragStart={(e) => startPaneDrag(e, { id: child.session_id, title: name })}>
                   <span className={`sub-dot ${subagentState(child)}`} aria-hidden="true" />
                   <span className="subagent-rail-copy">
                     <span className="truncate">{name}</span>
@@ -369,7 +371,8 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
   const report = child.report;
   const held = (child.reports_held ?? 0) > 0;
   return (
-    <article className="subagent-card" data-subagent={child.session_id} data-phase={phase}>
+    // Picked up, the card is the helper's chat on its way to a pane of the split view beside its leader.
+    <article className="subagent-card" data-subagent={child.session_id} data-phase={phase} draggable onDragStart={(e) => startPaneDrag(e, { id: child.session_id, title: name })}>
       <button type="button" className="subagent-card-head" onClick={onOpen} title={t("subagents.open.transcript")}>
         <span className="subagent-name truncate">{name}</span>
         {place && child.where && <span className="subagent-place" data-where={child.where} title={t(`subagents.place.${child.where}.title`)} aria-label={t(`subagents.place.${child.where}`)}><Icon name={child.where === "host" ? "monitor" : "shield"} size={12} /><span className="subagent-place-word">{t(`subagents.place.${child.where}`)}</span></span>}

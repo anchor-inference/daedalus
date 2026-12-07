@@ -619,14 +619,15 @@ export type PanelControls = {
 };
 
 /** A pane's panel. With `route`, the URL carries the open tab and the previewed path, so a link
- *  reproduces the view and the browser's Back closes what was opened; the second pane of a dual
- *  view keeps its panel to itself. Below 1920 px only one pane's panel is open at a time.
+ *  reproduces the view and the browser's Back closes what was opened. A `guest` is a pane of the
+ *  split view that is not focused: it has no panel of its own while it is one, and takes the open
+ *  tab from the address when the focus comes to it (see focusPane in splitstore.ts).
  *
  *  `context` decides the tabs (`tabsFor`) and where the last one is remembered; `at` is the address
  *  the pane lives at, for a pane that is not an agent's own page — a project's focus mode writes the
  *  panel into its own route, or opening a tab would leave the project. */
-export function usePanel(sessionId: string, base: string, opts: { route: URLSearchParams | null; beside?: string | null; pane?: "left" | "right"; context?: PanelContext; at?: (query: Record<string, string | null>) => string; closed?: boolean; shown?: () => PanelTab[] }): PanelControls {
-  const { route, beside, pane, context = "session", at, closed, shown } = opts;
+export function usePanel(sessionId: string, base: string, opts: { route: URLSearchParams | null; guest?: boolean; context?: PanelContext; at?: (query: Record<string, string | null>) => string; closed?: boolean; shown?: () => PanelTab[] }): PanelControls {
+  const { route, guest = false, context = "session", at, closed, shown } = opts;
   // What the route may name, the Browser tab included; what a panel opens on by itself is `first`.
   const tabs = routeTabsFor(context);
   const first = firstTab(context);
@@ -635,9 +636,7 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
     const start = { ...PANEL_CLOSED, open: kept.open };
     const fromRoute = route ? readPanelQuery(route, tabs) : null;
     if (fromRoute) return applyPanelQuery(start, fromRoute, base);
-    // The second pane keeps its panel closed until asked while the window has room for one only.
-    if (pane === "right" && window.innerWidth < DUAL_BOTH_MIN) return start;
-    if (closed) return start;
+    if (closed || guest) return start;
     return kept.tab ? openTab(start, kept.tab) : start;
   });
   const last = useRef<PanelTab | null>(state.tab);
@@ -661,9 +660,9 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
       if (!route) return;
       const q = panelQuery(next);
       written.current = queryString(q);
-      navigate(atRef.current ? atRef.current(q) : pathFor("agents", sessionId, { with: beside ?? undefined, ...q }), { replace: !push });
+      navigate(atRef.current ? atRef.current(q) : pathFor("agents", sessionId, q), { replace: !push });
     },
-    [route, sessionId, beside, context],
+    [route, sessionId, context],
   );
   // The route moved under the pane (Back, a link, the other pane): follow it.
   useEffect(() => {
@@ -679,28 +678,32 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
     });
     // `tabs` is derived from `context`, which is what the effect depends on.
   }, [route, base, context]);
-  // One panel at a time below 1920: opening this pane's closes the other's.
-  useEffect(() => {
-    if (!pane) return;
-    const on = (e: Event) => {
-      if ((e as CustomEvent<string>).detail !== pane && window.innerWidth < DUAL_BOTH_MIN) setState((s) => closePanel(s));
-    };
-    window.addEventListener(PANEL_EVENT, on);
-    return () => window.removeEventListener(PANEL_EVENT, on);
-  }, [pane]);
-  const announce = useCallback(() => {
-    if (pane) window.dispatchEvent(new CustomEvent(PANEL_EVENT, { detail: pane }));
-  }, [pane]);
+  // A pane that loses the focus lets its panel go: the column beside the grid is the focused pane's
+  // now. A pane that gains it takes the panel the address names (the tab the other pane had open).
+  // Both in the render that changes the focus, not in an effect after it: a pane drawn focused for
+  // one frame with its panel still closed told the grid there was no panel, the grid widened under
+  // the press that had focused it, and the press let go beside the button it was meant for.
+  const [wasGuest, setWasGuest] = useState(guest);
+  if (wasGuest !== guest) {
+    setWasGuest(guest);
+    if (guest) {
+      written.current = "";
+      setState((s) => (s.tab === null ? s : closePanel(s)));
+    } else if (route) {
+      written.current = routeKey(route, base, tabs);
+      const q = readPanelQuery(route, tabs);
+      setState((s) => applyPanelQuery(s, q, base));
+    }
+  }
   const stateRef = useRef(state);
   stateRef.current = state;
   const [pinned, setPinned] = useState(readPanelPinned);
   const open = useCallback(
     (tab: PanelTab) => {
       const s = stateRef.current;
-      if (s.tab === null) announce();
       commit(openTab(s, tab), s.tab === null);
     },
-    [commit, announce],
+    [commit],
   );
   return {
     state,
@@ -709,36 +712,32 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
     close: useCallback(() => commit(closePanel(stateRef.current)), [commit]),
     toggle: useCallback(() => {
       const s = stateRef.current;
-      if (s.tab === null) announce();
       commit(togglePanel(s, reopen(), first), s.tab === null);
-    }, [commit, announce, first, reopen]),
+    }, [commit, first, reopen]),
     expand: useCallback(() => {
       const s = stateRef.current;
       if (s.tab !== null) {
         commit(toggleExpanded(s));
         return;
       }
-      announce();
       commit({ ...openTab(s, reopen()), expanded: true }, true);
-    }, [commit, announce, first, reopen]),
+    }, [commit, first, reopen]),
     back: useCallback(() => commit(goBack(stateRef.current)), [commit]),
     forward: useCallback(() => commit(goForward(stateRef.current)), [commit]),
     openFile: useCallback(
       (entry: PanelEntry) => {
         const s = stateRef.current;
-        if (s.tab === null) announce();
-        commit(openFile(s, entry), s.tab === null);
+          commit(openFile(s, entry), s.tab === null);
       },
-      [commit, announce],
+      [commit],
     ),
     openBeside: useCallback(
       (entry: PanelEntry) => {
         const s = stateRef.current;
-        if (s.tab === null) announce();
-        // Nothing open yet: the first file is the one on screen, on Preview as any opened file is.
+          // Nothing open yet: the first file is the one on screen, on Preview as any opened file is.
         commit(s.tab === null || currentEntry(s) === null ? openFile(s, entry) : openBeside(s, entry), s.tab === null);
       },
-      [commit, announce],
+      [commit],
     ),
     showEntry: useCallback((entry: PanelEntry) => commit(showEntry(stateRef.current, entry)), [commit]),
     closeEntry: useCallback((entry: PanelEntry) => commit(closeEntry(stateRef.current, entry)), [commit]),
@@ -753,22 +752,20 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
     openTask: useCallback(
       (task: string | null) => {
         const s = stateRef.current;
-        if (s.tab === null) announce();
-        // A card opened is a step the browser's Back can undo; leaving it for the list replaces that
+          // A card opened is a step the browser's Back can undo; leaving it for the list replaces that
         // entry rather than stacking a second list on top of the first.
         commit(openTask(s, task), s.tab === null || (task !== null && s.task !== task));
       },
-      [commit, announce],
+      [commit],
     ),
     openSubagent: useCallback(
       (sub: string | null) => {
         const s = stateRef.current;
-        if (s.tab === null) announce();
-        // A step into a helper's conversation is one Back can undo; a step back to the list is not
+          // A step into a helper's conversation is one Back can undo; a step back to the list is not
         // worth an entry of its own.
         commit(openSubagent(s, sub), s.tab === null || (sub !== null && s.sub !== sub));
       },
-      [commit, announce],
+      [commit],
     ),
   };
 }
@@ -793,9 +790,6 @@ function rememberTreeShown(shown: boolean): void {
   }
 }
 
-const PANEL_EVENT = "daedalus:panel-open";
-/** From here two panes can each keep a panel open. */
-export const DUAL_BOTH_MIN = 1920;
 
 /** The panel part of a route, normalised the way this pane writes it. */
 function routeKey(route: URLSearchParams, base: string, tabs: readonly PanelTab[]): string {
@@ -812,13 +806,14 @@ function queryString(q: Record<string, string | null>): string {
 
 /** The panel's width as the operator dragged it, in pixels, or null for the stylesheet's own. The drag
  *  writes `--panel-w` on the chat itself while the pointer moves (see PaneDrag); the state follows
- *  once, when it lets go. `area` is the chat the panel stands in, the header included. */
+ *  once, when it lets go. `area` is the chat the panel stands in, the header included, or the split
+ *  view's grid, beside which the focused pane's panel stands. */
 export function usePanelWidth(area: RefObject<HTMLElement | null>): [number | null, PaneDrag] {
   const [px, setPx] = useState<number | null>(() => readPanelPx());
   const areaWidth = () => area.current?.clientWidth || window.innerWidth;
   const drag: PaneDrag = {
     // What is on the page, not the stored width: the stylesheet holds the panel between its bounds.
-    begin: () => area.current?.querySelector<HTMLElement>(":scope > .panel, :scope > .chat-body > .panel")?.getBoundingClientRect().width ?? px ?? 440,
+    begin: () => area.current?.querySelector<HTMLElement>(":scope > .panel, :scope > .chat-body > .panel, :scope > .split-panel > .panel")?.getBoundingClientRect().width ?? px ?? 440,
     show: (w) => area.current?.style.setProperty("--panel-w", `${clampPanelPx(w, areaWidth()) ?? w}px`),
     commit: (w) => {
       const next = clampPanelPx(w, areaWidth());

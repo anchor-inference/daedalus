@@ -398,7 +398,7 @@ export function PageHostScreen({ slug, toast }: { slug: string; toast: (text: st
             {!phone && <PaneHandle side="left" drag={agentDrag} />}
             <AgentBoundary key={agentId}>
               <Suspense fallback={<div className="page-host-loading">{t("common.loading")}</div>}>
-                <SessionScreen id={agentId} pane="right" onBack={() => setShown(false)} onOpen={(id) => navigate(sessionPath(id))} toast={toast} />
+                <SessionScreen id={agentId} aside onBack={() => setShown(false)} onOpen={(id) => navigate(sessionPath(id))} toast={toast} />
               </Suspense>
             </AgentBoundary>
           </aside>

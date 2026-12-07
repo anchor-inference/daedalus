@@ -46,6 +46,7 @@ import { MoveSessionSheet } from "../projects";
 import { MakeProjectSheet, makeProjectCommand } from "../chatproject";
 import { panelShortcut } from "../panel";
 import { Panel, usePanel, usePanelWidth } from "../panelhost";
+import { PaneKeys, SplitPaneRole, openAlone, placePanel, startPaneDrag } from "../splitstore";
 import { SessionDetails } from "../details";
 import { HandoffLine, ImportBanner } from "../imports/ImportedChat";
 import { harnessMeta } from "../imports/model";
@@ -158,6 +159,8 @@ const OLDER_PAGE = 200;
 /** How many older pages a link to one message may read to reach it: four thousand messages back.
  *  Further than that the chat stops and says so, rather than reading a whole history for one link. */
 const ANCHOR_PAGES = 20;
+/** How often a pane of the split view that is not focused repaints a streaming answer. */
+const WATCHED_PACE_MS = 125;
 /** Where the message a link opens is put: a little below the top of the screen, not under its edge. */
 const ANCHOR_MARGIN_PX = 12;
 /** How long that message stays lit, so the eye finds it among the turns around it. */
@@ -176,8 +179,12 @@ export type SessionScreenProps = {
   onBack: () => void;
   onOpen?: (id: string) => void;
   toast: (t: string) => void;
-  /** Two sessions side by side (wide screens): which half this one is. */
-  pane?: "left" | "right";
+  /** Drawn by the split view (splitview.tsx), alone or as one of up to six panes: whether it is the
+   *  focused pane, where the side panel goes (the grid's own column), and the pane's close and maximise. */
+  split?: SplitPaneRole;
+  /** Drawn beside a page that owns the address and the keys (a custom page's agent): its panel is its
+   *  own and never written into the address, its header closes it, and the shortcuts are the page's. */
+  aside?: boolean;
   /** Open another session beside this one; absent when the screen cannot split. */
   onSplit?: () => void;
   /** Inside a project's focus mode: the project, and whether this is its orchestrator's chat or a
@@ -222,7 +229,7 @@ export type SessionScreenProps = {
   draft?: { text: string; n: number };
 };
 
-export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, composerSave, draft }: SessionScreenProps) {
+export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, composerSave, draft }: SessionScreenProps) {
   // Each pane says which session it shows, so a split view reports both and the voice screen's
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
@@ -243,8 +250,27 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   const { talks: agentTalks, guestHeld, polls: agentPolls, loaded: talksLoaded } = useAgentTalks(id);
   const composer = useRef<ComposerHandle>(null);
   // The right panel: the route carries the open tab and the previewed file for the pane the URL
-  // names; the second pane of a dual view keeps its panel to itself. Phones host it in a sheet.
+  // names. Another pane of the split view has no panel while it is not focused: there is one panel
+  // column beside the grid, and it is the focused pane's. Phones host it in a sheet.
   const route = useRoute();
+  const guest = !!split && !split.focused;
+  // Whether the address, the panel's keys and the hash are this chat's: not for a pane of the grid
+  // that is not focused, nor for a chat beside a page that has an address of its own.
+  const ownsAddress = !guest && !aside;
+  // Drawn in a part of the window rather than as the page: a pane of a grid of two or more, or a page's agent.
+  const pane = (!!split && !split.alone) || aside;
+  // The pane's own header buttons and title handle, while the grid holds other chats too.
+  const inGrid = !!split && !split.alone;
+  // For the listeners that are set up once and must still know the pane's place when they fire.
+  const splitRole = useRef(split);
+  splitRole.current = split;
+  const guestNow = useRef(guest);
+  guestNow.current = guest;
+  // A chat drawn inside another (a side chat, the coach's) has the keys only while the chat around it does.
+  const outerKeys = useContext(PaneKeys);
+  // A pane being watched rather than read repaints its streaming answer eight times a second, not
+  // every frame: the words still flow, and the focused pane keeps the frames (see createLiveStore).
+  useEffect(() => live.pace(guest ? WATCHED_PACE_MS : 0), [guest, live]);
   const phone = !useMedia("(min-width: 1024px)");
   const panelContext = focus ? focus.kind : main ? "main" : "session";
   // The session's browsers: the Browser tab is offered only once it has had one.
@@ -264,7 +290,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     [focus?.projectId, focus?.kind, id, main],
   );
   const tabsNow = useRef<PanelTab[]>([]);
-  const panel = usePanel(id, sessionBase(id), { route: pane === "right" || embedded || bare || visit ? null : route.query, beside: pane === "left" ? route.with : null, pane, context: panelContext, at: panelAt, closed: embedded || bare, shown: () => tabsNow.current });
+  const panel = usePanel(id, sessionBase(id), { route: !ownsAddress || embedded || bare || visit ? null : route.query, guest, context: panelContext, at: panelAt, closed: embedded || bare, shown: () => tabsNow.current });
   // The side chats beside this chat (sidechat/SideChats.tsx): the prompt coach, with the draft it was
   // opened on, and the side question (/btw), with what was asked. `raise` and `ask` change with each press
   // and each /btw, which brings the chat forward. They belong to this chat and close when the chat changes.
@@ -309,6 +335,16 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     // phone's would raise its keyboard under a sheet that is closing.
     if (!phone) composer.current?.focus();
   };
+  // A pane of the split view keeps its side chats while another pane has the focus: a docked one waits,
+  // still alive, out of sight (the one panel column is the focused pane's), a detached window stays on
+  // the screen. When the focus comes back the docked one is in the panel again, so the panel opens for it
+  // if the focus brought none along.
+  const wasGuest = useRef(guest);
+  useEffect(() => {
+    const regained = wasGuest.current && !guest;
+    wasGuest.current = guest;
+    if (regained && !phone && (coach || btw) && sideMode !== "floating" && panel.state.tab === null) panel.toggle();
+  }, [guest]);
   // The words a side question's composer was handed (`draft`), put in once per `n`, once it is drawn.
   const drafted = useRef(0);
   useEffect(() => {
@@ -340,7 +376,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // for a subagent; the approval sits over the composer there and the tab is a tile.
   const talksWaiting = agentsWaiting(agentTalks, guestHeld);
   const openAgents = useCallback(() => panel.open("agents"), [panel.open]);
-  useAgentsAutoOpen(id, agentTalks, talksLoaded, !phone && !embedded && !bare && pane !== "right", openAgents);
+  useAgentsAutoOpen(id, agentTalks, talksLoaded, !phone && !embedded && !bare && ownsAddress, openAgents);
   const browserShown = pipGroup(browsers.groups);
   const runningSubagents = detail?.subagents?.filter((child) => child.running).length ?? 0;
   // What the chat and its helpers put on the board. A helper's own chat reads its leader's board (the
@@ -410,7 +446,13 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   const body = useRef<HTMLDivElement>(null);
   // The panel stands beside the whole chat, its header included, so its width is the chat's to hold.
   const chatBox = useRef<HTMLDivElement>(null);
-  const [panelPx, dragPanel] = usePanelWidth(chatBox);
+  // In the split view the panel stands beside the whole grid, and the grid is what it is measured against.
+  const [panelPx, dragPanel] = usePanelWidth(split ? split.panelArea : chatBox);
+  // The grid draws one panel column beside all its panes; the focused pane says when it is open.
+  const reportPanel = split?.focused ? split.onPanel : null;
+  useEffect(() => {
+    reportPanel?.(panel.state.tab, panel.state.expanded);
+  }, [reportPanel, panel.state.tab, panel.state.expanded]);
   // The session's terminals: the dock under the conversation on a desktop, a sheet and a full-screen
   // view on a phone. Listed here because the header's button, the dock and the delete dialog all count them.
   const sessionTerminals = useSessionTerminals(id);
@@ -588,6 +630,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
         setDetail({ ...next, messages: msgs.current });
         setOffline(false);
       } catch (e) {
+        // A pane of the split view whose chat the host no longer has (deleted while the window was
+        // closed, or by another window) closes, rather than standing as an empty conversation.
+        if (e instanceof ApiError && e.status === 404 && splitRole.current && !splitRole.current.alone) {
+          splitRole.current.onClose();
+          return;
+        }
         // Timers and the event stream retry by themselves: one banner in the header, not a toast every few seconds.
         setOffline(true);
         if (!quiet) toast(errorText(e));
@@ -1228,7 +1276,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // Only the pane the address is about follows its hash, and only once the session is known to stay
   // on this screen: a plain address that is about to move to orchestration mode leaves the jump to
   // the screen it moves to, which reads the same hash.
-  const follows = pane !== "right";
+  const follows = ownsAddress;
   const anchorReady = follows && !!detail && !orchestrationPath;
   useEffect(() => {
     if (!follows || anchor == null || anchored.current === anchor) return;
@@ -1729,7 +1777,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
 
   // Ctrl/⌘ . toggles the panel, with Shift it covers the chat. The pane the URL names owns the keys.
   useEffect(() => {
-    if (phone || pane === "right") return;
+    if (phone || !ownsAddress) return;
     const onKey = (e: KeyboardEvent) => {
       // Ctrl+. belongs to the program in a focused terminal.
       if (insideTerminal(e.target)) return;
@@ -1741,7 +1789,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [phone, pane, panel.toggle, panel.expand]);
+  }, [phone, ownsAddress, panel.toggle, panel.expand]);
 
   const terminalDock = useTerminalDock(id, sessionTerminals, { preferredEnv: detail?.project?.settings?.default_env, phone, toast });
   const openTerminalFile = useCallback((path: string, line?: number) => openPreview({ base: sessionBase(id), path, lines: line ? String(line) : undefined }), [id, openPreview]);
@@ -1751,7 +1799,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // where it is the one key the program does not get. Ctrl+J (⌘J on a Mac) does the same outside a
   // terminal, as in VS Code. Matched by the physical key, so both work in a Russian layout too.
   useEffect(() => {
-    if (phone || pane === "right") return;
+    if (phone || !ownsAddress) return;
     const mac = isMac();
     const onKey = (e: KeyboardEvent) => {
       if (!dockShortcut(e, mac)) return;
@@ -1761,7 +1809,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [phone, pane, toggleDock]);
+  }, [phone, ownsAddress, toggleDock]);
 
   // Ctrl+Shift+` asks where to open a new terminal, from anywhere in the session; Ctrl+Shift+W ends
   // the terminal in front (the dock's active tab, or the maximised one) as its ✕ does — only while
@@ -1769,7 +1817,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   const { ask: askTerminal, close: closeTerminal } = terminalDock;
   const frontTerminal = terminalDock.full ?? terminalDock.state.active;
   useEffect(() => {
-    if (phone || pane === "right") return;
+    if (phone || !ownsAddress) return;
     const onKey = (e: KeyboardEvent) => {
       const command = terminalCommandKey(e);
       if (command === "new") {
@@ -1782,7 +1830,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [phone, pane, askTerminal, closeTerminal, frontTerminal]);
+  }, [phone, ownsAddress, askTerminal, closeTerminal, frontTerminal]);
 
   // Where this chat lives, for a link to one of its messages. The orchestrator's chat and a project's
   // sessions are opened in orchestration mode; a link to their plain address took a detour through
@@ -1827,6 +1875,13 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     const on = (e: Event) => {
       const cited = (e as CustomEvent<EvidenceRequest>).detail;
       if (!cited) return;
+      // Every pane of the split view hears the chip; the pane it was pressed in answers it, and a chip
+      // in no pane (one in the side panel) is the focused pane's.
+      if (splitRole.current) {
+        const from = e.target instanceof Element ? e.target : null;
+        const mine = !!from && !!chatBox.current?.contains(from);
+        if (!mine && (guestNow.current || !!from?.closest(".split-cell"))) return;
+      }
       if (cited.kind === "run") {
         if (/^v\d+$/.test(cited.id)) setReceipt(cited.id);
         else { setJobOpen(cited.id); panel.open("jobs"); }
@@ -1944,6 +1999,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
         ]
       : []),
     ...(onSplit ? [{ label: t("session.split"), icon: "split" as IconName, onSelect: onSplit }] : []),
+    ...(inGrid ? [{ label: t("split.alone"), icon: "expand" as IconName, onSelect: () => openAlone(id) }] : []),
     // This chat's schedules over the chat; the dialog's switch reaches everyone else's.
     ...(id ? [{ label: t("session.schedules"), icon: "calendar" as IconName, onSelect: () => openSchedules({ sessionId: id, selected: null }) }] : []),
     "-",
@@ -2088,7 +2144,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   return (
     <FocusChatContext.Provider value={focusChat}>
     <ComposeTarget.Provider value={id}>
-    <div ref={chatBox} className={`chat ${pane ? `pane pane-${pane}` : ""} ${focus ? `in-project ${focus.kind}` : ""} ${panel.state.tab && !phone ? "with-panel" : ""} ${panel.state.expanded && !phone ? "panel-full" : ""}`} style={panelPx ? { ["--panel-w" as string]: `${panelPx}px` } : undefined}>
+    <PaneKeys.Provider value={outerKeys && !guest}>
+    <div ref={chatBox} className={`chat ${pane ? "pane" : ""} ${focus ? `in-project ${focus.kind}` : ""} ${panel.state.tab && !phone && !split ? "with-panel" : ""} ${panel.state.expanded && !phone && !split ? "panel-full" : ""}`} style={panelPx && !split ? { ["--panel-w" as string]: `${panelPx}px` } : undefined}>
       {bare || headless ? null : phone && !pane ? <>
         <SessionTopBar
           title={detail?.title ?? "…"}
@@ -2108,15 +2165,17 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
         {offline && <Banner strip tone="warn" icon="reload" className="ph-chat-strip">{t("session.phone.reconnecting")}</Banner>}
         {remote && <RemotePaused b={remote} onCancel={() => cancelPaused(remote.device_name)} />}
       </> : <div className={`chat-head ${busy || saving || compacting ? "live" : ""}`}>
-        {(pane || phone) && (
-          <button className="iconbtn" onClick={onBack} aria-label={t(pane === "right" ? "session.closepane" : "shell.back")} title={t(pane === "right" ? "session.closepane" : "shell.back")}>
-            <Icon name={pane === "right" ? "close" : "back"} />
+        {aside && (
+          <button className="iconbtn" onClick={onBack} aria-label={t("session.closepane")} title={t("session.closepane")}>
+            <Icon name="close" />
           </button>
         )}
         {/* One line, as every page's header: where the chat lives, then its title, then what the run is
             doing in the meta size. The model and its thinking left the header for the composer, which
-            names them beside the field they apply to; two lines in 52 px read as a second toolbar. */}
-        <div className="grow chat-identity">
+            names them beside the field they apply to; two lines in 52 px read as a second toolbar.
+            In the split view the title is the pane's handle: dragged, it moves the pane to another
+            place of the grid, as a window is moved by its title bar. */}
+        <div className="grow chat-identity" draggable={inGrid} onDragStart={inGrid ? (e) => startPaneDrag(e, { id, title: detail?.title ?? "" }) : undefined}>
           {/* The crumb and its arrow give way together, so a crumb cut to nothing leaves no lone arrow. */}
           {detail?.subagent_of ? (
             <span className="chat-crumbs">
@@ -2196,10 +2255,21 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           {/* Search, the panel and the menu close the row in that order on every chat, the three a
               header always has; the buttons before them appear only when there is something to show. */}
           <ChatSearch sessionId={id} onPick={openMessage} />
-          {!phone && <button className={`iconbtn ${panel.state.tab ? "on" : ""}`} onClick={panel.toggle} aria-label={t("panel.toggle")} title={t("panel.toggle.title")} aria-pressed={!!panel.state.tab}>
+          {/* Every pane of the split view keeps the switch, so a header does not change its shape under
+              the press that focuses it; pressed in another pane, it brings the panel to that pane. */}
+          {!phone && <button className={`iconbtn panel-switch ${panel.state.tab ? "on" : ""}`} onClick={panel.toggle} aria-label={t("panel.toggle")} title={t("panel.toggle.title")} aria-pressed={!!panel.state.tab}>
             <Icon name="panel" />
           </button>}
           <OverflowMenu label={t("session.actions")} items={sessionMenu} />
+          {split && inGrid && <>
+            <button type="button" className="iconbtn split-zoom" onClick={split.onZoom} aria-pressed={split.zoomed}
+              aria-label={t(split.zoomed ? "split.restore" : "split.maximise")} title={t(split.zoomed ? "split.restore" : "split.maximise")}>
+              <Icon name={split.zoomed ? "shrink" : "expand"} />
+            </button>
+            <button type="button" className="iconbtn split-close" onClick={split.onClose} aria-label={t("session.closepane")} title={t("session.closepane")}>
+              <Icon name="close" />
+            </button>
+          </>}
         </div>
         {(busy || saving || compacting) && <HeadProgress status={status} compacting={compacting} />}
       </div>}
@@ -2380,7 +2450,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           {!phone && !bare && !noTerminals && <TerminalDock dock={terminalDock} workspace={detail?.workspace} fileOpener={openTerminalFile} />}
         </div>
       </div>
-      {detail && (
+      {detail && placePanel(split, (
         <Panel
           state={panel.state}
           onTab={panel.open}
@@ -2481,7 +2551,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           files={hasDetails && panelTabs.includes("files") ? <Explorer key={id} base={sessionBase(id)} rootPath={detail?.workspace} env={detail?.env} upload={!orchestrating} folders={paneFolders} home={detail?.folder_id} onPreview={openPreview} onOpenBeside={(src) => ("file" in src ? openPreview(src) : panel.openBeside(src))} toast={toast} refresh={filesGeneration} written={producedFiles(turns.at(-1)?.activity ?? []).filter((f) => f.how === "wrote").map((f) => { const place = placeOf(f.path, detail.workspace); return place && !place.folder ? place.rel : ""; })} /> : undefined}
           jobs={hasDetails ? <JobsTab sessionId={id} messages={detail.messages} onOpen={panel.openFile} onPreview={openPreview} openJob={jobOpen} onOpenJob={setJobOpen} /> : undefined}
         />
-      )}
+      ))}
 
       <TerminalFull dock={terminalDock} phone={phone} workspace={detail?.workspace} fileOpener={openTerminalFile} />
       <TerminalSheet dock={terminalDock} workspace={detail?.workspace} />
@@ -2519,6 +2589,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
       )}
 
     </div>
+    </PaneKeys.Provider>
     </ComposeTarget.Provider>
     </FocusChatContext.Provider>
   );

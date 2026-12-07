@@ -5,7 +5,7 @@ Desktop, English and Russian:
 - the card sits inside the conversation's column, 8 px under its top and 12 px from its right edge,
   never over the panel, at 1440 and at 1280, with the panel open and closed;
 - it is not there while the panel covers the chat, nor while the Browser tab shows the page;
-- in a narrow column it is a pill; in a dual view it belongs to the pane whose session has a browser;
+- in a narrow column it is a pill; in the split view it belongs to the pane whose session has a browser;
 - it draws the thumbnail tier, and the agent's cursor on it;
 - a click opens the Browser tab (in the address), live;
 - "needs you" turns it amber with the reason; ✕ hides it until something new happens;
@@ -30,6 +30,7 @@ Exit 0 when every step holds.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -190,14 +191,16 @@ def desktop(browser, scenes, lang: str, problems: list[str]) -> None:  # type: i
         say(f"on a touch tablet the preview is a card in a {m['column']['w']} px column")
     context.close()
 
-    # A dual view: the preview belongs to the pane whose session has the browser.
+    # The split view: the preview belongs to the pane whose session has the browser.
     context = browser.new_context(viewport={"width": 1920, "height": 1000}, color_scheme="dark")
-    page = open_page(context, bs, stub, f"{BASE}/agents/{S2}?with={S1}&token=t&scheme=dark&lang={lang}", wait=".bp-pip")
-    panes = page.evaluate("() => [...document.querySelectorAll('.chat.pane')].map((p) => ({ cls: p.className, pip: !!p.querySelector('.bp-pip') }))")
-    print(f"[{lang}] dual view: {panes}")
+    grid = {"columns": [{"panes": [S2], "width": 0.5, "split": 0.5}, {"panes": [S1], "width": 0.5, "split": 0.5}], "focus": S2, "zoom": None}
+    context.add_init_script(f"try {{ sessionStorage.setItem('daedalus.split', {json.dumps(json.dumps(grid))}); }} catch (e) {{}}")
+    page = open_page(context, bs, stub, f"{BASE}/agents/{S2}?token=t&scheme=dark&lang={lang}", wait=".bp-pip")
+    panes = page.evaluate("() => [...document.querySelectorAll('.split-cell')].map((p) => ({ pane: p.dataset.pane, pip: !!p.querySelector('.bp-pip') }))")
+    print(f"[{lang}] split view: {panes}")
     if [p["pip"] for p in panes] != [False, True]:
-        say(f"in a dual view the preview is in {panes}")
-    placement(page, say, "dual view, right pane", ".chat.pane-right")
+        say(f"in the split view the preview is in {panes}")
+    placement(page, say, "split view, right pane", f".split-cell[data-pane='{S1}'] > .chat")
     context.close()
 
     # Closed for idleness: the host lists the group as "idle", which is a closed browser. Its card

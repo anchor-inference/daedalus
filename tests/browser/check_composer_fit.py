@@ -17,7 +17,7 @@ in English and in Russian and refuses:
 - while the agent works: a card of another size than the idle one, or a row without the model chip, which
   must reach 44 px, show ten characters and open the picker.
 
-A wide desktop window, a desktop composer narrowed by the side panel (at 1024 and 1366) and the two panes of the dual view
+A wide desktop window, a desktop composer narrowed by the side panel (at 1024 and 1366) and two panes of the split view
 are walked with the same claims, plus the desktop's own: the access chip says the pair ("EN ⇄ RU") where
 the composer is wide, with its word whole, and gives up its words for its shield in a narrow pane.
 
@@ -93,13 +93,19 @@ FACTS = """(composer) => {
 }"""
 
 
+# The second pane of the split view: the same chat under another id, since a grid shows a chat once.
+TWIN = "sess-2"
+
+
 def stub(route) -> None:  # type: ignore[no-untyped-def]
     """The composer's invented host, with the session translating between English and Russian."""
     path = route.request.url.split("?", 1)[0]
     rel = path[path.index("/api/"):]
-    if rel == f"/api/sessions/{composer.SESSION}" and route.request.method == "GET":
-        detail = {**composer.HOST.detail(), "model": LONG_MODEL, "translation": session_translation("en", explicit=True)}
+    if rel in (f"/api/sessions/{composer.SESSION}", f"/api/sessions/{TWIN}") and route.request.method == "GET":
+        detail = {**composer.HOST.detail(), "id": rel.rsplit("/", 1)[1], "model": LONG_MODEL, "translation": session_translation("en", explicit=True)}
         return route.fulfill(status=200, content_type="application/json", body=json.dumps(detail))
+    if rel.startswith(f"/api/sessions/{TWIN}/"):
+        return route.fulfill(status=200, content_type="application/json", body="[]")
     return composer.stub(route)
 
 
@@ -180,8 +186,11 @@ def walk(browser, lang: str, width: int, phone: bool, panel: bool = False, dual:
     context.add_init_script(f"try {{ localStorage.setItem('daedalus.session.panel', '{1 if panel else 0}'); }} catch (e) {{}}")
     page = context.new_page()
     page.route("**/api/**", stub)
-    # The dual view puts the same session in both panes: what is measured is the narrow pane's row.
-    page.goto(f"{BASE}/agents/{composer.SESSION}?token=t&scheme=dark&lang={lang}{f'&with={composer.SESSION}' if dual else ''}")
+    # The split view puts the chat and its twin side by side: what is measured is the narrow pane's row.
+    if dual:
+        grid = {"columns": [{"panes": [composer.SESSION], "width": 0.5, "split": 0.5}, {"panes": [TWIN], "width": 0.5, "split": 0.5}], "focus": composer.SESSION, "zoom": None}
+        page.add_init_script(f"try {{ sessionStorage.setItem('daedalus.split', {json.dumps(json.dumps(grid))}); }} catch (e) {{}}")
+    page.goto(f"{BASE}/agents/{composer.SESSION}?token=t&scheme=dark&lang={lang}")
     # A desktop's empty field shows the mic alone in the circle's place; Send is there, but hidden.
     page.wait_for_selector(".composer .roundbtn.primary", state="attached", timeout=15000)
     page.wait_for_selector(".composer .model-select", state="attached", timeout=15000)

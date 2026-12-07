@@ -1,8 +1,9 @@
 // A growing full-width field above one row of controls. Drafts belong to the session;
 // actions are supplied by the parent so the card also works inside the voice page.
 
-import { forwardRef, type ReactNode, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, type ReactNode, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { api, ApiError, AsrStatus, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
+import { PaneKeys } from "./splitstore";
 import { clipboardImages, nameIncoming, pastedFiles } from "./attachfiles";
 import { Banner } from "./ui/primitives";
 import { MenuRow, Popover } from "./ui/primitives";
@@ -527,7 +528,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // mark their call answered, this one goes past them, and the card stayed until the host's next word.
   const [settled, setSettled] = useState<string | null>(null);
   const approval = props.approval && props.approval.callId !== settled ? props.approval : null;
+  // In the split view only the focused pane's composer hears the keys from anywhere on the screen.
+  const ownsKeys = useContext(PaneKeys);
   useEffect(() => {
+    if (!ownsKeys) return;
     const onKey = (e: KeyboardEvent) => {
       // Ctrl+M is Enter in a terminal and Ctrl+Shift+S nothing the composer should hear.
       if (insideTerminal(e.target)) return;
@@ -554,7 +558,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [approval, status, onStop, props.onApprove, props.onDeny]);
+  }, [ownsKeys, approval, status, onStop, props.onApprove, props.onDeny]);
 
   // ── paste and the + menu ──
   function onPaste(e: React.ClipboardEvent) {
