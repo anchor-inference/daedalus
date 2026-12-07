@@ -4,8 +4,10 @@ import { SchedulesDialogHost } from "./schedules/host";
 import { api, SessionList, telegram, TerminalList } from "./api";
 import { ConfirmHost, ToastHost, toast as showToast } from "./ui/dialogs";
 import { SessionPicker } from "./sessionpicker";
+import { SplitView } from "./splitview";
+import { openBeside } from "./splitstore";
 import type { OnboardingState } from "./screens/AddModel";
-import { ATLAS, ORCHESTRATION, ORCHESTRATION_LIST, PROJECTS_PAGE, atlasPath, type Route, back, migrateLegacyLocation, navigate, newAgentPath, parse, pathFor, projectHome, projectPagePath, projectSessionPath, recallScroll, rememberScroll, sessionPath, useRoute } from "./router";
+import { ATLAS, ORCHESTRATION, ORCHESTRATION_LIST, PROJECTS_PAGE, atlasPath, type Route, back, migrateLegacyLocation, navigate, newAgentPath, parse, pathFor, projectHome, projectPagePath, projectSessionPath, recallScroll, rememberScroll, useRoute } from "./router";
 import { Counts, ICONS, PaletteItem, besideSession, chatStatus, go, goKey, screenTitle, useMedia, useShortcuts } from "./shell";
 import { Palette } from "./palette";
 import { AppDrawer } from "./drawer";
@@ -527,7 +529,8 @@ export function App() {
   // function on every render of the shell would defeat every memo below it.
   // A subagent opens beside its leader, in the Subagents tab; its full chat is the tab's own button.
   const open = useCallback((id: string) => navigate(openPathOf(id)), []);
-  const closeSession = () => back(pathFor("agents"));
+  const closeSession = useCallback(() => back(pathFor("agents")), []);
+  const pickBeside = useCallback(() => setPicking(true), []);
   const paletteItems = (): PaletteItem[] => {
     const listed = peek<SessionList>("/api/sessions");
     const sessions = listed?.sessions ?? [];
@@ -632,23 +635,15 @@ export function App() {
   }
 
   const sessionId = route.session;
-  const secondId = wide ? route.with : null;
   let content: ReactNode;
-  if (sessionId && secondId) {
-    content = (
-      <div className="dual">
-        <ErrorBoundary key={sessionId}>
-          <SessionScreen id={sessionId} pane="left" onBack={() => navigate(sessionPath(secondId), { replace: true })} onOpen={(id) => navigate(sessionPath(id, secondId))} toast={showToast} onSplit={() => setPicking(true)} />
-        </ErrorBoundary>
-        <ErrorBoundary key={secondId}>
-          <SessionScreen id={secondId} pane="right" onBack={() => navigate(sessionPath(sessionId), { replace: true })} onOpen={(id) => navigate(sessionPath(sessionId, id))} toast={showToast} />
-        </ErrorBoundary>
-      </div>
-    );
+  if (sessionId && wide) {
+    // A desktop's conversation is the split view's: the open chat alone, or up to six side by side.
+    // A narrower window draws the focused chat only, and the arrangement waits for the width to return.
+    content = <SplitView sessionId={sessionId} toast={showToast} onOpen={open} onLeave={closeSession} onSplit={pickBeside} Boundary={ErrorBoundary} />;
   } else if (sessionId) {
     content = (
       <ErrorBoundary key={sessionId}>
-        <SessionScreen id={sessionId} onBack={closeSession} onOpen={open} toast={showToast} onSplit={wide ? () => setPicking(true) : undefined} leaveForOrchestration />
+        <SessionScreen id={sessionId} onBack={closeSession} onOpen={open} toast={showToast} leaveForOrchestration />
       </ErrorBoundary>
     );
   } else {
@@ -791,7 +786,7 @@ export function App() {
       )}
       {!wide && <AppDrawer mode={mode} nav={nav} waiting={waiting} selfdev={selfdev} onPalette={openPalette} onSearchAll={searchPalette} mainOpen={mainChat}
         session={sessionId} projects={agentProjects} project={project} onProjects={() => setSwitching(true)} onClearProject={clearProject} onOpen={open} toast={showToast} />}
-      {picking && sessionId && <SessionPicker title={t("app.beside.title")} exclude={sessionId} onPick={(id) => { navigate(sessionPath(sessionId, id)); setPicking(false); }} onClose={() => setPicking(false)} />}
+      {picking && sessionId && <SessionPicker title={t("app.beside.title")} exclude={sessionId} onPick={(id) => { if (!openBeside(id)) showToast(t("split.full")); setPicking(false); }} onClose={() => setPicking(false)} />}
       <NotificationToasts />
       <PairingHost />
       <PetHost needsReply={notifications.needs_you > 0} activity={route.screen} />

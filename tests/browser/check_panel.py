@@ -15,6 +15,7 @@ Exit 0 when every step holds.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -154,7 +155,8 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.mouse.move(x - 900, y, steps=10)
     page.mouse.up()
     page.wait_for_timeout(300)
-    area = width(page, ".chat")
+    # The panel and the conversation share the split view's box: the chat beside the panel, not around it.
+    area = width(page, ".split")
     capped = width(page, ".panel")
     print(f"capped: {capped} of {area}")
     if capped > 0.66 * area:
@@ -231,47 +233,31 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     return problems
 
 
-def dual(browser) -> list[str]:  # type: ignore[no-untyped-def]
-    """Two panes, each with its own panel; below 1920 only one is open at a time."""
+def split(browser) -> list[str]:  # type: ignore[no-untyped-def]
+    """Two panes of the split view: one panel beside the whole grid, the focused pane's. A press in the
+    other pane gives it the focus and the panel, on the tab that was open; its own chip opens its own tool."""
     problems: list[str] = []
     context = browser.new_context(viewport={"width": 1600, "height": 900}, color_scheme="dark")
     context.add_init_script("try { localStorage.setItem('daedalus.session.panel', 'details'); } catch (e) {}")
-    page = open_page(context, f"agents/{S1}?with={S2}")
+    grid = {"columns": [{"panes": [S1], "width": 0.5, "split": 0.5}, {"panes": [S2], "width": 0.5, "split": 0.5}], "focus": S1, "zoom": None}
+    context.add_init_script(f"try {{ sessionStorage.setItem('daedalus.split', {json.dumps(json.dumps(grid))}); }} catch (e) {{}}")
+    page = open_page(context, f"agents/{S1}")
     n = page.locator(".panel").count()
-    print("dual at 1600: panels open", n)
-    if n != 1:
-        problems.append(f"dual view at 1600 opened {n} panels, not one")
-    page.locator(".pane-right .chat-head button[aria-label='Panel']").click()
-    page.wait_for_timeout(400)
-    left = page.locator(".pane-left .panel").count()
-    right = page.locator(".pane-right .panel").count()
-    print("after opening the right pane's:", left, right)
-    if right != 1 or left != 0:
-        problems.append(f"opening the right pane's panel left {left} left / {right} right")
-    context.close()
-    context = browser.new_context(viewport={"width": 2560, "height": 1400}, color_scheme="dark")
-    context.add_init_script("try { localStorage.setItem('daedalus.session.panel', 'details'); } catch (e) {}")
-    page = open_page(context, f"agents/{S1}?with={S2}")
-    n = page.locator(".panel").count()
-    print("dual at 2560: panels open", n)
-    if n != 2:
-        problems.append(f"dual view at 2560 holds {n} panels, not two")
-    page.wait_for_selector(".panel [data-prop='mcp']")
-    sections = page.locator(".panel [data-prop][id]")
-    section_ids = sections.evaluate_all("els => els.map(el => el.id)")
-    assert len(section_ids) == len(set(section_ids)), "Details sections share ids across panels"
-    for side in ("right", "left"):
-        # One pane's context chip opens the Context tool of its own panel; the other keeps Details.
-        pane = page.locator(f".pane-{side}")
-        other_side = "left" if side == "right" else "right"
-        pane.get_by_role("button", name="Context in use").click()
-        expect(pane.locator(".panel [data-page='context']")).to_have_count(1)
-        expect(page.locator(f".pane-{other_side} .panel [data-page='context']")).to_have_count(0)
-        pane.locator(".panel .panel-tab-close").click()
-        print(f"{side} Context in use opens its own panel's Context; the other stays on Details")
+    print("split view: panels open", n, query(page))
+    if n != 1 or not page.locator(".split-panel > .panel").count():
+        problems.append(f"the split view drew {n} panels, not one beside the grid")
+    page.locator(f".split-cell[data-pane='{S2}'] .chat-scroll").click(position={"x": 30, "y": 30})
+    page.wait_for_timeout(500)
+    print("after a press in the other pane:", page.url, page.locator(".panel").count())
+    if f"/agents/{S2}" not in page.url or "panel=details" not in query(page) or page.locator(".panel").count() != 1:
+        problems.append(f"the panel did not follow the focus to the other pane: {page.url}")
+    for pane in (S1, S2):
+        page.locator(f".split-cell[data-pane='{pane}']").get_by_role("button", name="Context in use").click()
+        expect(page.locator(".split-panel .panel [data-page='context']")).to_have_count(1)
+        if f"/agents/{pane}" not in page.url:
+            problems.append(f"the context chip of {pane} opened the panel without the focus: {page.url}")
     context.close()
     return problems
-
 
 def phone(browser) -> list[str]:  # type: ignore[no-untyped-def]
     problems: list[str] = []
@@ -307,7 +293,7 @@ def run() -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROMIUM)
         problems += desktop(browser)
-        problems += dual(browser)
+        problems += split(browser)
         problems += phone(browser)
         browser.close()
     print("problems:", problems or "none")

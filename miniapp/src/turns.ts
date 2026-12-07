@@ -822,22 +822,43 @@ export type LiveStore = {
   subscribe: (fn: () => void) => () => void;
   update: (fn: (s: LiveState) => LiveState) => void;
   reset: () => void;
+  /** Tell the subscribers at most once per `ms` (0: once a frame). */
+  pace: (ms: number) => void;
 };
 
 /**
  * Tokens arrive faster than a phone repaints. They are folded into one object here and the
  * subscribers are told once a frame, so the screen does as much work per frame as it can show —
  * and only the components that read this one re-render, not the whole conversation.
+ *
+ * A pane of the split view that is not focused is told less often (see `pace`): six runs writing at
+ * once repainted six growing answers every frame, and the one being read lost frames to the five
+ * that were only being watched.
  */
 export function createLiveStore(): LiveStore {
   let state = EMPTY_LIVE;
   const subs = new Set<() => void>();
   let frame = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let every = 0;
+  let told = 0;
   const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn: FrameRequestCallback) => setTimeout(() => fn(0), 16) as unknown as number;
   const cancel = typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : (h: number) => clearTimeout(h);
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
   const flush = () => {
     frame = 0;
+    told = now();
     for (const fn of [...subs]) fn();
+  };
+  const schedule = () => {
+    if (frame || timer) return;
+    const wait = every - (now() - told);
+    if (wait > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        frame = raf(flush);
+      }, wait);
+    } else frame = raf(flush);
   };
   return {
     get: () => state,
@@ -854,14 +875,19 @@ export function createLiveStore(): LiveStore {
       // a run for nothing on the screen.
       if (next === state) return;
       state = next;
-      if (!frame) frame = raf(flush);
+      schedule();
     },
     reset() {
       if (frame) cancel(frame);
+      if (timer) clearTimeout(timer);
       frame = 0;
+      timer = null;
       if (state === EMPTY_LIVE) return;
       state = EMPTY_LIVE;
       for (const fn of [...subs]) fn();
+    },
+    pace(ms) {
+      every = Math.max(0, ms);
     },
   };
 }

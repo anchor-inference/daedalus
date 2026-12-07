@@ -51,11 +51,13 @@ import { type Folder, type Row as RowModel, type SidebarDay, agentName, arrange,
 import { Icon, type IconName } from "../icons";
 import { MoveSessionSheet, ProjectSettingsSheet, useEnvironments } from "../projects";
 import { MakeProjectSheet, asChatCommand, dropChat, endChatDrag, makeProjectCommand, startChatDrag, takesDrop } from "../chatproject";
+import { closePane, startPaneDrag } from "../splitstore";
 import { openNewProject } from "../project/NewProject";
 import { openImport } from "../imports/ImportExplorer";
 import { PlateMark, importedHarness } from "../imports/ImportedChat";
 import { harnessMeta } from "../imports/model";
-import { navigate, newAgentPath, parse, pathFor, sessionPath, useRoute } from "../router";
+import { navigate, newAgentPath, pathFor, sessionPath, useRoute } from "../router";
+import { besideSession } from "../shell";
 import { subagentPath } from "../subagents";
 import { agentsListing } from "../mode";
 import { invalidate, useQuery } from "../store";
@@ -760,11 +762,7 @@ const ChatRow = memo(function ChatRow({ row, onOpen, current, fork, nested, tail
   // a question first, then a failure, then work, then a result not seen yet.
   const pip = state === "waiting" || state === "failed" ? state : state === "running" || helpersWorking ? "running" : unread ? "unread" : "";
   const open = () => onOpen(s.id);
-  const beside = () => {
-    const route = parse();
-    if (route.session && route.session !== s.id) navigate(sessionPath(route.session, s.id));
-    else open();
-  };
+  const beside = () => besideSession(s.id, open);
   // No entry per subagent: a chat with many helpers made the menu taller than the screen, and the
   // helpers are one click away already, in the slot that folds them out under the row.
   const menu: MenuItem[] = [
@@ -826,7 +824,7 @@ const ChatRow = memo(function ChatRow({ row, onOpen, current, fork, nested, tail
   return (
     <div data-session={s.id} data-nav="chat" className={`sb-row sb-chat ${here ? "current" : ""} ${unread ? "unread" : ""} ${nested ? "nested" : ""} ${tail ? "tail" : ""} ${fork ? "fork" : ""} ${s.match ? "match" : ""}`}
       title={`${name}\n${facts.join(" · ")}`} aria-label={`${name}, ${facts.join(", ")}`} role="link" aria-current={here ? "page" : undefined} tabIndex={0} onClick={open} onKeyDown={onKey}
-      draggable onDragStart={(e) => startChatDrag(e, s)} onDragEnd={endChatDrag}>
+      draggable onDragStart={(e) => { startChatDrag(e, s); startPaneDrag(e, { id: s.id, title: name }); }} onDragEnd={endChatDrag}>
       {kids.length > 0 ? (
         // A leader's helpers fold out under it from its slot, the way a tree's node opens: the glyph
         // gives way to the chevron under the pointer, the keyboard's focus and while they are out.
@@ -892,7 +890,8 @@ const SubagentRow = memo(function SubagentRow({ kid, leader, last, nested, throu
   const facts = [state !== "idle" ? stateWord(state) : relTimeLong(kid.last_message_at), kid.model ?? ""].filter(Boolean);
   return (
     <div ref={box} data-subagent={kid.id} data-nav="chat" role="link" tabIndex={0} aria-current={here ? "page" : undefined} aria-label={`${name}, ${facts.join(", ")}`}
-      className={`sb-row sb-sub ${here ? "current" : ""} ${last ? "tail" : ""} ${nested ? "nested" : ""} ${nested && through ? "through" : ""}`} title={`${name}\n${kid.model ? `${kid.model} · ` : ""}${kid.id}`} onClick={open} onKeyDown={onKey}>
+      className={`sb-row sb-sub ${here ? "current" : ""} ${last ? "tail" : ""} ${nested ? "nested" : ""} ${nested && through ? "through" : ""}`} title={`${name}\n${kid.model ? `${kid.model} · ` : ""}${kid.id}`} onClick={open} onKeyDown={onKey}
+      draggable onDragStart={(e) => startPaneDrag(e, { id: kid.id, title: name })}>
       <span className="sb-gut" aria-hidden><span className={`sub-dot ${state}`} /></span>
       <span className="sb-t">{name}</span>
       {state !== "idle" ? <span className={`sb-word ${state}`}>{stateWord(state)}</span> : <span className="sb-time num">{relTime(kid.last_message_at)}</span>}
@@ -929,9 +928,9 @@ export function useSessionCommands(session: SessionSummary, opts: { onProject?: 
     try {
       await api.delete(`/api/sessions/${session.id}`);
       invalidate("/api/sessions");
-      const route = parse();
-      if (route.session === session.id) navigate(pathFor("agents"));
-      else if (route.with === session.id) navigate(pathFor("agents", route.session));
+      // Its pane closes: the focus goes to the pane beside it, or, when it was the one chat open, the
+      // window goes back to the list.
+      closePane(session.id);
     } catch (error) { toast(errorText(error)); }
   }
   async function archive() {

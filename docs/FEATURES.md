@@ -17,7 +17,7 @@ Every session has its own workspace and speaks in the chat under its own name �
 <td width="33%" valign="top">
 
 **🖥️ A real web app**<br/>
-Every screen is an address under `/app`: agents, live transcripts, the files an agent sends you attached under its answer, a file browser with previews (images, Markdown, CSV, PDF, Word, Excel), the files and receipts an answer cites as chips that open the file at the lines it named, two sessions side by side, drag-and-drop and clipboard attachments, a microphone. Beside a chat, a side panel opens on an Overview of it (its state and model, what it changed, its board, its helpers, its context and spend), each a tab of its own, and Files shows the folder's real path. A sidebar with pinned destinations, a More launcher and a ⌘K palette on a desk, a drawer on a phone; Settings is a page of its own, its sections in seven groups beside it, and its search shows the rows themselves. Installable as a PWA.
+Every screen is an address under `/app`: agents, live transcripts, the files an agent sends you attached under its answer, a file browser with previews (images, Markdown, CSV, PDF, Word, Excel), the files and receipts an answer cites as chips that open the file at the lines it named, up to six sessions side by side (drag a chat or a helper from the sidebar onto the conversation and a snap preview shows where it lands), drag-and-drop and clipboard attachments, a microphone. Beside a chat, a side panel opens on an Overview of it (its state and model, what it changed, its board, its helpers, its context and spend), each a tab of its own, and Files shows the folder's real path. A sidebar with pinned destinations, a More launcher and a ⌘K palette on a desk, a drawer on a phone; Settings is a page of its own, its sections in seven groups beside it, and its search shows the rows themselves. Installable as a PWA.
 
 </td>
 <td width="33%" valign="top">
@@ -215,11 +215,11 @@ account and can never write. Sensitive pages never leave the mode. See [ATLAS.md
 <table>
 <tr>
 <td width="50%"><img src="screenshots/bots.png" alt="Agents grouped by project: every folder open, a fork under its origin, a loop with its cadence, and the start of a new conversation beside them" /></td>
-<td width="50%"><img src="screenshots/dual.png" alt="Two sessions side by side on a wide screen" /></td>
+<td width="50%"><img src="screenshots/split.png" alt="Four sessions in the split view on a wide screen, a helper among them, the focused one with its panel beside the grid" /></td>
 </tr>
 <tr>
 <td align="center"><sub>Agents — grouped by project; a fork sits under its origin, a loop shows its cadence</sub></td>
-<td align="center"><sub>Two sessions side by side; each pane has its own files and settings</sub></td>
+<td align="center"><sub>The split view — up to six live chats in a 3 × 2 grid; the focused one has the panel and the keys</sub></td>
 </tr>
 <tr>
 <td><img src="screenshots/memory.png" alt="Memory: entries grouped as you, projects, topics and recent work, with a field to add a note" /></td>

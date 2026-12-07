@@ -7,19 +7,72 @@ body.resizing { cursor: col-resize; user-select: none; }
 body.resizing .sidebar, body.resizing .main, body.resizing .chat-body, body.resizing .panel, body.resizing .panel-files { transition: none !important; animation: none !important; }
 body.resizing iframe { pointer-events: none; }
 
-/* ── two sessions side by side ─────────────────────────────────────────────────────────── */
-.dual { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; height: 100%; }
+/* ── the split view: up to six conversations side by side (splitview.tsx). Every pane is placed
+   absolutely from the grid's shares, which live as custom properties on .split, so a gutter dragged
+   moves the panes without a render, and a pane that changes place keeps its conversation mounted. ── */
+.split { position: relative; flex: 1; min-height: 0; min-width: 0; height: 100%; }
+.split-cells { position: absolute; inset: 0; }
+.split-cell { position: absolute; inset: 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.split-cell[hidden] { display: none; }
+.split-cell > .chat { flex: 1; }
+/* A hairline between panes, drawn by the pane on the right or below, so the grid's own edges stay clean. */
+.split.multi .split-cell:not(.zoomed):not([data-col="0"]) { border-left: 1px solid var(--line); }
+.split.multi .split-cell:not(.zoomed)[data-row="1"] { border-top: 1px solid var(--line); }
 .chat.pane { min-width: 0; }
-.chat.pane-right { border-left: 1px solid var(--line); }
 .chat.pane .chat-head { padding: 0 12px; }
 .chat.pane .chat-scroll, .chat.pane .composer { padding-left: 16px; padding-right: 16px; }
+/* With the sidebar folded its unfold button stands in the window's top left corner, over the first
+   pane's title: that pane's header keeps the room for it, as a lone chat's header does. */
+.app.sidebar-folded .split-cell[data-col="0"][data-row="0"] .chat.pane .chat-head,
+.app.sidebar-folded .split-cell.zoomed .chat.pane .chat-head { padding-left: calc(var(--space-3) + var(--ctl-h) + var(--space-3)); }
+/* Which pane has the keyboard: a line of the accent along its header's top. The others' titles
+   step back a shade, so the eye finds the focused one without reading. */
+.split.multi .split-cell.focused .chat-head { box-shadow: inset 0 2px 0 var(--accent); }
+.split.multi .split-cell:not(.focused) .chat-title { color: var(--fg-2); }
+.split.multi .chat-identity[draggable="true"] { cursor: grab; }
+/* A pane a third of a laptop's width keeps its title, the panel's switch, the menu and its own two
+   buttons; search, the terminal and the computer wait for a wider pane, or for Maximise. */
+@container chathead (max-width: 440px) {
+  .chat.pane .chat-head .chat-search-btn, .chat.pane .chat-head .term-button, .chat.pane .chat-head .computer-button { display: none; }
+}
+/* One panel column beside the whole grid, a lone chat's included: the focused pane draws its panel
+   into it. Empty, it takes no room and no pointer. A lone chat's panel may take as much of the window as
+   it always could; beside panes it stops at half, so the grid keeps room for them. */
+.split.with-panel { --panel-size: clamp(var(--panel-w-min), var(--panel-w), 65%); }
+.split.multi.with-panel { --panel-size: clamp(var(--panel-w-min), var(--panel-w), 50%); }
+.split.with-panel > .split-cells { right: var(--panel-size); }
+.split-panel { position: absolute; top: 0; right: 0; bottom: 0; width: var(--panel-size, clamp(var(--panel-w-min), var(--panel-w), 50%)); pointer-events: none; }
+.split-panel > .panel { position: absolute; inset: 0; width: auto; pointer-events: auto; }
+.split.panel-full > .split-panel { left: 0; width: auto; z-index: 5; }
+.split.panel-full > .split-panel > .panel { border-left: 0; }
+/* The gutters: wider to grab than to see, as the pane handles are. */
+.split-gutter { position: absolute; z-index: 4; touch-action: none; outline: none; }
+.split-gutter.x { top: 0; bottom: 0; width: 7px; margin-left: -3px; cursor: col-resize; }
+.split-gutter.y { height: 7px; margin-top: -3px; cursor: row-resize; }
+.split-gutter::after { content: ""; position: absolute; background: transparent; transition: background var(--t-fast); }
+.split-gutter.x::after { top: 0; bottom: 0; left: 3px; width: 1px; }
+.split-gutter.y::after { left: 0; right: 0; top: 3px; height: 1px; }
+.split-gutter:hover::after, .split-gutter:focus-visible::after, body.resizing .split-gutter::after { background: var(--line-strong); }
+.split-gutter:focus-visible::after { background: var(--accent); }
+body.resizing-rows { cursor: row-resize; }
+/* While a chat is dragged over the conversation: every pane a faint place to land, and the place the
+   chat would take drawn at its real size, as a window snap previews it. The layer covers the panes,
+   so a composer does not take the drag for text and an iframe does not swallow it. */
+.split-drop { position: absolute; inset: 0; z-index: 6; }
+.split-drop-cell { position: absolute; }
+.split-drop-cell::before { content: ""; position: absolute; inset: 8px; border-radius: var(--radius-lg); border: 1px dashed color-mix(in srgb, var(--accent) 30%, transparent); transition: background var(--t-fast); }
+.split-drop-cell.target::before { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.split-drop-preview { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 16px; pointer-events: none;
+  transition: left 140ms var(--ease-out), top 140ms var(--ease-out), width 140ms var(--ease-out), height 140ms var(--ease-out); }
+.split-drop-preview::before { content: ""; position: absolute; inset: 8px; border-radius: var(--radius-lg); border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: var(--shadow-lg); backdrop-filter: blur(3px); }
+.split-drop-title { position: relative; max-width: 100%; font-size: var(--fs-15); font-weight: 600; color: var(--fg); }
+.split-drop-what { position: relative; font-size: var(--fs-12); color: var(--fg-2); }
+@media (prefers-reduced-motion: reduce) { .split-drop-preview { transition: none; } }
 /* A phone's composer card stands on the page's 16 px line, as the conversation above it and every
    page's cards do; at 12 it was the one block of the screen nearer the edge. Here rather than in the
    composer's own sheet, which this one follows, so the card keeps its own rules in one place. */
 @media (max-width: 1023px) { .composer[data-shape] { padding-inline: var(--gutter); } }
-@media (min-width: 1024px) {
-  .app > .dual { grid-area: 1 / 1 / -1 / -1; }
-}
 
 /* ── the composer's attachments: filled tiles with a thumbnail, not a flat line of text. A tile is
    a fill without an edge, so a row of them inside the composer's card is not boxes in a box, and the

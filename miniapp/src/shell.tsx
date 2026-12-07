@@ -7,7 +7,9 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { IconName } from "./icons";
 import type { SessionSummary } from "./api";
 import { IconButton } from "./ui/primitives";
-import { Screen, navigate, parse, pathFor, sessionPath } from "./router";
+import { Screen, navigate, parse, pathFor } from "./router";
+import { openBeside, splitAllowed } from "./splitstore";
+import { toast } from "./ui/dialogs";
 import { SelfDevMode, visibleScreens } from "./capabilities";
 import { t } from "./i18n";
 import { relTime } from "./format";
@@ -153,11 +155,12 @@ export function matchPalette(items: PaletteItem[], query: string, limit = 12): P
   return [...named, ...hinted].slice(0, limit);
 }
 
-/** A chat opened in a second pane beside the one on screen; with none open, it is simply opened. */
+/** A chat opened in a pane of the split view beside the one on screen. With no chat open, or a window
+ *  too narrow for the grid, it is simply opened; a grid with all six places taken says so. */
 export function besideSession(id: string, open: () => void): void {
   const route = parse();
-  if (route.session && route.session !== id) navigate(sessionPath(route.session, id));
-  else open();
+  if (!route.session || route.session === id || !splitAllowed()) open();
+  else if (!openBeside(id)) toast(t("split.full"));
 }
 
 /** What a chat says at the end of its palette row: working, waiting for you, failed, or how long ago. */

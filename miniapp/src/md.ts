@@ -682,7 +682,9 @@ if (typeof document !== "undefined") {
           : kind === "run" && chip.dataset.run
             ? { kind: "run", id: chip.dataset.run }
             : null;
-      if (detail) document.dispatchEvent(new CustomEvent<EvidenceRequest>(EVIDENCE_EVENT, { detail }));
+      // From the chip itself, bubbling to the document: in the split view the pane the chip was pressed
+      // in is the one that opens the file, and only the event's target says which pane that is.
+      if (detail) chip.dispatchEvent(new CustomEvent<EvidenceRequest>(EVIDENCE_EVENT, { detail, bubbles: true }));
       return;
     }
     // A place in the app goes through the router, so the app stays open and Back returns to the

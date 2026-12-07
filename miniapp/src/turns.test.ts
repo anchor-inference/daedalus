@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MessageView } from "./api";
 import type { LiveState } from "./turns";
-import { activitySummary, applyLive, buildTurns, currentStep, EMPTY_LIVE, isOlderPage, liveAfter, liveBase, prepend, reconcile, splitActivity, stripHeadline } from "./turns";
+import { activitySummary, applyLive, buildTurns, createLiveStore, currentStep, EMPTY_LIVE, isOlderPage, liveAfter, liveBase, prepend, reconcile, splitActivity, stripHeadline } from "./turns";
 import { sentMessageReachedTranscript } from "./pending-message";
 
 let clock = 1_700_000_000_000;
@@ -601,5 +601,35 @@ describe("a tool's pictures", () => {
     let live = liveAfter(EMPTY_LIVE, "tool_use_start", { tool_call_id: "s2", tool_name: "Mcp_Browser_screenshot" });
     live = liveAfter(live, "tool_result", { tool_call_id: "s2", content: "shot", images: [{ mime_type: "image/jpeg", blob_ref: "abc", width: 800, height: 600 }, { blob_ref: "no type" }] });
     expect(live.tools[0].images).toEqual([{ mime_type: "image/jpeg", width: 800, height: 600 }]);
+  });
+});
+
+describe("the live store's pace", () => {
+  it("tells a watched pane at most once per pace, and a read one every frame", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    try {
+      const live = createLiveStore();
+      let told = 0;
+      live.subscribe(() => told++);
+      const delta = (text: string) => live.update((s) => ({ ...s, text: s.text + text }));
+      live.pace(125);
+      // Twenty deltas over 200 ms: the first is told at once, the rest gathered into one told 125 ms later.
+      for (let i = 0; i < 20; i++) {
+        delta("x");
+        vi.advanceTimersByTime(10);
+      }
+      vi.advanceTimersByTime(200);
+      expect(told).toBeLessThanOrEqual(3);
+      expect(live.get().text).toHaveLength(20);
+      live.pace(0);
+      told = 0;
+      for (let i = 0; i < 5; i++) {
+        delta("y");
+        vi.advanceTimersByTime(17);
+      }
+      expect(told).toBeGreaterThanOrEqual(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -75,8 +75,10 @@ def run() -> int:
             document.dispatchEvent(new Event('visibilitychange'));
         }""")
 
-        # The split view: both panes in one report.
-        page.goto(f"{BASE}/agents/{SESSION}?with={SECOND}&token=t&lang=en")
+        # The split view: both panes in one report. The grid is the window's own storage, put there first.
+        grid = {"columns": [{"panes": [SESSION], "width": 0.5, "split": 0.5}, {"panes": [SECOND], "width": 0.5, "split": 0.5}], "focus": SESSION, "zoom": None}
+        page.evaluate(f"() => sessionStorage.setItem('daedalus.split', {json.dumps(json.dumps(grid))})")
+        page.goto(f"{BASE}/agents/{SESSION}?token=t&lang=en")
         page.wait_for_selector(".composer .roundbtn.primary", timeout=15000)
         both = wait_for(page, lambda r: sorted(r.get("sessions") or []) == sorted([SESSION, SECOND]), "naming both sessions of the split view", problems)
         print("split:", both)

@@ -7,7 +7,7 @@ On a 1440 × 900 desktop:
 - empty, it offers a few chats, actions and places; typed, it narrows each group and marks the words in
   the names, the first row ready for Enter;
 - a chat is found by name and, through the host's search, by meaning (a word that is not in its name);
-- Enter opens a row, Ctrl Enter opens a chat beside the open one (`?with=`), Tab goes from group to group,
+- Enter opens a row, Ctrl Enter opens a chat beside the open one (a pane of the split view), Tab goes from group to group,
   a click opens a row;
 - a setting is found as its section and as the rows inside it, and Enter lands on that section;
 - words that match nothing say so, and the foot counts zero.
@@ -106,8 +106,9 @@ def desktop(browser, lang: str, problems: list[str]) -> None:  # type: ignore[no
     # Ctrl Enter opens it beside the open chat.
     page.keyboard.press("Control+Enter")
     page.wait_for_timeout(700)
-    if f"with={S4}" not in page.url or page.locator(".palette-sheet").count():
-        say(f"Ctrl Enter did not open the chat beside: {page.url}")
+    panes = page.evaluate("() => [...document.querySelectorAll('.split-cell')].map(c => c.dataset.pane)")
+    if f"/agents/{S4}" not in page.url or sorted(panes) != sorted([S1, S4]) or page.locator(".palette-sheet").count():
+        say(f"Ctrl Enter did not open the chat beside: {page.url} panes={panes}")
 
     # A chat by meaning: the word is not in its name.
     open_palette(page)
