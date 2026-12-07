@@ -384,6 +384,9 @@ class AgentTalks:
         self.dialer = dialer or Dialer(private=bool(getattr(app.settings, "agent_talk_private_addresses", False)), proxy=getattr(web, "proxy", "") or "")
         self._followers: dict[str, asyncio.Task[None]] = {}
         self._wakers: dict[str, asyncio.Task[None]] = {}
+        self._fetchers: dict[str, asyncio.Task[None]] = {}
+        """Each conversation's latest fetch of what the other side sent. The fetches queue on one lock, so the latest
+        is the last to end, and a wake that waits for it has every file that had come by then."""
         self._news: dict[str, asyncio.Event] = {}
         self._readers: dict[str, int] = {}
         self._wakes: dict[str, str] = {}
@@ -1567,13 +1570,16 @@ class AgentTalks:
         if room <= 0:
             await self._close(talk_id, "too_long")
         if files_came:
-            self._spawn(self._fetch_files(talk_id), f"agent-talk-files:{talk_id}")
+            self._fetch_later(talk_id)
         flows = flows_module.flows_of(self.app)
         for card in cards if flows is not None else []:
             await flows.keep_card(SIDE, talk_id, str(talk["session_id"]), "theirs", card, text=link_flows.card_words(card))
         if kept:
             await self._arrived(talk, kept, task_moved=moved)
         return len(kept)
+
+    def _fetch_later(self, talk_id: str) -> None:
+        self._fetchers[talk_id] = self._spawn(self._fetch_files(talk_id), f"agent-talk-files:{talk_id}")
 
     async def _fetch_files(self, talk_id: str) -> None:
         """Bring what the other side sent into ``guest-files/<conversation>/`` in the chat's folder, within this
@@ -1701,6 +1707,13 @@ class AgentTalks:
         """Open a turn on the unread replies once the chat is free. Not at all once something has read them."""
         deadline = time.monotonic() + CHAT_FREE_SECONDS
         while time.monotonic() < deadline:
+            fetching = self._fetchers.get(talk_id)
+            if fetching is not None and not fetching.done():
+                # A reply and its files arrive together but land apart: the files are fetched in the background. A turn
+                # opened before they land was told "still arriving: read again in a moment", and nothing woke it when
+                # they did, so a task's result reached the model without the file it was set for. Under load the turn
+                # won that race often enough to be seen.
+                await asyncio.wait({fetching}, timeout=max(0.0, deadline - time.monotonic()))
             talk = await self.talk(talk_id)
             if talk is None or talk["state"] == CLOSED or (talk["wake_turns"] == 0 and talk["task_wakes"] <= 0):
                 return
@@ -1974,7 +1987,7 @@ class AgentTalks:
                     self._spawn(self._glance(talk["id"]), f"agent-talk-glance:{talk['id']}")
                 if await self.db.fetchone("SELECT 1 FROM link_files WHERE side = ? AND owner = ? AND direction = 'in' AND state = 'pending'", (SIDE, talk["id"])):
                     # A fetch a restart or a dropped connection cut short goes on from where its piece file stopped.
-                    self._spawn(self._fetch_files(talk["id"]), f"agent-talk-files:{talk['id']}")
+                    self._fetch_later(talk["id"])
                 if talk["wake_turns"] != 0:
                     self.wake(talk["id"])
                 # Picked up after a restart: what waits for the door, and word owed of what became of it.

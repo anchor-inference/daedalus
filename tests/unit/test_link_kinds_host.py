@@ -307,7 +307,16 @@ def direct_door_link(door: Any) -> str:
     return f"{BASE}/a/{invite}"
 
 
-async def test_our_agent_sets_a_task_wakes_on_its_result_and_gets_its_file(rig_for: Any) -> None:
+async def test_our_agent_sets_a_task_wakes_on_its_result_and_gets_its_file(rig_for: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fetch = link_protocol.fetch_pieces
+
+    async def slow_fetch(*args: Any, **kwargs: Any) -> Any:
+        # A file lands after the reply that brought it. On a loaded machine the woken turn once read the reply first and
+        # was told the file was still arriving; held open here, that order is the one tried on every run.
+        await asyncio.sleep(0.3)
+        return await fetch(*args, **kwargs)
+
+    monkeypatch.setattr(link_protocol, "fetch_pieces", slow_fetch)
     talk_rig = await rig_for([{"text": "The report came back: three errors."}])
     state = await talk_rig.chat()
     talk_id = await opened(talk_rig, state, direct_door_link(talk_rig.door))

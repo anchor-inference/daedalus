@@ -24,8 +24,13 @@ heartbeat() {
 heartbeat &
 heartbeat_pid=$!
 trap 'kill "$heartbeat_pid" 2>/dev/null || true' EXIT
+# The second argument is a delay, not an instant: the notice and the restart it promises come from one clock read.
+# With two reads a slow second could fall between them, and a notice promising thirty seconds said twenty-nine.
 stage() {
-    printf '{"stage":"%s","at":%s,"restart_at":%s}\n' "$1" "$(date +%s)" "${2:-0}" > "$trigger/dependencies-$job.progress.pending"
+    now=$(date +%s)
+    restart_at=0
+    if [ -n "${2:-}" ]; then restart_at=$((now + $2)); fi
+    printf '{"stage":"%s","at":%s,"restart_at":%s}\n' "$1" "$now" "$restart_at" > "$trigger/dependencies-$job.progress.pending"
     mv "$trigger/dependencies-$job.progress.pending" "$trigger/dependencies-$job.progress"
 }
 # A sidecar crash does not erase the accepted request. Rebuilding the same recipe is safe;
@@ -49,7 +54,7 @@ while true; do
         stage building
         result=failed
         if compose --progress plain --env-file .env build daedalus > "$build_log" 2>&1; then
-            stage restart_pending "$(($(date +%s) + 30))"
+            stage restart_pending 30
             # Every signed-in page polls the notice. Keep serving it before replacing the app.
             sleep 30
             stage restarting
