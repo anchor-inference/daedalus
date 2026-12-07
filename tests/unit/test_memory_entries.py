@@ -246,7 +246,7 @@ async def test_the_manager_places_each_run(manager: SessionManager, tmp_path: Pa
     assert manager.memory_placement(lone) == MemoryPlacement()
     lone.run_origin = "schedule"
     assert manager.memory_placement(lone) == MemoryPlacement(operator=False)
-    lone.run_origin = "autopilot"
+    lone.run_origin = "goal"
     assert not manager.memory_placement(lone).operator
     staff = await manager.create_session("Ada · menu", project_id=bakery.id, metadata={"staff_session_id": "live-1"})
     assert manager.memory_placement(staff) == MemoryPlacement(project_id=bakery.id, operator=False)

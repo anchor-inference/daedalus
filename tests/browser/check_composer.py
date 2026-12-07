@@ -1120,7 +1120,7 @@ def toggles(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.keyboard.press("Enter")
     page.wait_for_selector(".menu.access-menu")
     names = page.locator(".access-menu [data-toggle] .menu-row-t").all_inner_texts()
-    # No autopilot status on this session: full access and YAGNI are the switches offered, and the
+    # Full access and YAGNI are the switches offered, and the
     # agent's language is the row under them.
     if names != ["Full access", "YAGNI"]:
         problems.append(f"the access menu lists {names}")

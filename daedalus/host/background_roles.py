@@ -37,7 +37,7 @@ def describe(config: Any, providers: Any = None, *, ready: Any = None, health: A
     first_seeing = next((pid for pid, preset in config.presets.items() if preset.images), "")
     older_memory = next((pid for pid in (config.memory.classify_preset, config.compaction.preset, middle) if pid and pid in config.presets), "")
     # What each empty role took before the cost rule, so the card can say what it would have been.
-    before = {"guess": guess_or_middle, "autopilot": guess_or_middle, "translation": guess_or_middle, "review": middle,
+    before = {"guess": guess_or_middle, "goal": guess_or_middle, "translation": guess_or_middle, "review": middle,
               "injection": middle, "page_reading": middle, "injection_monitor": middle, "vision": first_seeing,
               "memory_synthesis": older_memory}
 
@@ -45,11 +45,11 @@ def describe(config: Any, providers: Any = None, *, ready: Any = None, health: A
         rows.append({"id": role, "setting": setting, **resolved, "before": "" if resolved.get("chosen_by") == "setting" else before.get(role, "")})
 
     add("guess", "assist.predict_preset", helper_models.resolved(config, providers, config.assist.predict_preset))
-    judge = config.autopilot.preset if config.autopilot.preset in config.presets else ""
+    judge = config.goal.preset if config.goal.preset in config.presets else ""
     judged = helper_models.resolved(config, providers, judge or config.assist.predict_preset)
     if not judge and judged["chosen_by"] == "setting":
         judged = {**judged, "chosen_by": "guess"}  # empty: the guess's own model, which the operator named for the guess
-    add("autopilot", "autopilot.preset", judged)
+    add("goal", "goal.preset", judged)
     translator = helper_models.resolved(config, providers, config.translation.preset)
     add("translation", "translation.preset", translator)
     if translator["preset"]:

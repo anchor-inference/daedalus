@@ -107,7 +107,7 @@ means of acting on its own.
   web requests each wait on a card of their own, past any grant made earlier and any standing allow, and it offers none,
   in the app or in Telegram;
   and everything else is refused, memory, schedules, notes, the board, other agents and whatever tool is added next.
-  The touch survives a restart, the turn an approval continues and a recovery. Autopilot does not continue such a run.
+  The touch survives a restart, the turn an approval continues and a recovery. A chat's goal pauses instead of continuing such a run.
   The memory pass, the learning record, compaction and the identifier index all treat its words as a stranger's.
 - What goes out: the first message of a conversation waits for the operator, as does a later one sent after the run
   read or ran anything since a reply, one that looks like a secret, and one the automatic review did not pass. Its card

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The icon set is a façade: 137 names that things outside the bundle also use (the navigation
+// The icon set is a façade: 138 names that things outside the bundle also use (the navigation
 // config, a page's manifest, the calendar's types, an answer's flow blocks), each drawn by one glyph
 // of the `lucide` package. These claims keep it honest: every name has its glyph, the two renderers
 // draw the same thing, and a size a screen asks for lands on the scale.
@@ -31,7 +31,7 @@ const GLYPHS: Record<Exclude<IconName, "logo">, keyof typeof lucide> = {
   bolt: "Zap", volume: "Volume1", mute: "VolumeX", bell: "Bell", alert: "TriangleExclamationPoint", conductor: "Network",
   journal: "NotebookText", compass: "Compass", user: "User", flag: "Flag", menu: "Menu", pin: "MapPin", pushpin: "Pin",
   compose: "SquarePen", grid: "LayoutGrid", apps: "Grid2x2Plus", import: "Import", vdots: "EllipsisVertical",
-  region: "Crop", camera: "Camera", offline: "WifiOff", sliders: "Settings2",
+  region: "Crop", camera: "Camera", offline: "WifiOff", sliders: "Settings2", target: "Target",
 };
 
 type Node = [string, Record<string, string>];
@@ -43,11 +43,11 @@ const shapes = (svg: string): Shape[] => Array.from(new DOMParser().parseFromStr
 const expected = (glyph: Node[]): Shape[] => glyph.map(([tag, attrs]) => [tag, Object.entries(attrs).sort(byName)]);
 
 describe("the set", () => {
-  // Each of the 137 names is drawn and parsed back by jsdom's DOMParser, and the three loops below do
+  // Each of the 138 names is drawn and parsed back by jsdom's DOMParser, and the three loops below do
   // that again and again: about a tenth of a second on an idle machine, over the default five seconds
   // on a busy one.
-  it("keeps all 137 names, each drawn by the glyph the mapping names", { timeout: 30_000 }, () => {
-    expect(ICON_NAMES.length).toBe(137);
+  it("keeps all 138 names, each drawn by the glyph the mapping names", { timeout: 30_000 }, () => {
+    expect(ICON_NAMES.length).toBe(138);
     expect(new Set(ICON_NAMES)).toEqual(new Set([...Object.keys(GLYPHS), "logo"]));
     for (const [name, exportName] of Object.entries(GLYPHS)) {
       const glyph = lucide[exportName] as unknown as Node[];

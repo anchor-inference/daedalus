@@ -79,7 +79,6 @@ from daedalus.extensions import (
     api_atlas_telegram,
     api_atlas_today,
     api_attempt_diagnostics,
-    api_autopilot,
     api_board,
     api_browser_user,
     api_browsers,
@@ -133,6 +132,7 @@ from daedalus.extensions import (
     api_secrets,
     api_services_door,
     api_session_changes,
+    api_session_goal,
     api_session_import,
     api_session_share,
     api_settings_changes,
@@ -143,6 +143,7 @@ from daedalus.extensions import (
     api_terminal_side,
     api_two_factor,
     api_update_drains,
+    api_user_style,
     api_widgets,
     api_workflows,
     api_workspace_archive,
@@ -880,8 +881,8 @@ class SettingsBody(BaseModel):
     asr: dict[str, Any] | None = None
     assist: dict[str, Any] | None = None
     """The helpers around the operator's messages: the next-message guess and its allowance."""
-    autopilot: dict[str, Any] | None = None
-    """Autopilot: the master switch, the judge's model, the turns it may take after one message, its daily allowance."""
+    goal: dict[str, Any] | None = None
+    """A chat's goal: the judge's model and effort, the caps on one goal, the judge's daily allowance."""
     notifications: dict[str, Any] | None = None
     """Where each kind of notification goes, quiet hours, the rate limits. The app saves it through
     ``/api/notifications/preferences``; it is here as well so the agent's SettingsChange can reach it,
@@ -1863,7 +1864,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     # One conversation over an agent link, either way, as a zip or as a note in its chat.
     api_link_export.register(api, app, auth)
     api_link_flows.register(api, app, auth)
-    api_autopilot.register(api, app, auth)
+    api_session_goal.register(api, app, auth)
+    api_user_style.register(api, app, auth)
     api_goal_budget.register(api, app, auth)
     api_provider_holds.register(api, app, auth)
     # Settings → Subscription accounts: several accounts per subscription, the default, the fallover.
@@ -2816,7 +2818,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # The language the agent works in here and the operator's own, for the composer's chip.
             "translation": translation.session_view(state.metadata, app.config),
             "bypass": state.bypass,
-            "autopilot": await app.extensions["autopilot"].status(session_id, state) if "autopilot" in app.extensions else None,
+            # The chat's goal, for the strip over the composer and the Overview; null when it has none.
+            "goal": await app.extensions["session_goal"].view(session_id, state) if "session_goal" in app.extensions else None,
             "usd_cap": state.metadata.get("usd_cap"),
             "brief": state.metadata.get("brief") or "",
             "spawned_by": state.metadata.get("spawned_by"),

@@ -2,7 +2,7 @@
 // actions are supplied by the parent so the card also works inside the voice page.
 
 import { forwardRef, type ReactNode, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { api, ApiError, AsrStatus, AutopilotStatus, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
+import { api, ApiError, AsrStatus, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
 import { clipboardImages, nameIncoming, pastedFiles } from "./attachfiles";
 import { Banner } from "./ui/primitives";
 import { MenuRow, Popover } from "./ui/primitives";
@@ -114,9 +114,6 @@ export type ComposerProps = {
   /** The session's YAGNI switch, in the access chip's menu; absent where the session offers no switches. */
   yagni?: boolean;
   onYagni?: (on: boolean) => void;
-  /** The session's autopilot switch, beside YAGNI in the access menu. */
-  autopilot?: AutopilotStatus | null;
-  onAutopilot?: (on: boolean) => void;
   /** The session's "Bypass all checks": the access chip says "Full access" while it is on. */
   bypass?: boolean;
   onBypass?: (on: boolean) => void;
@@ -729,7 +726,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             onAttach={(secret) => setSecrets((list) => [...list.filter((other) => other.name !== secret.name), secret])}
             onDetach={(id) => setSecrets((list) => list.filter((other) => other.id !== id))}
             onChanged={(id, name) => setSecrets((list) => (name === null ? list.filter((other) => other.id !== id) : list.map((other) => (other.id === id ? { ...other, name } : other))))} />}
-          <AccessSelect yagni={!!props.yagni} onYagni={props.onYagni} autopilot={props.autopilot} onAutopilot={props.onAutopilot} bypass={props.bypass} onBypass={props.onBypass}
+          <AccessSelect yagni={!!props.yagni} onYagni={props.onYagni} bypass={props.bypass} onBypass={props.onBypass}
             translation={props.translation} translationDefault={props.translationDefault} onAgentLang={props.onAgentLang} compact={phone} />
           {props.beside}
           {phone && offline && <span className="grow ph-hint">{t("ph.offline.kept")}</span>}

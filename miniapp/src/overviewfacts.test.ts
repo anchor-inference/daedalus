@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { LoopView, Schedule, ServiceView, SessionDetail, SessionToolGroup, SubagentModelsView } from "./api";
 import { setLang } from "./i18n";
 import {
-  SHOWN_DIFFERENCES, approvalsDiff, autopilotDiff, briefDiff, capDiff, differences, grantsDiff, helpersDiff, loopDiff, mcpDiff, originDiff,
+  SHOWN_DIFFERENCES, approvalsDiff, briefDiff, capDiff, differences, grantsDiff, helpersDiff, loopDiff, mcpDiff, originDiff,
   placeDiff, privateDiff, queuedDiff, schedulesDiff, serviceAddress, servicesDiff, toolGroupsDiff, toolsDiff, visionDiff, yagniDiff,
 } from "./overviewfacts";
 
@@ -20,9 +20,9 @@ describe("each line of Details at its default draws nothing", () => {
       approvalsDiff(0), queuedDiff(0), servicesDiff([]), servicesDiff([service({ status: "stopped" })]), loopDiff(null), loopDiff(loop({ status: "stopped" })), loopDiff(loop({ status: "done" })),
       schedulesDiff([]), schedulesDiff([schedule(false)]), mcpDiff(null), mcpDiff({ enabled: [], servers: [{ name: "github", error: null, state: "disabled" }] }), grantsDiff([]), grantsDiff(null),
       capDiff(null, 3), helpersDiff(helpers()), helpersDiff(null), visionDiff({ vision_preset: "", vision_label: "" }), toolGroupsDiff([group("default"), group("settings"), group("model")]),
-      toolsDiff([]), briefDiff(""), briefDiff("   "), placeDiff("container", "/w/a", false), placeDiff(undefined, "/w/a", false), originDiff(null), privateDiff(false), autopilotDiff(null),
-      autopilotDiff({ on: false, enabled: true, eligible: true, used: 0, allowed: 5 }), yagniDiff(false),
-    ]).toEqual(Array(28).fill(null));
+      toolsDiff([]), briefDiff(""), briefDiff("   "), placeDiff("container", "/w/a", false), placeDiff(undefined, "/w/a", false), originDiff(null), privateDiff(false),
+      yagniDiff(false),
+    ]).toEqual(Array(26).fill(null));
   });
 });
 
@@ -73,8 +73,6 @@ describe("a line away from its default", () => {
     expect(placeDiff("container", "/w", true)).toMatchObject({ tone: "live", rank: 1 });
     expect(originDiff({ harness: "claude", harness_name: "Claude Code" } as SessionDetail["imported"])?.value).toBe("Claude Code");
     expect(privateDiff(true)).toMatchObject({ target: null });
-    expect(autopilotDiff({ on: true, enabled: true, eligible: true, used: 2, allowed: 5 })?.value).toBe("on · 2 of 5 turns");
-    expect(autopilotDiff({ on: true, enabled: false, eligible: true, used: 0, allowed: 5 })).toMatchObject({ tone: "attn" });
     expect(yagniDiff(true)).toMatchObject({ target: null });
     expect(approvalsDiff(2)).toMatchObject({ value: "2 actions wait for you", rank: 0, target: { tab: "approvals" } });
     expect(queuedDiff(1)).toMatchObject({ value: "1 message for the end of the turn", target: { composer: "queue" } });
@@ -90,7 +88,7 @@ describe("a line away from its default", () => {
 });
 
 describe("differences", () => {
-  const detail = (over: Partial<SessionDetail> = {}) => ({ services: [], loop: null, usd_cap: null, usage: { usd: 0 }, env: "container", workspace: "/w", tools_off: [], brief: "", vision_preset: "", imported: null, private: false, autopilot: null, yagni: false, ...over }) as unknown as SessionDetail;
+  const detail = (over: Partial<SessionDetail> = {}) => ({ services: [], loop: null, usd_cap: null, usage: { usd: 0 }, env: "container", workspace: "/w", tools_off: [], brief: "", vision_preset: "", imported: null, private: false, yagni: false, ...over }) as unknown as SessionDetail;
   const none = { conductor: false, schedules: [], mcp: null, standing: [], helpers: null, toolGroups: [], approvals: 0, queued: 0, moving: false };
 
   it("is empty for a chat with everything at its default", () => {

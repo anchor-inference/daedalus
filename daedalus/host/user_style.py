@@ -4,14 +4,14 @@ It is a summary, never a transcript: how they phrase a request, what they correc
 and dislike, in at most :data:`MAX_CHARS`. Project facts belong to memory and stay out. It is learned
 without a request of its own — the next-message guess carries the update when operator messages
 arrived since the last one (:mod:`daedalus.host.predict`) — and read by the guess, the prompt coach
-and the autopilot judge.
+and the judge of a chat's goal.
 
 Where it goes matters more than what it says. It changes whenever it learns, so it is always a block
 of its own beside the request or in a turn's context, never in a system prompt: a system prompt is
 what every later call of a session is cached on, and a profile inside it would reread the whole
 history each time it moved.
 
-Only messages the operator typed teach it (origin ``operator``): an autopilot turn, a schedule, an
+Only messages the operator typed teach it (origin ``operator``): a goal's step, a schedule, an
 answer relayed from the side panel and a coach's framed draft are someone else's words, and a profile
 learned from them would describe the host.
 """

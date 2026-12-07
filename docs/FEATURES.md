@@ -315,7 +315,15 @@ What makes them survive: runs resume from snapshots after a restart; a run the p
 | Planning | `BoardAdd` / `BoardUpdate` / `BoardList` / `BoardGet` — the agent's own board (shared with its subagents; tasks you post to nobody in particular are on every board), with acceptance criteria, checklists, dependencies and a per-agent work-in-progress limit; `PLAN.md` in the workspace is its rendering |
 | Extensions | `Skill` (37 bundled skills: design systems, web QA, writing, scheduling, comparable variants, figures, search discipline…), `Mcp*` with OAuth (a server added in one step from a pasted command or address, and allowed whole for a few hours when you trust it), `SendFile` (attached under the answer in the app too; a folder goes as a zip), `StaySilent`, `Notify` — tells you something outside the chat, routed like any notification and limited per session |
 
-Every tool can be switched off per session from the app. There are no answer modes: the agent works until the job is done, bounded only by the spend caps you set, and the two switches beside the model are YAGNI (the smallest change that does the job) and Autopilot.
+Every tool can be switched off per session from the app. There are no answer modes: the agent works until the job is done, bounded only by the spend caps you set, and the one switch beside the model is YAGNI (the smallest change that does the job).
+
+## Goals
+
+`/goal <objective>` gives a chat something to work toward across turns, in the app's composer or the chat's Telegram topic. The objective goes in as your message and starts a turn (or waits for the end of the one under way), and every later turn carries it in its context. When a turn ends, a small judge model — not the agent, whose own word that it is finished is the thing to check — reads the goal beside the end of the conversation and decides: not reached yet, with the next step, which the host sends as a turn marked as the goal's; reached; out of reach; or a question only you can answer, which waits in the chat's side questions, the Inbox and Telegram. Reached or out of reach, the conversation gets a line saying so with the judge's words, and you get a notification.
+
+A strip over the composer shows the goal: at work, waiting for you, paused, reached, out of reach or stopped, with the turns it has taken, the minutes and what it spent; opened, it shows the whole objective, the judge's last word and the limits, and its buttons pause, resume and clear it. The right panel's Overview shows the same goal as a block. `/goal` alone shows it, `/goal pause`, `/goal resume` and `/goal clear` act on it, and setting a new goal replaces the old one.
+
+The limits are safety stops, checked only when another turn would start, so a goal reached on its last allowed turn is still reported done: 20 turns started by itself, 180 minutes and $5 of the chat's spend (free and plan models never reach it) from when it was set or resumed, and 3 turns of its own in a row that call no tool (an agent that only talks is not getting nearer). Resume gives a stopped goal its limits afresh. Your questions and approvals still stop it: a question of the agent's parks the run, a call held for approval ends the turn with the request open, and the turn your answer or your Allow starts is the one judged next. Stop pauses it, as do a failed run, a turn that read another agent's reply, and a judge that gives no verdict. Before the judge, a fixed check of the turn's own tool calls — the same one the companion's goals use — stops the goal after a turn that changed an existing migration, restarted containers or services, rewrote shared history, deleted or wrote outside the chat's folder, or dropped data, and asks you: continue, or continue and allow that kind of action for the rest of the goal. Settings → Chat holds the judge's model and effort, the limits, and its daily allowance beside what it spent today.
 
 ## Chat commands
 
@@ -328,6 +336,7 @@ Every tool can be switched off per session from the app. There are no answer mod
 | `/compact [focus]`, `/clear` | replace the history with a summary; start over with an empty history (files, brief and settings stay) |
 | `/model [preset]`, `/thinking …` | model and thinking for this session |
 | `/yagni [on\|off]` | ask for the smallest change that does the job; the next turn is told, the system prompt stays as it is |
+| `/goal <objective>` | keep working until a judge finds the goal reached; `pause`, `resume`, `clear`, or nothing to show it |
 | `/loop [10m] <instruction>` | make this session a loop agent; `status`, `pause`, `resume`, `stop`, `remove` |
 | `/brief [text]`, `/cap <usd>` | standing instructions; spend cap for the session |
 | `/sessions`, `/status`, `/usage`, `/balance` | the numbered roster; what is running; spend; provider balances |

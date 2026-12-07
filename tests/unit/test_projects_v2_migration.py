@@ -172,7 +172,7 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
         "saved_logins", "companion_goals", "companion_activity",
         "two_factor", "two_factor_recovery", "widget_storage",
         "memory_history", "memory_suggestions", "memory_entries", "memory_sources", "memory_synthesis", "memory_tombstones",
-        "launch_routes", "project_environments", "user_style", "autopilot_decisions", "quota_samples", "edit_leases", "edit_notices",
+        "launch_routes", "project_environments", "user_style", "session_goals", "goal_decisions", "quota_samples", "edit_leases", "edit_notices",
         "explorations", "exploration_attempts", "folder_moves", "agent_messages", "terminal_layouts",
         "cli_devices", "cli_pairings", "cli_device_sessions", "remote_calls", "notes", "note_files", "request_manifest_blobs",
         "operator_secret_audit", "guest_links", "phone_passes", "agent_talks", "agent_talk_messages", "link_files", "link_tasks", "link_contacts",

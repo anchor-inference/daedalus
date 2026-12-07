@@ -345,25 +345,32 @@ a steer while it works, a new turn when it is idle — with the files in its inb
 /api/sessions/{id}/asks/{ask_id}/dismiss` puts one aside without waking it. An `ask.side` event
 (`change`: opened, answered, withdrawn — with the agent's `reason` — or dismissed) redraws the list.
 
-An ordinary chat may have **autopilot** (`POST /api/sessions/{id}/autopilot` with `{"on"}`; `GET` the
-same, and the session's own view carries it as `autopilot`: on, the installation's `enabled`, whether
-the session may have it at all, and the turns `used` of those `allowed` since your last message). When
-one of its runs answers, one small call decides: go on (the next goal arrives as a user turn marked
-`autopilot` and the run starts, at most `autopilot.max_continuations` times after one message of
-yours), done (a notification), ask (a question in the session's list), or a choice of two to four ways
-forward — the same question with an option each, buttons on its notification and in Telegram. Only the
-labels leave the host; a tap sends that option's goal into that session, once, however many fronts
-answer it. Nothing is judged after a stopped or failed run, while a question waits, or once you wrote
-again. Before that call, a fixed check reads the run's own tool calls (no model): a run that changed a
-migration that existed when your message arrived, started, stopped or removed containers, restarted a
-service, force-pushed or hard-reset a shared branch, deleted a tree or wrote a file outside the
-session's folder, or dropped data is not judged. You get the same kind of question instead, with what
-broke which rule and what files and commands the turn ran, and two options: continue, or continue and
-allow those kinds for the rest of this goal, which ends with your next message. `[goal_risk]` holds the
-migration patterns, the shared branches and the switch.
-`GET /api/autopilot` is the day's spend against `autopilot.usd_per_day` and the day's verdicts.
+An ordinary chat may have a **goal** (`/goal <objective>` through `POST /api/sessions/{id}/command`, or
+`POST /api/sessions/{id}/goal` with `{"objective"}`; `GET` the same, and the session's own view carries it
+as `goal`, null when there is none). Setting one sends the objective as your message, marked
+`goal: {"kind": "set"}`. When a run answers, the judge (one small call, `[goal] preset`) reads the goal
+against the end of the conversation and decides: not reached, with the next step, which arrives as a user
+turn of origin `goal` marked `{"kind": "continue", "turn": n}`; reached or out of reach, which ends the
+goal (`status` `done` or `impossible`, `note` the judge's words), writes a system row with `goal_event` into
+the transcript and posts a notification; or a question, which waits in the session's side questions with
+`asker: "goal"` and whose answer goes in as your message. The goal view has `status` (`active`, `paused`,
+`done`, `impossible`, `capped`), `note`, the `turns` taken against `max_turns`, `max_minutes`, `usd_cap` and
+`spent_usd` since it was set or resumed, and `waiting` / `working` while it is active. It stops at
+`[goal] max_turns`, `max_minutes`, `usd_per_goal` (paid models only) or after `stall_turns` turns of its own
+that called no tool, as `capped` with the cap in `note`. `POST …/goal/pause`, `POST …/goal/resume` (its caps
+afresh, and a turn when nothing else waits) and `DELETE …/goal` act on it, each answering `{"goal"}`; a
+`session.goal` event says it changed. Nothing is judged while a question, an approval or a queued message
+waits, or after a run in which another agent's reply was read; a stopped or failed run pauses it. Before the
+judge, a fixed check reads the run's own tool calls (no model): a run that changed a migration that existed
+when the goal was set, started, stopped or removed containers, restarted a service, force-pushed or
+hard-reset a shared branch, deleted a tree or wrote a file outside the session's folder, or dropped data is
+not judged. You get a question instead, with what broke which rule and what files and commands the turn
+ran, and two options: continue, or continue and allow those kinds for the rest of the goal. `[goal_risk]`
+holds the migration patterns, the shared branches and the switch.
+`GET /api/goals` is the judge's spend today against `goal.usd_per_day`, the day's verdicts and how many
+goals are active.
 `GET /api/user-style` is the profile of how you write that the next-message guess learns from your own
-messages and that the guess, the prompt coach and autopilot read; `DELETE` forgets it.
+messages and that the guess, the prompt coach and the goal's judge read; `DELETE` forgets it.
 It sets its own alarms with `WakeMe` (in some minutes, at a moment, or on a cron at most every ten
 minutes) and is woken with the note, even mid-turn; you can leave it one too. `GET|POST
 /api/projects/{id}/wakeups` (`{"note", "in_minutes" | "at" | "cron"}`) and `DELETE …/wakeups/{id}` are

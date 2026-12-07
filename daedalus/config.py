@@ -1787,7 +1787,7 @@ class AssistConfig(BaseModel):
     """What the guesses may cost in a day, summed from Usage under their own label. Reached, the
     composer stays empty until tomorrow; ``0`` turns the guesses off for paid models."""
     auto_usd_per_mtok: float = Field(default=2.0, ge=0)
-    """For every background role left empty (this guess, autopilot's judge, translation, the action review,
+    """For every background role left empty (this guess, the goal's judge, translation, the action review,
     the injection checks, the browser's page reading, memory's synthesis, the picture reader), the dearest a
     model chosen for the operator may be, in dollars per million tokens (the dearer of input and output). A
     plan model is weighed at the API price published for it, since it spends a quota; a local one at nothing.
@@ -1829,26 +1829,34 @@ class TranslationConfig(BaseModel):
     request — before the original is shown instead. Nothing waits on these, so they keep the longer limit."""
 
 
-class AutopilotConfig(BaseModel):
-    """What happens after an ordinary chat's run ends with autopilot switched on for it: one small
-    judge call decides whether the work goes on by itself, is finished, or needs the operator.
+class GoalConfig(BaseModel):
+    """A chat's goal (``/goal``): after each turn of a session with one, a small judge reads the goal
+    against the conversation and the work goes on until it is reached, out of reach, or a cap stops it.
 
-    Off by default and per session as well: a session's switch does nothing while ``enabled`` is
-    off, so one setting stops every unattended continuation at once."""
+    The caps are safety stops, not a limit on how the agent answers: each is checked when the judge
+    would start another turn, so a goal reached on its last allowed turn is still reported done. A
+    stopped goal can be resumed, which gives it its caps afresh."""
 
-    enabled: bool = False
-    """The master switch. Off, no session is judged, whatever its own switch says."""
     preset: str = ""
-    """The judge's model preset; empty = the one the next-message guess uses, since the judge is
-    that guess made explicit and wants the same cheap model."""
+    """The judge's model preset; empty = the one the next-message guess uses, since the judge reads
+    the same tail of the conversation and wants the same cheap model."""
     effort: TaskEffort = ""
     """How hard the judge thinks. Empty is no thinking, as a short helper call wants."""
-    max_continuations: int = Field(default=3, ge=0, le=20)
-    """Turns autopilot may start on its own after one message of the operator's. Reached, the
-    judge may still say the work is done or ask, but it no longer continues silently."""
+    max_turns: int = Field(default=20, ge=1, le=200)
+    """Turns the host may start toward one goal by itself. Twenty is a long afternoon's work for one
+    objective; a goal still going past it is more often going in circles than nearly there."""
+    max_minutes: int = Field(default=180, ge=1, le=24 * 60)
+    """How long one goal may keep the work going, from when it was set or resumed."""
+    usd_per_goal: float = Field(default=5.0, ge=0)
+    """What the session's model calls may cost while one goal keeps going, its judge's included; a
+    model that costs nothing (a plan, a local one) never reaches it. ``0`` means no cap of its own:
+    the session's and the installation's spend caps still hold."""
+    stall_turns: int = Field(default=3, ge=2, le=20)
+    """Turns in a row that called no tool before the goal stops as stalled: an agent that only talks
+    is not getting nearer, and the judge, reading words, can be talked into one more turn."""
     usd_per_day: float = Field(default=0.2, ge=0)
-    """What the judge's own calls may cost in a day, summed from Usage under their label. Reached,
-    no session is judged until tomorrow; ``0`` turns the judge off for paid models."""
+    """What the judge's own calls may cost in a day, summed from Usage under their label. Reached, an
+    active goal pauses with that reason rather than going on unjudged; ``0`` stops the judge on paid models."""
 
 
 class MigrationListConfig(BaseModel):
@@ -1865,8 +1873,8 @@ class MigrationListConfig(BaseModel):
 
 
 class GoalRiskConfig(BaseModel):
-    """The fixed check after each turn of work that goes on without the operator: autopilot's
-    continuations and the agents of the companion's goals. It reads the turn's tool calls, asks no
+    """The fixed check after each turn of work that goes on without the operator: a chat's goal and
+    the agents of the companion's goals. It reads the turn's tool calls, asks no
     model, and stops the work after a turn that did something risky until the operator says go on.
     :mod:`daedalus.host.turn_risk` has the rules."""
 
@@ -2892,7 +2900,7 @@ class RuntimeConfig(BaseModel):
     companion: CompanionConfig = Field(default_factory=CompanionConfig)
     assist: AssistConfig = Field(default_factory=AssistConfig)
     atlas: AtlasConfig = Field(default_factory=AtlasConfig)
-    autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
+    goal: GoalConfig = Field(default_factory=GoalConfig)
     translation: TranslationConfig = Field(default_factory=TranslationConfig)
     goal_risk: GoalRiskConfig = Field(default_factory=GoalRiskConfig)
     board: BoardConfig = Field(default_factory=BoardConfig)
@@ -3686,6 +3694,27 @@ def _drop_session_modes(raw: dict[str, Any]) -> bool:
     return changed
 
 
+def _autopilot_to_goal(raw: dict[str, Any]) -> bool:
+    """``[autopilot]`` is gone; a chat's goal took its place, and its judge the autopilot judge's.
+
+    The judge's model, its effort and its daily allowance mean the same for the goal's judge and move
+    to ``[goal]``; the master switch and the turns after one message have no counterpart (a goal is set
+    per chat by the operator, and its turns count per goal) and are dropped with the table."""
+    pilot = raw.pop("autopilot", None)
+    if pilot is None:
+        return False
+    if isinstance(pilot, dict):
+        goal = raw.get("goal")
+        if not isinstance(goal, dict):
+            goal = raw["goal"] = {}
+        for key in ("preset", "effort", "usd_per_day"):
+            if key in pilot:
+                goal.setdefault(key, pilot[key])
+        if not goal:
+            raw.pop("goal")
+    return True
+
+
 def _seed_output_caps(raw: dict[str, Any]) -> bool:
     """Give each preset still at the old flat default the reply cap its model is documented for.
 
@@ -3726,6 +3755,7 @@ def _migrate(raw: dict[str, Any]) -> bool:
     changed = _drop_phone_drawer(raw) or changed
     changed = _migrate_voice_to_companion(raw) or changed
     changed = _drop_session_modes(raw) or changed
+    changed = _autopilot_to_goal(raw) or changed
     changed = _migrate_diagrams_to_canvas(raw) or changed
     changed = _migrate_rail_to_pinned(raw) or changed
     for provider in (raw.get("providers") or {}).values():

@@ -49,7 +49,7 @@ and optionally a cadence — `every 6h`, `30m`, `daily`, or a five-field cron in
 host gives the companion a turn to check the goal: it looks at the goal's agents, delegates what needs
 doing and ends with `GoalReport`. Checks are never more often than `goal_min_interval_minutes`.
 
-When an agent of an active goal finishes a turn that did something risky — the fixed check autopilot
+When an agent of an active goal finishes a turn that did something risky — the fixed check a chat's goal
 uses: an existing migration changed, containers or a service restarted, shared history rewritten, a
 tree deleted or a file written outside its folder, data dropped — the goal is paused and held. The
 Inbox asks you, with what the turn did: Resume, or Resume and allow those kinds for the rest of the

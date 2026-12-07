@@ -131,7 +131,7 @@ FILE_WORDS = {
     "door_full": "that door has no room for files now",
 }
 
-ORIGINS = frozenset({"operator", "core", "events", "autopilot"})
+ORIGINS = frozenset({"operator", "core", "events", "goal"})
 """Whose runs may use the tool: the operator's and those that continue one. A schedule or a loop reads with nobody there."""
 
 REVIEWS = ("first", "all", "off")

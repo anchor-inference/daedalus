@@ -48,7 +48,7 @@ from daedalus.extensions.agent_talk import (
     ask_key,
     public_addresses,
 )
-from daedalus.extensions.autopilot import JUDGED_ORIGINS
+from daedalus.extensions.session_goal import JUDGED_ORIGINS
 from daedalus.host import agent_talk, guest_turns
 from daedalus.host.action_rules import Ruling, categories_of
 from daedalus.host.guest_turns import GuestTurn
@@ -749,7 +749,7 @@ async def test_a_touched_runs_card_is_answered_in_the_app_and_not_from_a_lock_sc
     assert payload["quick"] is False and payload["risk"] == "elevated"
 
 
-@pytest.mark.parametrize("origin", ["events", "core", "schedule", "autopilot", "side_questions", "guest:x", "inbound:meeting", "inbound:calendar"])
+@pytest.mark.parametrize("origin", ["events", "core", "schedule", "goal", "side_questions", "guest:x", "inbound:meeting", "inbound:calendar"])
 async def test_only_the_operators_own_message_ends_a_touch(rig_for: Any, origin: str) -> None:
     rig = await rig_for([{"text": "ok"}], "hello")
     state, _ = await touched_chat(rig)
@@ -856,27 +856,31 @@ async def test_learning_keeps_no_record_of_a_touched_run(rig_for: Any) -> None:
     assert (await rig.db.fetchone("SELECT count(*) AS n FROM learning_records"))["n"] == before
 
 
-async def test_autopilot_does_not_carry_a_touched_run_on(rig_for: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from daedalus.extensions import autopilot  # noqa: PLC0415
-    from daedalus.extensions.autopilot import Autopilot  # noqa: PLC0415
+async def test_a_goal_does_not_carry_a_touched_run_on(rig_for: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daedalus.extensions import session_goal  # noqa: PLC0415
 
     # The rig's provider has no answer for the judge, so the control's judgement ends only when its
     # time does: the test does not depend on how long that is, only on the task having been started.
-    monkeypatch.setattr(autopilot, "JUDGE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(session_goal, "JUDGE_TIMEOUT_SECONDS", 0.05)
     rig = await rig_for([], "hello")
     state, _ = await touched_chat(rig)
     assert "operator" in JUDGED_ORIGINS
-    rig.manager.config.autopilot.enabled = True
-    pilot = Autopilot(rig.app)
-    pilot.switched_on = lambda _: True  # type: ignore[method-assign]
-    pilot.ordinary = lambda _: True  # type: ignore[method-assign]
+    goals = session_goal.SessionGoals(rig.app)
+    now = "2026-01-01T00:00:00+00:00"
+    await rig.db.execute(
+        "INSERT INTO session_goals(session_id, id, objective, status, started_at, created_at, updated_at) VALUES (?, 'g1', 'finish it', 'active', ?, ?, ?)",
+        (state.session.id, now, now, now),
+    )
     state.run_origin = "operator"
-    await pilot.on_run_finished(state.session.id, "r0", "completed")
-    assert not pilot._tasks, "a judge that sends the next goal would be an approval nobody gave"
+    await goals.on_run_finished(state.session.id, "r0", "completed")
+    assert not goals._tasks, "a judge that sends the next step would be an approval nobody gave"
+    goal = await goals.get(state.session.id)
+    assert goal is not None and goal["status"] == "paused" and "another agent's reply" in goal["note"]
     await rig.manager._clear_touch(state)
-    await pilot.on_run_finished(state.session.id, "r0", "completed")
-    assert pilot._tasks, "the control: with no touch the same run is judged"
-    await asyncio.gather(*pilot._tasks, return_exceptions=True)
+    await rig.db.execute("UPDATE session_goals SET status = 'active' WHERE session_id = ?", (state.session.id,))
+    await goals.on_run_finished(state.session.id, "r0", "completed")
+    assert goals._tasks, "the control: with no touch the same run is judged"
+    await asyncio.gather(*goals._tasks, return_exceptions=True)
 
 
 async def test_the_operators_next_turn_is_told_what_those_turns_were(rig_for: Any) -> None:

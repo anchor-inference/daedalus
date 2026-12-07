@@ -1,6 +1,6 @@
 """Which model a background call goes to when its own setting is left empty, chosen by what it costs.
 
-The background roles (the next-message guess, autopilot's judge, translation and its second route, the
+The background roles (the next-message guess, the goal's judge, translation and its second route, the
 action review, the prompt-injection checks, the browser's page reading, memory's synthesis, the picture
 reader, the wiki's compiler) each have a preset setting, and most installations leave most of them empty.
 An empty one used to mean "a middle preset of the table" by thinking, effort and context window, which

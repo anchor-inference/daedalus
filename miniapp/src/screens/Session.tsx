@@ -1,7 +1,7 @@
 import { useContextActions } from "../ui/context-menu";
 import { Component, Fragment, Suspense, createContext, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactElement, ReactNode } from "react";
-import { api, ApiError, AsrStatus, type AutopilotMark, type AutopilotStatus, ModelFallback, ProviderUsage, type TurnAccount, Schedule, SessionCheckpoints, SlashCommand, SkillEntry, MessageView, RunOutcome, type RunSpeed, SessionDetail, Compacting, type SessionFolder, type Question, type SessionTranslation, type MessageTranslation, type TranslatingMessage } from "../api";
+import { api, ApiError, AsrStatus, ModelFallback, ProviderUsage, type TurnAccount, Schedule, SessionCheckpoints, SlashCommand, SkillEntry, MessageView, RunOutcome, type RunSpeed, SessionDetail, Compacting, type SessionFolder, type SessionGoal, type Question, type SessionTranslation, type MessageTranslation, type TranslatingMessage } from "../api";
 import { Chevron, Dot, Status, copyText, fmtInt, fmtUsd, statusWord, timeAgo } from "../ui/components";
 import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } from "../ui/dialogs";
 import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, plainPreview, shortDateTime, stamp, waitingWords } from "../format";
@@ -66,6 +66,7 @@ import { dockShortcut, insideTerminal, isMac, terminalCommandKey } from "../term
 import { tabsFor, type PanelTab } from "../panel";
 import { EventCard, FocusChat, FocusChatContext, MessageFate, ReplyChip, ReplyQuote, StepsCard, currentReply, setReply, stepDescription, useAnsweredMark, useFocusChat } from "../project/chat";
 import { GoalStrip } from "../project/goalstrip";
+import { ChatGoalStrip, GoalEventLine, goalMarkLabel, goalMarkTitle } from "../chatgoal";
 import { excerptOf, messageBody, uploadText } from "../project/goalmodel";
 import { QuestionsLine, QuestionsPanel } from "../questions/QuestionsPanel";
 import { AskRecord } from "../questions/AskRecord";
@@ -427,17 +428,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
     }
   }
 
-  async function setAutopilot(on: boolean) {
-    try {
-      const status = await api.post<AutopilotStatus>(`/api/sessions/${id}/autopilot`, { on });
-      // Asked for and held off by the setting for the whole app: the switch alone would read as on.
-      if (on && !status.enabled) toast(t("composer.autopilot.toast.disabled"));
-      load();
-    } catch (e) {
-      toast(errorText(e));
-      load();
-    }
-  }
 
   // One click and no confirmation: the operator's choice. The header's BYPASS mark comes with the reload.
   async function setBypass(on: boolean) {
@@ -862,6 +852,17 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   // stream does not. The device's events name the device, not the session.
   const remoteDevice = useRef("");
   remoteDevice.current = detail?.kind === "remote" ? detail.remote?.device_id ?? "" : "";
+  // The goal changed on the host — judged, paused, reached, set from Telegram — or a question of its was
+  // opened or answered: the strip and the conversation's line are read again.
+  useEvent(["session.goal"], (event) => {
+    if (event.session_id === id) refreshSoon("tail");
+  }, [id, refreshSoon]);
+  // The goal's buttons answer with the host's new word: it is put on the screen at once, and the
+  // conversation is read again for the line the host wrote about it.
+  const goalChanged = useCallback((goal: SessionGoal | null) => {
+    setDetail((previous) => (previous ? { ...previous, goal } : previous));
+    refreshSoon("tail");
+  }, [refreshSoon]);
   useEvent(["session.controlling", "remote.waiting", "remote.guard", "device.connection", "device.changed"], (event) => {
     const device = String(event.payload?.device_id ?? "");
     if (event.session_id === id || (device && device === remoteDevice.current)) refreshSoon("state");
@@ -1431,7 +1432,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
       raiseFromError(e, id);
       throw e;
     }
-    setCommandResult({ line, text: r.text });
+    // The goal's strip says what `/goal <objective>`, pause, resume and clear did; only a bare `/goal`,
+    // which asks to be shown the goal, opens the reply over the chat.
+    if (name !== "goal" || !line.trim().slice(5).trim()) setCommandResult({ line, text: r.text });
     load();
   }
 
@@ -2270,7 +2273,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
               : (quote) => setBtw((open) => ({ question: "", prefill: `${quote.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n")}\n\n`, ask: (open?.ask ?? 0) + 1 }))} />}
           {detail?.id === id && <Composer
             ref={composer}
-            above={orchestrating ? <>{showGoalLine && <GoalStrip projectId={focus!.projectId} />}<ReplyChip sessionId={id} /></> : <TalkApprovals sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} phone={phone} toast={toast} />}
+            above={orchestrating ? <>{showGoalLine && <GoalStrip projectId={focus!.projectId} />}<ReplyChip sessionId={id} /></> : <>{!visit && <ChatGoalStrip sessionId={id} goal={detail?.goal} onChanged={goalChanged} toast={toast} />}<TalkApprovals sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} phone={phone} toast={toast} /></>}
             beside={chromeApprovalsShown(detail, browsers.user) ? <ApprovalChip key={id} sessionId={id} toast={toast} /> : undefined}
             sessionId={id}
             // A turn parked for its computer reads "waiting", the word a question uses, but nothing is
@@ -2293,8 +2296,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
             onSuggestionUsed={() => setSuggestion("")}
             yagni={!!detail?.yagni}
             onYagni={bare || visit ? undefined : setYagni}
-            autopilot={detail?.autopilot}
-            onAutopilot={bare || embedded || visit || main || orchestrating ? undefined : setAutopilot}
             bypass={!!detail?.bypass}
             onBypass={bare || embedded || visit ? undefined : setBypass}
             translation={detail?.translation ?? { agent: "", operator: lang(), active: false, explicit: false }}
@@ -2357,6 +2358,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           figures={panelFigures}
           pages={{
             overview: <Overview sessionId={id} board={chatBoard.tasks} status={overviewStatus} title={detail.title} meta={overviewMeta} rows={overviewRows} usage={panelTabs.includes("usage") ? overviewUsage : null} facts={panelTabs.includes("details") ? overviewFacts : undefined} onDifference={openDifference} jobs={panelTabs.includes("jobs")} onOpen={panel.open}
+              goal={visit ? null : detail.goal} onGoal={goalChanged} toast={toast}
               onBoard={boardOffered ? () => panel.open("board") : () => navigate(pathFor("board", null, { scope: "chat", session: id }))}
               onDetails={panelTabs.includes("details") && !panel.state.open.includes("details") ? () => panel.open("details") : undefined} />,
             ...(hasChanges ? { changes: <ChangesPane sessionId={id} listing={chatChanges.data} refresh={chatChanges.refresh} toast={toast} /> } : {}),
@@ -2520,13 +2522,6 @@ class Safe extends Component<{ children: ReactNode }, { failed: boolean }> {
   render() {
     return this.state.failed ? <div className="note">{t("session.norender")}</div> : this.props.children;
   }
-}
-
-/** The label's tooltip: what the chosen option was, or the question the operator answered. */
-function autopilotTitle(mark: AutopilotMark): string {
-  if (mark.kind === "choice" && mark.label) return t("turn.autopilot.choice.title", { label: mark.label });
-  if (mark.kind === "answer" && mark.question) return t("turn.autopilot.answer.title", { question: mark.question });
-  return t("turn.autopilot.continue.title");
 }
 
 function shortModel(name?: string, max = 18): string {
@@ -2764,6 +2759,8 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
   // The answer in the operator's language: the automatic translation, or one asked for under it.
   const asked = useAskedTranslation({ sessionId, seq: turn.answerSeq, text: turn.answer, translation: turn.answerTranslation, live, into: translateInto });
   if (turn.summary) return <SummaryBlock message={turn.summary} />;
+  // A goal's line with no turn before it to stand under (the transcript's first row, or after a summary).
+  if (!turn.user && !turn.answer && !turn.activity.length && turn.goalEvents?.length) return <>{turn.goalEvents.map((event, i) => <GoalEventLine key={i} event={event} />)}</>;
   // A live turn counts from the run's start as the host has it (a run resumed after a question starts
   // again from the answer); a settled one from its first message to its last.
   const elapsed = live ? Math.max(0, Date.now() - (runStart ?? turn.startedAt)) : turn.endedAt - turn.startedAt;
@@ -2793,7 +2790,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
   const answer = asked.text;
   const answerKey = asked.key;
   // A message that was only files has no bubble, unless something else is said in one.
-  const bubble = !!turn.user && !!(words.trim() || inbound || fromPage || turn.user.visitor || turn.user.autopilot || turn.user.yagni || turn.user.reply_to || turn.user.secrets?.length);
+  const bubble = !!turn.user && !!(words.trim() || inbound || fromPage || turn.user.visitor || turn.user.goal || turn.user.yagni || turn.user.reply_to || turn.user.secrets?.length);
   const files = live ? null : turnFiles(turn.activity, workspace, folders);
   // Split, every text the agent wrote between its steps is a reply of its own and cuts the steps
   // into blocks around it; merged, the texts fold into one block of steps with the tool calls.
@@ -2849,7 +2846,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
             {inbound && <span className="msg-origin">{t("turn.origin.inbound", { source: inbound })}</span>}
             {fromPage && <span className="msg-origin" data-from-page={fromPage}>{t("turn.origin.page", { slug: fromPage })}</span>}
             {turn.user.visitor && <span className="msg-origin msg-visitor" title={t("turn.visitor.title")}>{turn.user.visitor.name ? t("turn.visitor.named", { name: turn.user.visitor.name }) : t("turn.visitor")}</span>}
-            {turn.user.autopilot && <span className="msg-origin msg-autopilot" data-autopilot={turn.user.autopilot.kind} title={autopilotTitle(turn.user.autopilot)}>{t(`turn.autopilot.${turn.user.autopilot.kind}`)}</span>}
+            {turn.user.goal && <span className="msg-origin msg-goal" data-goal={turn.user.goal.kind} title={goalMarkTitle(turn.user.goal)}><Icon name="target" size={12} />{goalMarkLabel(turn.user.goal)}</span>}
             {turn.user.yagni && <span className="msg-origin msg-yagni" title={t("turn.yagni.title")}>{t(turn.user.yagni === "on" ? "turn.yagni.on" : "turn.yagni.off")}</span>}
             {turn.user.reply_to && <ReplyQuote reply={turn.user.reply_to} />}
             {words.trim() && <UserWords text={words} cacheKey={live ? undefined : `u${seq ?? turn.key}${agentWords ? "a" : ""}`} />}
@@ -2935,6 +2932,8 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
       {/* Outside the folded content: a loop's turn is folded by default, and this line is the one
           thing about it that must be seen without unfolding it. */}
       {turn.outcome && !live && <RunOutcomeLine outcome={turn.outcome} failures={turn.failures ?? []} recovered={!!turn.recovered} />}
+      {/* Outside it too: what became of the chat's goal after this turn is read whether the turn is folded or not. */}
+      {turn.goalEvents?.map((event, i) => <GoalEventLine key={i} event={event} />)}
     </div>
   );
 });

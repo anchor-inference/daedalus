@@ -49,7 +49,7 @@ import { CompactionModelSelect } from "../compactionmodel";
 import { WithEffort } from "../taskeffort";
 import { AsrSettingsCard } from "./AsrSettings";
 import { McpServers } from "./McpServers";
-import { AutopilotSettings, UserStyleCard } from "./AutopilotSettings";
+import { GoalSettings, UserStyleCard } from "./GoalSettings";
 import { TranslationSettings } from "./TranslationSettings";
 import { BackgroundModels } from "./BackgroundModels";
 import { DesktopAppCard } from "../updatedialog";
@@ -1021,7 +1021,7 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
                 </Row>
               )}
             </SetGroup>
-            <AutopilotSettings s={s} save={save} />
+            <GoalSettings s={s} save={save} />
             <UserStyleCard toast={toast} />
           </>
         );

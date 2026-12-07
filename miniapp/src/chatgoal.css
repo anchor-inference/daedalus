@@ -1,0 +1,67 @@
+/* A chat's goal (chatgoal.tsx). The strip over the composer is the composer's width, one 32 px line
+   with its buttons at the end, and opens upward into a card with the whole objective, the judge's last
+   word and what the goal may take, the way the project's goal line opens over the orchestrator's
+   composer. Its state word carries the tone: live while it works, the attention colour while it waits
+   for the operator, good once reached, the warning once out of reach or stopped. */
+.chatgoal { display: grid; gap: 6px; width: min(100%, var(--chat-w)); margin-inline: auto; min-width: 0; }
+.chatgoal-bar { display: flex; align-items: center; gap: 4px; min-width: 0; padding-right: 4px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); }
+.chatgoal[data-tone="attn"] .chatgoal-bar { border-color: color-mix(in srgb, var(--attention) 45%, var(--line)); }
+.chatgoal-line { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: var(--row-h); padding: 0 8px 0 12px; border: 0; border-radius: var(--radius-md); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-13); text-align: left; cursor: pointer; }
+.chatgoal-line:hover { color: var(--fg); }
+.chatgoal-line:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.chatgoal-line > .ic:first-child { flex: none; color: var(--fg-3); }
+.chatgoal-state { flex: none; font-weight: 500; color: var(--fg-2); }
+.chatgoal[data-tone="live"] .chatgoal-state, .chatgoal[data-tone="live"] .chatgoal-line > .ic:first-child { color: var(--live); }
+.chatgoal[data-tone="attn"] .chatgoal-state, .chatgoal[data-tone="attn"] .chatgoal-line > .ic:first-child { color: var(--attention); }
+.chatgoal[data-tone="ok"] .chatgoal-state, .chatgoal[data-tone="ok"] .chatgoal-line > .ic:first-child { color: var(--ok); }
+.chatgoal[data-tone="warn"] .chatgoal-state, .chatgoal[data-tone="warn"] .chatgoal-line > .ic:first-child { color: var(--warn); }
+.chatgoal-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.chatgoal-progress { flex: none; color: var(--fg-3); font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
+.chatgoal-chev { flex: none; display: inline-flex; color: var(--fg-3); transform: rotate(180deg); transition: transform var(--t-fast); }
+.chatgoal.open .chatgoal-chev { transform: none; }
+.chatgoal .chatgoal-act { width: var(--ctl-h-sm); height: var(--ctl-h-sm); }
+.chatgoal-resume { flex: none; }
+.chatgoal-more { display: grid; gap: 8px; max-height: min(40vh, 320px); overflow: auto; overscroll-behavior: contain; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--card); box-shadow: var(--shadow-md); }
+.chatgoal-more p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.chatgoal-objective { color: var(--fg); font-size: var(--fs-14); line-height: var(--lh-ui); }
+.chatgoal-note { color: var(--fg-2); font-size: var(--fs-13); }
+.chatgoal-caps { color: var(--fg-3); font-size: var(--fs-12); }
+
+/* The line in the conversation: centred like the host's other notes, the state in its tone and the
+   judge's words after it in the secondary ink. */
+.goal-event { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 4px 8px; max-width: min(100%, var(--chat-w)); margin: var(--space-2) auto; padding: 0 var(--space-3); color: var(--fg-2); font-size: var(--fs-13); text-align: center; overflow-wrap: anywhere; }
+.goal-event > .ic { flex: none; align-self: center; color: var(--fg-3); }
+.goal-event-what { font-weight: 500; color: var(--fg); }
+.goal-event[data-tone="ok"] .goal-event-what, .goal-event[data-tone="ok"] > .ic { color: var(--ok); }
+.goal-event[data-tone="warn"] .goal-event-what, .goal-event[data-tone="warn"] > .ic { color: var(--warn); }
+.goal-event-turns { color: var(--fg-3); font-size: var(--fs-12); }
+.goal-event-note { flex-basis: 100%; color: var(--fg-2); }
+
+/* The goal in the Overview: the tasks block's measure, its own heading line with the state and the
+   buttons, the objective, the turns as a bar and the judge's last word. */
+.ov-goal { display: flex; flex-direction: column; gap: 6px; margin: 12px 12px 0; padding: 0 12px; }
+.ov-goal-head { display: flex; align-items: center; gap: 8px; min-height: var(--row-h); }
+.ov-goal-head > .ic:first-child { flex: none; color: var(--fg-2); }
+.ov-goal-title { color: var(--fg); font-size: var(--fs-14); font-weight: 500; }
+.ov-goal-state { color: var(--fg-2); font-size: var(--fs-13); }
+.ov-goal[data-tone="live"] .ov-goal-state { color: var(--live); }
+.ov-goal[data-tone="attn"] .ov-goal-state { color: var(--attention); }
+.ov-goal[data-tone="ok"] .ov-goal-state { color: var(--ok); }
+.ov-goal[data-tone="warn"] .ov-goal-state { color: var(--warn); }
+.ov-goal-acts { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.ov-goal-objective { margin: 0; color: var(--fg); font-size: var(--fs-14); line-height: var(--lh-ui); overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.ov-goal-bar { height: 6px; border-radius: 3px; background: var(--selected); overflow: hidden; }
+.ov-goal-bar i { display: block; height: 100%; background: var(--live); }
+.ov-goal[data-tone="attn"] .ov-goal-bar i, .ov-goal[data-tone="warn"] .ov-goal-bar i { background: var(--warn); }
+.ov-goal[data-tone="ok"] .ov-goal-bar i { background: var(--ok); }
+.ov-goal-progress { color: var(--fg-3); font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
+.ov-goal-note { margin: 0; color: var(--fg-2); font-size: var(--fs-13); overflow-wrap: anywhere; }
+
+/* On a phone the progress leaves the line for the opened card, and the buttons take a touch's size. */
+@media (max-width: 1023px) {
+  .chatgoal-progress { display: none; }
+  .chatgoal-line { min-height: var(--row-h-touch); }
+  .chatgoal .chatgoal-act { width: var(--row-h-touch); height: var(--row-h-touch); }
+  .chatgoal .chatgoal-resume { min-height: var(--row-h-touch); }
+  .panel-sheet .ov-goal { margin: 12px 8px 0; }
+}

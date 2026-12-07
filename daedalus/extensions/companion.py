@@ -1461,7 +1461,7 @@ class Companion:
         risk = await self.goal_risk(goal_id)
         held = risk.get("held")
         if not held or str(held.get("token")) != token:
-            raise ActionConflict(render("autopilot.taken", self._lang()))
+            raise ActionConflict(render("taken", self._lang()))
         await self._clear_hold(goal_id, allow=allow)
         goal = await self.store.update_goal(goal_id, status="active")
         await self.store.log("resumed", goal.title, ", ".join(held.get("kinds") or []) if allow else "", session_id=held.get("session_id"), goal_id=goal_id)

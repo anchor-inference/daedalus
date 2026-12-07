@@ -15,7 +15,7 @@ import {
   MapPin, Maximize2, Menu, MessageCircle, Mic, Minus, Monitor, Network, NotebookText, PanelLeft, PanelRight,
   Paperclip, Pause, Pencil, Pin, Plane, Play, Plug, Plus, QuestionMark, RefreshCw, Reply, RotateCw, ScanText,
   Scissors, Search, Send, SeparatorHorizontal, Settings, Settings2, Share, Shield, ShoppingCart, Smartphone,
-  Square, SquareKanban, Star, SquarePen, SquareSplitHorizontal, SquareTerminal, Strikethrough, Table, TextAlignStart,
+  Square, SquareKanban, Star, Target, SquarePen, SquareSplitHorizontal, SquareTerminal, Strikethrough, Table, TextAlignStart,
   TextQuote, Trash, TriangleExclamationPoint, Undo2, Unlink, User, Utensils, Volume1, VolumeX, WandSparkles,
   WifiOff, Wrench, X, Zap,
 } from "lucide";
@@ -33,7 +33,7 @@ export type IconName =
   | "note" | "bold" | "italic" | "strike" | "code" | "heading" | "quote" | "olist" | "tasks" | "table" | "hr"
   | "open" | "cut" | "selectall"
   | "info" | "gauge" | "coin" | "brain" | "activity"
-  | "atlas" | "graph" | "shapes" | "voice" | "broom";
+  | "atlas" | "graph" | "shapes" | "voice" | "broom" | "target";
 
 /** One glyph as Lucide ships it: the SVG elements of a 24-unit drawing, each a tag and its attributes. */
 type IconNode = readonly (readonly [tag: string, attrs: Readonly<Record<string, string | number | undefined>>])[];
@@ -186,6 +186,8 @@ const NODES: Record<IconName, IconNode> = {
   shapes: Shapes,
   voice: AudioLines,
   broom: BroomSparkles,
+  // A chat's goal (/goal): what the work aims at until it is reached.
+  target: Target,
 };
 
 const FILLED: ReadonlySet<IconName> = new Set<IconName>(["stop"]);

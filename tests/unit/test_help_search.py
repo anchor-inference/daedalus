@@ -140,7 +140,7 @@ def test_the_settings_index_is_whole_and_names_real_configuration() -> None:
     known: set[str] = set()
     for name in ("model", "presets", "providers", "prompt", "vision", "tools", "mcp", "self_change", "limits", "balance", "scheduler",
                  "notifications", "compaction", "heartbeat", "asr", "stt", "companion", "terminals", "browser", "navigation", "telegram",
-                 "orchestrator", "dispatcher", "answer_language", "answer_style", "translation", "action_rules", "assist", "autopilot", "memory", "subagents", "disk",
+                 "orchestrator", "dispatcher", "answer_language", "answer_style", "translation", "action_rules", "assist", "goal", "memory", "subagents", "disk",
                  "atlas"):
         known.update(describe_section(name))
     for field in raw["fields"]:
