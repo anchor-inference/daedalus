@@ -4418,7 +4418,7 @@ class SessionManager:
         operator_words: Sequence[str] | None = None,
         reply_to: dict[str, Any] | None = None,
         secrets: Sequence[str] = (),
-        autopilot: dict[str, Any] | None = None,
+        goal: dict[str, Any] | None = None,
         guest: guest_turns.GuestTurn | None = None,
         visitor: dict[str, str] | None = None,
         translated: dict[str, Any] | None = None,
@@ -4440,8 +4440,9 @@ class SessionManager:
         among a wake-up's events): compaction quotes them, and nothing else of the note.
         ``secrets`` names operator's secrets attached to the message: each becomes a line saying what the
         model may use and how, and the message carries the names for the app to draw.
-        ``autopilot`` marks a message autopilot sent (its kind and decision), which the app labels and
-        the continuation count reads (:mod:`daedalus.extensions.autopilot`).
+        ``goal`` marks a message of the session's goal (the operator's message that set it, a step the
+        judge sent, an answer to its question), which the app labels and the risk check's allowances
+        read (:mod:`daedalus.extensions.session_goal`).
         ``visitor`` marks words a live link's visitor wrote (its link and the name they gave), which the app
         labels so the operator can tell who wrote what (:mod:`daedalus.extensions.session_share`). It changes
         nothing else: a visitor drives the session as the operator does.
@@ -4487,7 +4488,7 @@ class SessionManager:
                 held = await self._translate_then_submit(
                     state, text, attachments, client_message_id=client_message_id, expected_running=expected_running, reply_to=reply_to,
                     kwargs={"steer": steer, "follow_up": follow_up, "as_answer": as_answer, "via": via, "address": address, "reply_to": reply_to,
-                            "secrets": list(secrets), "autopilot": autopilot, "visitor": visitor,
+                            "secrets": list(secrets), "goal": goal, "visitor": visitor,
                             "operator_words": None if operator_words is None else list(operator_words)},
                 )
                 if held == "held":
@@ -4505,8 +4506,8 @@ class SessionManager:
         if reply_to:
             # Rides with the operator's words on every copy of the message, so the app draws what it answers.
             words = {**words, "daedalus.reply_to": dict(reply_to)}
-        if autopilot:
-            words = {**words, "daedalus.autopilot": dict(autopilot)}
+        if goal:
+            words = {**words, "daedalus.goal": dict(goal)}
         if visitor:
             words = {**words, VISITOR_KEY: dict(visitor)}
         if guest is not None:
@@ -9857,7 +9858,7 @@ def _image_refs_metadata(image_refs: Sequence[tuple[str, str]]) -> dict[str, Any
 # core places, or the one that opens the next turn, is written later from the queue item alone, so the item
 # has to carry it. It used to be dropped there: a message with a secret attached showed the host's note
 # about the secret as the operator's words and no chip.
-_DISPLAY_KEYS = ("daedalus.secrets", "daedalus.reply_to", "daedalus.autopilot", VISITOR_KEY, attached_files.METADATA_KEY, translation.METADATA_KEY)
+_DISPLAY_KEYS = ("daedalus.secrets", "daedalus.reply_to", "daedalus.goal", VISITOR_KEY, attached_files.METADATA_KEY, translation.METADATA_KEY)
 
 
 def _written_words(item: dict[str, Any]) -> str | None:
@@ -9891,11 +9892,11 @@ def _merged_words(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
     reply = (items[0].get("display") or {}).get("daedalus.reply_to") if items else None
     if reply:
         merged["daedalus.reply_to"] = reply
-    # Autopilot's mark only when every item is autopilot's: a message joined with the operator's own
-    # words is theirs, and labelling it would claim the operator's text was generated.
-    marks = [(item.get("display") or {}).get("daedalus.autopilot") for item in items]
+    # The goal's mark only when every item carries one: a step of the judge's joined with the operator's
+    # own words is theirs, and labelling it would claim the operator's text was generated.
+    marks = [(item.get("display") or {}).get("daedalus.goal") for item in items]
     if items and all(marks):
-        merged["daedalus.autopilot"] = marks[-1]
+        merged["daedalus.goal"] = marks[-1]
     # A visitor's mark likewise only when every item is a visitor's: words joined with the operator's are
     # not the visitor's alone, and the label would hide that the operator wrote some of them.
     visits = [(item.get("display") or {}).get(VISITOR_KEY) for item in items]

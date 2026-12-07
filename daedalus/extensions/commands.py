@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from daedalus.config import NO_MODEL_MESSAGE, REASONING_EFFORTS
 from daedalus.doctor import DoctorContext, render_text, run_checks
 from daedalus.extensions.notifications import format_entries
+from daedalus.extensions.session_goal import Refused as GoalRefused
 from daedalus.host import standing
 from daedalus.host.config_validation import ConfigConflict, patched
 from daedalus.host.prompts import DEFAULT_RULES
@@ -46,6 +47,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("model", "[preset | provider/model | default]", "the model for this session (no argument: list)"),
     CommandSpec("thinking", "on|off|low|medium|high|xhigh", "thinking for this session"),
     CommandSpec("yagni", "[on|off]", "YAGNI rules for this session: the smallest change that does the job (no argument: switch)"),
+    CommandSpec("goal", "<objective> | pause | resume | clear", "work on until a judge finds the goal reached (no argument: show it)"),
     CommandSpec("rename", "<title>", "rename this session and its topic"),
     CommandSpec("cap", "<usd | none>", "spend cap for this session over all of its runs"),
     CommandSpec("allow", "<key>", "let one call the policy refused through, once (the key is in the refusal)", confirm=True),
@@ -82,6 +84,7 @@ the refusal specific instead of "unknown command"."""
 
 NEEDS_EXTENSION: dict[str, str] = {
     "loop": "loops",
+    "goal": "session_goal",
     "inbox": "inbox",
     "board": "board",
     "schedules": "scheduler",
@@ -165,6 +168,11 @@ async def run_command(app: Application, session_id: str, line: str) -> str:  # n
         return f"🧹 History cleared: {result['dropped']} message(s) left the working history. The project files, the brief and the session's settings stay; the transcript keeps the old turns."
     if name == "stop":
         return "Stopping…" if await manager.stop(session_id) else "Nothing is running in this session."
+    if name == "goal":
+        try:
+            return await app.extensions["session_goal"].command(session_id, args, via="app")
+        except GoalRefused as exc:
+            raise ValueError(str(exc)) from None
 
     # -- what the session runs with -------------------------------------------------
     if name == "model":

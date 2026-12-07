@@ -105,6 +105,7 @@ HELP_TAIL = """/main — the main orchestrator: in a group it lives in General; 
 /schedules · /schedule run|on|off|delete &lt;id&gt; — scheduled tasks
 /inbox [all|clear] · /heartbeat [on|off|run] · /doctor · /intents — inbox, the periodic check, health, standing intents
 /yagni [on|off] — the smallest change that does the job
+/goal &lt;objective&gt; | pause | resume | clear — work on until a judge finds the goal reached (no argument: show it)
 /secret &lt;name&gt; &lt;value&gt; — hand this session a password or key to use without reading it; the message is deleted
 /board [all] · /peer here &lt;name&gt;|list|forget &lt;name&gt; — the task board; name this session as a peer other sessions can ask
 /approval manual|auto · /verbosity 0|1|2 — self-change approval, chat detail
@@ -1094,7 +1095,7 @@ class TelegramFront:
         r.message.register(self.cmd_settings, Command("settings"))
         r.message.register(self.cmd_bind, Command("bind"))
         r.message.register(self.cmd_detach, Command("detach"))
-        r.message.register(self.cmd_operator, Command("rebuild", "rollback", "panic", "schedules", "verbosity", "approval", "balance", "schedule", "inbox", "heartbeat", "doctor", "intents", "board", "peer", "allow", "devices"))
+        r.message.register(self.cmd_operator, Command("rebuild", "rollback", "panic", "schedules", "verbosity", "approval", "balance", "schedule", "inbox", "heartbeat", "doctor", "intents", "board", "peer", "allow", "devices", "goal"))
         r.message.register(self.cmd_yagni, Command("yagni"))
         r.message.register(self.cmd_secret, Command("secret"))
         r.message.register(

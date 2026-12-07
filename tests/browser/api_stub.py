@@ -833,6 +833,21 @@ GATES: dict[str, object] = {
 PAGES = PagesStub()
 """The custom page a shown-page card reads (``GET /api/pages/orders``)."""
 
+GOALS: dict[str, dict[str, object]] = {}
+"""The goal of each session a check set, kept for the run of the page like the host's row."""
+
+
+def stub_goal(objective: str, **over: object) -> dict[str, object]:
+    """A goal as the host's view has it: active, a turn into its twenty, set a quarter of an hour ago."""
+    started = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 14 * 60))
+    goal: dict[str, object] = {
+        "id": "g-stub", "objective": objective, "status": "active", "note": "", "turns": 0, "max_turns": 20, "max_minutes": 180, "usd_cap": 5.0,
+        "spent_usd": 0.0, "started_at": started, "created_at": started, "ended_at": None, "waiting": False, "working": False,
+    }
+    goal.update(over)
+    return goal
+
+
 WIDGET_VALUES: dict[tuple[str, str], dict[str, object]] = {}
 """What the widgets in a conversation keep, by session and call, for as long as the harness runs:
 a reload of the app finds the values a widget wrote before it, as the host would."""
@@ -2433,14 +2448,26 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         # "Bypass all checks" in the toggles menu: on or off as asked, and the refusals that stay.
         on = bool(body.get("on")) if isinstance(body, dict) else False
         return 200, "application/json", json.dumps({"bypass": on, "keeps": ["host.installation", "host.own_containers", "egress.sealed_port"]})
-    if len(parts) == 5 and parts[2] == "sessions" and parts[4] == "autopilot":
-        # The session's autopilot switch, in the toggles menu: on as asked, the installation's master switch on.
-        on = bool(body.get("on")) if method.upper() == "POST" and isinstance(body, dict) else False
-        return 200, "application/json", json.dumps({"on": on, "enabled": True, "eligible": True, "used": 0, "allowed": 3})
-    if method.upper() == "GET" and path == "/api/autopilot":
-        # What Settings → Chat shows under the autopilot settings: the day's spend and verdicts.
-        return 200, "application/json", json.dumps({"enabled": False, "preset": "", "max_continuations": 3, "usd_per_day": 0.2, "spent_today": 0.012,
-                                                    "verdicts_today": {"continue": 4, "done": 2, "choice": 1}, "skipped_today": 3, "sessions_on": 2})
+    if len(parts) >= 5 and parts[2] == "sessions" and parts[4] == "goal":
+        # The chat's goal: read, set, paused, resumed and cleared. The stub keeps one goal a session, so a
+        # button pressed in a check draws the host's answer the way the real host gives it.
+        sid = parts[3]
+        verb = method.upper()
+        held = GOALS.get(sid)
+        if verb == "POST" and len(parts) == 5 and isinstance(body, dict):
+            held = GOALS[sid] = stub_goal(str(body.get("objective") or ""))
+        elif verb == "POST" and len(parts) == 6 and held is not None and parts[5] == "pause" and held["status"] == "active":
+            held.update(status="paused", note="paused by you", working=False, waiting=False)
+        elif verb == "POST" and len(parts) == 6 and held is not None and parts[5] == "resume" and held["status"] != "active":
+            held.update(status="active", note="", turns=0, ended_at=None)
+        elif verb == "DELETE":
+            GOALS.pop(sid, None)
+            held = None
+        return 200, "application/json", json.dumps({"goal": held})
+    if method.upper() == "GET" and path == "/api/goals":
+        # What Settings → Chat shows under the goal's settings: the judge's spend today and its verdicts.
+        return 200, "application/json", json.dumps({"preset": "", "usd_per_day": 0.2, "spent_today": 0.012,
+                                                    "verdicts_today": {"continue": 4, "done": 2, "impossible": 1, "ask": 1}, "active": 2})
     if path == "/api/user-style" and method.upper() in ("GET", "DELETE"):
         # The style profile learned from the operator's messages, shown in Settings → Chat; Forget empties it.
         summary = "" if method.upper() == "DELETE" else "Writes short, direct requests in Russian.\nCorrects verbosity: wants answers without bullet lists.\nPrefers the agent to run the tests itself."

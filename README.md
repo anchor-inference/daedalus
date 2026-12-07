@@ -27,6 +27,10 @@ the release notes before you upgrade. MIT licensed.
   watch the browser live and take over at any moment.
 - **Research something and get a file back.** It searches the web, reads pages and PDFs, compares
   what it found and sends you a report or a table to download.
+- **Give a chat a goal and let it finish.** `/goal all the parser's tests pass` sets what the work
+  is for; after every turn a small model judges whether the goal is reached, and while it is not the
+  agent goes on by itself, until it is done, out of reach, or at a limit on turns, time or spend.
+  Questions and approvals still wait for you.
 - **Let it work on a schedule.** "Every morning, check these three pages and tell me what changed":
   scheduled tasks and loops run on their own, within the daily spending limit you set.
 - **Point it at a folder of your own.** Add a project folder and the agents you start there work in

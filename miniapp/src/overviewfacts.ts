@@ -169,13 +169,6 @@ export function privateDiff(isPrivate: boolean | undefined): Difference | null {
   return isPrivate ? { id: "private", icon: "eyeoff", name: t("panel.ov.diff.private"), value: t("panel.ov.diff.private.value"), rank: SET, target: null } : null;
 }
 
-/** Autopilot. Default: off. On, it answers the agent's questions and continues for the operator; held
- *  off by the setting for the whole app, it says so. Switched in the composer, not in Details. */
-export function autopilotDiff(autopilot: SessionDetail["autopilot"]): Difference | null {
-  if (!autopilot?.on) return null;
-  return { id: "autopilot", icon: "ffwd", name: t("composer.autopilot"), value: autopilot.enabled ? t("panel.ov.diff.autopilot", { used: autopilot.used, allowed: autopilot.allowed }) : t("composer.autopilot.disabled"), tone: autopilot.enabled ? "live" : "attn", rank: SET, target: null };
-}
-
 /** YAGNI. Default: off. Switched in the composer. */
 export function yagniDiff(yagni: boolean | undefined): Difference | null {
   return yagni ? { id: "yagni", icon: "bulb", name: t("composer.yagni"), value: t("panel.ov.diff.yagni"), rank: SET, target: null } : null;
@@ -207,7 +200,6 @@ export function differences(input: DifferenceInput): Difference[] {
     input.conductor ? null : loopDiff(detail.loop),
     schedulesDiff(input.schedules),
     placeDiff(detail.env, detail.workspace, input.moving),
-    autopilotDiff(detail.autopilot),
     yagniDiff(detail.yagni),
     privateDiff(detail.private),
     grantsDiff(input.standing),

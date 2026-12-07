@@ -788,7 +788,7 @@ SETTINGS = {
     # memory's sorting off, the summary and titles on the chat's own model).
     "background_roles": [
         {"id": "guess", "setting": "assist.predict_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0, "before": "claude-opus-5"},
-        {"id": "autopilot", "setting": "autopilot.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0},
+        {"id": "goal", "setting": "goal.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "translation", "setting": "translation.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "cheapest", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "translation_fallback", "setting": "translation.fallback_preset", "preset": "gpt-5.6-luna", "label": "GPT-5.6 Luna", "chosen_by": "cheapest", "billing": "subscription", "usd_per_mtok": 0.4},
         {"id": "review", "setting": "action_rules.review_preset", "preset": "claude-opus-5", "label": "Claude Opus 5", "chosen_by": "setting", "billing": "subscription", "usd_per_mtok": 25.0, "before": ""},
@@ -1299,6 +1299,10 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         PROPOSALS.empty = bool(getattr(stub, "proposals_empty", False) or getattr(stub, "inbox_empty", False))
         if fulfil_shared(route):
             return None
+    # A chat's goal answers its pause, resume and clear with the goal as it now stands, which the strip
+    # draws at once; a bare "ok" from the catch-all below would leave the strip saying what it said before.
+    if (rel == "/api/goals" or (rel.startswith("/api/sessions/") and rel.split("/")[4:5] == ["goal"])) and fulfil_shared(route):
+        return None
     # Atlas answers its writes by what was sent (a drop, a patch, an undo), so they go to its stub
     # before the catch-all below that answers every other write with a bare "ok".
     if rel.startswith("/api/atlas/") and fulfil_shared(route):
@@ -3523,7 +3527,7 @@ def run_browser() -> int:
 
 
 def open_toggles(page: Page) -> None:
-    """The composer's access chip, opened: full access, YAGNI and autopilot, and the agent's language."""
+    """The composer's access chip, opened: full access, YAGNI, and the agent's language."""
     if not page.locator(".composer .composer-access").is_visible():
         open_phone_composer(page)
     page.locator(".composer .composer-access").click()

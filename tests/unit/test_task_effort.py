@@ -125,7 +125,7 @@ async def test_the_translator_sends_its_effort(manager: SessionManager, monkeypa
 
 
 async def test_the_next_message_guess_passes_its_effort(manager: SessionManager) -> None:
-    """The autopilot judge's is held in ``test_autopilot.py``, where its fixture lives."""
+    """The goal judge's is held in ``test_session_goal.py``, where its fixture lives."""
     from daedalus.host.predict import Predictor
 
     efforts: list[str] = []

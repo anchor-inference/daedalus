@@ -11,8 +11,8 @@ A guess is kept for the message it follows, so the app asking twice costs one ca
 
 The guess also carries the operator's style profile (:mod:`daedalus.host.user_style`): it reads it,
 and when operator messages arrived since the profile last learned, the same call returns the profile
-updated — no request of its own. The autopilot judge (:mod:`daedalus.host.autopilot`) is this guess
-made explicit, and reads the conversation through the same :func:`conversation_lines`.
+updated — no request of its own. The judge of a chat's goal (:mod:`daedalus.host.goal_judge`) reads the
+conversation through the same :func:`conversation_lines`.
 """
 
 from __future__ import annotations
@@ -59,8 +59,8 @@ LEARN_TOKENS = 900
 OFFERED_KEPT = 50
 """Recent guesses remembered, so a guess accepted and sent unchanged is not learned as the operator's."""
 
-AUTOPILOT_ORIGIN = "autopilot"
-"""The origin of a turn autopilot started on the operator's behalf. The tail names it as such, so
+GOAL_ORIGIN = "goal"
+"""The origin of a turn a chat's goal started with its judge's step. The tail names it as such, so
 neither the guess nor the judge reads it as something the operator said."""
 
 
@@ -93,7 +93,7 @@ async def spent_today(db: Any, purpose: str) -> float:
 
 
 async def conversation_lines(manager: Any, session_id: str, *, tail: int = TAIL_MESSAGES) -> list[str]:
-    """The end of a conversation as a helper reads it: ``Operator:``, ``Autopilot:``, ``Guest:`` and ``Agent:``
+    """The end of a conversation as a helper reads it: ``Operator:``, ``Goal step:``, ``Guest:`` and ``Agent:``
     lines, each clipped, the host's notes and the core's own nudges left out, and anything secret-shaped
     masked the way the logs mask it — a helper's request goes to a model like any other.
 
@@ -125,7 +125,7 @@ async def conversation_lines(manager: Any, session_id: str, *, tail: int = TAIL_
                 # guessed on as the operator's and judged with the operator's authority.
                 lines.append(f"Visitor (holds a live link; not the operator): {redact(text[:OPERATOR_CHARS])}")
                 continue
-            who = "Autopilot" if origin == AUTOPILOT_ORIGIN else "Operator"
+            who = "Goal step" if origin == GOAL_ORIGIN else "Operator"
             lines.append(f"{who}: {redact(text[:OPERATOR_CHARS])}")
     return lines[-tail:]
 
@@ -238,4 +238,4 @@ class Predictor:
         )
 
 
-__all__ = ["AUTOPILOT_ORIGIN", "PROMPT", "PURPOSE", "Predictor", "clean", "conversation_lines", "helper_preset", "spent_today"]
+__all__ = ["GOAL_ORIGIN", "PROMPT", "PURPOSE", "Predictor", "clean", "conversation_lines", "helper_preset", "spent_today"]

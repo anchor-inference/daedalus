@@ -87,8 +87,8 @@
     {
       "id": "chat", "group": "autonomy", "icon": "inbox",
       "title": { "en": "Chat", "ru": "Чат" },
-      "about": { "en": "How the chat helps you: the suggested next message, autopilot, and the profile of how you write.", "ru": "Как чат помогает: подсказка следующего сообщения, автопилот и профиль того, как вы пишете." },
-      "synonyms": ["chat", "autopilot", "suggestion", "predict", "чат", "автопилот", "подсказка"]
+      "about": { "en": "How the chat helps you: the suggested next message, goals that keep the work going, and the profile of how you write.", "ru": "Как чат помогает: подсказка следующего сообщения, цели, которые ведут работу дальше, и профиль того, как вы пишете." },
+      "synonyms": ["chat", "goal", "/goal", "suggestion", "predict", "чат", "цель", "подсказка"]
     },
     {
       "id": "rules", "group": "autonomy", "icon": "pen",
@@ -1065,27 +1065,45 @@
       "synonyms": ["answer style", "rich answers", "plain answers", "cards", "formatting", "rich", "plain", "formulas", "pictures in answers", "оформление", "оформление ответов", "насыщенное", "насыщенные ответы", "карточки", "простое", "простые ответы", "форматирование", "формулы"]
     },
     {
-      "section": "chat", "anchor": "autopilot.enabled", "config": "autopilot.enabled",
-      "title": { "en": "Autopilot", "ru": "Автопилот" },
-      "about": { "en": "After a turn of a chat with autopilot on, a small model decides whether the work goes on by itself, is done or needs you. Each chat switches it on in its mode menu.", "ru": "После хода чата с включённым автопилотом небольшая модель решает: продолжить самому, сообщить о готовности или спросить вас. Каждый чат включает его в меню режима." },
-      "synonyms": ["autopilot", "auto continue", "continue automatically", "judge", "автопилот", "автопродолжение", "продолжать само"]
+      "section": "chat", "anchor": "goal.preset", "config": "goal.preset",
+      "title": { "en": "Model that judges goals", "ru": "Модель-судья целей" },
+      "about": { "en": "After each turn of a chat with a goal (/goal), this model decides whether the goal is reached, out of reach, needs you, or the work goes on.", "ru": "После каждого хода чата с целью (/goal) эта модель решает: цель достигнута, недостижима, нужен ваш ответ или работа идёт дальше." },
+      "synonyms": ["goal", "/goal", "judge", "auto continue", "keep going", "цель", "судья", "автопродолжение"]
     },
     {
-      "section": "chat", "anchor": "autopilot.max_continuations", "config": "autopilot.max_continuations",
-      "title": { "en": "Autopilot turns after your message", "ru": "Ходов автопилота после вашего сообщения" },
-      "about": { "en": "How many turns autopilot may start by itself before it waits for you again.", "ru": "Сколько ходов автопилот может начать сам, прежде чем снова дождаться вас." },
-      "synonyms": ["autopilot limit", "continuations", "лимит автопилота", "продолжения"]
+      "section": "chat", "anchor": "goal.max_turns", "config": "goal.max_turns",
+      "title": { "en": "Goal turns by itself", "ru": "Ходов цели без вас" },
+      "about": { "en": "How many turns one goal may start by itself before it stops; Resume gives it as many again.", "ru": "Сколько ходов одна цель может начать сама, прежде чем остановиться; «Продолжить» даёт столько же снова." },
+      "synonyms": ["goal limit", "turns", "continuations", "лимит цели", "ходы"]
     },
     {
-      "section": "chat", "anchor": "autopilot.usd_per_day", "config": "autopilot.usd_per_day",
-      "title": { "en": "Autopilot daily allowance", "ru": "Дневной лимит автопилота" },
-      "about": { "en": "What autopilot's deciding calls may cost in a day; today's spend is shown beside it.", "ru": "Сколько решающие запросы автопилота могут стоить за день; сегодняшний расход показан рядом." },
-      "synonyms": ["autopilot budget", "autopilot cost", "бюджет автопилота", "расход автопилота"]
+      "section": "chat", "anchor": "goal.max_minutes", "config": "goal.max_minutes",
+      "title": { "en": "Goal time limit", "ru": "Предел цели по времени" },
+      "about": { "en": "How many minutes one goal may keep the work going from when it was set or resumed.", "ru": "Сколько минут одна цель может вести работу с момента, как её поставили или возобновили." },
+      "synonyms": ["goal time", "minutes", "время цели", "минуты"]
+    },
+    {
+      "section": "chat", "anchor": "goal.usd_per_goal", "config": "goal.usd_per_goal",
+      "title": { "en": "Spend per goal", "ru": "Расход на цель" },
+      "about": { "en": "What a chat's model calls may cost while one goal goes on; free and plan models never reach it.", "ru": "Сколько могут стоить запросы чата, пока идёт одна цель; бесплатные модели и модели по подписке сюда не доходят." },
+      "synonyms": ["goal budget", "goal cost", "бюджет цели", "расход цели"]
+    },
+    {
+      "section": "chat", "anchor": "goal.stall_turns", "config": "goal.stall_turns",
+      "title": { "en": "Goal turns without a tool", "ru": "Ходов цели без инструментов" },
+      "about": { "en": "How many of a goal's own turns in a row may call no tool before it stops as stalled.", "ru": "Сколько ходов цели подряд могут пройти без инструментов, прежде чем она остановится как застрявшая." },
+      "synonyms": ["stall", "stalled", "no progress", "застряла", "нет прогресса"]
+    },
+    {
+      "section": "chat", "anchor": "goal.usd_per_day", "config": "goal.usd_per_day",
+      "title": { "en": "Goal judge's daily allowance", "ru": "Дневной лимит судьи целей" },
+      "about": { "en": "What the goal judge's calls may cost in a day; today's spend is shown beside it.", "ru": "Сколько запросы судьи целей могут стоить за день; сегодняшний расход показан рядом." },
+      "synonyms": ["goal judge budget", "judge cost", "бюджет судьи", "расход судьи"]
     },
     {
       "section": "chat", "anchor": "user_style", "config": null,
       "title": { "en": "How you write", "ru": "Как вы пишете" },
-      "about": { "en": "The style profile learned from your own messages, read by the suggestion, the prompt coach and autopilot; view it or forget it.", "ru": "Портрет стиля, изученный по вашим сообщениям; его читают подсказка, тренер промптов и автопилот. Здесь его можно посмотреть или забыть." },
+      "about": { "en": "The style profile learned from your own messages, read by the suggestion, the prompt coach and the goal's judge; view it or forget it.", "ru": "Портрет стиля, изученный по вашим сообщениям; его читают подсказка, тренер промптов и судья цели. Здесь его можно посмотреть или забыть." },
       "synonyms": ["style", "writing style", "profile", "preferences", "стиль", "манера письма", "портрет", "предпочтения"]
     },
     {
