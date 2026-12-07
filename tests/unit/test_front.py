@@ -470,3 +470,41 @@ async def test_a_touched_runs_card_in_telegram_offers_what_the_apps_does(front: 
     rows = approval_rows(sid, key, front.manager.server_of(sid, key))
     assert [label for row in rows for label, _ in row] == ["✅ Allow once", "✖ Leave refused"]
     assert len(approval_rows(sid, key, "phone")) > 1, "and an untouched one still has the server's row"
+
+
+async def test_a_tidied_voice_note_offers_the_original_and_sends_the_one_shown(front: TelegramFront, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from daedalus.host.session_runner import Attachment  # noqa: PLC0415
+    from daedalus.speech import tidy  # noqa: PLC0415
+    from daedalus.transport.telegram import front as front_module  # noqa: PLC0415
+
+    async def heard(*_: Any, **__: Any) -> str:
+        return "ну вот релиз в пятницу"
+
+    async def tidied(manager: Any, text: str, **kw: Any) -> tidy.Tidied:
+        return tidy.Tidied("Релиз в пятницу.", "Flash")
+
+    monkeypatch.setattr(front_module, "transcribe_recording", heard)
+    monkeypatch.setattr(tidy, "tidy", tidied)
+    front.config.asr.cleanup = True
+    state = await front.manager.create_session("talk")
+    audio = tmp_path / "voice.oga"
+    audio.write_bytes(b"OggS")
+    replies: list[tuple[str, Any]] = []
+
+    async def reply(text: str, reply_markup: Any = None, **_: Any) -> None:
+        replies.append((text, reply_markup))
+
+    message = SimpleNamespace(voice=SimpleNamespace(duration=5), audio=None, chat=SimpleNamespace(id=OWNER), message_thread_id=None, reply=reply)
+    assert await front._voice_to_text(message, state, Attachment(path=audio, mime_type="audio/ogg", name="voice.oga"), "")  # type: ignore[arg-type]
+    text, keyboard = replies[-1]
+    assert "Релиз в пятницу." in text and "ну вот" not in text
+    labels = [[button.callback_data.rsplit(":", 1)[-1] for button in row] for row in keyboard.inline_keyboard]
+    assert labels == [["go", "no"], ["or"]], "send, discard, and the original"
+    token = keyboard.inline_keyboard[0][0].callback_data.split(":")[1]
+
+    edited: list[str] = []
+    await front._on_voice_decision(_press(f"vc:{token}:or", edited), ["vc", token, "or"])
+    assert any("ну вот релиз в пятницу" in line for line in edited), edited
+    await front._on_voice_decision(_press(f"vc:{token}:go", edited), ["vc", token, "go"])
+    await grows_to(front.submitted, 1, "the voice note's words")  # type: ignore[attr-defined]
+    assert "ну вот релиз в пятницу" in front.submitted[0][1], "the original was showing, so the original is what went"  # type: ignore[attr-defined]

@@ -2547,7 +2547,9 @@ export type Settings = {
   /** A project orchestrator's defaults. `strongest` is what an empty `preset` means, sent by the host. */
   orchestrator?: { preset: string; effort?: string; strongest?: string };
   dispatcher?: { preset: string; effort?: string; middle?: string; stalled_minutes?: number };
-  asr: { provider: string; url: string; api_key: string; api_key_set?: boolean; model: string; language: string; timeout_seconds: number; max_seconds: number; autosend: boolean; transcriber?: string; fallback?: string; chunk_seconds?: number };
+  asr: { provider: string; url: string; api_key: string; api_key_set?: boolean; model: string; language: string; timeout_seconds: number; max_seconds: number; autosend: boolean; transcriber?: string; fallback?: string; chunk_seconds?: number;
+    /** Tidying a transcript before it is shown, by a model chosen here ("" chosen by price), with its effort. */
+    cleanup?: boolean; cleanup_preset?: string; cleanup_effort?: string };
   tools: {
     web: { fetch_timeout_seconds: number; proxy: string; user_agent: string; fetch_max_chars: number; search: WebSearchConf };
     exec: { max_output_chars: number; background_after_seconds: number };
@@ -2578,7 +2580,7 @@ export type Settings = {
   /** The sidebar's pinned rows and its More launcher (navconfig.ts reads it). Missing on an older host. */
   navigation?: NavConfig;
   /** The helpers around the operator's messages; absent from a host older than them. */
-  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number; auto_usd_per_mtok?: number };
+  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number; auto_usd_per_mtok?: number; meeting_preset?: string; meeting_effort?: string };
   /** Autopilot: the master switch, the judge's model, the turns after one message, the daily allowance. */
   autopilot?: { enabled: boolean; preset?: string; effort?: string; max_continuations: number; usd_per_day: number };
   /** Talking to the agent in another language: the operator's own, the default for the agent, the

@@ -1506,6 +1506,15 @@ class AsrConfig(BaseModel):
     """A recording longer than this goes to the endpoint in pieces of at most this length, cut in the
     pauses. The hosted endpoint in use refuses anything over five minutes, and anything over about ten
     megabytes, with a bare HTTP 400; three minutes of the site's 16 kHz recording is under six."""
+    cleanup: bool = False
+    """Whether a transcript is tidied by a model before anyone reads it: punctuation, paragraphs, the fillers and
+    false starts taken out, in the speaker's own language and words (:mod:`daedalus.speech.tidy`). Off by
+    default: it is one more model call on every voice note, and a recogniser's raw words were what dictation
+    always gave."""
+    cleanup_preset: str = ""
+    """The model that tidies; empty = chosen by price (:mod:`daedalus.host.helper_models`)."""
+    cleanup_effort: TaskEffort = ""
+    """How hard it thinks. Empty is no thinking: tidying is a careful copy, not a problem to reason about."""
 
 
 class SttConfig(BaseModel):
@@ -1798,6 +1807,11 @@ class AssistConfig(BaseModel):
     """The longest recording made into meeting notes. Longer than a voice note's limit, since a
     meeting is the reason the feature exists, and still bounded so one upload cannot occupy the
     transcriber for a day."""
+    meeting_preset: str = ""
+    """The model that writes meeting notes; empty = the conversation's own model, which is what the operator
+    chose to read long text for that session."""
+    meeting_effort: TaskEffort = ""
+    """How hard the notes' model thinks; empty is no thinking."""
 
 
 class TranslationConfig(BaseModel):

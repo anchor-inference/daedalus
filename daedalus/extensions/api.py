@@ -238,7 +238,7 @@ from daedalus.security import redact
 from daedalus.speech import catalog as speech_catalog
 from daedalus.speech import models as speech_models
 from daedalus.speech import service as speech_service
-from daedalus.speech import tts_catalog
+from daedalus.speech import tidy, tts_catalog
 from daedalus.speech.embedding_catalog import MODEL as SEARCH_MODEL
 from daedalus.speech.engine import CACHE as ENGINE_CACHE
 from daedalus.speech.engine import SAMPLE_RATE, SpeechError, clamp_rate
@@ -3641,13 +3641,17 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "local": app.speech.state(),
         }
 
-    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str, *, local_only: bool = False) -> dict[str, Any]:
+    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str, *, local_only: bool = False, session_id: str | None = None, tidy_words: bool = True) -> dict[str, Any]:
         """A recording from the site's microphone → its words, marked as a transcript, for a composer.
 
         A recording that could not be transcribed is kept in ``kept``, not deleted: the error names
         it, and a retry sends that name instead of the audio again. A long voice note used to be lost
         whole to one refusal from the endpoint; now nothing the operator said leaves this host's disk
         until its words have.
+
+        With ``[asr] cleanup`` on, the words are tidied first and the raw ones ride beside them (``raw``,
+        ``raw_text``), so the composer can give back what the recogniser heard. Not for a live link's
+        visitor: tidying is a model call on the operator's account that the link's spending does not count.
         """
         if not recogniser_available(app.speech, app.config):
             raise refusal(409, "speech-to-text is not set up (Settings → Voice input)", SPEECH_RECOGNITION)
@@ -3682,7 +3686,14 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             logger.warning("voice note %s kept after a failed transcription: %s", target.name, exc)
             raise HTTPException(502, {"message": str(exc), "recording": target.name}) from exc
         target.unlink(missing_ok=True)
-        return {"transcript": transcript, "text": voice_note_text(transcript), "autosend": app.config.asr.autosend}
+        heard: dict[str, Any] = {"transcript": transcript, "text": voice_note_text(transcript), "autosend": app.config.asr.autosend}
+        if app.config.asr.cleanup and tidy_words:
+            tidied = await tidy.tidy(manager, transcript, session_id=session_id)
+            if tidied.model:
+                heard.update(transcript=tidied.text, text=voice_note_text(tidied.text), raw=transcript, raw_text=voice_note_text(transcript), tidied_by=tidied.model)
+            if tidied.error:
+                heard["tidy_error"] = tidied.error
+        return heard
 
     def forget_kept(kept: Path, recording: str) -> dict[str, Any]:
         if not KEPT_NAME.fullmatch(recording):
@@ -3718,14 +3729,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         note refused when nothing else can hear it. Before, it ran outside the link's spend whatever the
         link said."""
         local_only = False
-        if _.get("via") == "share":
+        visitor = _.get("via") == "share"
+        if visitor:
             row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
             policy = share_policy.parse(row["policy"] if row is not None else None)
             local_only = policy.get("budget_usd") is not None and policy.get("allow_unpriced") is False
             if local_only and not any(who.kind != CLOUD for who in note_transcribers(app.speech, app.config)):
                 raise HTTPException(403, {"message": "this link counts what it spends and the speech-to-text service has no known price; type the message instead",
                                           "code": "unpriced"})
-        return await transcribe_into(await session_recordings(session_id), audio, recording, local_only=local_only)
+        return await transcribe_into(await session_recordings(session_id), audio, recording, local_only=local_only, session_id=session_id, tidy_words=not visitor)
 
     @api.delete("/api/sessions/{session_id}/transcribe/{recording}")
     async def forget_recording(session_id: str, recording: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

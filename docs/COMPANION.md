@@ -173,3 +173,14 @@ local model downloaded under the same section (no key, nothing leaves the machin
 OpenAI-compatible `/audio/transcriptions` endpoint. Nothing on the companion page changes it. The
 agent can switch it for you with `SettingsChange` — `{"asr": {"transcriber": "gigaam-ru"}}` for a
 downloaded local model, `"cloud"` for the endpoint — once the model is installed.
+
+What a model then makes of the words is under **Settings → Transcripts**
+([/app/settings/transcripts](/app/settings/transcripts)). `asr.cleanup` (off by default) has the model in
+`asr.cleanup_preset` (empty: the cheapest capable one) tidy every transcript before it is read:
+punctuation, paragraphs, no fillers or false starts, in the speaker's language and with nothing added; the
+words as recognised stay one press away above the field and under the Telegram reply. A recording that runs
+past a minute in a chat is a long one: it is heard in pieces with its progress shown, its words still go
+into the field, and **Meeting notes** (offered on the recording bar from that minute, and again once the
+words are in) has `assist.meeting_preset` (empty: the chat's own model) write a Markdown note — summary,
+decisions, action items, open questions, the transcript folded away — that opens to be read over and saved
+into the chat's Notes.

@@ -4,6 +4,11 @@
 // While recording, the pill is one bar: ✕ throws the recording away, the waveform scrolls in from the
 // right, ■ stops and puts the words in the field to be read over, and ↑ stops and sends at once. The
 // words always land after whatever was already typed. See voicenote.ts for the machine and the rule.
+//
+// A recording that ran past a minute in a session is a long one: it goes to the meeting hook
+// (meeting.tsx), which sends it as a job and shows its progress, and its words land the same way when
+// they are in. From that minute on the bar offers Meeting notes; pressed, the recording's note is
+// written as soon as its words are in.
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, AsrStatus } from "./api";
@@ -12,6 +17,7 @@ import { t } from "./i18n";
 import { errorText, haptic } from "./ui";
 import { blobToWav } from "./wav";
 import { IDLE, NoteState, clock, forgetNote, keepNote, keptNote, noteStep, readRefusal, recordingName } from "./voicenote";
+import { MEETING_AFTER_SECONDS } from "./meeting";
 
 /** How many level samples the bar remembers: more than the widest bar can draw. */
 const LEVELS = 400;
@@ -29,10 +35,10 @@ export type VoiceNote = {
   retry: () => void;
   attach: () => void;
   discard: () => void;
-  /** Whether the recording becomes meeting notes when it stops; offered only where a session keeps them. */
+  /** Whether the recording's meeting notes are written when it stops; offered only where a session keeps them. */
   meeting: boolean;
   canMeet: boolean;
-  /** Turn the recording under way into a meeting: no dictation limit, and notes when it stops. */
+  /** Ask for the recording's meeting notes, or take the request back. */
   toMeeting: () => void;
 };
 
@@ -44,9 +50,6 @@ export function onMicRefused(handler: (() => void) | null): void {
   micRefused = handler;
 }
 
-/** How long a recording runs before the bar offers to make it a meeting rather than dictation. */
-export const MEETING_AFTER_SECONDS = 60;
-
 /** Where a note is heard: its session's, or the host's own for the start page, which has none yet. */
 export function transcribeUrl(sessionId: string): string {
   return sessionId ? `/api/sessions/${sessionId}/transcribe` : "/api/transcribe";
@@ -57,20 +60,23 @@ type Options = {
    *  It also names the note kept in this browser, so the start page keeps its own. */
   sessionId: string;
   asr: AsrStatus | null | undefined;
-  /** The words, marked as a transcript, and whether they go out at once. */
-  onWords: (text: string, send: boolean) => void;
+  /** The words, marked as a transcript, whether they go out at once, and the recogniser's own words with
+   *  the model that tidied them when they were tidied. */
+  onWords: (text: string, send: boolean, raw: string, by: string) => void;
   /** The recording as a file in the pill, for when the operator gives up on the words. */
   onAttach: (file: File) => void;
-  /** The recording as a meeting to make notes from; absent where there is no session to keep them in. */
-  onMeeting?: (file: File) => void;
+  /** A long recording, or one marked for notes, with whether its notes are wanted and its words go out at
+   *  once; absent on the start page, where there is no session to keep a job or a note in. */
+  onLong?: (blob: Blob, notes: boolean, send: boolean) => void;
   toast: (text: string) => void;
 };
 
-export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toast }: Options): VoiceNote {
+export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast }: Options): VoiceNote {
   const [state, dispatch] = useReducer(noteStep, IDLE);
   const [meeting, setMeeting] = useState(false);
   const meetingMode = useRef(false);
   const [startedAt, setStartedAt] = useState(0);
+  const began = useRef(0);
   const recorder = useRef<MediaRecorder | null>(null);
   const audio = useRef<Blob | null>(null);
   // What the recorder's last bytes are for when it stops: words, or only keeping (the operator left the
@@ -81,8 +87,8 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toa
   // Whether ↑ rather than ■ ended the recording; read when the recorder has delivered its last bytes.
   const sendOnStop = useRef(false);
   const meter = useRef<{ ctx: AudioContext; timer: number } | null>(null);
-  const live = useRef({ sessionId, onWords, onAttach, onMeeting, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 });
-  live.current = { sessionId, onWords, onAttach, onMeeting, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 };
+  const live = useRef({ sessionId, onWords, onAttach, onLong, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 });
+  live.current = { sessionId, onWords, onAttach, onLong, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 };
   const supported = typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
   const stopMeter = useCallback(() => {
@@ -142,11 +148,11 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toa
         haptic("error");
         return;
       }
-      const body = (await res.json()) as { text: string };
+      const body = (await res.json()) as { text: string; raw_text?: string; tidied_by?: string };
       await forgetNote(session);
       audio.current = null;
       dispatch({ type: "heard" });
-      live.current.onWords(body.text, send || live.current.autosend);
+      live.current.onWords(body.text, send || live.current.autosend, body.raw_text ?? "", body.tidied_by ?? "");
       haptic("success");
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -183,13 +189,16 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toa
       // Kept before anything is sent: whatever happens to the request, the recording outlives it.
       void keepNote(owner, { blob, error: "", kept: "", at: Date.now() });
       if (ending.current === "keep") return;
-      if (meetingMode.current && live.current.onMeeting) {
-        // A meeting goes to its notes, which upload the audio themselves; the note kept for dictation is let go.
+      const long = (Date.now() - began.current) / 1000 >= MEETING_AFTER_SECONDS;
+      if (live.current.onLong && (long || meetingMode.current)) {
+        // A long recording is the meeting hook's from here: it keeps its own copy of the audio until the
+        // words are in, sends it as a job and shows how far along it is, so the copy kept for dictation goes.
+        const notes = meetingMode.current;
         meetingMode.current = false;
         setMeeting(false);
         void forgetNote(owner);
         dispatch({ type: "cancel" });
-        live.current.onMeeting(new File([blob], recordingName(blob.type, new Date()), { type: blob.type || "audio/webm" }));
+        live.current.onLong(blob, notes, sendOnStop.current || live.current.autosend);
         return;
       }
       audio.current = blob;
@@ -217,7 +226,9 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toa
     }
     recorder.current = r;
     r.start(250);
-    setStartedAt(Date.now());
+    began.current = Date.now();
+    sendOnStop.current = false;
+    setStartedAt(began.current);
     dispatch({ type: "start" });
     haptic("light");
   }, [state.phase, stopMeter, transcribe]);
@@ -231,13 +242,15 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toa
     if (r.state !== "inactive") r.stop();
   }, []);
 
-  // The configured ceiling stops the recording and transcribes it; it used to throw it away. A
-  // meeting has no such ceiling here: the host refuses one longer than its own limit, with the reason.
+  // The configured ceiling stops the recording and transcribes it; it used to throw it away. In a
+  // session there is no such ceiling here: past a minute a recording is a long one, heard in pieces,
+  // and the host refuses one longer than its meeting limit with the reason. The start page keeps it.
+  const ceiling = !onLong;
   useEffect(() => {
-    if (state.phase !== "recording" || !live.current.maxSeconds || meeting) return;
+    if (state.phase !== "recording" || !live.current.maxSeconds || !ceiling) return;
     const timer = window.setTimeout(() => stop(false), Math.max(0, startedAt + live.current.maxSeconds * 1000 - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [state.phase, startedAt, stop, meeting]);
+  }, [state.phase, startedAt, stop, ceiling]);
 
   const cancel = useCallback(() => {
     meetingMode.current = false;
@@ -272,12 +285,12 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onMeeting, toa
   const discard = useCallback(() => letGo(state.kept), [letGo, state.kept]);
 
   const toMeeting = useCallback(() => {
-    if (!live.current.onMeeting) return;
-    meetingMode.current = true;
-    setMeeting(true);
+    if (!live.current.onLong) return;
+    meetingMode.current = !meetingMode.current;
+    setMeeting(meetingMode.current);
   }, []);
 
-  return { state, supported, startedAt, levels, start: () => void start(), stop, cancel, retry, attach, discard, meeting, canMeet: !!onMeeting, toMeeting };
+  return { state, supported, startedAt, levels, start: () => void start(), stop, cancel, retry, attach, discard, meeting, canMeet: !!onLong, toMeeting };
 }
 
 /** The microphone in the composer's row. It is there whether or not something is typed. */
@@ -309,9 +322,11 @@ export function VoiceBar({ note }: { note: VoiceNote }) {
         <div className="voicebar-busy" role="status"><span className="voicebar-spinner" aria-hidden />{t("voicenote.transcribing")}</div>
       )}
       {recording && <span className="voicebar-time" aria-label={t("voicenote.elapsed", { time: clock(seconds) })}>{clock(seconds)}</span>}
-      {recording && note.canMeet && (note.meeting
-        ? <span className="voicebar-meeting on" role="status">{t("meeting.recording")}</span>
-        : seconds >= MEETING_AFTER_SECONDS && <button type="button" className="btn small voicebar-meeting" onClick={note.toMeeting} title={t("meeting.turn.hint")}>{t("meeting.turn")}</button>)}
+      {recording && note.canMeet && (note.meeting || seconds >= MEETING_AFTER_SECONDS) && (
+        <button type="button" className={`btn small voicebar-meeting ${note.meeting ? "on" : ""}`} aria-pressed={note.meeting} onClick={note.toMeeting} title={t(note.meeting ? "meeting.turn.off" : "meeting.turn.hint")}>
+          {note.meeting && <Icon name="check" size={13} />}{t("meeting.turn")}
+        </button>
+      )}
       <button type="button" className="roundbtn voicebar-stop" onClick={() => note.stop(false)} disabled={!recording} aria-label={t("voicenote.stop")} title={t("voicenote.stop")}>
         <Icon name="stop" size={16} />
       </button>

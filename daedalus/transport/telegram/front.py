@@ -50,6 +50,7 @@ from daedalus.host.session_runner import TENANT, Attachment, SessionManager, Ses
 from daedalus.memory.curator import MemoryCurator
 from daedalus.memory.privacy import PRIVATE_KEY, is_private
 from daedalus.security.operator_secrets import SecretError
+from daedalus.speech import tidy
 from daedalus.speech.service import LocalSpeech, recogniser_available, transcribe_recording
 from daedalus.stores.sqlite import DeliveryLedger
 from daedalus.transport.telegram.markdown import app_links, markdown_to_html, split_message, strip_tags
@@ -176,6 +177,26 @@ FORCE_REPLY_MAX = 50
 """How many open "type your answer" prompts are remembered by the session that asked."""
 VOICE_PENDING_TTL_SECONDS = 2 * 3600
 VOICE_PENDING_MAX = 50
+
+
+@dataclass
+class HeardVoice:
+    """A transcribed voice note waiting for the operator's ✓/✗, or sent and still showing its words."""
+
+    session_id: str
+    text: str
+    """What the agent is sent: the tidy words when ``[asr] cleanup`` tidied them, else the recogniser's."""
+    raw_text: str
+    """The recogniser's own words, marked as a transcript; empty when nothing tidied them."""
+    attachment: Attachment
+    chat_id: int
+    thread_id: int
+    at: float
+    raw_shown: bool = False
+    """The operator asked for the original: it is what the message shows, and what ✓ sends."""
+    sent: bool = False
+
+
 SPEECH_MIME_TYPES = {"audio/ogg", "audio/opus", "audio/oga", "audio/wav", "audio/x-wav", "audio/webm"}
 RUN_REACTIONS = {"received": "👀", "steered": "✍", "completed": "🔥", "failed": "💔", "cancelled": "🫡", "awaiting": "🤔", "interrupted": "😴", "busy": "🤝"}
 HANDED_BACK_REASONS = {
@@ -555,8 +576,9 @@ class TelegramFront:
         self._topic_status: dict[str, str] = {}
         self._topic_status_tasks: dict[str, asyncio.Task[None]] = {}
         self._stale_counts: dict[tuple[int, int], int] = {}
-        self._voice_pending: dict[str, tuple[str, str, Attachment, int, int, float]] = {}
-        """Transcripts awaiting the operator's ✓/✗, by token; entries expire (VOICE_PENDING_TTL_SECONDS) and the dict is capped."""
+        self._voice_pending: dict[str, HeardVoice] = {}
+        """Transcripts awaiting the operator's ✓/✗ (or sent, and offering the original), by token; entries expire
+        (VOICE_PENDING_TTL_SECONDS) and the dict is capped."""
         self._meeting_pending: dict[str, tuple[str, Attachment, Message, str, float]] = {}
         """Audio files awaiting the operator's choice — meeting notes, a transcript, or the file as it is — by token,
         and finished notes awaiting a calendar day; expiring and capped as the transcripts are."""
@@ -2028,23 +2050,34 @@ class TelegramFront:
         except TranscriptionError as exc:
             await message.reply(f"🎙 could not transcribe ({exc}); the file is attached as is.")
             return False
+        raw = transcript
+        if self.config.asr.cleanup:
+            tidied = await tidy.tidy(self.manager, transcript, session_id=state.session.id)
+            transcript = tidied.text if tidied.model else transcript
         # The agent reads the words, marked as a transcript; the audio itself does not travel with them.
-        text = voice_note_text(transcript, caption)
-        if self.config.asr.autosend:
-            await message.reply(f"🎙 {transcript[:1000]}")
-            self._discard_audio(state, attachment)
-            await self._enqueue_text(state, message, text, None)
-            return True
+        heard = HeardVoice(state.session.id, voice_note_text(transcript, caption), voice_note_text(raw, caption) if raw != transcript else "",
+                           attachment, message.chat.id, message.message_thread_id or 0, time.monotonic())
         token = uuid.uuid4().hex[:8]
-        now = time.monotonic()
-        for stale in [k for k, v in self._voice_pending.items() if now - v[5] > VOICE_PENDING_TTL_SECONDS]:
-            self._voice_pending.pop(stale, None)
-        while len(self._voice_pending) >= VOICE_PENDING_MAX:
-            self._voice_pending.pop(next(iter(self._voice_pending)), None)
-        self._voice_pending[token] = (state.session.id, text, attachment, message.chat.id, message.message_thread_id or 0, now)
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✓ Send to the agent", callback_data=f"vc:{token}:go"), InlineKeyboardButton(text="✗ Discard", callback_data=f"vc:{token}:no")]])
-        await message.reply(f"🎙 I heard:\n\n{transcript[:3500]}", reply_markup=keyboard)
+        self._forget_expired(self._voice_pending)
+        self._voice_pending[token] = heard
+        if self.config.asr.autosend:
+            heard.sent = True
+            await message.reply(f"🎙 {transcript[:1000]}", reply_markup=self._voice_keyboard(token, heard))
+            self._discard_audio(state, attachment)
+            await self._enqueue_text(state, message, heard.text, None)
+            return True
+        await message.reply(f"🎙 I heard:\n\n{transcript[:3500]}", reply_markup=self._voice_keyboard(token, heard))
         return True
+
+    @staticmethod
+    def _voice_keyboard(token: str, heard: HeardVoice) -> InlineKeyboardMarkup | None:
+        """✓ and ✗ while it waits, and the original beside them when the words were tidied."""
+        rows: list[list[InlineKeyboardButton]] = []
+        if not heard.sent:
+            rows.append([InlineKeyboardButton(text="✓ Send to the agent", callback_data=f"vc:{token}:go"), InlineKeyboardButton(text="✗ Discard", callback_data=f"vc:{token}:no")])
+        if heard.raw_text:
+            rows.append([InlineKeyboardButton(text="✨ Tidied" if heard.raw_shown else "↩ Original", callback_data=f"vc:{token}:or")])
+        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
     def _meeting_audio(self, message: Message) -> bool:
         """An audio file, or a voice note too long to be dictation: what a meeting arrives as."""
@@ -2055,9 +2088,11 @@ class TelegramFront:
         return message.voice is not None and int(message.voice.duration or 0) > self.config.asr.max_seconds
 
     @staticmethod
-    def _forget_expired(pending: dict[str, Any], at: int) -> None:
+    def _forget_expired(pending: dict[str, Any], at: int = -1) -> None:
+        """Entries older than the time limit leave ``pending``, and the oldest go past its cap. ``at`` is
+        where in an entry its time is; ``-1`` reads a :class:`HeardVoice`'s own."""
         now = time.monotonic()
-        for stale in [k for k, v in pending.items() if now - v[at] > VOICE_PENDING_TTL_SECONDS]:
+        for stale in [k for k, v in pending.items() if now - (v.at if at < 0 else v[at]) > VOICE_PENDING_TTL_SECONDS]:
             pending.pop(stale, None)
         while len(pending) >= VOICE_PENDING_MAX:
             pending.pop(next(iter(pending)), None)
@@ -2083,8 +2118,8 @@ class TelegramFront:
             await query.answer("stale button")
             return
         _, token, action = data
-        if action in ("d0", "d1"):
-            await self._meeting_to_calendar(query, token, 0 if action == "d0" else 1)
+        if action in ("d0", "d1", "sv"):
+            await self._meeting_finish(query, token, action)
             return
         pending = self._meeting_pending.pop(token, None)
         if pending is None:
@@ -2118,26 +2153,30 @@ class TelegramFront:
                 return
             self._forget_expired(self._meeting_done, 2)
             self._meeting_done[token] = (session_id, job.id, time.monotonic())
-            from daedalus.extensions.meetings import notes_markdown  # Lazy: the extensions package imports this module
+            from daedalus.extensions.meetings import (  # Lazy: the extensions package imports this module
+                language_of,
+                notes_markdown,
+            )
 
-            # The app's link is made whole where the public address is known, as every message's is.
-            text = notes_markdown(job.notes)[:3500] + f"\n\nThe transcript is in {job.file}. The session: /app/agents/{session_id}"
+            # The note without its transcript, which is an hour of words; saved, the note carries it. The app's
+            # link is made whole where the public address is known, as every message's is.
+            text = notes_markdown(job.notes, language=language_of(job.transcript))[:3500] + f"\n\nThe session: /app/agents/{session_id}"
             outbox = self.outbox_to(message.chat.id, message.message_thread_id)
+            rows = [[("📒 Save to the chat's notes", f"mt:{token}:sv")]]
             if job.notes.get("actions"):
-                await self.send_choice(outbox, app_links(text, self.settings.miniapp_public_url),
-                                       [[("📅 Action items today", f"mt:{token}:d0"), ("📅 Tomorrow", f"mt:{token}:d1")]])
-            else:
-                await outbox.send_text(text)
+                rows.append([("📅 Action items today", f"mt:{token}:d0"), ("📅 Tomorrow", f"mt:{token}:d1")])
+            await self.send_choice(outbox, app_links(text, self.settings.miniapp_public_url), rows)
 
         # The job owns the file now and deletes it once its words are in.
-        job = self.meetings.start(session_id, attachment.path, name=attachment.name or attachment.path.name, keep=False, on_done=done)
+        job = self.meetings.start(session_id, attachment.path, name=attachment.name or attachment.path.name, keep=False, notes=True, on_done=done)
 
         async def report() -> None:
             # The message says how far along it is, at a pace Telegram's edit limits are nowhere near.
             said = ""
-            while job.status in ("queued", "transcribing", "writing"):
+            while job.status in ("queued", "transcribing", "tidying", "writing"):
                 await asyncio.sleep(15)
-                now = (f"📝 Transcribing: piece {job.done} of {job.total}." if job.status == "transcribing" and job.total
+                now = (f"📝 Transcribing: {job.done} of {job.total} pieces done." if job.status == "transcribing" and job.total
+                       else f"📝 Tidying the transcript: {job.done} of {job.total} pieces done." if job.status == "tidying" and job.total
                        else "📝 Writing the notes." if job.status == "writing" else "")
                 if now and now != said:
                     with suppress(Exception):
@@ -2148,24 +2187,39 @@ class TelegramFront:
         self._meeting_reports.add(task)
         task.add_done_callback(self._meeting_reports.discard)
 
-    async def _meeting_to_calendar(self, query: CallbackQuery, token: str, offset: int) -> None:
+    async def _meeting_finish(self, query: CallbackQuery, token: str, action: str) -> None:
+        """The finished notes' buttons: into the chat's Notes, or the action items on today's or tomorrow's calendar.
+
+        Each button goes once; the message keeps the others until they are used too."""
         finished = self._meeting_done.get(token)
         if finished is None or self.meetings is None:
-            await query.answer("These notes are no longer open; add the entry from the app.", show_alert=True)
+            await query.answer("These notes are no longer open; save them from the app.", show_alert=True)
             return
         session_id, job_id, _ = finished
         try:
-            job = self.meetings.get(job_id, session_id)
-            day = datetime.now(UTC).astimezone().date() + timedelta(days=offset)
-            await self.meetings.add_to_calendar(job, day)
+            job = await self.meetings.get(job_id, session_id)
+            if action == "sv":
+                if job.note_id:
+                    await query.answer("already in the chat's notes")
+                    return
+                await self.meetings.save_note(job)
+                said = "saved to the chat's notes"
+            else:
+                if job.calendar_event:
+                    await query.answer("already on the calendar")
+                    return
+                day = datetime.now(UTC).astimezone().date() + timedelta(days=0 if action == "d0" else 1)
+                await self.meetings.add_to_calendar(job, day)
+                said = f"added to the calendar on {day.isoformat()}"
         except Exception as exc:  # noqa: BLE001 — the reason is the answer
-            await query.answer(f"could not add it: {exc}"[:190], show_alert=True)
+            await query.answer(f"could not do it: {exc}"[:190], show_alert=True)
             return
-        self._meeting_done.pop(token, None)
-        await query.answer(f"added to the calendar on {day.isoformat()}")
-        if query.message is not None:
-            with suppress(Exception):
-                await query.message.edit_reply_markup(reply_markup=None)
+        await query.answer(said)
+        if job.note_id and (job.calendar_event or not job.notes.get("actions")):
+            self._meeting_done.pop(token, None)
+            if query.message is not None:
+                with suppress(Exception):
+                    await query.message.edit_reply_markup(reply_markup=None)
 
     @staticmethod
     def _discard_audio(state: SessionState | None, attachment: Attachment) -> None:
@@ -2191,11 +2245,15 @@ class TelegramFront:
             await query.answer("stale button")
             return
         _, token, action = data
+        if action == "or":
+            await self._on_voice_original(query, token)
+            return
         pending = self._voice_pending.pop(token, None)
-        if pending is None:
+        if pending is None or pending.sent:
             await query.answer("This transcript is no longer open; the audio file is still in the session inbox.", show_alert=True)
             return
-        session_id, text, attachment, chat_id, thread_id, _ = pending
+        session_id, attachment, chat_id, thread_id = pending.session_id, pending.attachment, pending.chat_id, pending.thread_id
+        text = pending.raw_text if pending.raw_shown else pending.text
         if action != "go":
             self._discard_audio(await self.manager.get_state(session_id), attachment)
             await query.answer("discarded (the audio file was removed)")
@@ -2221,6 +2279,22 @@ class TelegramFront:
         if buffer.task is not None:
             buffer.task.cancel()
         buffer.task = asyncio.create_task(self._flush_inbound(key, state, 0.1))
+
+    async def _on_voice_original(self, query: CallbackQuery, token: str) -> None:
+        """Swap what a tidied voice note's message shows between the tidy words and the recogniser's own.
+
+        Before it is sent, the one shown is the one ✓ sends; after, it is only for reading."""
+        heard = self._voice_pending.get(token)
+        if heard is None or not heard.raw_text:
+            await query.answer("This transcript is no longer open.", show_alert=True)
+            return
+        heard.raw_shown = not heard.raw_shown
+        words = (heard.raw_text if heard.raw_shown else heard.text).split("\n", 1)[-1]
+        head = "🎙 " if heard.sent else "🎙 I heard:\n\n"
+        await query.answer("the original, as recognised" if heard.raw_shown else "tidied")
+        if query.message is not None:
+            with suppress(Exception):
+                await query.message.edit_text(head + words[:3500], reply_markup=self._voice_keyboard(token, heard))
 
     def _is_stale(self, message: Message) -> bool:
         limit = self.config.telegram.stale_after_seconds

@@ -1255,15 +1255,110 @@ def job_log(session_id: str, task_id: str, query: str) -> tuple[int, dict]:
                  "text": piece.decode("utf-8", "replace"), "start": start, "next": start + len(piece), "size": len(data), "restart": restart, "lines_only": False}
 
 
-def meeting_job(session_id: str, status: str) -> dict:
-    """One meeting-notes job as the host reports it: under way, or done with its notes."""
-    done = status == "done"
+MEETING_HEARD = "So we move the release to Friday. Anna writes the changelog by Thursday, and Oleg re-runs the sync on the staging calendar. Who tells the users is still open."
+MEETING_RAW = "so uh we move the release to friday anna writes the the changelog by thursday and oleg reruns the sync on the staging calendar who tells the users is still open"
+MEETING_NOTE = """# Weekly standup
+
+_2026-12-08 · 21 min_
+
+## Summary
+
+The release moves to Friday; the calendar sync is the one open risk.
+
+## Decisions
+
+- Ship on Friday
+
+## Action items
+
+- [ ] Write the changelog — Anna · Thursday
+- [ ] Re-run the sync on the staging calendar — Oleg
+
+## Open questions
+
+- Who tells the users?
+
+<details>
+<summary>Transcript</summary>
+
+So we move the release to Friday. Anna writes the changelog by Thursday, and Oleg re-runs the sync on the staging calendar. Who tells the users is still open.
+
+</details>
+"""
+
+
+def meeting_job(session_id: str, status: str, *, done: int = 4, notes: bool = True, tidied: bool = True, job_id: str = "mtg1") -> dict:
+    """One long recording's job as the host reports it: hearing, heard, writing, or done with its note."""
+    heard = status in ("heard", "writing", "done")
+    words = (MEETING_HEARD if tidied else MEETING_RAW) if heard else ""
+    marked = lambda text: f"{VOICE_NOTE_PREFIX}\n{text}" if text else ""  # noqa: E731
     return {
-        "id": "mtg1", "session_id": session_id, "name": "standup.m4a", "status": status, "done": 4 if done else 1, "total": 4, "seconds": 1260,
-        "notes": {"title": "Weekly standup", "summary": "The release moves to Friday; the calendar sync is the one open risk.",
-                  "decisions": ["Ship on Friday"], "actions": ["Write the changelog by Thursday", "Re-run the sync on the staging calendar"]} if done else {},
-        "file": "inbox/meeting-20261014-101500.md" if done else "", "kept": "", "error": "", "calendar_event": "",
+        "id": job_id, "session_id": session_id, "name": "standup.m4a", "notes_wanted": notes, "status": status,
+        "done": 4 if heard else done, "total": 4, "seconds": 1260,
+        "transcript": MEETING_RAW if heard else "", "tidied": MEETING_HEARD if heard and tidied else "", "tidied_by": "DeepSeek Flash" if heard and tidied else "", "tidy_error": "",
+        "text": marked(words), "raw_text": marked(MEETING_RAW) if heard and tidied else "",
+        "notes": {"title": "Weekly standup", "summary": "The release moves to Friday.", "decisions": ["Ship on Friday"],
+                  "actions": [{"task": "Write the changelog", "owner": "Anna", "due": "Thursday"}, {"task": "Re-run the sync on the staging calendar", "owner": "Oleg", "due": ""}],
+                  "questions": ["Who tells the users?"]} if status == "done" else {},
+        "markdown": MEETING_NOTE if status == "done" else "", "note_id": "", "kept": "", "error": "", "calendar_event": "", "created": "2026-12-08T09:00:00+00:00",
     }
+
+
+class MeetingStub:
+    """The host's long recordings: a job moves on a step at every poll, so a check sees its progress, and its
+    note is saved into ``NOTES``. ``writes`` holds what the app sent, for a check to read back."""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, dict] = {}
+        self.writes: list[tuple[str, str, object]] = []
+        self.uploads: list[bytes] = []
+        """Each recording's form as it came, for a check to see the browser sent a WAV."""
+
+    def reset(self) -> None:
+        self.__init__()  # type: ignore[misc]
+
+    def answer(self, method: str, parts: list[str], body: object) -> tuple[int, dict] | None:
+        session_id = parts[3]
+        method = method.upper()
+        if method == "POST" and len(parts) == 5:
+            self.writes.append((method, "/".join(parts), None))
+            form = body.get("multipart", b"") if isinstance(body, dict) else b""
+            notes = b'name="notes"\r\n\r\nfalse' not in form
+            self.uploads.append(form)
+            job = {"session_id": session_id, "status": "transcribing", "done": 1, "notes": notes, "id": f"mtg{len(self.jobs) + 1}"}
+            self.jobs[job["id"]] = job
+            return 200, meeting_job(session_id, "transcribing", done=1, notes=notes, job_id=job["id"])
+        job = self.jobs.get(parts[5]) if len(parts) > 5 else None
+        if job is None or job["session_id"] != session_id:
+            return 404, {"detail": "no such recording; it was cancelled, or it is more than a week old"}
+        if method == "GET" and len(parts) == 6:
+            if job["status"] == "transcribing":
+                job["done"] += 1
+                if job["done"] > 4:
+                    job["status"] = "writing" if job["notes"] else "heard"
+            elif job["status"] == "writing":
+                job["status"] = "done"
+            return 200, meeting_job(session_id, job["status"], done=job["done"], notes=job["notes"], job_id=job["id"])
+        if method == "DELETE" and len(parts) == 6:
+            self.writes.append((method, "/".join(parts), None))
+            del self.jobs[job["id"]]
+            return 200, {"cancelled": job["id"]}
+        if method == "POST" and len(parts) == 7 and parts[6] == "notes":
+            self.writes.append((method, "/".join(parts), None))
+            job["status"], job["notes"] = "writing", True
+            return 200, meeting_job(session_id, "writing", job_id=job["id"])
+        if method == "POST" and len(parts) == 7 and parts[6] == "note":
+            self.writes.append((method, "/".join(parts), body))
+            data = body if isinstance(body, dict) else {}
+            return 200, NOTES.seed("chat", session_id, str(data.get("title") or "Weekly standup"), str(data.get("body") or MEETING_NOTE))
+        if method == "POST" and len(parts) == 7 and parts[6] == "calendar":
+            self.writes.append((method, "/".join(parts), body))
+            return 200, {"event_id": "evt-meeting", "day": (body or {}).get("day", "") if isinstance(body, dict) else ""}
+        return None
+
+
+MEETINGS = MeetingStub()
+"""Every session's long recordings; check_meeting_notes.py and check_assist.py read the writes back."""
 
 
 SESSION_KINDS = ("chat", "computer", "chrome", "remote")
@@ -2442,15 +2537,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         summary = "" if method.upper() == "DELETE" else "Writes short, direct requests in Russian.\nCorrects verbosity: wants answers without bullet lists.\nPrefers the agent to run the tests itself."
         return 200, "application/json", json.dumps({"summary": summary, "learned": 0 if not summary else 24, "updated_at": "2026-10-15T09:00:00+00:00", "max_chars": 2400})
     if len(parts) >= 5 and parts[2] == "sessions" and parts[4] == "meeting":
-        # Meeting notes from a recording: the stub's job is done at once, with notes to show.
-        if method.upper() == "POST" and len(parts) == 5:
-            return 200, "application/json", json.dumps(meeting_job(parts[3], "transcribing"))
-        if method.upper() == "GET" and len(parts) == 6:
-            return 200, "application/json", json.dumps(meeting_job(parts[3], "done"))
-        if method.upper() == "POST" and len(parts) == 7 and parts[6] == "calendar":
-            return 200, "application/json", json.dumps({"event_id": "evt-meeting", "day": (body or {}).get("day", "") if isinstance(body, dict) else ""})
-        if method.upper() == "POST" and len(parts) == 7 and parts[6] == "send":
-            return 200, "application/json", json.dumps({"run_id": "r-meeting"})
+        # A long recording: its job moves a step at each poll, and its note is saved into NOTES.
+        answered = MEETINGS.answer(method, parts, body)
+        if answered is not None:
+            return answered[0], "application/json", json.dumps(answered[1])
     if method.upper() == "GET" and len(parts) == 5 and parts[2] == "sessions" and parts[4] == "suggestion":
         # The guessed next message after an answer settles: none here; check_assist.py offers one.
         return 200, "application/json", json.dumps({"text": "", "skipped": "off"})
@@ -2921,7 +3011,7 @@ def ask_turn(seq: int, call_id: str, questions: list[dict], answers: list[dict] 
     return rows
 
 
-__all__ = ["ASK_KINDS", "agent_message", "ask_turn", "CALENDAR", "CalendarStub", "ComputerStub", "MEMORY", "MemoryStub", "VOICE_NOTE_PREFIX", "CAPABILITIES", "CATALOG", "CLAUDE_ALIASES", "CLAUDE_VERSIONS", "HarnessesStub", "IMPORTS", "ImportStub", "answer_batch", "question_view", "DEFAULT_APP", "DEFAULT_PORT", "ENVIRONMENTS", "EVENTS", "FOCUS_WORDS", "GATES", "NOTIFICATION_CATEGORIES", "SAMPLE_PAGE", "TOOL_GROUP_CATALOGUE", "agent_usage", "terminal_agent", "BoardStub", "FocusStub", "TeamStub", "Unhandled", "answer_shared", "LIVE", "LiveLinks", "VisitDoor", "live_options", "event_stream_hello", "expect_app", "folder", "folders", "fulfil_shared", "job_log", "notification_preferences", "serve_shared_post", "session_tasks", "session_tool_groups", "terminal_load", "TRANSLATED_EXCHANGE", "session_translation", "translated_messages"]
+__all__ = ["MEETINGS", "MEETING_NOTE", "MeetingStub", "meeting_job", "ASK_KINDS", "agent_message", "ask_turn", "CALENDAR", "CalendarStub", "ComputerStub", "MEMORY", "MemoryStub", "VOICE_NOTE_PREFIX", "CAPABILITIES", "CATALOG", "CLAUDE_ALIASES", "CLAUDE_VERSIONS", "HarnessesStub", "IMPORTS", "ImportStub", "answer_batch", "question_view", "DEFAULT_APP", "DEFAULT_PORT", "ENVIRONMENTS", "EVENTS", "FOCUS_WORDS", "GATES", "NOTIFICATION_CATEGORIES", "SAMPLE_PAGE", "TOOL_GROUP_CATALOGUE", "agent_usage", "terminal_agent", "BoardStub", "FocusStub", "TeamStub", "Unhandled", "answer_shared", "LIVE", "LiveLinks", "VisitDoor", "live_options", "event_stream_hello", "expect_app", "folder", "folders", "fulfil_shared", "job_log", "notification_preferences", "serve_shared_post", "session_tasks", "session_tool_groups", "terminal_load", "TRANSLATED_EXCHANGE", "session_translation", "translated_messages"]
 
 # What the harness manager reports for the container: Claude Code installed and signed in, Codex
 # installed but signed out, the rest absent. Enough for the hiring form to show one command-line agent
