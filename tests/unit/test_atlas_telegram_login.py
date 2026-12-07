@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 import pytest
@@ -44,7 +45,10 @@ def _account(db: Database, settings: Settings, factory: FakeFactory | None = Non
 def _no_secret(value: Any) -> None:
     text = json.dumps(value, ensure_ascii=False, default=str)
     for secret in SECRETS:
-        assert secret not in text, secret
+        # A secret of digits counts only where no digit runs on from it: the code once turned up by chance inside a
+        # timestamp's microseconds (".754321"), which said nothing of a leak.
+        pattern = rf"(?<!\d){re.escape(secret)}(?!\d)" if secret.isdigit() else re.escape(secret)
+        assert not re.search(pattern, text), secret
 
 
 async def _settle(predicate: Any) -> None:

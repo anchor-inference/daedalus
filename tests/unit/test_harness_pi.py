@@ -271,7 +271,7 @@ async def test_a_turn_ending_on_a_question_is_reported_as_needing_input(settings
     async with stand(settings, db, adapter=PiAdapter()) as s:
         ada = await started(s, "echo:Should I price it in euros or dollars?")
         await s.status_event(ada, "turn_done_unseen")
-        [report] = await s.events("staff.report", staff_id=ada.id)
+        [report] = await s.reports(ada)
         assert (report.payload["kind"], report.payload["implicit"]) == ("needs_input", True) and "euros" in report.payload["text"]
 
 

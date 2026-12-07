@@ -351,7 +351,7 @@ async def test_a_claude_session_from_its_trust_question_to_its_release(settings:
         assert s.runtime.channel(await s.team.live(row.id))["team_tools"] == "connected"  # type: ignore[arg-type]
         assert [m.state for m in await s.manager.staff.messages(ada.id)] == ["acknowledged"]
         # The turn ended without a Report: the orchestrator hears of it anyway, from its last words.
-        [report] = await s.events("staff.report", staff_id=ada.id)
+        [report] = await s.reports(ada)
         assert report.payload["kind"] == "turn_done" and report.payload["implicit"] is True and "the menu is written" in report.payload["text"]
         assert "no report" in report.payload["text"]
         assert row.transcript_ref.endswith(f"{row.cli_session_id}.jsonl")

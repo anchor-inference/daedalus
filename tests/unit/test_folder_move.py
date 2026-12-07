@@ -36,6 +36,7 @@ from daedalus.stores.database import Database
 from daedalus.stores.projects import FolderSpec
 from daedalus.terminals.bridge import OUTDATED_TRANSFER, FolderCheck
 from daedalus.terminals.model import ExecResult
+from tests.support.waiting import until
 
 HEADERS = {"X-Daedalus-Token": "tok"}
 
@@ -179,12 +180,17 @@ async def manager(settings: Settings, config: RuntimeConfig, db: Database) -> An
 
 
 async def wait_job(mover: FolderMover, job_id: str) -> dict[str, Any]:
-    for _ in range(500):
+    """The move's view once its run is over: its end saved, announced and told, not only its state set.
+
+    The state turns to its end before the run saves the row and tells the operator, both of which yield. Waiting
+    for the state alone, a loaded run once read the notifications between the two and found none."""
+
+    def over() -> bool:
         job = mover.get(job_id)
-        if not job.active:
-            return job.view()
-        await asyncio.sleep(0.01)
-    raise AssertionError("the move never ended")
+        return not job.active and (job.task is None or job.task.done())
+
+    await until(over, "the move ended")
+    return mover.get(job_id).view()
 
 
 def test_a_tree_streams_and_unpacks_the_same(tmp_path: Path) -> None:
