@@ -36,7 +36,7 @@ from daedalus.host.run_outcome import OUTCOME_METADATA_KEY
 from daedalus.security import operator_secrets, redact
 from daedalus.tools.websearch import sources_of
 
-VIEW_VERSION = 18
+VIEW_VERSION = 19
 """Bumped whenever the shape below changes; stored views from an older version are recomputed. It
 covers this file only — what the redactor masks is covered by the key, by value and by shape, so a
 new secret format does not depend on anyone remembering this number."""
@@ -61,11 +61,22 @@ _SUMMARY_WRAP_RE = re.compile(r"</?compacted-turn[^>]*>")
 _NUDGE_MARKERS = ("[internal control", "tool repeatedly failed with the same error", "has been disabled for the rest of this run", "The run has reached its budget")
 
 
-def _autopilot_mark(metadata: Any) -> dict[str, str] | None:
-    mark = metadata.get("daedalus.autopilot") if isinstance(metadata, dict) else None
+def _goal_mark(metadata: Any) -> dict[str, Any] | None:
+    mark = metadata.get("daedalus.goal") if isinstance(metadata, dict) else None
     if not isinstance(mark, dict) or not mark.get("kind"):
         return None
-    return {key: str(mark[key]) for key in ("kind", "label", "question") if mark.get(key)}
+    found: dict[str, Any] = {key: str(mark[key]) for key in ("kind", "label", "question") if mark.get(key)}
+    if isinstance(mark.get("turn"), int):
+        found["turn"] = mark["turn"]
+    return found
+
+
+def _goal_event(metadata: Any) -> dict[str, Any] | None:
+    event = metadata.get("daedalus.goal_event") if isinstance(metadata, dict) else None
+    if not isinstance(event, dict) or not event.get("event"):
+        return None
+    return {"event": str(event["event"]), "objective": str(event.get("objective") or "")[:400], "note": str(event.get("note") or "")[:600],
+            "turns": int(event.get("turns") or 0)}
 
 
 def _visitor_mark(metadata: Any) -> dict[str, str] | None:
@@ -179,8 +190,10 @@ def message_view(message: Message) -> dict[str, Any]:
         "delivery": delivery if isinstance(delivery, str) else None,
         # What the message answers (a report, an event line), as the operator chose it in the chat.
         "reply_to": message.metadata.get("daedalus.reply_to") if isinstance(message.metadata, dict) else None,
-        # A message autopilot sent on the operator's behalf (``kind``: continue, choice, answer), for the label.
-        "autopilot": _autopilot_mark(message.metadata) if message.role is MessageRole.user else None,
+        # A message of the chat's goal (``kind``: set, continue, resume, choice, answer), for the label.
+        "goal": _goal_mark(message.metadata) if message.role is MessageRole.user else None,
+        # The host's line that the goal changed state (reached, out of reach, stopped, paused, resumed, cleared).
+        "goal_event": _goal_event(message.metadata) if message.role is MessageRole.system else None,
         # The files the message carried, for the app's thumbnails and cards. A message written before
         # the host recorded them has them read back from the list the model was given, which is why a
         # stored view from before this field is recomputed.

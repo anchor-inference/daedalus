@@ -110,6 +110,15 @@ class SessionBypass(TypedDict):
     via: str
 
 
+class SessionGoal(TypedDict):
+    """The session's goal changed: set, paused, resumed, reached, out of reach, stopped at a cap or
+    cleared (:mod:`daedalus.extensions.session_goal`). The app reads the goal again on it; ``status``
+    is ``cleared`` when there is none left."""
+
+    status: str
+    via: str
+
+
 class SessionCreated(TypedDict):
     """A session exists. Without it a chat the agent, a subagent, an import or a fork made, or one
     made without a first message, reached the open lists only at their next minute's poll."""
@@ -898,6 +907,7 @@ REGISTRY: dict[str, EventSpec] = {
     "session.controlling": EventSpec(SessionControlling),
     "session.created": EventSpec(SessionCreated),
     "session.bypass": EventSpec(SessionBypass),
+    "session.goal": EventSpec(SessionGoal),
     "session.deleted": EventSpec(SessionDeleted),
     "session.jobs": EventSpec(SessionJobs),
     "session.changes": EventSpec(SessionChanges),

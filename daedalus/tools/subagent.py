@@ -32,7 +32,7 @@ def _hook(context: ToolContext):  # type: ignore[no-untyped-def]
         "Start a subagent: a helper session that does one task in THIS workspace and reports back. "
         "It runs on your model unless `model` names one of the presets listed in your environment "
         "(use another model only when the operator asks for it or the task clearly suits it). `effort` sets how hard it "
-        "thinks — off, low, medium, high or xhigh — on top of whichever model it runs on; omit it to keep the leader's "
+        "thinks — off, low, medium, high, xhigh or max — on top of whichever model it runs on; omit it to keep the leader's "
         "(or the preset's) effort, raise it for a careful review or a hard problem, lower it for a quick lookup. "
         "wait=false (default) returns at once; the subagent's report arrives later as a message from "
         "`subagent:<name>` — even after you have finished your turn — so you may end your turn and "
@@ -112,7 +112,7 @@ def _report(context: ToolContext, result: dict, *, started: bool) -> ToolResult:
         "stands still. It sees only `task` and the usual environment; it can read this chat's history when the task "
         "says what to look for. Write `task` as a complete instruction: the exact values, what it must not touch, and "
         "what to report. `model` picks one of the QuickAgent models in your environment (default: the first); `effort` "
-        "is off, low, medium, high or xhigh."
+        "is off, low, medium, high, xhigh or max."
     ),
 )
 async def quick_agent(context: ToolContext, task: str, model: str | None = None, effort: str | None = None, timeout_minutes: int | None = None) -> ToolResult:
@@ -142,7 +142,7 @@ async def quick_agent(context: ToolContext, task: str, model: str | None = None,
         "it sees before its next step; once it has finished (and was started with keep=true, so it still "
         "exists with its context) the message starts a new run for it, whose report comes back like the "
         "first one — as a message from subagent:<name>, or inline with wait=true. `effort` (off, low, medium, high, "
-        "xhigh) changes how hard it thinks from now on."
+        "xhigh, max) changes how hard it thinks from now on."
     ),
 )
 async def sub_agent_send(context: ToolContext, name: str, text: str, wait: bool = False, timeout_minutes: int | None = None, effort: str | None = None) -> ToolResult:

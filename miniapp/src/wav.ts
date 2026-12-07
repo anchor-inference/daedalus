@@ -56,7 +56,15 @@ export async function blobToWav(blob: Blob): Promise<Blob> {
   if (/\bwav\b/i.test(blob.type)) return blob;
   const Ctx = window.AudioContext ?? window.webkitAudioContext;
   if (!Ctx) return blob;
-  const ctx = new Ctx();
+  // A context at the speech rate decodes straight to it: an hour's meeting is then a quarter of a
+  // gigabyte of samples in memory rather than the better part of one at the microphone's 48 kHz, more
+  // than a phone's tab can count on. A browser that refuses the rate decodes at its own.
+  let ctx: AudioContext;
+  try {
+    ctx = new Ctx({ sampleRate: SPEECH_RATE });
+  } catch {
+    ctx = new Ctx();
+  }
   try {
     const raw = await blob.arrayBuffer();
     const decoded = await ctx.decodeAudioData(raw.slice(0));

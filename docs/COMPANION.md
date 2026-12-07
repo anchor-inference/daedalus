@@ -49,7 +49,7 @@ and optionally a cadence — `every 6h`, `30m`, `daily`, or a five-field cron in
 host gives the companion a turn to check the goal: it looks at the goal's agents, delegates what needs
 doing and ends with `GoalReport`. Checks are never more often than `goal_min_interval_minutes`.
 
-When an agent of an active goal finishes a turn that did something risky — the fixed check autopilot
+When an agent of an active goal finishes a turn that did something risky — the fixed check a chat's goal
 uses: an existing migration changed, containers or a service restarted, shared history rewritten, a
 tree deleted or a file written outside its folder, data dropped — the goal is paused and held. The
 Inbox asks you, with what the turn did: Resume, or Resume and allow those kinds for the rest of the
@@ -173,3 +173,14 @@ local model downloaded under the same section (no key, nothing leaves the machin
 OpenAI-compatible `/audio/transcriptions` endpoint. Nothing on the companion page changes it. The
 agent can switch it for you with `SettingsChange` — `{"asr": {"transcriber": "gigaam-ru"}}` for a
 downloaded local model, `"cloud"` for the endpoint — once the model is installed.
+
+What a model then makes of the words is under **Settings → Transcripts**
+([/app/settings/transcripts](/app/settings/transcripts)). `asr.cleanup` (off by default) has the model in
+`asr.cleanup_preset` (empty: the cheapest capable one) tidy every transcript before it is read:
+punctuation, paragraphs, no fillers or false starts, in the speaker's language and with nothing added; the
+words as recognised stay one press away above the field and under the Telegram reply. A recording that runs
+past a minute in a chat is a long one: it is heard in pieces with its progress shown, its words still go
+into the field, and **Meeting notes** (offered on the recording bar from that minute, and again once the
+words are in) has `assist.meeting_preset` (empty: the chat's own model) write a Markdown note — summary,
+decisions, action items, open questions, the transcript folded away — that opens to be read over and saved
+into the chat's Notes.

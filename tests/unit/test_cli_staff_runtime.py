@@ -318,6 +318,16 @@ class Stand:
                         return event
                 await asyncio.sleep(0.05)
 
+    async def reports(self, member: Staff, count: int = 1, *, timeout: float = 30.0) -> list[AppEvent]:
+        """The member's reports once there are ``count`` of them.
+
+        A turn's status is published before its implicit report, in the same step, so a read straight
+        after :meth:`status_event` can land between the two and find none: under load it did."""
+        async with asyncio.timeout(timeout):
+            while len(found := await self.events("staff.report", staff_id=member.id)) < count:
+                await asyncio.sleep(0.05)
+        return found
+
     async def session_row(self, member: Staff) -> Any:
         live = await self.manager.staff.live(member.id)
         assert live is not None

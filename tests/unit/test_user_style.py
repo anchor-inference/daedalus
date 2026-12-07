@@ -42,7 +42,7 @@ async def test_only_the_operators_own_words_teach_it(settings: Settings, db: Dat
         chat = (await manager.create_session("chat")).session.id
         coach = (await manager.create_session("coach", metadata={"prompt_coach_of": chat})).session.id
         await manager.sessions.append_transcript(chat, [
-            _user("keep it short, no bullet lists"), _agent("ok"), _user("go on", "autopilot"), _user("[schedule] check", "schedule"),
+            _user("keep it short, no bullet lists"), _agent("ok"), _user("go on", "goal"), _user("[schedule] check", "schedule"),
             _user("x" * 3000),
         ])
         await manager.sessions.append_transcript(coach, [_user("framed draft for the coach")])

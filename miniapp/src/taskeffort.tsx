@@ -10,14 +10,16 @@
 import type { ReactNode } from "react";
 import { t } from "./i18n";
 import { REASONING_EFFORTS } from "./models";
+import { type EffortPlan, sentHint } from "./effortlevels";
 import { Select, type SelectOption } from "./ui/primitives/select";
 
 /** Which default a task has: no thinking (a helper's call), the model's own (a run), or the Settings one. */
 export type EffortDefault = "off" | "model" | { settings: string };
 
-/** The choices after the default: off, then the efforts low to max, in the composer's words. */
-export function taskEffortItems(): SelectOption<string>[] {
-  return ["none", ...REASONING_EFFORTS].map((value) => ({ id: value, label: t(`add.effort.${value === "none" ? "off" : value}`) }));
+/** The choices after the default: off, then the efforts low to max, in the composer's words. With the
+ *  task's model known, a level that model lacks carries the level it is sent as. */
+export function taskEffortItems(plan?: EffortPlan): SelectOption<string>[] {
+  return ["none", ...REASONING_EFFORTS].map((value) => ({ id: value, label: t(`add.effort.${value === "none" ? "off" : value}`), hint: sentHint(plan, value) }));
 }
 
 /** The word a stored effort reads as; "" for the default, which has no word of its own. */
@@ -38,19 +40,21 @@ export function effortDefaultLabel(fallback: EffortDefault): string {
 }
 
 /** The effort as a line of its own: its name, and a compact list of the default and the efforts. */
-export function TaskEffortPicker({ id, value, onChange, fallback, disabled }: {
+export function TaskEffortPicker({ id, value, onChange, fallback, disabled, plan }: {
   id: string;
   value: string | undefined;
   onChange: (effort: string) => void;
   fallback: EffortDefault;
   disabled?: boolean;
+  /** What each level is sent as on the task's model, when the model is known. */
+  plan?: EffortPlan;
 }) {
   return (
     <div className="task-effort" data-effort={value ?? ""}>
       {/* Named beside the list: a chosen "High" alone, under a model, did not say high what. */}
       <span className="task-effort-title">{t("composer.effort.short")}</span>
       <Select id={id} className="task-effort-value" label={t("composer.effort.short")} value={value ?? ""} onChange={onChange} disabled={disabled}
-        options={[{ id: "", label: effortDefaultLabel(fallback) }, ...taskEffortItems()]} />
+        options={[{ id: "", label: effortDefaultLabel(fallback) }, ...taskEffortItems(plan)]} />
     </div>
   );
 }

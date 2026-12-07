@@ -306,7 +306,10 @@ async def test_a_host_job_that_ended_while_the_bot_was_down_is_told_after_the_re
         # The process goes away with the job still running: only its record is left.
         manager.jobs.clear()
         exit_file = disk / ".jobs" / f"{job_id}.log.exit"
-        await until(exit_file.exists, "the host job finished on its own")
+        # Written, not merely there: the wrapper's redirection creates the file before the code is in it, and the
+        # product reads an empty one as not yet ended. Under load the test once moved on between the two, and with
+        # the job's process id handed to a live stranger below, the job still ran when it was checked.
+        await until(lambda: exit_file.exists() and exit_file.stat().st_size > 0, "the host job finished on its own")
         mtime = exit_file.stat().st_mtime
         # The host has since handed the job's process id to something that is very much alive.
         record["pid"] = os.getpid()

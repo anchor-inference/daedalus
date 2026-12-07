@@ -45,6 +45,7 @@ from protocore.providers.openai_compat.wire import reasoning_envelope, replayed_
 
 from daedalus import __version__
 from daedalus.config import keyproxy_upstream, login_route
+from daedalus.providers import effort as effort_levels
 from daedalus.providers.accounts import FALLOVER_CLASSES, AccountRouter, account_header
 from daedalus.providers.admission import InferenceAdmission
 from daedalus.providers.context_window import stated_window
@@ -361,11 +362,6 @@ def takes_cache_key(endpoint: ProviderEndpoint) -> bool:
 DEEPSEEK_SHAPED = ("deepseek", "opencode")
 """Endpoints that speak DeepSeek's thinking dialect: the ``thinking`` object and ``reasoning_effort`` in DeepSeek's
 names. Their reasoning replay is ``required`` unless configured otherwise (see ``config.reasoning_replay_for``)."""
-
-DEEPSEEK_EFFORTS = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max"}
-"""DeepSeek knows ``low``, ``high`` and ``max`` and treats anything else as ``high``: a preset that asks for
-``medium`` means the model's default, and ``minimal`` is the step below it, so both are sent as what they mean."""
-
 
 def apply_cache_control(messages: list[dict[str, Any]], breakpoints: Any, *, index_map: list[int] | None = None) -> None:
     """Translate the core's cache breakpoints into OpenRouter's ``cache_control`` blocks.
@@ -1077,38 +1073,59 @@ class OpenAICompatibleProvider(ILLMProvider):
         return _remembering(load), inline
 
     def _apply_thinking(self, body: dict[str, Any], *, thinking: bool, effort: str, off: bool = False) -> None:
-        """``off`` is a caller that must not think at all (a helper's short call, or a run set to no thinking),
-        which for the key proxy's Claude routes is a word of its own: sending no effort leaves a current Claude
-        model thinking."""
+        """Put the run's level on the wire in this endpoint's words, as the level the model really has.
+
+        ``off`` is a caller that must not think at all (a helper's short call, or a run set to no thinking).
+        A level the model lacks goes out as the nearest one it has (:mod:`daedalus.providers.effort`), off
+        included: a model that cannot stop thinking is sent its lowest level, which is what the app tells
+        the operator "off" means there."""
         kind = self.endpoint.kind
+        model = str(body.get("model") or "")
+        ladder = effort_levels.ladder_for(kind, model)
+        # Without thinking and without a word saying off (an absent ``enable_thinking``), a generic endpoint
+        # is sent nothing, as before; the template and DeepSeek dialects always say one or the other.
+        level = effort if thinking else "off"
+        sent = effort_levels.nearest(level, ladder.levels) if ladder is not None else level
         if kind == "llamacpp":
             # The loaded chat template reads these as jinja variables. Sending nothing leaves the
             # template's own default, which for Bonsai is xhigh even when the preset asked for low.
-            # `high` is not a Bonsai effort (low | medium | xhigh) and raises in the template, so it
-            # is sent as xhigh: the next step up, the same mapping DeepSeek uses for medium -> high.
             kwargs = dict(body.get("chat_template_kwargs") or {})
-            kwargs["enable_thinking"] = thinking
-            if thinking:
-                mapped = {"minimal": "low", "low": "low", "medium": "medium", "high": "xhigh", "xhigh": "xhigh", "max": "xhigh"}.get(effort, effort)
-                kwargs["reasoning_effort"] = mapped
-                body["reasoning_effort"] = mapped
+            kwargs["enable_thinking"] = sent != "off"
+            if sent != "off":
+                kwargs["reasoning_effort"] = sent
+                body["reasoning_effort"] = sent
             body["chat_template_kwargs"] = kwargs
             return
         if kind in DEEPSEEK_SHAPED:
             # OpenCode Go passes DeepSeek's fields through unchanged; its other models take the same shape.
-            body["thinking"] = {"type": "enabled" if thinking else "disabled"}
-            if thinking:
-                body["reasoning_effort"] = DEEPSEEK_EFFORTS.get(effort, effort)
+            body["thinking"] = {"type": "disabled" if sent == "off" else "enabled"}
+            if sent not in ("off", effort_levels.ON):
+                body["reasoning_effort"] = sent
         elif kind == "openrouter":
-            body["reasoning"] = {"effort": effort} if thinking else {"enabled": False}
+            if sent == "off":
+                body["reasoning"] = {"enabled": False}
+            elif sent == effort_levels.ON:
+                body["reasoning"] = {"enabled": True}
+            else:
+                body["reasoning"] = {"effort": sent}
             body["usage"] = {"include": True}
         elif kind == "vllm":
-            body["chat_template_kwargs"] = {"enable_thinking": thinking}
-        else:
-            if thinking:
-                body["reasoning_effort"] = effort
-            elif off and keyproxy_upstream(self.endpoint.base_url) in PROXY_TRANSLATED_UPSTREAMS:
+            body["chat_template_kwargs"] = {"enable_thinking": sent != "off"}
+        elif not thinking and not off:
+            return
+        elif sent == "off":
+            if ladder is None or ladder.family == "claude":
+                # A server nothing here knows may refuse a word it does not take. Claude's off is a field of
+                # its own for each model, which the key proxy's Messages translation writes from ``none``;
+                # leaving it out there leaves Claude thinking.
+                if keyproxy_upstream(self.endpoint.base_url) in PROXY_TRANSLATED_UPSTREAMS:
+                    body["reasoning_effort"] = "none"
+            elif ladder.off_word == "thinking":
+                body["thinking"] = {"type": "disabled"}
+            else:
                 body["reasoning_effort"] = "none"
+        elif sent != effort_levels.ON:
+            body["reasoning_effort"] = sent
 
     async def _post(self, body: dict[str, Any], request: LLMRequest | None = None,
                     reservation: str | None = None, route: list[str] | None = None) -> dict[str, Any]:
@@ -1423,7 +1440,7 @@ class OpenAICompatibleProvider(ILLMProvider):
         if self._usage_sink is not None:
             obs = request.observability
             if obs is not None and obs.call_category in ("assist", "memory", "atlas") and obs.call_purpose:
-                # A helper around the operator's messages (the next-message guess, the autopilot judge,
+                # A helper around the operator's messages (the next-message guess, the goal's judge,
                 # meeting notes) and memory's own calls (the background pass, the classifier, the edit
                 # in words) are booked under their own names, so Usage shows what each one costs apart
                 # from the runs, and a daily cap can be summed from the ledger. Atlas's calls likewise: an

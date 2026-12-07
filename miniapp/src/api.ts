@@ -1533,9 +1533,11 @@ export type MessageView = {
   subagent_notice?: SubagentNotice | null;
   /** The YAGNI switch this turn told the model about; the note itself is never shown. */
   yagni?: "on" | "off" | null;
-  /** A message autopilot sent on the operator's behalf: a continuation, a chosen option, or the
-   *  operator's answer to autopilot's question (with that question). */
-  autopilot?: AutopilotMark | null;
+  /** A message of the chat's goal: the operator's message that set it, a step of the judge's, a resume,
+   *  a chosen option, or the operator's answer to the goal's question (with that question). */
+  goal?: GoalMark | null;
+  /** The host's line that the chat's goal changed state; set on a system row that has no text of its own to draw. */
+  goal_event?: GoalEvent | null;
   /** How an operator's message reached the model: placed into a turn under way (`steer`), opening the
    *  turn after the one it was written during (`drained`), or after it (`follow_up`). */
   delivery?: "steer" | "drained" | "follow_up" | null;
@@ -1663,8 +1665,8 @@ export type SessionDetail = {
   translation?: SessionTranslation;
   /** "Bypass all checks": no review, no policy question, no hold in this session; hard refusals stay. */
   bypass?: boolean;
-  /** The session's autopilot switch; null for a host without autopilot. */
-  autopilot?: AutopilotStatus | null;
+  /** The chat's goal (`/goal`); null when it has none. */
+  goal?: SessionGoal | null;
   usd_cap?: number | null;
   brief?: string;
   spawned_by?: string | null;
@@ -2526,6 +2528,8 @@ export type Settings = {
   answer_style?: string;
   model: { preset: string; chain: string[]; auto_fallback: boolean; fallback_to_session?: boolean };
   presets: Record<string, Preset>;
+  /** Per preset, what each reasoning level is sent as on its model (level → sent); empty for a model the host does not know. */
+  effort_levels?: Record<string, Record<string, string>>;
   /** What each preset left to its model does with the tool groups on demand, as the host knows the model. */
   on_demand_defaults?: Record<string, boolean>;
   /** Per preset, what every context-window source says, so the settings can explain the number. */
@@ -2547,7 +2551,9 @@ export type Settings = {
   /** A project orchestrator's defaults. `strongest` is what an empty `preset` means, sent by the host. */
   orchestrator?: { preset: string; effort?: string; strongest?: string };
   dispatcher?: { preset: string; effort?: string; middle?: string; stalled_minutes?: number };
-  asr: { provider: string; url: string; api_key: string; api_key_set?: boolean; model: string; language: string; timeout_seconds: number; max_seconds: number; autosend: boolean; transcriber?: string; fallback?: string; chunk_seconds?: number };
+  asr: { provider: string; url: string; api_key: string; api_key_set?: boolean; model: string; language: string; timeout_seconds: number; max_seconds: number; autosend: boolean; transcriber?: string; fallback?: string; chunk_seconds?: number;
+    /** Tidying a transcript before it is shown, by a model chosen here ("" chosen by price), with its effort. */
+    cleanup?: boolean; cleanup_preset?: string; cleanup_effort?: string };
   tools: {
     web: { fetch_timeout_seconds: number; proxy: string; user_agent: string; fetch_max_chars: number; search: WebSearchConf };
     exec: { max_output_chars: number; background_after_seconds: number };
@@ -2578,9 +2584,9 @@ export type Settings = {
   /** The sidebar's pinned rows and its More launcher (navconfig.ts reads it). Missing on an older host. */
   navigation?: NavConfig;
   /** The helpers around the operator's messages; absent from a host older than them. */
-  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number; auto_usd_per_mtok?: number };
-  /** Autopilot: the master switch, the judge's model, the turns after one message, the daily allowance. */
-  autopilot?: { enabled: boolean; preset?: string; effort?: string; max_continuations: number; usd_per_day: number };
+  assist?: { predict: boolean; predict_preset?: string; predict_effort?: string; predict_usd_per_day?: number; auto_usd_per_mtok?: number; meeting_preset?: string; meeting_effort?: string };
+  /** A chat's goal: the judge's model and effort, the caps on one goal, the judge's daily allowance. */
+  goal?: GoalSettingsView;
   /** Talking to the agent in another language: the operator's own, the default for the agent, the
    *  translator's model ("" automatic, `suggested` naming what that resolves to) and its time limit. */
   /** `suggested` and `fallback_suggested` are the host's to say: what an empty preset and an empty fallback mean now. */
@@ -2609,24 +2615,42 @@ export function telegram() {
   return tg();
 }
 
-/** A message autopilot sent: `continue` on its own, `choice` an option the operator picked, `answer`
- *  the operator's words to autopilot's question. */
-export type AutopilotMark = { kind: "continue" | "choice" | "answer"; label?: string; question?: string };
+/** A message of the chat's goal: `set` the operator's message that set it, `continue` a step of the judge's
+ *  (its `turn` counted from when the goal was set or resumed), `resume` the turn a resume started, `choice`
+ *  an option the operator picked, `answer` their words to the goal's question. */
+export type GoalMark = { kind: "set" | "continue" | "resume" | "choice" | "answer"; label?: string; question?: string; turn?: number };
 
-/** A session's autopilot switch, and how many of the turns allowed after the operator's last message it took. */
-export type AutopilotStatus = { on: boolean; enabled: boolean; eligible: boolean; used: number; allowed: number };
+/** Where a goal stands: at work, held by the operator or the host, or over — reached, out of reach, stopped at a cap. */
+export type GoalStatus = "active" | "paused" | "done" | "impossible" | "capped";
 
-/** What Settings shows beside autopilot's configuration. */
-export type AutopilotOverview = {
-  enabled: boolean;
-  preset: string;
-  max_continuations: number;
-  usd_per_day: number;
-  spent_today: number;
-  verdicts_today: Record<string, number>;
-  skipped_today: number;
-  sessions_on: number;
+/** The chat's goal as the host keeps it. `note` is the judge's last word on the progress while it is active,
+ *  why it is held while paused, and its closing words once over. `waiting` is set while an active goal is held
+ *  by something only the operator can answer, `working` while a turn of it runs. */
+export type SessionGoal = {
+  id: string;
+  objective: string;
+  status: GoalStatus;
+  note: string;
+  turns: number;
+  max_turns: number;
+  max_minutes: number;
+  usd_cap: number;
+  spent_usd: number;
+  started_at: string;
+  created_at: string;
+  ended_at: string | null;
+  waiting: boolean;
+  working: boolean;
 };
+
+/** The line in the conversation that says what became of the goal. */
+export type GoalEvent = { event: "done" | "impossible" | "capped" | "paused" | "resumed" | "cleared"; objective: string; note: string; turns: number };
+
+/** Settings → Chat: the goal's configuration. */
+export type GoalSettingsView = { preset?: string; effort?: string; max_turns: number; max_minutes: number; usd_per_goal: number; stall_turns: number; usd_per_day: number };
+
+/** What Settings shows beside the goal's configuration. */
+export type GoalOverview = { preset: string; usd_per_day: number; spent_today: number; verdicts_today: Record<string, number>; active: number };
 
 /** The operator's style profile as learned from their own messages. */
 export type UserStyle = { summary: string; learned: number; updated_at: string; max_chars: number };

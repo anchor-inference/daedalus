@@ -79,7 +79,6 @@ from daedalus.extensions import (
     api_atlas_telegram,
     api_atlas_today,
     api_attempt_diagnostics,
-    api_autopilot,
     api_board,
     api_browser_user,
     api_browsers,
@@ -133,6 +132,7 @@ from daedalus.extensions import (
     api_secrets,
     api_services_door,
     api_session_changes,
+    api_session_goal,
     api_session_import,
     api_session_share,
     api_settings_changes,
@@ -143,6 +143,7 @@ from daedalus.extensions import (
     api_terminal_side,
     api_two_factor,
     api_update_drains,
+    api_user_style,
     api_widgets,
     api_workflows,
     api_workspace_archive,
@@ -224,6 +225,7 @@ from daedalus.memory import privacy
 from daedalus.model_capabilities import known_image_input
 from daedalus.processes import end_tree
 from daedalus.providers import connection_probe, openrouter_routes
+from daedalus.providers import effort as effort_levels
 from daedalus.providers.context_window import catalog_window, table_window, window_from_entry
 from daedalus.providers.free_catalog import approved_endpoint, probe_agent_cycle
 from daedalus.providers.free_catalog import catalog as free_catalog
@@ -238,7 +240,7 @@ from daedalus.security import redact
 from daedalus.speech import catalog as speech_catalog
 from daedalus.speech import models as speech_models
 from daedalus.speech import service as speech_service
-from daedalus.speech import tts_catalog
+from daedalus.speech import tidy, tts_catalog
 from daedalus.speech.embedding_catalog import MODEL as SEARCH_MODEL
 from daedalus.speech.engine import CACHE as ENGINE_CACHE
 from daedalus.speech.engine import SAMPLE_RATE, SpeechError, clamp_rate
@@ -880,8 +882,8 @@ class SettingsBody(BaseModel):
     asr: dict[str, Any] | None = None
     assist: dict[str, Any] | None = None
     """The helpers around the operator's messages: the next-message guess and its allowance."""
-    autopilot: dict[str, Any] | None = None
-    """Autopilot: the master switch, the judge's model, the turns it may take after one message, its daily allowance."""
+    goal: dict[str, Any] | None = None
+    """A chat's goal: the judge's model and effort, the caps on one goal, the judge's daily allowance."""
     notifications: dict[str, Any] | None = None
     """Where each kind of notification goes, quiet hours, the rate limits. The app saves it through
     ``/api/notifications/preferences``; it is here as well so the agent's SettingsChange can reach it,
@@ -1863,7 +1865,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     # One conversation over an agent link, either way, as a zip or as a note in its chat.
     api_link_export.register(api, app, auth)
     api_link_flows.register(api, app, auth)
-    api_autopilot.register(api, app, auth)
+    api_session_goal.register(api, app, auth)
+    api_user_style.register(api, app, auth)
     api_goal_budget.register(api, app, auth)
     api_provider_holds.register(api, app, auth)
     # Settings → Subscription accounts: several accounts per subscription, the default, the fallover.
@@ -2816,7 +2819,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             # The language the agent works in here and the operator's own, for the composer's chip.
             "translation": translation.session_view(state.metadata, app.config),
             "bypass": state.bypass,
-            "autopilot": await app.extensions["autopilot"].status(session_id, state) if "autopilot" in app.extensions else None,
+            # The chat's goal, for the strip over the composer and the Overview; null when it has none.
+            "goal": await app.extensions["session_goal"].view(session_id, state) if "session_goal" in app.extensions else None,
             "usd_cap": state.metadata.get("usd_cap"),
             "brief": state.metadata.get("brief") or "",
             "spawned_by": state.metadata.get("spawned_by"),
@@ -3339,14 +3343,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         once every link is followed. The inbox is in the session's workspace, which the agent writes,
         so a link it left there pointing elsewhere is refused rather than followed. The copy read is
         the one this process made when the message arrived; a session working on the host was handed
-        its own copy, which this does not need to reach.
+        its own copy, which this does not need to reach. A window over a chat keeps its inbox in the
+        state volume instead (``SessionManager.inbox_of``).
         """
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
         if not attached_files.inbox_name_ok(path):
             raise HTTPException(400, "an attachment is named by its file name alone")
-        inbox = state.workspace / "inbox"
+        inbox = manager.inbox_of(state)
         target = inbox / path
         try:
             inside = not target.is_symlink() and target.resolve().parent == inbox.resolve()
@@ -3641,13 +3646,17 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "local": app.speech.state(),
         }
 
-    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str, *, local_only: bool = False) -> dict[str, Any]:
+    async def transcribe_into(kept: Path, audio: UploadFile | None, recording: str, *, local_only: bool = False, session_id: str | None = None, tidy_words: bool = True) -> dict[str, Any]:
         """A recording from the site's microphone → its words, marked as a transcript, for a composer.
 
         A recording that could not be transcribed is kept in ``kept``, not deleted: the error names
         it, and a retry sends that name instead of the audio again. A long voice note used to be lost
         whole to one refusal from the endpoint; now nothing the operator said leaves this host's disk
         until its words have.
+
+        With ``[asr] cleanup`` on, the words are tidied first and the raw ones ride beside them (``raw``,
+        ``raw_text``), so the composer can give back what the recogniser heard. Not for a live link's
+        visitor: tidying is a model call on the operator's account that the link's spending does not count.
         """
         if not recogniser_available(app.speech, app.config):
             raise refusal(409, "speech-to-text is not set up (Settings → Voice input)", SPEECH_RECOGNITION)
@@ -3682,7 +3691,14 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             logger.warning("voice note %s kept after a failed transcription: %s", target.name, exc)
             raise HTTPException(502, {"message": str(exc), "recording": target.name}) from exc
         target.unlink(missing_ok=True)
-        return {"transcript": transcript, "text": voice_note_text(transcript), "autosend": app.config.asr.autosend}
+        heard: dict[str, Any] = {"transcript": transcript, "text": voice_note_text(transcript), "autosend": app.config.asr.autosend}
+        if app.config.asr.cleanup and tidy_words:
+            tidied = await tidy.tidy(manager, transcript, session_id=session_id)
+            if tidied.model:
+                heard.update(transcript=tidied.text, text=voice_note_text(tidied.text), raw=transcript, raw_text=voice_note_text(transcript), tidied_by=tidied.model)
+            if tidied.error:
+                heard["tidy_error"] = tidied.error
+        return heard
 
     def forget_kept(kept: Path, recording: str) -> dict[str, Any]:
         if not KEPT_NAME.fullmatch(recording):
@@ -3696,7 +3712,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
-        return state.workspace / "inbox" / KEPT_RECORDINGS
+        # Beside the session's attachments: a side chat's microphone keeps its recording in the side
+        # chat's own inbox, never in the folder of the chat it reads.
+        return manager.inbox_of(state) / KEPT_RECORDINGS
 
     def new_chat_recordings() -> Path:
         # A note spoken on the start page belongs to no session yet: it waits in the host's state,
@@ -3718,14 +3736,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         note refused when nothing else can hear it. Before, it ran outside the link's spend whatever the
         link said."""
         local_only = False
-        if _.get("via") == "share":
+        visitor = _.get("via") == "share"
+        if visitor:
             row = await app.db.fetchone("SELECT policy FROM session_shares WHERE id = ?", (str(_.get("share") or ""),))
             policy = share_policy.parse(row["policy"] if row is not None else None)
             local_only = policy.get("budget_usd") is not None and policy.get("allow_unpriced") is False
             if local_only and not any(who.kind != CLOUD for who in note_transcribers(app.speech, app.config)):
                 raise HTTPException(403, {"message": "this link counts what it spends and the speech-to-text service has no known price; type the message instead",
                                           "code": "unpriced"})
-        return await transcribe_into(await session_recordings(session_id), audio, recording, local_only=local_only)
+        return await transcribe_into(await session_recordings(session_id), audio, recording, local_only=local_only, session_id=session_id, tidy_words=not visitor)
 
     @api.delete("/api/sessions/{session_id}/transcribe/{recording}")
     async def forget_recording(session_id: str, recording: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
@@ -5538,6 +5557,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 "max_output_tokens": preset.max_output_tokens,
                 "provider_kind": str((providers.get(preset.provider) or {}).get("kind") or ""),
                 "billing": str((providers.get(preset.provider) or {}).get("billing") or ""),
+                "effort_levels": _effort_plan(preset.provider, preset.model),
             }
             for pid, preset in app.config.presets.items()
         ]
@@ -6589,8 +6609,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         return {"provider": provider_id, "today": dict(row) if row else {}, "subscription": sub, "balance": balances.get(provider_id)}
 
     async def subscription_usage() -> dict[str, Any]:
-        """Quota windows of the Codex, Grok and Claude subscriptions, read from the key proxy that holds
-        their logins; each read is kept as a reading for the windows' forecast."""
+        """Quota windows of the Codex, Grok and Claude subscriptions and the OpenCode Go, Z.AI, MiniMax and
+        Kimi plans, read from the key proxy that holds their logins and keys; each read is kept as a reading
+        for the windows' forecast."""
         return await fetch_subscriptions(app)  # type: ignore[arg-type]
 
     @api.get("/api/balance")
@@ -6979,6 +7000,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         data["background_roles"] = background_roles.describe(app.config, manager.providers, ready=manager.providers.available(), health=manager.model_health)
         # Which models are broken or slow, so Settings → Models and providers and every model picker can mark them.
         data["model_health"] = await manager.model_health.view(app.config)
+        # What each level is sent as on each preset's model, so every place a level is chosen can name the
+        # level a model that lacks it really gets.
+        data["effort_levels"] = {pid: _effort_plan(preset.provider, preset.model) for pid, preset in app.config.presets.items()}
         # What a preset left to its model does with the on-demand tool groups, so the switch can say it.
         data["on_demand_defaults"] = {pid: on_demand_tool_groups_for(None, preset.model) for pid, preset in app.config.presets.items()}
         # What each preset costs and where that comes from, so its settings can say which source wins.
@@ -6996,6 +7020,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 # The proxy's key is the only one that signs a call through it.
                 entry["api_key_set"] = state["key_held"] is True and state["key_kind"] == "api_key"
         return masked
+
+    def _effort_plan(provider: str, model: str) -> dict[str, str]:
+        endpoint = app.config.providers.get(provider)
+        return effort_levels.plan(endpoint.kind if endpoint is not None else "", model)
+
+    @api.get("/api/effort-levels")
+    async def effort_levels_for(provider: str = "", model: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, str]:
+        """What each level is sent as for a model not saved yet (Add a model); empty for a model nothing knows."""
+        return _effort_plan(provider, model)
 
     def _key_state(view: dict[str, Any]) -> dict[str, Any]:
         return {name: view[name] for name in ("via_proxy", "key_held", "key_kind", "ready")}

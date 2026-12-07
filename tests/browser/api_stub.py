@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import sys
@@ -30,6 +31,7 @@ import urllib.request
 import zipfile
 import zlib
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlsplit
 
 from atlas_stub import AtlasStub
@@ -54,6 +56,20 @@ DEFAULT_APP = f"http://127.0.0.1:{DEFAULT_PORT}/app"
 VISION_DEFAULT = {"vision_default": "gpt-5.6-luna", "vision_default_label": "GPT-5.6 Luna"}
 """The global vision model every stubbed session follows until its Details chooses one of its own: the
 image-capable preset ``screenshots.SETTINGS`` names under ``vision``."""
+
+
+def _effort_table():  # type: ignore[no-untyped-def]
+    """The host's effort table, read from this checkout by its path: it imports nothing, and the harness
+    may run on another checkout's Python, whose ``daedalus`` is not this one."""
+    spec = importlib.util.spec_from_file_location("stub_effort", Path(__file__).resolve().parents[2] / "daedalus" / "providers" / "effort.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up while it is being made
+    spec.loader.exec_module(module)
+    return module
+
+
+EFFORT = _effort_table()
 
 
 def folder(path: str, *, position: int = 0, label: str = "", env: str = "container", reach: str = "agents", reachable: bool = True, writable: bool | None = None, readonly: bool = False, is_git: bool = False) -> dict[str, object]:
@@ -662,10 +678,21 @@ SUBSCRIPTION_ACCOUNTS: dict[str, object] = {
             _account("opencode", "default", "", default=True, plan="OpenCode Go", windows=(("5 h", 3.0), ("weekly", 1.0), ("monthly", 40.0))),
             _account("opencode", "z8m1c5re", "team key", plan="OpenCode Go"),
         ]},
+        {"upstream": "zai_coding", "providers": ["zai_coding"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
+            _account("zai_coding", "default", "", default=True, plan="GLM Coding Lite", windows=(("5h", 12.0), ("weekly", 40.52))),
+        ]},
+        {"upstream": "minimax_plan", "providers": ["minimax_plan"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
+            _account("minimax_plan", "default", "", default=True, windows=(("5h", 34.0), ("weekly", 12.0))),
+        ]},
+        {"upstream": "kimi_coding", "providers": ["kimi_coding"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
+            _account("kimi_coding", "default", "", default=True, windows=(("5h", 30.0), ("weekly", 20.0), ("monthly", 40.0))),
+        ]},
     ],
 }
 """Settings → Models → Providers → Subscription accounts: Claude with its own sign-in spent and resting, a work account
-answering, and a third not signed in yet; Codex with one account; OpenCode Go with a second key and fallover off."""
+answering, and a third not signed in yet; Codex with one account; OpenCode Go with a second key and fallover off; the Z.AI
+Coding Plan with its 5-hour and weekly windows; the MiniMax plan with its 5-hour and weekly windows and Kimi Code with its
+monthly one too, neither naming a tier, since neither vendor's usage answer has one."""
 
 
 
@@ -746,7 +773,7 @@ GATES: dict[str, object] = {
     # The model list outside the app's settings (the terminal's /model): no address, no key.
     "/api/models": {"default": "default", "presets": [{"id": "default", "label": "Test model", "provider": "keyproxy", "model": "test-model", "thinking": True, "reasoning_effort": "medium", "images": False, "favourite": False, "context_window": 128000, "max_output_tokens": 32000, "provider_kind": "openai", "billing": ""},
                 {"id": "starred", "label": "Starred model", "provider": "keyproxy", "model": "starred-model", "thinking": True, "reasoning_effort": "high", "images": True, "favourite": True, "context_window": 200000, "max_output_tokens": 32000, "provider_kind": "openai", "billing": ""}],
-                    "providers": [{"id": "keyproxy", "kind": "openai", "name": "Key proxy", "billing": ""}], "efforts": ["low", "medium", "high", "xhigh"]},
+                    "providers": [{"id": "keyproxy", "kind": "openai", "name": "Key proxy", "billing": ""}], "efforts": ["low", "medium", "high", "xhigh", "max"]},
     # The composer's palette offers these next to the slash commands.
     "/api/skills": [{"id": "web-design-reviewer", "name": "web-design-reviewer", "description": "Review a page's layout and accessibility"}],
     "/api/asr": {"configured": False, "reason": "", "provider": "", "model": "", "max_seconds": 120, "autosend": False},
@@ -828,6 +855,21 @@ GATES: dict[str, object] = {
 
 PAGES = PagesStub()
 """The custom page a shown-page card reads (``GET /api/pages/orders``)."""
+
+GOALS: dict[str, dict[str, object]] = {}
+"""The goal of each session a check set, kept for the run of the page like the host's row."""
+
+
+def stub_goal(objective: str, **over: object) -> dict[str, object]:
+    """A goal as the host's view has it: active, a turn into its twenty, set a quarter of an hour ago."""
+    started = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 14 * 60))
+    goal: dict[str, object] = {
+        "id": "g-stub", "objective": objective, "status": "active", "note": "", "turns": 0, "max_turns": 20, "max_minutes": 180, "usd_cap": 5.0,
+        "spent_usd": 0.0, "started_at": started, "created_at": started, "ended_at": None, "waiting": False, "working": False,
+    }
+    goal.update(over)
+    return goal
+
 
 WIDGET_VALUES: dict[tuple[str, str], dict[str, object]] = {}
 """What the widgets in a conversation keep, by session and call, for as long as the harness runs:
@@ -1255,15 +1297,110 @@ def job_log(session_id: str, task_id: str, query: str) -> tuple[int, dict]:
                  "text": piece.decode("utf-8", "replace"), "start": start, "next": start + len(piece), "size": len(data), "restart": restart, "lines_only": False}
 
 
-def meeting_job(session_id: str, status: str) -> dict:
-    """One meeting-notes job as the host reports it: under way, or done with its notes."""
-    done = status == "done"
+MEETING_HEARD = "So we move the release to Friday. Anna writes the changelog by Thursday, and Oleg re-runs the sync on the staging calendar. Who tells the users is still open."
+MEETING_RAW = "so uh we move the release to friday anna writes the the changelog by thursday and oleg reruns the sync on the staging calendar who tells the users is still open"
+MEETING_NOTE = """# Weekly standup
+
+_2026-12-08 · 21 min_
+
+## Summary
+
+The release moves to Friday; the calendar sync is the one open risk.
+
+## Decisions
+
+- Ship on Friday
+
+## Action items
+
+- [ ] Write the changelog — Anna · Thursday
+- [ ] Re-run the sync on the staging calendar — Oleg
+
+## Open questions
+
+- Who tells the users?
+
+<details>
+<summary>Transcript</summary>
+
+So we move the release to Friday. Anna writes the changelog by Thursday, and Oleg re-runs the sync on the staging calendar. Who tells the users is still open.
+
+</details>
+"""
+
+
+def meeting_job(session_id: str, status: str, *, done: int = 4, notes: bool = True, tidied: bool = True, job_id: str = "mtg1") -> dict:
+    """One long recording's job as the host reports it: hearing, heard, writing, or done with its note."""
+    heard = status in ("heard", "writing", "done")
+    words = (MEETING_HEARD if tidied else MEETING_RAW) if heard else ""
+    marked = lambda text: f"{VOICE_NOTE_PREFIX}\n{text}" if text else ""  # noqa: E731
     return {
-        "id": "mtg1", "session_id": session_id, "name": "standup.m4a", "status": status, "done": 4 if done else 1, "total": 4, "seconds": 1260,
-        "notes": {"title": "Weekly standup", "summary": "The release moves to Friday; the calendar sync is the one open risk.",
-                  "decisions": ["Ship on Friday"], "actions": ["Write the changelog by Thursday", "Re-run the sync on the staging calendar"]} if done else {},
-        "file": "inbox/meeting-20261014-101500.md" if done else "", "kept": "", "error": "", "calendar_event": "",
+        "id": job_id, "session_id": session_id, "name": "standup.m4a", "notes_wanted": notes, "status": status,
+        "done": 4 if heard else done, "total": 4, "seconds": 1260,
+        "transcript": MEETING_RAW if heard else "", "tidied": MEETING_HEARD if heard and tidied else "", "tidied_by": "DeepSeek Flash" if heard and tidied else "", "tidy_error": "",
+        "text": marked(words), "raw_text": marked(MEETING_RAW) if heard and tidied else "",
+        "notes": {"title": "Weekly standup", "summary": "The release moves to Friday.", "decisions": ["Ship on Friday"],
+                  "actions": [{"task": "Write the changelog", "owner": "Anna", "due": "Thursday"}, {"task": "Re-run the sync on the staging calendar", "owner": "Oleg", "due": ""}],
+                  "questions": ["Who tells the users?"]} if status == "done" else {},
+        "markdown": MEETING_NOTE if status == "done" else "", "note_id": "", "kept": "", "error": "", "calendar_event": "", "created": "2026-12-08T09:00:00+00:00",
     }
+
+
+class MeetingStub:
+    """The host's long recordings: a job moves on a step at every poll, so a check sees its progress, and its
+    note is saved into ``NOTES``. ``writes`` holds what the app sent, for a check to read back."""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, dict] = {}
+        self.writes: list[tuple[str, str, object]] = []
+        self.uploads: list[bytes] = []
+        """Each recording's form as it came, for a check to see the browser sent a WAV."""
+
+    def reset(self) -> None:
+        self.__init__()  # type: ignore[misc]
+
+    def answer(self, method: str, parts: list[str], body: object) -> tuple[int, dict] | None:
+        session_id = parts[3]
+        method = method.upper()
+        if method == "POST" and len(parts) == 5:
+            self.writes.append((method, "/".join(parts), None))
+            form = body.get("multipart", b"") if isinstance(body, dict) else b""
+            notes = b'name="notes"\r\n\r\nfalse' not in form
+            self.uploads.append(form)
+            job = {"session_id": session_id, "status": "transcribing", "done": 1, "notes": notes, "id": f"mtg{len(self.jobs) + 1}"}
+            self.jobs[job["id"]] = job
+            return 200, meeting_job(session_id, "transcribing", done=1, notes=notes, job_id=job["id"])
+        job = self.jobs.get(parts[5]) if len(parts) > 5 else None
+        if job is None or job["session_id"] != session_id:
+            return 404, {"detail": "no such recording; it was cancelled, or it is more than a week old"}
+        if method == "GET" and len(parts) == 6:
+            if job["status"] == "transcribing":
+                job["done"] += 1
+                if job["done"] > 4:
+                    job["status"] = "writing" if job["notes"] else "heard"
+            elif job["status"] == "writing":
+                job["status"] = "done"
+            return 200, meeting_job(session_id, job["status"], done=job["done"], notes=job["notes"], job_id=job["id"])
+        if method == "DELETE" and len(parts) == 6:
+            self.writes.append((method, "/".join(parts), None))
+            del self.jobs[job["id"]]
+            return 200, {"cancelled": job["id"]}
+        if method == "POST" and len(parts) == 7 and parts[6] == "notes":
+            self.writes.append((method, "/".join(parts), None))
+            job["status"], job["notes"] = "writing", True
+            return 200, meeting_job(session_id, "writing", job_id=job["id"])
+        if method == "POST" and len(parts) == 7 and parts[6] == "note":
+            self.writes.append((method, "/".join(parts), body))
+            data = body if isinstance(body, dict) else {}
+            return 200, NOTES.seed("chat", session_id, str(data.get("title") or "Weekly standup"), str(data.get("body") or MEETING_NOTE))
+        if method == "POST" and len(parts) == 7 and parts[6] == "calendar":
+            self.writes.append((method, "/".join(parts), body))
+            return 200, {"event_id": "evt-meeting", "day": (body or {}).get("day", "") if isinstance(body, dict) else ""}
+        return None
+
+
+MEETINGS = MeetingStub()
+"""Every session's long recordings; check_meeting_notes.py and check_assist.py read the writes back."""
 
 
 SESSION_KINDS = ("chat", "computer", "chrome", "remote")
@@ -1965,18 +2102,18 @@ def link_export(method: str, parts: list[str]) -> tuple[int, str, str | bytes] |
 # that does not scroll, a long label cut off).
 LIVE_PROVIDERS: list[tuple[str, str, str, list[tuple[str, str]], list[tuple[str, str, list[str]]]]] = [
     ("claude", "Claude (подписка Max)", "subscription", [("acc-100", "$100"), ("acc-200", "$200"), ("acc-team", "$200 команда")],
-     [("claude-opus-5", "claude/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh"]), ("claude-sonnet-5", "claude/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh"]),
-      ("claude-haiku-5", "claude/claude-haiku-5-1", []), ("claude-opus-5-1m", "claude/claude-opus-5-5[1m]", ["none", "low", "medium", "high", "xhigh"])]),
+     [("claude-opus-5", "claude/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh", "max"]), ("claude-sonnet-5", "claude/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh", "max"]),
+      ("claude-haiku-5", "claude/claude-haiku-5-1", []), ("claude-opus-5-1m", "claude/claude-opus-5-5[1m]", ["none", "low", "medium", "high", "xhigh", "max"])]),
     ("codex", "ChatGPT Pro (Codex)", "subscription", [("cx-200", "$200"), ("cx-20", "$20")],
-     [("gpt-6-codex", "codex/gpt-6-codex", ["none", "low", "medium", "high", "xhigh"]), ("gpt-6", "codex/gpt-6", ["none", "low", "medium", "high", "xhigh"]), ("gpt-6-mini", "codex/gpt-6-mini", ["none", "low", "medium", "high", "xhigh"])]),
-    ("openrouter", "OpenRouter", "metered", [], [("or-deepseek-v4", "openrouter/deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh"]), ("or-qwen-4-max", "openrouter/qwen/qwen-4-max", []),
+     [("gpt-6-codex", "codex/gpt-6-codex", ["none", "low", "medium", "high", "xhigh", "max"]), ("gpt-6", "codex/gpt-6", ["none", "low", "medium", "high", "xhigh", "max"]), ("gpt-6-mini", "codex/gpt-6-mini", ["none", "low", "medium", "high", "xhigh", "max"])]),
+    ("openrouter", "OpenRouter", "metered", [], [("or-deepseek-v4", "openrouter/deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh", "max"]), ("or-qwen-4-max", "openrouter/qwen/qwen-4-max", []),
       ("or-llama-5-405b", "openrouter/meta-llama/llama-5-405b-instruct", []), ("or-mistral-large-3", "openrouter/mistralai/mistral-large-3", []),
-      ("or-kimi-k3", "openrouter/moonshotai/kimi-k3-thinking", ["none", "low", "medium", "high", "xhigh"]), ("or-glm-5", "openrouter/z-ai/glm-5", [])]),
-    ("anthropic-api", "Anthropic API (по ключу)", "metered", [], [("api-opus-5", "anthropic/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh"]), ("api-sonnet-5", "anthropic/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh"])]),
-    ("openai", "OpenAI API", "metered", [], [("oa-gpt-6", "openai/gpt-6", ["none", "low", "medium", "high", "xhigh"]), ("oa-gpt-6-mini", "openai/gpt-6-mini", []), ("oa-o5", "openai/o5", ["none", "low", "medium", "high", "xhigh"])]),
-    ("gemini", "Google Gemini", "metered", [], [("gem-3-pro", "gemini/gemini-3-pro", ["none", "low", "medium", "high", "xhigh"]), ("gem-3-flash", "gemini/gemini-3-flash", []), ("gem-3-flash-lite", "gemini/gemini-3-flash-lite", [])]),
-    ("deepseek", "DeepSeek", "metered", [], [("ds-v4", "deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh"]), ("ds-v4-flash", "deepseek/deepseek-v4-flash", [])]),
-    ("xai", "xAI Grok", "metered", [], [("grok-5", "xai/grok-5", ["none", "low", "medium", "high", "xhigh"]), ("grok-5-fast", "xai/grok-5-fast", [])]),
+      ("or-kimi-k3", "openrouter/moonshotai/kimi-k3-thinking", ["none", "low", "medium", "high", "xhigh", "max"]), ("or-glm-5", "openrouter/z-ai/glm-5", [])]),
+    ("anthropic-api", "Anthropic API (по ключу)", "metered", [], [("api-opus-5", "anthropic/claude-opus-5-5", ["none", "low", "medium", "high", "xhigh", "max"]), ("api-sonnet-5", "anthropic/claude-sonnet-5-5", ["none", "low", "medium", "high", "xhigh", "max"])]),
+    ("openai", "OpenAI API", "metered", [], [("oa-gpt-6", "openai/gpt-6", ["none", "low", "medium", "high", "xhigh", "max"]), ("oa-gpt-6-mini", "openai/gpt-6-mini", []), ("oa-o5", "openai/o5", ["none", "low", "medium", "high", "xhigh", "max"])]),
+    ("gemini", "Google Gemini", "metered", [], [("gem-3-pro", "gemini/gemini-3-pro", ["none", "low", "medium", "high", "xhigh", "max"]), ("gem-3-flash", "gemini/gemini-3-flash", []), ("gem-3-flash-lite", "gemini/gemini-3-flash-lite", [])]),
+    ("deepseek", "DeepSeek", "metered", [], [("ds-v4", "deepseek/deepseek-v4", ["none", "low", "medium", "high", "xhigh", "max"]), ("ds-v4-flash", "deepseek/deepseek-v4-flash", [])]),
+    ("xai", "xAI Grok", "metered", [], [("grok-5", "xai/grok-5", ["none", "low", "medium", "high", "xhigh", "max"]), ("grok-5-fast", "xai/grok-5-fast", [])]),
     ("mistral", "Mistral", "metered", [], [("mi-large-3", "mistral/mistral-large-3", []), ("mi-codestral-3", "mistral/codestral-3", [])]),
     ("groq", "Groq", "metered", [], [("gq-llama-5-70b", "groq/llama-5-70b", []), ("gq-qwen-4-32b", "groq/qwen-4-32b", [])]),
     ("together", "Together AI", "metered", [], [("tg-qwen-4-coder", "together/qwen-4-coder-480b", []), ("tg-deepseek-v4", "together/deepseek-v4", [])]),
@@ -2186,6 +2323,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
     path = path[path.index("/api/"):] if "/api/" in path else path
     if method.upper() == "GET" and path == EVENTS:
         return 200, "text/event-stream", event_stream_hello()
+    if method.upper() == "GET" and path == "/api/effort-levels":
+        # Add a model asks what each level is sent as on the model being added; the host's own table answers.
+        asked = dict(pair.split("=", 1) for pair in query.split("&") if "=" in pair)
+        return 200, "application/json", json.dumps(EFFORT.plan("", unquote_plus(asked.get("model", ""))))
     if method.upper() == "GET" and path == "/api/settings":
         # The sidebar reads the settings on every screen, to leave a mode that is switched off out of its
         # menu. A harness with settings of its own answers before it asks here; the rest have none to show.
@@ -2263,11 +2404,11 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         coach = {"session_id": f"coach-{parts[3]}", "parent_id": parts[3], "finished": False, "result": None}
         return 200, "application/json", json.dumps({"coach": {**coach, "created": True} if method.upper() == "POST" else None})
     if len(parts) == 5 and parts[2] == "sessions" and parts[4] == "btw" and method.upper() in ("POST", "DELETE"):
-        # The chat's side question (/btw): asked, its own session; closed, gone. A harness that draws
-        # the window (check_btw.py) answers these itself.
+        # The chat's side question (/btw): opened, its own session; closed, gone. A harness that draws
+        # the side chat (check_btw.py, check_side_chats.py) answers these itself.
         if method.upper() == "DELETE":
             return 200, "application/json", json.dumps({"deleted": 1})
-        return 200, "application/json", json.dumps({"btw": {"session_id": f"btw-{parts[3]}", "parent_id": parts[3], "lent": 2}})
+        return 200, "application/json", json.dumps({"btw": {"session_id": f"btw-{parts[3]}", "parent_id": parts[3], "created": True}})
     if method.upper() == "GET" and path == "/api/computer/preview":
         # A picture for the Computer control's cards; a harness with a native desktop installs
         # ComputerStub, which also refuses a protected window and counts the reads.
@@ -2429,28 +2570,35 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         # "Bypass all checks" in the toggles menu: on or off as asked, and the refusals that stay.
         on = bool(body.get("on")) if isinstance(body, dict) else False
         return 200, "application/json", json.dumps({"bypass": on, "keeps": ["host.installation", "host.own_containers", "egress.sealed_port"]})
-    if len(parts) == 5 and parts[2] == "sessions" and parts[4] == "autopilot":
-        # The session's autopilot switch, in the toggles menu: on as asked, the installation's master switch on.
-        on = bool(body.get("on")) if method.upper() == "POST" and isinstance(body, dict) else False
-        return 200, "application/json", json.dumps({"on": on, "enabled": True, "eligible": True, "used": 0, "allowed": 3})
-    if method.upper() == "GET" and path == "/api/autopilot":
-        # What Settings → Chat shows under the autopilot settings: the day's spend and verdicts.
-        return 200, "application/json", json.dumps({"enabled": False, "preset": "", "max_continuations": 3, "usd_per_day": 0.2, "spent_today": 0.012,
-                                                    "verdicts_today": {"continue": 4, "done": 2, "choice": 1}, "skipped_today": 3, "sessions_on": 2})
+    if len(parts) >= 5 and parts[2] == "sessions" and parts[4] == "goal":
+        # The chat's goal: read, set, paused, resumed and cleared. The stub keeps one goal a session, so a
+        # button pressed in a check draws the host's answer the way the real host gives it.
+        sid = parts[3]
+        verb = method.upper()
+        held = GOALS.get(sid)
+        if verb == "POST" and len(parts) == 5 and isinstance(body, dict):
+            held = GOALS[sid] = stub_goal(str(body.get("objective") or ""))
+        elif verb == "POST" and len(parts) == 6 and held is not None and parts[5] == "pause" and held["status"] == "active":
+            held.update(status="paused", note="paused by you", working=False, waiting=False)
+        elif verb == "POST" and len(parts) == 6 and held is not None and parts[5] == "resume" and held["status"] != "active":
+            held.update(status="active", note="", turns=0, ended_at=None)
+        elif verb == "DELETE":
+            GOALS.pop(sid, None)
+            held = None
+        return 200, "application/json", json.dumps({"goal": held})
+    if method.upper() == "GET" and path == "/api/goals":
+        # What Settings → Chat shows under the goal's settings: the judge's spend today and its verdicts.
+        return 200, "application/json", json.dumps({"preset": "", "usd_per_day": 0.2, "spent_today": 0.012,
+                                                    "verdicts_today": {"continue": 4, "done": 2, "impossible": 1, "ask": 1}, "active": 2})
     if path == "/api/user-style" and method.upper() in ("GET", "DELETE"):
         # The style profile learned from the operator's messages, shown in Settings → Chat; Forget empties it.
         summary = "" if method.upper() == "DELETE" else "Writes short, direct requests in Russian.\nCorrects verbosity: wants answers without bullet lists.\nPrefers the agent to run the tests itself."
         return 200, "application/json", json.dumps({"summary": summary, "learned": 0 if not summary else 24, "updated_at": "2026-10-15T09:00:00+00:00", "max_chars": 2400})
     if len(parts) >= 5 and parts[2] == "sessions" and parts[4] == "meeting":
-        # Meeting notes from a recording: the stub's job is done at once, with notes to show.
-        if method.upper() == "POST" and len(parts) == 5:
-            return 200, "application/json", json.dumps(meeting_job(parts[3], "transcribing"))
-        if method.upper() == "GET" and len(parts) == 6:
-            return 200, "application/json", json.dumps(meeting_job(parts[3], "done"))
-        if method.upper() == "POST" and len(parts) == 7 and parts[6] == "calendar":
-            return 200, "application/json", json.dumps({"event_id": "evt-meeting", "day": (body or {}).get("day", "") if isinstance(body, dict) else ""})
-        if method.upper() == "POST" and len(parts) == 7 and parts[6] == "send":
-            return 200, "application/json", json.dumps({"run_id": "r-meeting"})
+        # A long recording: its job moves a step at each poll, and its note is saved into NOTES.
+        answered = MEETINGS.answer(method, parts, body)
+        if answered is not None:
+            return answered[0], "application/json", json.dumps(answered[1])
     if method.upper() == "GET" and len(parts) == 5 and parts[2] == "sessions" and parts[4] == "suggestion":
         # The guessed next message after an answer settles: none here; check_assist.py offers one.
         return 200, "application/json", json.dumps({"text": "", "skipped": "off"})
@@ -2921,7 +3069,7 @@ def ask_turn(seq: int, call_id: str, questions: list[dict], answers: list[dict] 
     return rows
 
 
-__all__ = ["ASK_KINDS", "agent_message", "ask_turn", "CALENDAR", "CalendarStub", "ComputerStub", "MEMORY", "MemoryStub", "VOICE_NOTE_PREFIX", "CAPABILITIES", "CATALOG", "CLAUDE_ALIASES", "CLAUDE_VERSIONS", "HarnessesStub", "IMPORTS", "ImportStub", "answer_batch", "question_view", "DEFAULT_APP", "DEFAULT_PORT", "ENVIRONMENTS", "EVENTS", "FOCUS_WORDS", "GATES", "NOTIFICATION_CATEGORIES", "SAMPLE_PAGE", "TOOL_GROUP_CATALOGUE", "agent_usage", "terminal_agent", "BoardStub", "FocusStub", "TeamStub", "Unhandled", "answer_shared", "LIVE", "LiveLinks", "VisitDoor", "live_options", "event_stream_hello", "expect_app", "folder", "folders", "fulfil_shared", "job_log", "notification_preferences", "serve_shared_post", "session_tasks", "session_tool_groups", "terminal_load", "TRANSLATED_EXCHANGE", "session_translation", "translated_messages"]
+__all__ = ["MEETINGS", "MEETING_NOTE", "MeetingStub", "meeting_job", "ASK_KINDS", "agent_message", "ask_turn", "CALENDAR", "CalendarStub", "ComputerStub", "MEMORY", "MemoryStub", "VOICE_NOTE_PREFIX", "CAPABILITIES", "CATALOG", "CLAUDE_ALIASES", "CLAUDE_VERSIONS", "HarnessesStub", "IMPORTS", "ImportStub", "answer_batch", "question_view", "DEFAULT_APP", "DEFAULT_PORT", "ENVIRONMENTS", "EVENTS", "FOCUS_WORDS", "GATES", "NOTIFICATION_CATEGORIES", "SAMPLE_PAGE", "TOOL_GROUP_CATALOGUE", "agent_usage", "terminal_agent", "BoardStub", "FocusStub", "TeamStub", "Unhandled", "answer_shared", "LIVE", "LiveLinks", "VisitDoor", "live_options", "event_stream_hello", "expect_app", "folder", "folders", "fulfil_shared", "job_log", "notification_preferences", "serve_shared_post", "session_tasks", "session_tool_groups", "terminal_load", "TRANSLATED_EXCHANGE", "session_translation", "translated_messages"]
 
 # What the harness manager reports for the container: Claude Code installed and signed in, Codex
 # installed but signed out, the rest absent. Enough for the hiring form to show one command-line agent

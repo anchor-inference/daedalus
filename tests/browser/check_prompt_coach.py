@@ -1,12 +1,13 @@
-"""The prompt coach's window, driven from a chat's composer in a real browser.
+"""The prompt coach, driven from a chat's composer in a real browser.
 
 The unit tests pin the server: what the coach may call, where its prompt lands, that no list shows it.
-What only a browser shows is the window: that the composer's button (the wand beside "+" on a desktop,
-whose menu holds the coach beside the side question; a row of the "+" sheet on a phone) opens it with the draft framed in the reader's language, that it
-embeds the coach's own conversation with its question card, that a coach which has saved a prompt
-offers Insert and Copy and the saved path, that Insert puts the prompt into the chat's own message,
-that the desktop window floats inside the screen, can be dragged (and remembers where), minimised and
-closed, and that a phone draws a tall sheet instead. In English and Russian, at 1440×900 and 390×844.
+What only a browser shows is the side chat: that the composer's "+" menu opens it with the draft framed
+in the reader's language, docked in the right panel's lower half (opening the closed panel) on a desktop
+and as a bottom sheet on a phone, that it embeds the coach's own conversation with its question card,
+that a coach which has saved a prompt offers Insert and Copy and the saved path, that Insert puts the
+prompt into the chat's own message, and that Close closes it and gives the panel back. Where the frame
+stands and moves, and the files its composer takes, are check_side_chats.py. In English and Russian, at
+1440×900 and 390×844.
 
     cd miniapp && npm run build
     mkdir -p /tmp/app-root && ln -sfn "$PWD/miniapp/dist" /tmp/app-root/app
@@ -135,8 +136,8 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
 
 
 def parent_field(page: Page):  # type: ignore[no-untyped-def]
-    """The chat's own composer field, not the one inside the coach's window."""
-    return page.locator(".composer .composer-field").filter(has_not=page.locator("xpath=ancestor::*[contains(@class,'coach-')]")).first
+    """The chat's own composer field, not the one inside the side chat."""
+    return page.locator(".composer .composer-field").filter(has_not=page.locator("xpath=ancestor::*[contains(@class,'side-chat-bodies')]")).first
 
 
 def overflow(page: Page, root: str) -> list[str]:
@@ -167,7 +168,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     say = lambda text: problems.append(f"{where}: {text}")  # noqa: E731
     viewport = {"width": 390, "height": 844} if phone else {"width": 1440, "height": 900}
     context = browser.new_context(viewport=viewport, color_scheme=scheme, is_mobile=phone, has_touch=phone, device_scale_factor=2 if phone else 1)
-    context.add_init_script("try { localStorage.removeItem('daedalus.coach.position'); localStorage.setItem('daedalus.session.panel', '0'); } catch (e) {}")
+    context.add_init_script("try { localStorage.removeItem('daedalus.sidechat.split'); localStorage.setItem('daedalus.session.panel', '0'); } catch (e) {}")
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -190,36 +191,36 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
         say(f"the + menu does not offer {words['open']!r} ({item.inner_text()!r})")
     item.click()
 
-    root = ".coach-sheet" if phone else ".coach-window"
+    root = ".sheet.side-chat-sheet" if phone else ".panel .panel-lower .side-chat-docked"
     try:
         page.wait_for_selector(f"{root} .coach-chat .chat .composer .composer-field", timeout=10000)
     except Exception:  # noqa: BLE001 - reported
-        say("the window did not open on the coach's conversation")
+        say("the side chat did not open on the coach's conversation")
         context.close()
         return
     sent = [data for method, rel, data in HOST.posted if rel == f"/api/sessions/{CHAT}/coach"]
     if not sent or sent[0].get("message") != words["seed"] or sent[0].get("fresh"):
         say(f"the coach was not opened with the framed draft ({sent})")
-    title = page.locator(f"{root} .coach-title, {root} .sheet-head h3").first.inner_text().strip()
+    title = page.locator(f"{root} .side-chat-title").first.inner_text().strip()
     if title != words["title"]:
-        say(f"the window's title is {title!r}, not {words['title']!r}")
+        say(f"the side chat's title is {title!r}, not {words['title']!r}")
     page.wait_for_selector(f"{root} .ask-card, {root} .ph-ask, {root} [class*='ask']", timeout=8000)
     if page.locator(f"{root} .chat-head, {root} .ph-topbar, {root} .terminal-dock").count():
         say("the embedded conversation draws a header or a terminal dock of its own")
     if page.locator(f"{root} .composer .coach-open, {root} .composer .composer-access").count():
         say("the coach's own composer offers a coach or the access switches")
+    page.wait_for_timeout(500)  # the sheet rises into place; measured during it, it hangs below the edge
     box = page.locator(root).bounding_box()
     if phone:
-        if not box or box["height"] < viewport["height"] * 0.8:
-            say(f"the phone's sheet is not a tall one ({box})")
-    elif not box or box["x"] < 0 or box["y"] < 0 or box["x"] + box["width"] > viewport["width"] or box["y"] + box["height"] > viewport["height"]:
-        say(f"the window is not inside the screen ({box})")
-    elif box["x"] < viewport["width"] / 2 or box["y"] + box["height"] > viewport["height"] - 120:
-        say(f"the window does not start on the right, above the composer ({box})")
+        if not box or abs(box["y"] + box["height"] - viewport["height"]) > 2:
+            say(f"the phone's sheet does not stand on the bottom edge ({box})")
     else:
-        send = page.locator(".composer .roundbtn.primary").first.bounding_box()
-        if send and box["y"] + box["height"] > send["y"] and box["x"] < send["x"] + send["width"]:
-            say("the window covers the chat's Send button")
+        panel = page.locator(".panel").bounding_box()
+        if not box or not panel or abs(box["y"] - (panel["y"] + panel["height"] / 2)) > 12 or abs(box["x"] - panel["x"]) > 2:
+            say(f"the coach is not docked in the panel's lower half ({box}, panel {panel})")
+        send = page.locator(".chat-main .composer .roundbtn.primary, .composer .roundbtn.primary").first.bounding_box()
+        if box and send and box["x"] < send["x"] + send["width"] and box["y"] < send["y"] + send["height"] and send["x"] < box["x"] + box["width"]:
+            say("the coach covers the chat's Send button")
     off = overflow(page, root)
     if off:
         say(f"runs off the side with the question showing: {off}")
@@ -252,41 +253,19 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
         page.wait_for_timeout(300)
         page.screenshot(path=f"{SHOTS}/coach-{'phone' if phone else 'wide'}-{lang}-{scheme}-ready.png")
 
-    if not phone:
-        # Dragged by its title bar, kept on the screen, remembered.
-        head = page.locator(".coach-head .coach-title").bounding_box()
-        page.mouse.move(head["x"] + 10, head["y"] + 10)
-        page.mouse.down()
-        page.mouse.move(head["x"] - 600, head["y"] - 900, steps=6)
-        page.mouse.up()
-        moved = page.locator(".coach-window").bounding_box()
-        if not moved or moved["y"] < 0 or moved["x"] < 0 or moved["x"] > box["x"] - 300:
-            say(f"dragging the title bar did not move the window, or moved it off the screen ({moved})")
-        stored = page.evaluate("() => localStorage.getItem('daedalus.coach.position')")
-        if not stored or json.loads(stored)["y"] < 0:
-            say(f"the window's place is not remembered ({stored})")
-        # Minimised: a bar in the corner, the conversation still mounted.
-        page.locator(".coach-head button[aria-label]").nth(-2).click()
-        page.wait_for_timeout(200)
-        bar = page.locator(".coach-window.min").bounding_box()
-        if not bar or bar["height"] > 60 or bar["x"] + bar["width"] > viewport["width"]:
-            say(f"minimised, the window is not a bar in the corner ({bar})")
-        page.locator(".coach-head button[aria-label]").nth(-2).click()
-        page.wait_for_selector(".coach-window:not(.min) .coach-insert", timeout=5000)
-
     # Insert puts the prompt into the chat's own message.
     insert.click()
     page.wait_for_timeout(300)
     value = field_text(parent_field(page))
     if value != PROMPT:
         say(f"Insert did not put the prompt into the chat's message ({value[:60]!r})")
-    if phone and page.locator(".coach-sheet").count():
+    if phone and page.locator(".side-chat-sheet").count():
         say("the phone's sheet stays over the message after Insert")
     if not phone:
-        page.locator(".coach-head button[aria-label]").last.click()
+        page.locator(f"{root} [data-side=close]").click()
         page.wait_for_timeout(200)
-        if page.locator(".coach-window").count():
-            say("Close does not close the window")
+        if page.locator(".side-chat-docked").count() or page.locator(".panel.has-lower").count():
+            say("Close does not close the coach and give the panel back")
     if errors:
         say(f"page errors: {errors[:3]}")
     context.close()

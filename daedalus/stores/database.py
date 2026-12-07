@@ -5157,6 +5157,84 @@ def _damaged_media(db: Database) -> DataMigration:
 
 MIGRATIONS.append(_damaged_media)
 
+# A chat's goal (``/goal``) replaces autopilot. A goal is the operator's own objective for one session:
+# after each turn a small judge reads it against the conversation and the work goes on until the judge
+# finds it reached or out of reach, a cap stops it, or the operator pauses or clears it. One row per
+# session, its own table rather than a key of the session's metadata, which whatever touches a session
+# rewrites whole: a goal must not come back, or go, as the side effect of a title change.
+# ``turns``, ``quiet_turns`` (the goal's own turns in a row that called no tool) and ``started_at``
+# count from the moment it was set or last resumed, so a resume gives it its caps afresh; ``since_seq`` is the transcript row before it was set, where the
+# fixed risk check starts reading and where the kinds of action the operator allowed for it begin.
+# ``goal_decisions`` is autopilot's decision table under the goal it served: one row per judged run,
+# the admission key a continuation goes in under written before the turn is placed. Autopilot's state
+# carries over to nothing: a session switched on had no objective written down (its "goal" was
+# whatever the operator last said), and inventing one from their last message would set a standing
+# instruction they never gave. Its open questions are closed, so none waits on a judge that is gone.
+GOALS_SQL = """
+DROP TABLE IF EXISTS autopilot_decisions;
+CREATE TABLE IF NOT EXISTS session_goals (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,
+    objective TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'done', 'impossible', 'capped')),
+    note TEXT NOT NULL DEFAULT '',
+    turns INTEGER NOT NULL DEFAULT 0,
+    quiet_turns INTEGER NOT NULL DEFAULT 0,
+    since_seq INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    ended_at TEXT
+);
+CREATE TABLE IF NOT EXISTS goal_decisions (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    goal_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    anchor_seq INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK (state IN ('judging', 'skipped', 'abandoned', 'settled', 'asking', 'admitting', 'admitted', 'closed')),
+    verdict TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    ask_id TEXT,
+    admission_key TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (session_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS goal_decisions_by_session ON goal_decisions(session_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS goal_decisions_by_key ON goal_decisions(admission_key) WHERE admission_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS goal_decisions_by_ask ON goal_decisions(ask_id) WHERE ask_id IS NOT NULL;
+"""
+
+
+async def _goals_replace_autopilot(conn: aiosqlite.Connection) -> None:
+    await conn.execute(
+        "UPDATE sessions SET metadata = json_remove(metadata, '$.autopilot') WHERE json_valid(metadata) AND json_type(metadata, '$.autopilot') IS NOT NULL",
+    )
+    closed = json.dumps({"closed": "autopilot was replaced by goals", "via": "withdrawn", "by": "goal"})
+    await conn.execute(
+        "UPDATE asks SET resolved_at = ?, resolved_by = 'system', resolution_json = ? "
+        "WHERE resolved_at IS NULL AND json_valid(detail_json) AND json_type(detail_json, '$.autopilot') IS NOT NULL",
+        (datetime.now(UTC).isoformat(), closed),
+    )
+
+
+MIGRATIONS.append(DataMigration(GOALS_SQL, _goals_replace_autopilot))
+
+# The app's top reasoning level, labelled "Max", was stored as ``xhigh`` and sent as xhigh; ``max`` is a
+# level of its own now, with xhigh below it. What the operator picked as the top level stays the top level
+# he gets: a session's effort, a Daedalus staff member's and a project orchestrator's at ``xhigh`` become
+# ``max``. A CLI member's effort is the CLI's own word, where xhigh always meant xhigh, so it is left alone;
+# the settings file is lifted the same way when it is read (``config._migrate_top_effort``).
+MIGRATIONS.append("""
+UPDATE live_control SET reasoning_effort = 'max' WHERE reasoning_effort = 'xhigh';
+UPDATE live_control SET vision_effort = 'max' WHERE vision_effort = 'xhigh';
+UPDATE staff SET effort = 'max' WHERE harness = 'daedalus' AND effort = 'xhigh';
+UPDATE projects SET settings = json_set(settings, '$.orchestrator.effort', 'max')
+    WHERE json_valid(settings) AND json_extract(settings, '$.orchestrator.effort') = 'xhigh';
+""")
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

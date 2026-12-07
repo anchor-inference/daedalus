@@ -67,7 +67,7 @@ def takes_files(ask: Ask) -> bool:
     """Whether an answer to this request may bring files: a question whose asker is an agent session
     that can be handed them (a side question's session, the orchestrator's). A staff member's request
     and a permission go to a member working elsewhere, where a chat upload means nothing."""
-    return ask.kind == "question" and ask.origin in ("session", "orchestrator") and not ask.detail.get("autopilot")
+    return ask.kind == "question" and ask.origin in ("session", "orchestrator") and not ask.detail.get("goal")
 
 
 def section_of(ask: Ask) -> str:
@@ -107,9 +107,9 @@ async def _view(app: Application, ask: Ask, names: dict[str, str], members: dict
 
 def _side_view(ask: Ask) -> dict[str, Any]:
     """A side question as the list shows it: the agent of its session asks, and an answer may bring files.
-    Autopilot's question is autopilot's, and its answer is a message, where a file has nowhere to go."""
+    A question of a chat's goal is the goal's, and its answer is a message, where a file has nowhere to go."""
     options = _options(ask)
-    return {**ask.view(), "project_name": "", "asker": "autopilot" if ask.detail.get("autopilot") else "agent", "section": "questions",
+    return {**ask.view(), "project_name": "", "asker": "goal" if ask.detail.get("goal") else "agent", "section": "questions",
             "options": options, "multi": False, "host": False, "always": False, "always_server": "", "urgent": False, "files": takes_files(ask)}
 
 
@@ -269,11 +269,11 @@ async def answer(
                 result["delivered"] = not failed
                 result["error"] = failed
                 continue
-            pilot = app.extensions.get("autopilot")
-            if answered.detail.get("autopilot") and pilot is not None:
-                # Autopilot asked, not the agent: a chosen option sends the goal kept for it, words of the
-                # operator's own go in as their message. The agent never saw this question to be answered.
-                failed = await pilot.answered(answered, via=via)
+            goals = app.extensions.get("session_goal")
+            if answered.detail.get("goal") and goals is not None:
+                # The goal's judge asked, not the agent: a chosen option sends the step kept for it, words of
+                # the operator's own go in as their message. The agent never saw this question to be answered.
+                failed = await goals.answered(answered, via=via)
                 result["delivered"] = not failed
                 result["error"] = failed
                 continue

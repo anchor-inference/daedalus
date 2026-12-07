@@ -67,6 +67,28 @@ export function landWords(draft: string, words: string, send: boolean): { text: 
   return { text: appendWords(draft, words), send };
 }
 
+/** The words a tidied note landed as, and the recogniser's own: the field can hold either, and the
+ *  composer swaps one for the other while the operator has not changed them. */
+export type Versions = { tidy: string; raw: string; by: string; showing: "tidy" | "raw" };
+
+/** The draft with the version shown swapped for the other; null when the draft no longer holds it
+ *  word for word, because the operator edited it and a swap would throw that edit away. The last
+ *  occurrence is the one swapped: the words were landed after whatever was typed. */
+export function swapWords(draft: string, versions: Versions): { draft: string; versions: Versions } | null {
+  const from = versions.showing === "tidy" ? versions.tidy : versions.raw;
+  const to = versions.showing === "tidy" ? versions.raw : versions.tidy;
+  const at = draft.lastIndexOf(from.trim());
+  if (!from.trim() || at < 0) return null;
+  return { draft: draft.slice(0, at) + to.trim() + draft.slice(at + from.trim().length), versions: { ...versions, showing: versions.showing === "tidy" ? "raw" : "tidy" } };
+}
+
+/** Whether the draft still holds the version shown, so the swap is still offered. */
+export function holdsWords(draft: string, versions: Versions | null): boolean {
+  if (!versions) return false;
+  const shown = (versions.showing === "tidy" ? versions.tidy : versions.raw).trim();
+  return !!shown && draft.includes(shown);
+}
+
 /** The elapsed time as the bar shows it: 0:07, 1:23, 12:04. */
 export function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));

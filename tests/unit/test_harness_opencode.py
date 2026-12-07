@@ -186,7 +186,7 @@ async def test_an_opencode_session_from_its_start_to_its_release(settings: Setti
         assert submitted["text"].startswith("[team] You are Ada, staff of Bakery")
         writes = await db.fetchall("SELECT detail_json FROM terminal_audit WHERE terminal_id = ? AND action = 'write'", (row.terminal_id,))
         assert writes == []
-        [report] = await s.events("staff.report", staff_id=ada.id)
+        [report] = await s.reports(ada)
         assert report.payload["implicit"] is True and "the menu is written" in report.payload["text"]
         last = await s.runtime.read(await s.team.live(row.id), ReadRequest("last"))  # type: ignore[arg-type]
         assert last.text == "the menu is written"

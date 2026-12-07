@@ -17,6 +17,21 @@ describe("windowLabel", () => {
     expect(windowLabel("Gemini 4 Argon (high)")).toBe("Gemini 4 Argon (high)");
     expect(windowLabel("Fable")).toBe("Fable");
   });
+
+  it("keeps a model's name before its own window and names the window", () => {
+    expect(windowLabel("video · weekly")).toBe("video · Weekly");
+    expect(windowLabel("speech-hd · 1d")).toBe("speech-hd · 1 day");
+    expect(windowLabel("image-01 · interval")).toBe("image-01 · Short window");
+    setLang("ru");
+    expect(windowLabel("video · weekly")).toBe("video · Неделя");
+    expect(windowLabel("image-01 · interval")).toBe("image-01 · Короткое окно");
+  });
+
+  it("names the Z.AI plan's tool-call ceiling by what it counts", () => {
+    expect(windowLabel("tools")).toBe("Tool calls, monthly");
+    setLang("ru");
+    expect(windowLabel("tools")).toBe("Вызовы инструментов, месяц");
+  });
 });
 
 describe("resetWords", () => {

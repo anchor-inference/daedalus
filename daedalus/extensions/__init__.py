@@ -85,7 +85,7 @@ EXTENSIONS = (
     "daedalus.extensions.meetings",
     "daedalus.extensions.prompt_coach",
     "daedalus.extensions.btw",
-    "daedalus.extensions.autopilot",
+    "daedalus.extensions.session_goal",
     "daedalus.extensions.remote_relay",
     "daedalus.extensions.atlas",
     "daedalus.extensions.api_atlas_telegram",

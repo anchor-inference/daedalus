@@ -44,11 +44,19 @@ export type ModelSpeed = { provider_id: string; model: string; calls: number; ra
 type SpeedData = { hours: number; models: ModelSpeed[] };
 type BySession = { session_id: string | null; title: string | null; calls: number; input_tokens: number; output_tokens: number; cost_usd: number | null; unmetered: number };
 type SubWindow = { name: string; used_percent: number; resets_at?: number | string | null };
-type Subscription = { provider: string; logged_in: boolean; plan?: string; limit_reached?: boolean; windows?: SubWindow[]; products?: { product: string; used_percent?: number }[]; error?: string };
+type Subscription = { provider: string; logged_in: boolean; plan?: string; limit_reached?: boolean; windows?: SubWindow[]; products?: { product: string; used_percent?: number }[]; error?: string; accounts?: Record<string, unknown> };
 type UsageData = { daily: Daily[]; recent: Recent[]; sessions: BySession[]; subscriptions?: Record<string, Subscription>; forecasts?: QuotaForecast[] };
 type Balance = { balances: Record<string, number | null>; thresholds: number[] };
 
-const SUB_LABEL: Record<string, string> = { codex: "Codex · ChatGPT", claude: "Claude", opencode: "OpenCode Go", grok: "SuperGrok" };
+/** The plans signed with a key rather than a login, by the key proxy variable that holds it: without one
+ *  they have no key, not no login. */
+const PLAN_KEYS: Record<string, string> = { opencode: "OPENCODE_API_KEY", zai_coding: "ZAI_CODING_API_KEY", minimax_plan: "MINIMAX_PLAN_API_KEY", kimi_coding: "KIMI_CODING_API_KEY" };
+/** Whether a subscription gets a card. A keyed plan with no key at all is one the operator never bought: four
+ *  such plans would each fill a card with "no key", so they show once a key exists, under any account. */
+export function shownPlan(name: string, s: Pick<Subscription, "logged_in" | "accounts">): boolean {
+  return s.logged_in || !PLAN_KEYS[name] || Object.keys(s.accounts ?? {}).length > 0;
+}
+const SUB_LABEL: Record<string, string> = { codex: "Codex · ChatGPT", claude: "Claude", opencode: "OpenCode Go", grok: "SuperGrok", zai_coding: "Z.AI Coding Plan", minimax_plan: "MiniMax Token Plan", kimi_coding: "Kimi Code" };
 // The call kinds of a run, then the helpers around the operator's messages, which the host books
 // under their own names so their cost can be read apart.
 export const PURPOSES = ["stream", "structured", "text", "compaction", "next_message", "meeting_notes", "memory", "memory_edit", "memory_classify"];
@@ -300,14 +308,14 @@ export function UsageScreen({ onOpen }: { onOpen?: (id: string) => void }) {
               <>
                 <div className="pg-label"><span>{t("usage.subs")}</span></div>
                 <div className="usage-cards">
-                  {Object.entries(usage.subscriptions).map(([name, s]) => (
+                  {Object.entries(usage.subscriptions).filter(([name, s]) => shownPlan(name, s)).map(([name, s]) => (
                     <div key={name} className="pg-card" data-subscription={name}>
                       <div className="pg-row">
                         <span className="pg-row-title"><b>{SUB_LABEL[name] ?? name}</b></span>
                         {s.plan && <span className="badge">{planName(s.plan)}</span>}
                         {s.limit_reached && <span className="badge attention">{t("usage.limitreached")}</span>}
                       </div>
-                      {!s.logged_in && <div className="pg-row sub">{t(name === "opencode" ? "usage.nokey" : "usage.notloggedin")}</div>}
+                      {!s.logged_in && <div className="pg-row sub">{PLAN_KEYS[name] ? t("usage.nokey", { key: PLAN_KEYS[name] }) : t("usage.notloggedin")}</div>}
                       {s.error && <div className="pg-row usage-error">{s.error}</div>}
                       {(s.windows ?? []).map((w) => <QuotaLine key={w.name} w={w} forecast={forecastFor(usage.forecasts, name, w.name)} />)}
                       {(s.products ?? []).filter((p) => p.used_percent !== undefined && p.used_percent !== null).map((p) => <QuotaLine key={p.product} w={{ name: p.product, used_percent: p.used_percent ?? 0 }} />)}

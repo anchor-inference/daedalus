@@ -195,6 +195,10 @@ class FakeManager:
     async def get_state(self, session_id: str) -> Any:
         return SimpleNamespace(workspace=self.workspace) if session_id == "s1" else None
 
+    @staticmethod
+    def inbox_of(state: Any) -> Path:
+        return state.workspace / "inbox"
+
     class providers:  # noqa: N801
         @staticmethod
         def available() -> list[str]:
@@ -340,6 +344,33 @@ def test_a_note_on_the_start_page_is_heard_before_there_is_a_session(tmp_path: P
         assert client.delete(f"/api/transcribe/{name}", headers=HEAD).json() == {"deleted": True}
         assert client.delete("/api/transcribe/not-a-name", headers=HEAD).status_code == 404
         assert not any((tmp_path / "state" / KEPT_RECORDINGS).iterdir())
+
+
+def test_with_cleanup_on_the_words_come_tidied_with_the_raw_ones_beside_them(tmp_path: Path, provider: Provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    from daedalus.speech import tidy  # noqa: PLC0415
+
+    asked: list[tuple[str, str | None]] = []
+
+    async def tidied(manager: Any, text: str, *, session_id: str | None = None, **_: Any) -> tidy.Tidied:
+        asked.append((text, session_id))
+        return tidy.Tidied("Piece one.", "Flash")
+
+    monkeypatch.setattr(tidy, "tidy", tidied)
+    app = FakeApp(tmp_path, {"url": "http://asr.test/v1", "cleanup": True})
+    audio = _wav(tmp_path / "note.wav", _talk(4)).read_bytes()
+    with TestClient(build_app(app, "tok")) as client:  # type: ignore[arg-type]
+        body = client.post("/api/sessions/s1/transcribe", files={"audio": ("recording.wav", audio, "audio/wav")}, headers=HEAD).json()
+    assert asked == [("piece1", "s1")]
+    assert body["transcript"] == "Piece one." and body["text"].endswith("\nPiece one.") and body["tidied_by"] == "Flash"
+    assert body["raw"] == "piece1" and body["raw_text"].endswith("\npiece1"), "the recogniser's own words ride along"
+
+    async def failed(manager: Any, text: str, **_: Any) -> tidy.Tidied:
+        return tidy.Tidied(text, "", "rate limited")
+
+    monkeypatch.setattr(tidy, "tidy", failed)
+    with TestClient(build_app(app, "tok")) as client:  # type: ignore[arg-type]
+        body = client.post("/api/sessions/s1/transcribe", files={"audio": ("recording.wav", audio, "audio/wav")}, headers=HEAD).json()
+    assert body["transcript"] == "piece2" and "raw" not in body and body["tidy_error"] == "rate limited", "the words arrive either way"
 
 
 def test_a_start_page_note_needs_the_token(tmp_path: Path) -> None:

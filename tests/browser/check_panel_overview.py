@@ -177,7 +177,8 @@ MCP_NONE_ON = {**MCP_ONE_ON, "enabled": []}
 BUSY = {"loop": shots.LOOP, "usd_cap": 4.0, "usage": {"c": 38, "i": 612000, "o": 24100, "ch": 540000, "usd": 2.0}, "bypass": True,
         "vision_preset": "gpt-5.6-luna", "vision_label": "GPT-5.6 Luna", "services": shots.SERVICES_S1}
 PLAIN = {"loop": None, "usd_cap": None, "brief": "", "services": [], "tools_off": [], "vision_preset": "", "vision_label": "", "bypass": False}
-CROWDED = {**BUSY, "tools_off": ["WebFetch"], "private": True, "yagni": True, "autopilot": {"on": True, "enabled": True, "eligible": True, "used": 1, "allowed": 5}}
+CROWDED = {**BUSY, "tools_off": ["WebFetch"], "private": True, "yagni": True,
+           "imported": {"harness": "claude", "harness_name": "Claude Code", "id": "c-1", "imported_at": "2026-12-01T09:00:00+00:00", "masked": 0, "counts": {"turns": 12}}}
 # The page of Details each row must open: the row's id is the page's.
 PAGES = {"services", "loop", "cron", "mcp", "spend", "vision", "toolgroups", "brief"}
 

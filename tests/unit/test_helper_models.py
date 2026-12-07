@@ -104,7 +104,7 @@ def test_with_only_expensive_models_the_role_is_skipped_with_the_reason() -> Non
     assert helper_models.automatic(config, providers) is None
     assert helper_models.helper_preset(config, providers) == ""
     view = {row["id"]: row for row in background_roles.describe(config, providers)}
-    for role in ("guess", "autopilot", "translation", "review", "injection", "page_reading", "injection_monitor", "vision"):
+    for role in ("guess", "goal", "translation", "review", "injection", "page_reading", "injection_monitor", "vision"):
         assert (view[role]["preset"], view[role]["chosen_by"]) == ("", "none"), role
     assert view["guess"]["before"] in EXPENSIVE, "the card says what it would have been"
 
@@ -135,12 +135,16 @@ def test_a_role_named_in_settings_is_used_whatever_it_costs() -> None:
 def test_every_background_role_says_what_it_resolves_to_what_it_was_and_why() -> None:
     config, providers = table()
     view = {row["id"]: row for row in background_roles.describe(config, providers)}
-    for role in ("guess", "autopilot", "translation", "review", "injection", "page_reading", "injection_monitor", "vision"):
+    for role in ("guess", "goal", "translation", "review", "injection", "page_reading", "injection_monitor", "vision"):
         assert (view[role]["preset"], view[role]["chosen_by"]) == ("deepseek.flash", "cheapest"), role
         assert view[role]["before"] in EXPENSIVE, role
     assert view["memory_classify"]["chosen_by"] == "off" and view["compaction"]["chosen_by"] == "chat" and view["title"]["chosen_by"] == "chat"
     assert view["memory_synthesis"]["preset"] == "deepseek.flash"
     assert view["quick"]["chosen_by"] == "unlisted" and view["subagents"]["chosen_by"] == "chat"
+    assert view["meeting_notes"]["chosen_by"] == "chat" and "voice_cleanup" not in view, "tidying is listed only while it is on"
+    config.asr.cleanup = True
+    view = {row["id"]: row for row in background_roles.describe(config, providers)}
+    assert (view["voice_cleanup"]["preset"], view["voice_cleanup"]["chosen_by"]) == ("deepseek.flash", "cheapest")
     assert not any(row["preset"] in EXPENSIVE for row in view.values()), "no top-tier model reached unnamed"
 
 
@@ -149,7 +153,7 @@ def test_each_role_resolves_through_the_rule() -> None:
     del config.presets["home.qwen"]
     manager = SimpleNamespace(config=config, providers=providers)
     assert predict.helper_preset(manager) == "deepseek.flash"
-    assert predict.helper_preset(manager, config.autopilot.preset) == "deepseek.flash"
+    assert predict.helper_preset(manager, config.goal.preset) == "deepseek.flash"
     assert translation.translator_preset(config, providers) == "deepseek.flash"
     assert config.vision_preset() is not None and config.vision_preset()[0] == "deepseek.flash"  # type: ignore[index]
     assert synthesis.choose_model(config).preset == "deepseek.flash"

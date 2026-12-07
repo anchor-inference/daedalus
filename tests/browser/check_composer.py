@@ -81,6 +81,8 @@ class Host:
         self.fallback: dict | None = None
         self.thinking = True
         self.effort = "high"
+        # What each level is sent as, per preset, as the host's settings say it; empty names no mapping.
+        self.effort_levels: dict[str, dict[str, str]] = {}
         self.messages = [message(101, "user", "Check the run and tell me what the log says."), message(102, "assistant", "One slow query on the events table; the plan is below.")]
         self.steer_route = True
         self.n = 0
@@ -257,7 +259,7 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     elif rel.startswith(f"/api/sessions/{SESSION}/"):
         body = []
     elif rel == "/api/settings":
-        body = {"model": {"preset": "opus"}, "presets": PRESETS}
+        body = {"model": {"preset": "opus"}, "presets": PRESETS, "effort_levels": HOST.effort_levels}
     elif rel == "/api/sessions":
         body = {"sessions": [], "projects": []}
     elif rel.startswith("/api/usage/provider/"):
@@ -851,7 +853,7 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     reached(page, "/model", before, "the effort pick", problems)
     efforted = [p for p in posts("/model") if isinstance(p[2], dict) and p[2].get("reasoning_effort")]
     print("effort:", efforted[-1] if efforted else None)
-    if not efforted or efforted[-1][2] != {"thinking": True, "reasoning_effort": "xhigh"}:
+    if not efforted or efforted[-1][2] != {"thinking": True, "reasoning_effort": "max"}:
         problems.append(f"the effort pick did not reach the host ({efforted})")
     page.keyboard.press("Escape")
     page.wait_for_timeout(200)
@@ -1120,7 +1122,7 @@ def toggles(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.keyboard.press("Enter")
     page.wait_for_selector(".menu.access-menu")
     names = page.locator(".access-menu [data-toggle] .menu-row-t").all_inner_texts()
-    # No autopilot status on this session: full access and YAGNI are the switches offered, and the
+    # Full access and YAGNI are the switches offered, and the
     # agent's language is the row under them.
     if names != ["Full access", "YAGNI"]:
         problems.append(f"the access menu lists {names}")

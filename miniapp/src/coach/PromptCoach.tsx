@@ -1,25 +1,23 @@
-// The prompt coach's window: a floating panel over the chat on a desktop, a tall sheet on a phone. It
-// embeds the coach's own session (drawn by the caller, so this file does not import the session screen
-// that imports it) and, once the coach has saved a prompt, offers it for the chat's message.
+// The prompt coach's conversation, as a side chat draws it (sidechat/SideChats.tsx owns the frame: the
+// lower half of the right panel, its whole height, a window over the chat, or a phone's sheet). It embeds
+// the coach's own session (drawn by the caller, so this file does not import the session screen that
+// imports it), whose composer takes files and pictures as the chat's does, and once the coach has saved
+// a prompt, offers it for the chat's message.
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type MutableRefObject, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
 import { Icon } from "../icons";
 import { useQuery } from "../store";
 import { errorText } from "../ui";
 import { useCopied } from "../ui/components";
-import { OverflowMenu, Sheet } from "../ui/dialogs";
 import { Banner } from "../ui/primitives";
-import { type CoachResult, type CoachView, POSITION_KEY, seedMessage } from "./coach";
-import { FloatingWindow } from "../ui/primitives/floatingwindow";
+import { type CoachResult, type CoachView, seedMessage } from "./coach";
 
 export type PromptCoachProps = {
   parentId: string;
   /** The chat's draft when the button was pressed: the coach's starting prompt, or nothing. */
   draft: string;
-  /** Changes each time the button is pressed while the window is open, which brings it back up. */
-  raise: number;
   phone: boolean;
   toast: (text: string) => void;
   onClose: () => void;
@@ -27,14 +25,15 @@ export type PromptCoachProps = {
   onInsert: (prompt: string) => void;
   /** Open the saved file in the chat's Files panel, by its path in the chat's workspace. */
   onOpenFile?: (path: string) => void;
-  /** The coach's session, drawn by the screen that owns the window. */
+  /** Where the frame's "Start over" finds this coach's own. */
+  restart: MutableRefObject<(() => void) | null>;
+  /** The coach's session, drawn by the screen that owns the side chat. */
   chat: (sessionId: string) => ReactNode;
 };
 
-export function PromptCoach({ parentId, draft, raise, phone, toast, onClose, onInsert, onOpenFile, chat }: PromptCoachProps) {
+export function PromptCoach({ parentId, draft, phone, toast, onClose, onInsert, onOpenFile, restart, chat }: PromptCoachProps) {
   const [coach, setCoach] = useState<CoachView | null>(null);
   const [error, setError] = useState("");
-  const [minimised, setMinimised] = useState(false);
   const draftAtOpen = useRef(draft);
   const path = `/api/sessions/${encodeURIComponent(parentId)}/coach`;
   const start = useCallback(async (fresh: boolean) => {
@@ -48,9 +47,9 @@ export function PromptCoach({ parentId, draft, raise, phone, toast, onClose, onI
     }
   }, [path]);
   useEffect(() => { void start(false); }, [start]);
-  useEffect(() => { if (raise) setMinimised(false); }, [raise]);
+  restart.current = () => void start(true);
   // The result arrives with the coach's SavePrompt, written into its session by the host; a read every
-  // few seconds while the window is open is all it takes, and survives a stream that reconnected.
+  // few seconds while the chat is open is all it takes, and survives a stream that reconnected.
   const polled = useQuery<{ coach: CoachView | null }>(coach ? path : null, { pollMs: 2500, staleMs: 0 });
   const shown = polled.data?.coach && polled.data.coach.session_id === coach?.session_id ? polled.data.coach : coach;
   const result = shown?.result ?? null;
@@ -59,10 +58,7 @@ export function PromptCoach({ parentId, draft, raise, phone, toast, onClose, onI
     onInsert(prompt);
     if (phone) onClose();
   };
-  const menu = (
-    <OverflowMenu small className="coach-menu" label={t("coach.menu")} items={[{ label: t("coach.restart"), icon: "reload", onSelect: () => void start(true) }]} />
-  );
-  const body = (
+  return (
     <div className="coach-body">
       {result && <ResultCard result={result} phone={phone} onInsert={insert} toast={toast} onOpenFile={onOpenFile ? (file) => { if (phone) onClose(); onOpenFile(file); } : undefined} />}
       <div className="coach-chat">
@@ -72,14 +68,6 @@ export function PromptCoach({ parentId, draft, raise, phone, toast, onClose, onI
       </div>
     </div>
   );
-  if (phone) {
-    return (
-      <Sheet size="full" title={t("coach.title")} head={menu} onClose={onClose} className="ph-sheet coach-sheet">
-        {body}
-      </Sheet>
-    );
-  }
-  return <FloatingWindow title={t("coach.title")} icon="wand" positionKey={POSITION_KEY} minimised={minimised} onMinimise={() => setMinimised((m) => !m)} onClose={onClose} menu={menu}>{body}</FloatingWindow>;
 }
 
 /** The saved prompt: its first lines, the way into the message, a copy, and where it was saved. */

@@ -5,7 +5,8 @@
 // summary and the way in.
 
 import type { ReactNode } from "react";
-import type { SessionToolGroup, SubagentModelsView, TaskView } from "./api";
+import type { SessionGoal, SessionToolGroup, SubagentModelsView, TaskView } from "./api";
+import { GoalBlock } from "./chatgoal";
 import type { PanelTab } from "./panel";
 import { TAB_ICON } from "./panelhost";
 import { Icon } from "./icons";
@@ -52,7 +53,7 @@ function UsageBlock({ usage, onOpen }: { usage: OverviewUsage; onOpen: () => voi
 
 export type OverviewStatus = { tone: "live" | "attn" | "bad" | "idle"; word: string; since?: string | null };
 
-export function Overview({ sessionId, board, status, title, meta, rows, usage, facts, jobs, onOpen, onBoard, onDetails, onDifference }: {
+export function Overview({ sessionId, board, status, title, meta, rows, usage, facts, jobs, goal, onGoal, toast, onOpen, onBoard, onDetails, onDifference }: {
   sessionId: string;
   /** The chat's tasks (what it and its helpers made), or undefined until they are read. */
   board: BoardTask[] | undefined;
@@ -67,6 +68,10 @@ export function Overview({ sessionId, board, status, title, meta, rows, usage, f
   facts?: Omit<DifferenceInput, "mcp" | "standing" | "helpers" | "toolGroups">;
   /** Whether the Jobs row is drawn: the session runs jobs (an orchestrator runs none). */
   jobs?: boolean;
+  /** The chat's goal, drawn first under the head: it is what the chat is for while it lasts. */
+  goal?: SessionGoal | null;
+  onGoal?: (goal: SessionGoal | null) => void;
+  toast?: (text: string) => void;
   onOpen: (tab: PanelTab) => void;
   /** The way to the chat's tasks (its Board tab); left out, the block has no way there. */
   onBoard?: () => void;
@@ -95,6 +100,7 @@ export function Overview({ sessionId, board, status, title, meta, rows, usage, f
         <h2 className="ov-title">{title}</h2>
         <div className="ov-meta">{meta}</div>
       </div>
+      {goal && onGoal && toast && <GoalBlock sessionId={sessionId} goal={goal} onChanged={onGoal} toast={toast} />}
       <div className="ov-rows">
         {all.map((row) => (
           <button key={row.tab} type="button" className="ov-row" data-row={row.tab} data-kind={row.kind} onClick={() => onOpen(row.tab)}>

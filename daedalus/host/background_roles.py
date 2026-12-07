@@ -37,7 +37,7 @@ def describe(config: Any, providers: Any = None, *, ready: Any = None, health: A
     first_seeing = next((pid for pid, preset in config.presets.items() if preset.images), "")
     older_memory = next((pid for pid in (config.memory.classify_preset, config.compaction.preset, middle) if pid and pid in config.presets), "")
     # What each empty role took before the cost rule, so the card can say what it would have been.
-    before = {"guess": guess_or_middle, "autopilot": guess_or_middle, "translation": guess_or_middle, "review": middle,
+    before = {"guess": guess_or_middle, "goal": guess_or_middle, "translation": guess_or_middle, "review": middle,
               "injection": middle, "page_reading": middle, "injection_monitor": middle, "vision": first_seeing,
               "memory_synthesis": older_memory}
 
@@ -45,11 +45,11 @@ def describe(config: Any, providers: Any = None, *, ready: Any = None, health: A
         rows.append({"id": role, "setting": setting, **resolved, "before": "" if resolved.get("chosen_by") == "setting" else before.get(role, "")})
 
     add("guess", "assist.predict_preset", helper_models.resolved(config, providers, config.assist.predict_preset))
-    judge = config.autopilot.preset if config.autopilot.preset in config.presets else ""
+    judge = config.goal.preset if config.goal.preset in config.presets else ""
     judged = helper_models.resolved(config, providers, judge or config.assist.predict_preset)
     if not judge and judged["chosen_by"] == "setting":
         judged = {**judged, "chosen_by": "guess"}  # empty: the guess's own model, which the operator named for the guess
-    add("autopilot", "autopilot.preset", judged)
+    add("goal", "goal.preset", judged)
     translator = helper_models.resolved(config, providers, config.translation.preset)
     add("translation", "translation.preset", translator)
     if translator["preset"]:
@@ -78,6 +78,11 @@ def describe(config: Any, providers: Any = None, *, ready: Any = None, health: A
     memory = choose_model(config)
     how = "setting" if config.memory.synthesis_preset == memory.preset and memory.preset else "recommended" if not memory.reason or memory.reason == "fallback" else "cheapest" if memory.preset else "none"
     add("memory_synthesis", "memory.synthesis_preset", _fixed(how, memory.preset, config, providers) if memory.preset else _fixed("none"))
+    # Tidying a transcript is listed only while it is on: off, it reaches no model at all.
+    if config.asr.cleanup:
+        add("voice_cleanup", "asr.cleanup_preset", helper_models.resolved(config, providers, config.asr.cleanup_preset))
+    meeting = config.assist.meeting_preset
+    add("meeting_notes", "assist.meeting_preset", _fixed("setting", meeting, config, providers) if meeting in config.presets else _fixed("chat"))
     compaction = config.compaction.preset
     add("compaction", "compaction.preset", _fixed("setting", compaction, config, providers) if compaction in config.presets else _fixed("chat"))
     add("title", "", _fixed("chat"))

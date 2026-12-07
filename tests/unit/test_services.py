@@ -120,7 +120,11 @@ async def test_a_service_binds_loopback_natively_and_the_container_interface_oth
         services = Services(app)
         name = f"host-{int(native)}"
         await services.start(sid, name=name, command=f'printf "%s" "$HOST" > {name}.txt; sleep 30')
-        assert (state.workspace / f"{name}.txt").read_text() == expected
+        # A start promises a process that outlived the grace, not one that has run its first line: with the grace
+        # cut short a loaded machine once had not yet written the file. The one write makes a non-empty file whole.
+        written = state.workspace / f"{name}.txt"
+        await until(lambda written=written: written.exists() and written.stat().st_size > 0, f"the service wrote {written.name}")
+        assert written.read_text() == expected
         await services.stop(sid, name)
 
 

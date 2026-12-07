@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { REASONING_EFFORTS, effortIndex } from "./models";
 
 describe("the named effort choices", () => {
-  it("are low, medium, high, xhigh in that order", () => {
-    expect([...REASONING_EFFORTS]).toEqual(["low", "medium", "high", "xhigh"]);
+  it("are low, medium, high, xhigh, max in that order", () => {
+    expect([...REASONING_EFFORTS]).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
   it("puts a missing or unknown value on medium", () => {
@@ -17,5 +17,6 @@ describe("the named effort choices", () => {
     expect(effortIndex("medium")).toBe(1);
     expect(effortIndex("high")).toBe(2);
     expect(effortIndex("xhigh")).toBe(3);
+    expect(effortIndex("max")).toBe(4);
   });
 });

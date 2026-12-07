@@ -85,7 +85,7 @@ describe("the page", () => {
     await act(async () => effort.click());
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
     const options = [...document.querySelectorAll<HTMLElement>(".dropdown-list [role=option]")];
-    expect(options.map((o) => o.dataset.value)).toEqual(["", "none", "low", "medium", "high", "xhigh"]);
+    expect(options.map((o) => o.dataset.value)).toEqual(["", "none", "low", "medium", "high", "xhigh", "max"]);
     await act(async () => options[4].click());
     expect(posted).toEqual([{ url: "/api/sessions/s1/vision", body: { effort: "high" } }]);
   });

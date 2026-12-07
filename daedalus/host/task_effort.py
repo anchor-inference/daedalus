@@ -23,7 +23,7 @@ from typing import Any
 
 from daedalus.config import REASONING_EFFORTS, TASK_EFFORTS
 
-THINKING_ROOM: dict[str, int] = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 31999}
+THINKING_ROOM: dict[str, int] = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 31999, "max": 63999}
 """Tokens a helper call is given on top of its answer's budget when it is asked to think. The key
 proxy's own budgets for the Claude routes, so a budget model is not cut off below the thinking it was
 promised."""

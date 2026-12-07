@@ -202,11 +202,11 @@ def sandbox_never_writable() -> frozenset[str]:
     """
     return frozenset(SYSTEM_NEVER_WRITABLE) | frozenset(_runtime_paths())
 
-ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
-REASONING_EFFORTS: tuple[ReasoningEffort, ...] = ("low", "medium", "high", "xhigh")
-"""Efforts a preset or a session may ask for. Hosted vendors map these onto their own names;
-Bonsai's chat template only knows ``low``, ``medium`` and ``xhigh`` (and defaults to xhigh)."""
-TaskEffort = Literal["", "none", "low", "medium", "high", "xhigh"]
+ReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]
+REASONING_EFFORTS: tuple[ReasoningEffort, ...] = ("low", "medium", "high", "xhigh", "max")
+"""Efforts a preset or a session may ask for; with thinking off, the six levels the app offers. A model
+that lacks one is sent the nearest it has (:mod:`daedalus.providers.effort`)."""
+TaskEffort = Literal["", "none", "low", "medium", "high", "xhigh", "max"]
 TASK_EFFORTS: tuple[TaskEffort, ...] = ("", "none", *REASONING_EFFORTS)
 """How hard a task that names a model preset has its model think: empty for the task's default, ``none``
 for no thinking, or one of the reasoning efforts. What the default is depends on the task, and
@@ -1506,6 +1506,15 @@ class AsrConfig(BaseModel):
     """A recording longer than this goes to the endpoint in pieces of at most this length, cut in the
     pauses. The hosted endpoint in use refuses anything over five minutes, and anything over about ten
     megabytes, with a bare HTTP 400; three minutes of the site's 16 kHz recording is under six."""
+    cleanup: bool = False
+    """Whether a transcript is tidied by a model before anyone reads it: punctuation, paragraphs, the fillers and
+    false starts taken out, in the speaker's own language and words (:mod:`daedalus.speech.tidy`). Off by
+    default: it is one more model call on every voice note, and a recogniser's raw words were what dictation
+    always gave."""
+    cleanup_preset: str = ""
+    """The model that tidies; empty = chosen by price (:mod:`daedalus.host.helper_models`)."""
+    cleanup_effort: TaskEffort = ""
+    """How hard it thinks. Empty is no thinking: tidying is a careful copy, not a problem to reason about."""
 
 
 class SttConfig(BaseModel):
@@ -1787,7 +1796,7 @@ class AssistConfig(BaseModel):
     """What the guesses may cost in a day, summed from Usage under their own label. Reached, the
     composer stays empty until tomorrow; ``0`` turns the guesses off for paid models."""
     auto_usd_per_mtok: float = Field(default=2.0, ge=0)
-    """For every background role left empty (this guess, autopilot's judge, translation, the action review,
+    """For every background role left empty (this guess, the goal's judge, translation, the action review,
     the injection checks, the browser's page reading, memory's synthesis, the picture reader), the dearest a
     model chosen for the operator may be, in dollars per million tokens (the dearer of input and output). A
     plan model is weighed at the API price published for it, since it spends a quota; a local one at nothing.
@@ -1798,6 +1807,11 @@ class AssistConfig(BaseModel):
     """The longest recording made into meeting notes. Longer than a voice note's limit, since a
     meeting is the reason the feature exists, and still bounded so one upload cannot occupy the
     transcriber for a day."""
+    meeting_preset: str = ""
+    """The model that writes meeting notes; empty = the conversation's own model, which is what the operator
+    chose to read long text for that session."""
+    meeting_effort: TaskEffort = ""
+    """How hard the notes' model thinks; empty is no thinking."""
 
 
 class TranslationConfig(BaseModel):
@@ -1829,26 +1843,34 @@ class TranslationConfig(BaseModel):
     request — before the original is shown instead. Nothing waits on these, so they keep the longer limit."""
 
 
-class AutopilotConfig(BaseModel):
-    """What happens after an ordinary chat's run ends with autopilot switched on for it: one small
-    judge call decides whether the work goes on by itself, is finished, or needs the operator.
+class GoalConfig(BaseModel):
+    """A chat's goal (``/goal``): after each turn of a session with one, a small judge reads the goal
+    against the conversation and the work goes on until it is reached, out of reach, or a cap stops it.
 
-    Off by default and per session as well: a session's switch does nothing while ``enabled`` is
-    off, so one setting stops every unattended continuation at once."""
+    The caps are safety stops, not a limit on how the agent answers: each is checked when the judge
+    would start another turn, so a goal reached on its last allowed turn is still reported done. A
+    stopped goal can be resumed, which gives it its caps afresh."""
 
-    enabled: bool = False
-    """The master switch. Off, no session is judged, whatever its own switch says."""
     preset: str = ""
-    """The judge's model preset; empty = the one the next-message guess uses, since the judge is
-    that guess made explicit and wants the same cheap model."""
+    """The judge's model preset; empty = the one the next-message guess uses, since the judge reads
+    the same tail of the conversation and wants the same cheap model."""
     effort: TaskEffort = ""
     """How hard the judge thinks. Empty is no thinking, as a short helper call wants."""
-    max_continuations: int = Field(default=3, ge=0, le=20)
-    """Turns autopilot may start on its own after one message of the operator's. Reached, the
-    judge may still say the work is done or ask, but it no longer continues silently."""
+    max_turns: int = Field(default=20, ge=1, le=200)
+    """Turns the host may start toward one goal by itself. Twenty is a long afternoon's work for one
+    objective; a goal still going past it is more often going in circles than nearly there."""
+    max_minutes: int = Field(default=180, ge=1, le=24 * 60)
+    """How long one goal may keep the work going, from when it was set or resumed."""
+    usd_per_goal: float = Field(default=5.0, ge=0)
+    """What the session's model calls may cost while one goal keeps going, its judge's included; a
+    model that costs nothing (a plan, a local one) never reaches it. ``0`` means no cap of its own:
+    the session's and the installation's spend caps still hold."""
+    stall_turns: int = Field(default=3, ge=2, le=20)
+    """Turns in a row that called no tool before the goal stops as stalled: an agent that only talks
+    is not getting nearer, and the judge, reading words, can be talked into one more turn."""
     usd_per_day: float = Field(default=0.2, ge=0)
-    """What the judge's own calls may cost in a day, summed from Usage under their label. Reached,
-    no session is judged until tomorrow; ``0`` turns the judge off for paid models."""
+    """What the judge's own calls may cost in a day, summed from Usage under their label. Reached, an
+    active goal pauses with that reason rather than going on unjudged; ``0`` stops the judge on paid models."""
 
 
 class MigrationListConfig(BaseModel):
@@ -1865,8 +1887,8 @@ class MigrationListConfig(BaseModel):
 
 
 class GoalRiskConfig(BaseModel):
-    """The fixed check after each turn of work that goes on without the operator: autopilot's
-    continuations and the agents of the companion's goals. It reads the turn's tool calls, asks no
+    """The fixed check after each turn of work that goes on without the operator: a chat's goal and
+    the agents of the companion's goals. It reads the turn's tool calls, asks no
     model, and stops the work after a turn that did something risky until the operator says go on.
     :mod:`daedalus.host.turn_risk` has the rules."""
 
@@ -2892,7 +2914,7 @@ class RuntimeConfig(BaseModel):
     companion: CompanionConfig = Field(default_factory=CompanionConfig)
     assist: AssistConfig = Field(default_factory=AssistConfig)
     atlas: AtlasConfig = Field(default_factory=AtlasConfig)
-    autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
+    goal: GoalConfig = Field(default_factory=GoalConfig)
     translation: TranslationConfig = Field(default_factory=TranslationConfig)
     goal_risk: GoalRiskConfig = Field(default_factory=GoalRiskConfig)
     board: BoardConfig = Field(default_factory=BoardConfig)
@@ -3186,7 +3208,7 @@ def _seed_presets(raw: dict[str, Any]) -> bool:
     return True
 
 
-SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model")
+SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model", "effort-top-is-max")
 """Every seed a config can have had applied, in the order they were introduced. The seeds that follow
 the setup wizard's environment (``voice-cloud``, ``local-model:<id>``) are not listed: a new file
 should get them, because the wizard's answers are about this installation."""
@@ -3686,6 +3708,27 @@ def _drop_session_modes(raw: dict[str, Any]) -> bool:
     return changed
 
 
+def _autopilot_to_goal(raw: dict[str, Any]) -> bool:
+    """``[autopilot]`` is gone; a chat's goal took its place, and its judge the autopilot judge's.
+
+    The judge's model, its effort and its daily allowance mean the same for the goal's judge and move
+    to ``[goal]``; the master switch and the turns after one message have no counterpart (a goal is set
+    per chat by the operator, and its turns count per goal) and are dropped with the table."""
+    pilot = raw.pop("autopilot", None)
+    if pilot is None:
+        return False
+    if isinstance(pilot, dict):
+        goal = raw.get("goal")
+        if not isinstance(goal, dict):
+            goal = raw["goal"] = {}
+        for key in ("preset", "effort", "usd_per_day"):
+            if key in pilot:
+                goal.setdefault(key, pilot[key])
+        if not goal:
+            raw.pop("goal")
+    return True
+
+
 def _seed_output_caps(raw: dict[str, Any]) -> bool:
     """Give each preset still at the old flat default the reply cap its model is documented for.
 
@@ -3707,9 +3750,42 @@ def _seed_output_caps(raw: dict[str, Any]) -> bool:
     return True
 
 
+EFFORT_TOP_SEED = "effort-top-is-max"
+
+
+def _migrate_top_effort(raw: dict[str, Any]) -> bool:
+    """The app's top level, labelled "Max", was stored as ``xhigh``; the real ``max`` is a level of its own now.
+
+    What the operator chose as the top level stays the top level he gets: every effort setting at ``xhigh``
+    (a preset's ``reasoning_effort``, a task's ``effort`` or ``*_effort``) becomes ``max``. Once, recorded
+    in ``seeded``, since ``xhigh`` chosen after this is the new level below the top and is meant.
+    """
+    seeded = raw.setdefault("seeded", [])
+    if not isinstance(seeded, list):
+        seeded = raw["seeded"] = []
+    if EFFORT_TOP_SEED in seeded:
+        return False
+    seeded.append(EFFORT_TOP_SEED)
+
+    def lift(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, str) and value == "xhigh" and (key in ("effort", "reasoning_effort") or key.endswith("_effort")):
+                    node[key] = "max"
+                else:
+                    lift(value)
+        elif isinstance(node, list):
+            for item in node:
+                lift(item)
+
+    lift(raw)
+    return True
+
+
 def _migrate(raw: dict[str, Any]) -> bool:
     """Rewrite config shapes older versions wrote; returns True when something changed."""
     changed = _seed_presets(raw)
+    changed = _migrate_top_effort(raw) or changed
     changed = _seed_output_caps(raw) or changed
     changed = _migrate_compaction_ratio(raw) or changed
     changed = _migrate_inbox_retention(raw) or changed
@@ -3726,6 +3802,7 @@ def _migrate(raw: dict[str, Any]) -> bool:
     changed = _drop_phone_drawer(raw) or changed
     changed = _migrate_voice_to_companion(raw) or changed
     changed = _drop_session_modes(raw) or changed
+    changed = _autopilot_to_goal(raw) or changed
     changed = _migrate_diagrams_to_canvas(raw) or changed
     changed = _migrate_rail_to_pinned(raw) or changed
     for provider in (raw.get("providers") or {}).values():

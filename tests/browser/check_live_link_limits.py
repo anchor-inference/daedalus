@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -197,14 +198,15 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
     press(main.locator(".live-allowed-prov[data-prov='codex']"))
     main.locator(".live-allowed-provall input").evaluate("el => el.scrollIntoView({block: 'center'})")
     main.locator(".live-allowed-provall input").check()
-    press(main.locator(".live-allowed-row[data-preset='gpt-6-codex'] .live-chipbtn", has_text=words["high"]))
+    # The whole word: "Extra high" and "Очень высокое" hold "High" and "Высокое" too.
+    press(main.locator(".live-allowed-row[data-preset='gpt-6-codex'] .live-chipbtn", has_text=re.compile(f"^{words['high']}$")))
     # The conversation's own model is a member of the set like any other: its High is the value's and stays
     # pressed, and Low and Medium join it.
     press(main.locator(".live-allowed-prov[data-prov='claude']"))
     own = main.locator(".live-allowed-row[data-preset='claude-opus-5']")
     expect(own.locator(".live-allowed-main input")).to_be_disabled()
-    expect(own.locator(".live-chipbtn.own", has_text=words["high"])).to_be_disabled()
-    expect(own.locator(".live-chipbtn.own", has_text=words["high"])).to_have_attribute("aria-pressed", "true")
+    expect(own.locator(".live-chipbtn.own", has_text=re.compile(f"^{words['high']}$"))).to_be_disabled()
+    expect(own.locator(".live-chipbtn.own", has_text=re.compile(f"^{words['high']}$"))).to_have_attribute("aria-pressed", "true")
     press(own.locator(".live-chipbtn", has_text=words["low"]))
     press(own.locator(".live-chipbtn", has_text=words["medium"]))
     expect(main.get_by_role("radio", name=words["set4"])).to_be_checked()
@@ -215,7 +217,7 @@ def operator(browser, lang: str, width: int, height: int, scheme: str, problems:
     press(helpers.locator(".live-allowed-prov[data-prov='openrouter']"))
     press(helpers.locator(".live-allowed-row[data-preset='or-deepseek-v4'] .live-allowed-main input"))
     press(helpers.locator(".live-allowed-prov[data-prov='codex']"))
-    press(helpers.locator(".live-allowed-row[data-preset='gpt-6-codex'] .live-chipbtn", has_text=words["high"]))
+    press(helpers.locator(".live-allowed-row[data-preset='gpt-6-codex'] .live-chipbtn", has_text=re.compile(f"^{words['high']}$")))
     # A helper's model runs on one account, as the agent never chooses one: a single choice, "Any" first, and
     # the value's own preset offers none (it runs on the value's account). The conversation keeps several.
     press(helpers.locator(".live-allowed-prov[data-prov='claude']"))

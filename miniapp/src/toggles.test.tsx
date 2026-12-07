@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 // The access chip in the composer: what it says (the access, then whatever else is on), the switches
-// in its menu — full access, YAGNI, autopilot — and the agent's language a row further down, whose
+// in its menu — full access and YAGNI — and the agent's language a row further down, whose
 // languages open beside it and hand the screen a choice: "follow the default" is null, "off" is "".
 
 import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "./i18n";
-import { AccessSelect, accessTitle, autopilotHint } from "./toggles";
+import { AccessSelect, accessTitle } from "./toggles";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,11 +15,11 @@ describe("the words", () => {
   beforeEach(() => setLang("en"));
 
   it("says the access first, then each switch that is on", () => {
-    expect(accessTitle(false, false)).toBe("With checks");
-    expect(accessTitle(true, true)).toBe("With checks · YAGNI · Autopilot");
-    expect(accessTitle(false, false, true)).toBe("Full access");
+    expect(accessTitle(false)).toBe("With checks");
+    expect(accessTitle(true)).toBe("With checks · YAGNI");
+    expect(accessTitle(false, true)).toBe("Full access");
     setLang("ru");
-    expect(accessTitle(false, true, true)).toBe("Полный доступ · Автопилот");
+    expect(accessTitle(true, true)).toBe("Полный доступ · YAGNI");
   });
 });
 
@@ -47,13 +47,12 @@ describe("the chip and its menu", { timeout: 30_000 }, () => {
   const translation = { agent: "en", operator: "ru", active: true, explicit: true };
 
   it("holds the switches the session offers, in order, and is not drawn where it offers none", async () => {
-    const status = { on: false, enabled: true, eligible: true, used: 0, allowed: 3 };
-    await act(async () => root.render(<AccessSelect yagni={false} onYagni={() => {}} autopilot={status} onAutopilot={() => {}} bypass={false} onBypass={() => {}} />));
+    await act(async () => root.render(<AccessSelect yagni={false} onYagni={() => {}} bypass={false} onBypass={() => {}} />));
     expect(chip().querySelector(".access-word")?.textContent).toBe("With checks");
     await act(async () => chip().click());
     expect(document.querySelector(".menu.access-menu")).not.toBeNull();
-    expect(rows().map((r) => r.dataset.toggle)).toEqual(["bypass", "yagni", "autopilot"]);
-    expect(rows().map((r) => r.getAttribute("role"))).toEqual(["menuitemcheckbox", "menuitemcheckbox", "menuitemcheckbox"]);
+    expect(rows().map((r) => r.dataset.toggle)).toEqual(["bypass", "yagni"]);
+    expect(rows().map((r) => r.getAttribute("role"))).toEqual(["menuitemcheckbox", "menuitemcheckbox"]);
     await act(async () => root.render(<AccessSelect />));
     expect(host.querySelector(".composer-access")).toBeNull();
   });
@@ -72,23 +71,6 @@ describe("the chip and its menu", { timeout: 30_000 }, () => {
     expect(chip().title).toBe("With checks · YAGNI");
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.querySelector(".access-menu")).toBeNull();
-  });
-
-  it("offers autopilot where the session may have it, and says how many turns it took", async () => {
-    const onAutopilot = vi.fn();
-    const status = { on: true, enabled: true, eligible: true, used: 2, allowed: 3 };
-    await act(async () => root.render(<AccessSelect yagni={false} onYagni={() => {}} autopilot={status} onAutopilot={onAutopilot} />));
-    expect(chip().hasAttribute("data-autopilot")).toBe(true);
-    await act(async () => chip().click());
-    const row = document.querySelector<HTMLButtonElement>(".autopilot-row")!;
-    expect(row.getAttribute("aria-checked")).toBe("true");
-    expect(row.textContent).toContain("2 of 3 turns used");
-    await act(async () => row.click());
-    expect(onAutopilot).toHaveBeenCalledWith(false);
-    expect(autopilotHint({ ...status, enabled: false }, true)).toContain("Settings → Chat");
-    // A session with a role of its own (an orchestrator, staff) is not offered the switch at all.
-    await act(async () => root.render(<AccessSelect yagni={false} onYagni={() => {}} autopilot={{ ...status, eligible: false }} onAutopilot={onAutopilot} />));
-    expect(document.querySelector(".autopilot-row")).toBeNull();
   });
 
   it("gives full access with one press and no confirmation, says what still holds, and wears the attention colour", async () => {

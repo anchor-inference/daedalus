@@ -48,8 +48,9 @@ import { ToolGroupsSettings } from "../toolgroupsview";
 import { CompactionModelSelect } from "../compactionmodel";
 import { WithEffort } from "../taskeffort";
 import { AsrSettingsCard } from "./AsrSettings";
+import { TranscriptSettingsCard } from "./TranscriptSettings";
 import { McpServers } from "./McpServers";
-import { AutopilotSettings, UserStyleCard } from "./AutopilotSettings";
+import { GoalSettings, UserStyleCard } from "./GoalSettings";
 import { TranslationSettings } from "./TranslationSettings";
 import { BackgroundModels } from "./BackgroundModels";
 import { DesktopAppCard } from "../updatedialog";
@@ -422,7 +423,7 @@ function HeartbeatTab({ s, toast }: { s: Settings; toast: (t: string) => void })
         </Row>
         <NumRow id="heartbeat-max" setting="heartbeat.max_runs_per_day" title={t("settings.heartbeat.max")} value={hb.max_runs_per_day} min={0} onSave={(v) => put({ max_runs_per_day: v })} />
         <Row title={t("settings.heartbeat.preset")} stack data-setting="heartbeat.preset">
-          <WithEffort id="heartbeat-effort" value={hb.effort} onChange={(effort) => put({ effort })} fallback="model">
+          <WithEffort id="heartbeat-effort" value={hb.effort} onChange={(effort) => put({ effort })} fallback="model" plan={s.effort_levels?.[hb.preset || s.model.preset]}>
             <ModelChoice id="heartbeat-preset" label={t("settings.heartbeat.preset")} catalogue={s} value={hb.preset} onChange={(preset) => put({ preset })} defaultOption={{ label: t("settings.heartbeat.default") }} />
           </WithEffort>
         </Row>
@@ -491,7 +492,7 @@ function SecurityTab({ toast, phone, newSecret }: { toast: (t: string) => void; 
 
 type Section =
   | "appearance" | "text" | "notifications" | "navigation" | "desktop"
-  | "voice" | "dictation" | "speech-models"
+  | "voice" | "dictation" | "transcripts" | "speech-models"
   | "models" | "tasks" | "accounts" | "keyproxy" | "free-models" | "budget"
   | "chat" | "rules" | "approvals" | "limits" | "context" | "memory" | "memory-upkeep" | "atlas" | "translation" | "schedules"
   | "tools" | "search" | "browser" | "browser-safety" | "environments"
@@ -805,7 +806,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
             {Object.keys(s.presets ?? {}).length > 0 && (
               <SetGroup title={t("settings.orchestrator.title")} help={t("settings.orchestrator.sub")}>
                 <Row title={t("settings.orchestrator.model")} desc={t("settings.orchestrator.hint")} stack data-setting="orchestrator.preset">
-                  <WithEffort id="orchestrator-effort" value={s.orchestrator?.effort} onChange={(effort) => save({ orchestrator: { effort } as Settings["orchestrator"] })} fallback="model">
+                  <WithEffort id="orchestrator-effort" value={s.orchestrator?.effort} onChange={(effort) => save({ orchestrator: { effort } as Settings["orchestrator"] })} fallback="model"
+                    plan={s.effort_levels?.[orchestratorPreset(s.presets, s.orchestrator?.preset, s.orchestrator?.strongest)]}>
                     <ModelPicker
                       id="orchestrator-preset"
                       label={t("settings.orchestrator.title")}
@@ -821,7 +823,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
             {Object.keys(s.presets ?? {}).length > 0 && (
               <SetGroup title={t("settings.main.title")} help={t("settings.main.sub")} data-card="main-orchestrator">
                 <Row title={t("settings.orchestrator.model")} desc={t("settings.main.hint")} stack data-setting="dispatcher.preset">
-                  <WithEffort id="main-effort" value={s.dispatcher?.effort} onChange={(effort) => save({ dispatcher: { effort } as Settings["dispatcher"] })} fallback="model">
+                  <WithEffort id="main-effort" value={s.dispatcher?.effort} onChange={(effort) => save({ dispatcher: { effort } as Settings["dispatcher"] })} fallback="model"
+                    plan={s.effort_levels?.[mainPreset(s.presets, s.dispatcher?.preset, s.dispatcher?.middle)]}>
                     <ModelPicker
                       id="main-preset"
                       label={t("settings.main.title")}
@@ -993,6 +996,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
         );
       case "dictation":
         return <AsrSettingsCard s={s} save={save} />;
+      case "transcripts":
+        return <TranscriptSettingsCard s={s} save={save} />;
       case "speech-models":
         return <SpeechModels />;
       case "components":
@@ -1021,7 +1026,7 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
                 </Row>
               )}
             </SetGroup>
-            <AutopilotSettings s={s} save={save} />
+            <GoalSettings s={s} save={save} />
             <UserStyleCard toast={toast} />
           </>
         );

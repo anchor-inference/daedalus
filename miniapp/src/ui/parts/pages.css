@@ -63,6 +63,13 @@
 .prose-stepper-preview { margin: 0; max-width: 100%; color: var(--fg-2); font-family: var(--font-prose, var(--font)); line-height: var(--lh-prose); text-align: right; }
 .settings-row-ctl input.field:not([type="number"]) { margin: 0; }
 .mpanel-rows { margin-top: 8px; border-top: 1px solid var(--line); }
+/* A preset's five efforts stand under their title at every width, the note on what a missing level is
+   sent as beside the title: beside it, the Russian words squeezed the row and stuck out of the card.
+   On one line where they fit, wrapped onto a second on a phone rather than cut. */
+.settings-row:has(> .settings-row-ctl > .preset-efforts) { grid-template-columns: minmax(0, 1fr); }
+.settings-row:has(> .settings-row-ctl > .preset-efforts) > .settings-row-ctl { justify-self: start; }
+.preset-efforts { flex-wrap: wrap; max-width: 100%; }
+.preset-efforts button { white-space: nowrap; }
 /* A model's price: three rates side by side wherever they fit, which on a phone is still one line each. */
 .model-price { border-top: 1px solid var(--line); }
 .model-price .model-price-rates { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); margin-top: 4px; }

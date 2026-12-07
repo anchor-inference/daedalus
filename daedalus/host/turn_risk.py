@@ -1,6 +1,6 @@
 """A fixed check of what a finished turn did, for work that goes on without the operator.
 
-Autopilot and the agents of the companion's goals keep working between the operator's messages.
+A chat's goal and the agents of the companion's goals keep working between the operator's messages.
 Most of their turns are harmless; a few did something the operator wants to look at before anything
 more happens: an applied migration rewritten, containers or a service restarted, shared history
 rewritten, a tree deleted outside the session's folder, a table dropped, a file written outside the

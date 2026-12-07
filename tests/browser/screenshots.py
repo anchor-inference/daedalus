@@ -727,6 +727,11 @@ def usage_data() -> dict:
     subscriptions = {
         "claude": {"provider": "claude", "logged_in": True, "plan": "max", "windows": [{"name": "5h", "used_percent": 23, "resets_at": ahead(hours=3)}, {"name": "weekly", "used_percent": 41, "resets_at": ahead(days=4)}]},
         "opencode": {"provider": "opencode", "logged_in": True, "plan": "go", "windows": [{"name": "5h", "used_percent": 8, "resets_at": ahead(hours=1)}, {"name": "weekly", "used_percent": 12, "resets_at": ahead(days=6)}, {"name": "monthly", "used_percent": 31, "resets_at": ahead(days=17)}]},
+        # The Z.AI plan as its quota endpoint reads: a 5-hour window not opened yet has no reset, and the tool calls count per month.
+        "zai_coding": {"provider": "zai_coding", "logged_in": True, "plan": "GLM Coding Pro", "windows": [{"name": "5h", "used_percent": 0, "resets_at": None}, {"name": "weekly", "used_percent": 40.52, "resets_at": ahead(days=5)}, {"name": "tools", "used_percent": 7, "resets_at": ahead(days=22)}]},
+        # MiniMax and Kimi as their usage endpoints read: no tier named, MiniMax's reset at each window's end, Kimi's monthly pool.
+        "minimax_plan": {"provider": "minimax_plan", "logged_in": True, "plan": "", "windows": [{"name": "5h", "used_percent": 34, "resets_at": ahead(hours=2)}, {"name": "weekly", "used_percent": 12, "resets_at": ahead(days=4)}]},
+        "kimi_coding": {"provider": "kimi_coding", "logged_in": True, "plan": "", "windows": [{"name": "5h", "used_percent": 30, "resets_at": ahead(hours=4)}, {"name": "weekly", "used_percent": 20, "resets_at": ahead(days=3)}, {"name": "monthly", "used_percent": 40, "resets_at": ahead(days=23)}]},
     }
     def forecast(account: str, window: str, used: float, status: str, *, burn: float | None = None, eta: dict | None = None,
                  band: tuple[dict, dict | None] | None = None, resets: dict | None = None, samples: int = 9) -> dict:
@@ -769,6 +774,14 @@ SETTINGS = {
         "qwen-local": {"provider": "vllm", "model": "Qwen3.8", "label": "Local Qwen3.8", "thinking": False, "reasoning_effort": "", "images": False, "context_window": 65536, "context_window_source": "provider", "max_output_tokens": 4096},
     },
     "on_demand_defaults": {"deepseek-flash": True, "claude-opus-5": True, "gpt-5.6-luna": True, "qwen-local": False},
+    # What each level is sent as, as the host's effort table writes it: DeepSeek has no medium or xhigh,
+    # GPT-5.6 cannot stop thinking, the local vLLM model takes no level, Opus 5 takes all six.
+    "effort_levels": {
+        "deepseek-flash": {"off": "off", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"},
+        "claude-opus-5": {"off": "off", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"},
+        "gpt-5.6-luna": {"off": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"},
+        "qwen-local": {"off": "off", "low": "on", "medium": "on", "high": "on", "xhigh": "on", "max": "on"},
+    },
     # What each model costs: DeepSeek's built-in price overridden by hand, Claude's login a plan at zero,
     # Luna on a prepaid provider, the local model with no price at all.
     "prices": {
@@ -786,7 +799,7 @@ SETTINGS = {
     # memory's sorting off, the summary and titles on the chat's own model).
     "background_roles": [
         {"id": "guess", "setting": "assist.predict_preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0, "before": "claude-opus-5"},
-        {"id": "autopilot", "setting": "autopilot.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0},
+        {"id": "goal", "setting": "goal.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "translation", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "translation", "setting": "translation.preset", "preset": "deepseek-flash", "label": "DeepSeek Flash", "chosen_by": "cheapest", "billing": "metered", "usd_per_mtok": 1.0},
         {"id": "translation_fallback", "setting": "translation.fallback_preset", "preset": "gpt-5.6-luna", "label": "GPT-5.6 Luna", "chosen_by": "cheapest", "billing": "subscription", "usd_per_mtok": 0.4},
         {"id": "review", "setting": "action_rules.review_preset", "preset": "claude-opus-5", "label": "Claude Opus 5", "chosen_by": "setting", "billing": "subscription", "usd_per_mtok": 25.0, "before": ""},
@@ -1297,6 +1310,10 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         PROPOSALS.empty = bool(getattr(stub, "proposals_empty", False) or getattr(stub, "inbox_empty", False))
         if fulfil_shared(route):
             return None
+    # A chat's goal answers its pause, resume and clear with the goal as it now stands, which the strip
+    # draws at once; a bare "ok" from the catch-all below would leave the strip saying what it said before.
+    if (rel == "/api/goals" or (rel.startswith("/api/sessions/") and rel.split("/")[4:5] == ["goal"])) and fulfil_shared(route):
+        return None
     # Atlas answers its writes by what was sent (a drop, a patch, an undo), so they go to its stub
     # before the catch-all below that answers every other write with a bare "ok".
     if rel.startswith("/api/atlas/") and fulfil_shared(route):
@@ -3533,7 +3550,7 @@ def run_browser() -> int:
 
 
 def open_toggles(page: Page) -> None:
-    """The composer's access chip, opened: full access, YAGNI and autopilot, and the agent's language."""
+    """The composer's access chip, opened: full access, YAGNI, and the agent's language."""
     if not page.locator(".composer .composer-access").is_visible():
         open_phone_composer(page)
     page.locator(".composer .composer-access").click()

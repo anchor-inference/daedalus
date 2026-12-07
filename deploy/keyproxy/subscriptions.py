@@ -422,6 +422,27 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+CODEX_EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+
+def fit_codex_effort(responses_body: dict[str, Any], offered: Any) -> None:
+    """Send a level the model's catalogue entry lists: the nearest one, the higher of two equally near.
+
+    The CLI's catalogue (``supported_reasoning_levels``) is what the backend takes for each model, and a
+    level outside it is refused. The bot already sends a level the model has; this keeps another caller,
+    or a model the catalogue changed under, from a 400. A level is never moved down to ``none``, and a
+    model the catalogue does not describe is sent the level as asked."""
+    reasoning = responses_body.get("reasoning")
+    if not isinstance(reasoning, dict) or not isinstance(offered, list):
+        return
+    effort = str(reasoning.get("effort") or "")
+    levels = [level for level in offered if level in CODEX_EFFORT_ORDER and (level != "none" or effort == "none")]
+    if not effort or effort in offered or effort not in CODEX_EFFORT_ORDER or not levels:
+        return
+    want = CODEX_EFFORT_ORDER.index(effort)
+    reasoning["effort"] = min(levels, key=lambda have: (abs(CODEX_EFFORT_ORDER.index(have) - want), -CODEX_EFFORT_ORDER.index(have)))
+
+
 def _chunk(completion_id: str, model: str, delta: dict[str, Any], finish: str | None = None, usage: dict[str, Any] | None = None) -> str:
     payload: dict[str, Any] = {"id": completion_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
     if usage is not None:
@@ -723,6 +744,7 @@ __all__ = [
     "codex_headers",
     "codex_usage_view",
     "collect_completion",
+    "fit_codex_effort",
     "grok_usage_view",
     "grok_version",
     "KEEPALIVE",
@@ -742,15 +764,15 @@ __all__ = [
 OPENCODE_GO_BASE = "https://opencode.ai/zen/go/v1"
 
 
-class OpencodeAuth:
-    """OpenCode Go: a plain API key, no login to refresh.
+class PlanKeyAuth:
+    """A prepaid plan's plain API key (OpenCode Go, the Z.AI, MiniMax and Kimi plans): no login to refresh.
 
     ``lookup`` reads the key at each call. The proxy passes one that sees its keys file, because a key
     saved from the app lands there and never in this process's environment: read from the environment,
     the allowance stayed "not connected" until a restart.
     """
 
-    def __init__(self, env_var: str = "OPENCODE_API_KEY", lookup: Callable[[str], str] | None = None) -> None:
+    def __init__(self, env_var: str, lookup: Callable[[str], str] | None = None) -> None:
         self.env_var = env_var
         self.lookup = lookup or (lambda var: os.environ.get(var, ""))
 
@@ -774,3 +796,303 @@ def opencode_usage_view(data: dict[str, Any]) -> dict[str, Any]:
     reached = any(w["used_percent"] >= 100 or (w.get("status") not in (None, "ok")) for w in windows)
     return {"provider": "opencode", "plan": "OpenCode Go", "limit_reached": reached, "windows": windows}
 
+
+
+ZAI_QUOTA_PATH = "/api/monitor/usage/quota/limit"
+"""The Coding Plan's quota, on the host of the plan's own address (``api.z.ai``, or ``open.bigmodel.cn`` for
+the mainland plan). Not a documented API: it is what the vendor's console and its usage plugin for coding
+tools read, and its answer is the one shape the tests hold it to."""
+ZAI_UNIT_SECONDS = {3: 3600, 4: 86400, 5: 30 * 86400, 6: 7 * 86400}
+"""A limit's period is ``number`` of ``unit``. Seen on the vendor: 3 (hours: the 5-hour window is 5 of it),
+5 (months: the tool-call ceiling) and 6 (weeks). Days are the gap between them and a guess; a unit not
+here is named by its place instead."""
+ZAI_REFUSED_KEY_CODES = frozenset({1000, 1001, 1002, 1003, 1004})
+"""The vendor's codes for a key it does not accept (refused, missing, invalid, expired). It answers them
+with HTTP 200 and a Chinese message, which would reach the Usage screen as it is."""
+ZAI_TOOL_LIMIT = "TIME_LIMIT"
+"""The limit on web search, reader and other tool calls, counted in calls rather than in model use."""
+
+
+def _zai_window_name(seconds: int | None, kind: str, place: int) -> str:
+    """A window's name from its length, the way the other plans name theirs ("5h", "weekly", "monthly")."""
+    if kind == ZAI_TOOL_LIMIT:
+        return "tools"
+    if seconds is None:
+        return ("5h", "weekly")[place] if place < 2 else f"limit {place + 1}"
+    return period_name(seconds)
+
+
+def period_name(seconds: int) -> str:
+    """A window's name from its length in seconds, as every plan's windows are named: "5h", "1d", "weekly",
+    "monthly". One namer for all of them, because the readings are kept and forecast by name, and the app
+    turns exactly these names into words."""
+    if seconds < 86400:
+        return f"{seconds // 3600}h" if seconds % 3600 == 0 else f"{seconds // 60}m"
+    if seconds == 7 * 86400:
+        return "weekly"
+    if 28 * 86400 <= seconds <= 31 * 86400:
+        return "monthly"
+    return f"{seconds // 86400}d"
+
+
+def zai_usage_view(data: dict[str, Any]) -> dict[str, Any]:
+    """``GET /api/monitor/usage/quota/limit`` → the plan's windows (5 h, weekly, the monthly tool calls) as percent used.
+
+    The vendor answers a refused or expired key with HTTP 200 and ``success: false``, so the body decides,
+    not the status. A key with no plan behind it has no limits, and says so rather than showing no bars.
+    """
+    if data.get("success") is False or data.get("code") not in (None, 200):
+        code = data.get("code")
+        if code in ZAI_REFUSED_KEY_CODES:
+            raise SubscriptionError(f"z.ai refused the key (code {code}): it is wrong or expired")
+        raise SubscriptionError(f"z.ai usage: {str(data.get('msg') or 'refused')[:120]} (code {code})")
+    body = data.get("data") if isinstance(data.get("data"), dict) else {}
+    windows = []
+    place = 0
+    for limit in body.get("limits") or []:
+        if not isinstance(limit, dict):
+            continue
+        kind = str(limit.get("type") or "")
+        unit, number = limit.get("unit"), limit.get("number")
+        seconds = ZAI_UNIT_SECONDS[unit] * int(number) if unit in ZAI_UNIT_SECONDS and isinstance(number, int) and number > 0 else None
+        name = _zai_window_name(seconds, kind, place)
+        if kind != ZAI_TOOL_LIMIT:
+            place += 1
+        # The share from the counts: ``percentage`` is a whole number, and a window that is 0.4 % spent read
+        # as idle to the forecast for hours.
+        allowance, spent = limit.get("usage"), limit.get("currentValue")
+        if isinstance(allowance, int | float) and allowance > 0 and isinstance(spent, int | float):
+            used = round(100.0 * spent / allowance, 2)
+        else:
+            used = float(limit.get("percentage") or 0)
+        # Milliseconds; absent while a window has not started (a 5-hour window opens with the first call).
+        reset = limit.get("nextResetTime")
+        resets_at = reset / 1000 if isinstance(reset, int | float) and reset > 1e12 else reset if isinstance(reset, int | float) and reset > 0 else None
+        windows.append({"name": name, "used_percent": used, "resets_at": resets_at, "window_seconds": seconds})
+    if not windows:
+        raise SubscriptionError("z.ai: this key has no Coding Plan")
+    level = str(body.get("level") or "").strip()
+    plan = f"GLM Coding {level.title()}" if level else "GLM Coding Plan"
+    return {"provider": "zai_coding", "plan": plan, "limit_reached": any(w["used_percent"] >= 100 for w in windows), "windows": windows}
+
+
+def _number(value: Any) -> float | None:
+    """A count, share or time the vendor may send as a number or as a numeric string; None for anything else
+    (a bool, an empty string, a word), so a field that is not understood is left out instead of guessed."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _iso_seconds(value: Any) -> float | None:
+    """An ISO-8601 time ("2026-09-30T04:20:09.284739Z") as epoch seconds, the unit every other window's reset is
+    given in. Kimi sends nanosecond fractions, which ``fromisoformat`` refuses, so the fraction is cut to
+    microseconds first; an unreadable time is no reset rather than a failed reading."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    try:
+        from datetime import UTC, datetime
+
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
+def unreadable_usage(plan: str, reason: str) -> SubscriptionError:
+    """The one sentence for an answer whose shape is not understood: the vendor's usage endpoints are not
+    documented, and a changed shape must read as that, never as an empty or a made-up allowance."""
+    return SubscriptionError(f"{plan}: could not read the plan's usage: {reason}")
+
+
+MINIMAX_QUOTA_PATHS = ("/v1/token_plan/remains", "/v1/api/openplatform/coding_plan/remains")
+"""The plan's usage, on the host of the plan's own address (``api.minimax.io``, or the mainland host the
+operator points ``KEYPROXY_UPSTREAM_MINIMAX_PLAN`` at). The first is the one MiniMax's docs and its ``mmx quota``
+command read with a plan key; the second is the older Coding Plan path, which community tools fall back to
+because an older plan's key is refused on the new one."""
+MINIMAX_REFUSED_KEY_CODES = {
+    1004: "it is missing or does not match the account",
+    2049: "it is not a valid key",
+    2057: "it is not a plan key: a pay-as-you-go key has no plan usage",
+}
+"""``base_resp.status_code`` values from MiniMax's error table, answered with HTTP 200."""
+MINIMAX_NO_PLAN_CODE = 2062
+"""On the usage endpoint, the vendor's docs say: no active plan behind the key (elsewhere a rate limit)."""
+MINIMAX_UNLIMITED = 3
+"""``current_*_status``: 1 normal, 2 spent, 3 unlimited (the vendor CLI's types). Status 3 with no allowance is
+also how a model outside the plan is listed, so such a window has no bar."""
+MINIMAX_SPENT = 2
+
+
+def _minimax_window(entry: dict[str, Any], prefix: str, start_key: str, end_key: str) -> dict[str, Any] | None:
+    """One window of a ``model_remains`` entry as percent used, or None when it has no limit or nothing
+    readable. ``prefix`` is ``current_interval`` or ``current_weekly``."""
+    status = _number(entry.get(f"{prefix}_status"))
+    if status == MINIMAX_UNLIMITED:
+        return None
+    remaining_percent = _number(entry.get(f"{prefix}_remaining_percent"))
+    total = _number(entry.get(f"{prefix}_total_count"))
+    count = _number(entry.get(f"{prefix}_usage_count"))
+    if remaining_percent is not None:
+        # The current plans give the share left and leave the counts at 0; the vendor's own clients read it first.
+        used = round(min(100.0, max(0.0, 100.0 - remaining_percent)), 2)
+    elif total is not None and total > 0 and count is not None:
+        # ``usage_count`` is what is LEFT, not what was spent, whatever its name says: MiniMax fixed its own CLI
+        # for reading it the other way round (one report: 1417 of 1500 "used", spent after 83 more calls).
+        used = round(min(100.0, max(0.0, 100.0 * (total - count) / total)), 2)
+    elif status == MINIMAX_SPENT:
+        used = 100.0
+    else:
+        return None
+    start, end = _number(entry.get(start_key)), _number(entry.get(end_key))
+    seconds = int((end - start) / 1000) if start is not None and end is not None and end > start else None
+    return {"used_percent": used, "resets_at": end / 1000 if end is not None and end > 0 else None, "window_seconds": seconds}
+
+
+def _minimax_text_quota(name: str) -> bool:
+    """The shared text quota the agent spends: ``general`` on the current plans, ``MiniMax-M*`` on older ones."""
+    return name == "general" or name.lower().startswith("minimax-m")
+
+
+def minimax_usage_view(data: dict[str, Any]) -> dict[str, Any]:
+    """``GET /v1/token_plan/remains`` → the plan's 5-hour and weekly windows as percent used.
+
+    The text quota's windows are named "5h" and "weekly" like every plan's; another model with a limit of its
+    own (video, speech, image) keeps its name before the window ("video · weekly"). Times are milliseconds.
+    """
+    if not isinstance(data, dict):
+        raise unreadable_usage("MiniMax", "the answer is not an object")
+    body = data.get("data") if isinstance(data.get("data"), dict) and "model_remains" in data["data"] else data
+    status = body.get("base_resp") if isinstance(body.get("base_resp"), dict) else data.get("base_resp")
+    code = _number(status.get("status_code")) if isinstance(status, dict) else None
+    if code not in (None, 0):
+        number = int(code)
+        if number in MINIMAX_REFUSED_KEY_CODES:
+            raise SubscriptionError(f"MiniMax refused the key (code {number}): {MINIMAX_REFUSED_KEY_CODES[number]}")
+        if number == MINIMAX_NO_PLAN_CODE:
+            raise SubscriptionError(f"MiniMax: no active plan behind this key, or its usage is asked too often (code {number})")
+        message = str(status.get("status_msg") or "refused")[:120] if isinstance(status, dict) else "refused"
+        raise SubscriptionError(f"MiniMax usage: {message} (code {number})")
+    entries = body.get("model_remains")
+    if not isinstance(entries, list):
+        raise unreadable_usage("MiniMax", "the answer has no model_remains list")
+    windows: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        model = str(entry.get("model_name") or "").strip()
+        text = _minimax_text_quota(model)
+        for prefix, start_key, end_key, nominal in (("current_interval", "start_time", "end_time", None), ("current_weekly", "weekly_start_time", "weekly_end_time", 7 * 86400)):
+            window = _minimax_window(entry, prefix, start_key, end_key)
+            if window is None:
+                continue
+            seconds = window["window_seconds"] or nominal
+            # The docs give the text quota a 5-hour short window; another model's short window is a day on the
+            # older plans, so without its times it is called by what it is rather than by a guessed length.
+            period = period_name(seconds) if seconds else "5h" if text else "interval"
+            name = period if text else f"{model or 'model'} · {period}"
+            if any(w["name"] == name for w in windows):
+                continue
+            windows.append({"name": name, **window, "window_seconds": seconds})
+    if not windows:
+        raise unreadable_usage("MiniMax", "no model in the answer has a limit")
+    spent = any(_number(e.get(f"{p}_status")) == MINIMAX_SPENT for e in entries if isinstance(e, dict) and _minimax_text_quota(str(e.get("model_name") or "")) for p in ("current_interval", "current_weekly"))
+    return {"provider": "minimax_plan", "plan": "", "limit_reached": spent or any(w["used_percent"] >= 100 for w in windows), "windows": windows}
+
+
+KIMI_USAGE_PATH = "/usages"
+"""Under the plan's own address (``…/coding/v1``): what Moonshot's ``kimi`` CLIs call for their ``/usage``
+command. Not in the public docs; the CLIs' parsers are the reference."""
+KIMI_POOLS = (("limit_5h", "5h", 5 * 3600), ("limit_7d", "weekly", 7 * 86400), ("limit_month_total", "monthly", 30 * 86400))
+"""The ratio pools of the current answer, by the names the vendor client gives them. ``limit_month_code`` is
+left out on purpose: it is the code share inside the monthly total, not an allowance of its own."""
+KIMI_TIME_UNITS = {"TIME_UNIT_SECOND": 1, "TIME_UNIT_MINUTE": 60, "TIME_UNIT_HOUR": 3600, "TIME_UNIT_DAY": 86400}
+
+
+def _kimi_counted(detail: dict[str, Any]) -> float | None:
+    """Percent used from a ``{limit, used, remaining}`` detail (counts arrive as strings), or None."""
+    limit = _number(detail.get("limit"))
+    used = _number(detail.get("used"))
+    if used is None:
+        remaining = _number(detail.get("remaining"))
+        used = limit - remaining if limit is not None and remaining is not None else None
+    if limit is None or limit <= 0 or used is None:
+        return None
+    return round(min(100.0, max(0.0, 100.0 * used / limit)), 2)
+
+
+def _kimi_reset(detail: dict[str, Any]) -> float | None:
+    for key in ("reset_time", "resetTime", "reset_at", "resetAt"):
+        found = _iso_seconds(detail.get(key))
+        if found is not None:
+            return found
+    return None
+
+
+def kimi_usage_view(data: dict[str, Any]) -> dict[str, Any]:
+    """``GET …/coding/v1/usages`` → the membership's 5-hour, weekly and monthly windows as percent used.
+
+    Two shapes are answered, sometimes in one body: the current ratio pools (``usages.limit_5h`` …, a used
+    ratio and an ISO reset) and the older counts (``limits[]`` with a window length, and ``usage``, which the
+    vendor CLI labelled the weekly limit). Where both name the same window the counts win: one live answer
+    had the 5-hour pool at 0 while its counts said 68 of 100.
+    """
+    if not isinstance(data, dict):
+        raise unreadable_usage("Kimi Code", "the answer is not an object")
+    found: dict[str, dict[str, Any]] = {}
+    pools = data.get("usages") if isinstance(data.get("usages"), dict) else {}
+    for key, name, seconds in KIMI_POOLS:
+        pool = pools.get(key)
+        ratio = _number(pool.get("used_ratio")) if isinstance(pool, dict) else None
+        if ratio is None:
+            continue
+        found[name] = {"name": name, "used_percent": round(min(100.0, max(0.0, 100.0 * ratio)), 2), "resets_at": _kimi_reset(pool), "window_seconds": seconds}
+    for item in data.get("limits") or []:
+        if not isinstance(item, dict):
+            continue
+        window = item.get("window") if isinstance(item.get("window"), dict) else item
+        detail = item.get("detail") if isinstance(item.get("detail"), dict) else item
+        duration = _number(window.get("duration"))
+        unit = KIMI_TIME_UNITS.get(str(window.get("timeUnit") or ""))
+        used = _kimi_counted(detail)
+        if duration is None or duration <= 0 or unit is None or used is None:
+            continue
+        seconds = int(duration * unit)
+        name = period_name(seconds)
+        found[name] = {"name": name, "used_percent": used, "resets_at": _kimi_reset(detail), "window_seconds": seconds}
+    overall = data.get("usage")
+    if isinstance(overall, dict):
+        used = _kimi_counted(overall)
+        if used is not None:
+            found["weekly"] = {"name": "weekly", "used_percent": used, "resets_at": _kimi_reset(overall), "window_seconds": 7 * 86400}
+    if not found:
+        raise unreadable_usage("Kimi Code", "the answer has no limits in it")
+    order = {"5h": 0, "weekly": 1, "monthly": 2}
+    windows = sorted(found.values(), key=lambda w: (order.get(w["name"], 3), w["window_seconds"] or 0))
+    return {"provider": "kimi_coding", "plan": "", "limit_reached": any(w["used_percent"] >= 100 for w in windows), "windows": windows}
+
+
+def kimi_error_words(status: int, body: Any) -> str:
+    """Why the usage endpoint refused, in words: the vendor client's own reading of a 401 and a 404, otherwise
+    the message the body carries (``message``, ``error_description``, ``detail`` or ``error.message``)."""
+    if status in (401, 403):
+        return f"Kimi Code refused the key (HTTP {status}): it is wrong or expired, or belongs to the other region's address"
+    if status == 404:
+        return "Kimi Code usage: HTTP 404: the plan's address should end in /coding/v1"
+    message = ""
+    if isinstance(body, dict):
+        error = body.get("error")
+        for value in (body.get("message"), body.get("error_description"), body.get("detail"), error.get("message") if isinstance(error, dict) else error):
+            if isinstance(value, str) and value.strip():
+                message = value.strip()
+                break
+    return f"Kimi Code usage: HTTP {status}" + (f": {message[:120]}" if message else "")

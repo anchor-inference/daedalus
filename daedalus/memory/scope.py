@@ -8,7 +8,7 @@ private to the chat that wrote it, and Recall in any other chat never saw it —
 long-term memory turned out to be fifty separate short-term ones.
 
 Not every run is the operator talking. A staff member working a project's task, a subagent, a
-scheduled run, an autopilot continuation, a report waking an orchestrator: none of these is the
+scheduled run, a goal's continuation, a report waking an orchestrator: none of these is the
 operator's conversation, and none of them may write into the operator's global memory. Inside a
 project they write into the project's memory, which is the project's shared notebook and where the
 operator reads what its team learned; outside one they have no default at all, and a Remember there

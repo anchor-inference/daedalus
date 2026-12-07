@@ -5,7 +5,7 @@ as the empty field's placeholder. Tab puts it in the field; nothing is sent by i
 taken (or the operator types) it is not offered again for that answer.
 
 An audio file attached to the composer is offered as meeting notes: the upload, the progress, then
-the notes with their action items, which go on the calendar on the chosen day with one click.
+the note in its window, whose action items go on the calendar on the chosen day with one click.
 
     APP_URL=http://127.0.0.1:8238/app python3 tests/browser/check_assist.py
 
@@ -16,10 +16,11 @@ from __future__ import annotations
 import json
 import os
 
-from api_stub import meeting_job
+from api_stub import MEETINGS, field_text, fulfil_shared
 from check_composer import BASE, CHROMIUM, HOST, SESSION, UNHANDLED, message
 from check_composer import stub as composer_stub
 from playwright.sync_api import expect, sync_playwright
+from waiting import until
 
 GUESS = "Now run the full test suite"
 ASKED: list[str] = []
@@ -31,17 +32,9 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if rel == f"/api/sessions/{SESSION}/suggestion":
         ASKED.append(rel)
         return route.fulfill(status=200, content_type="application/json", body=json.dumps({"text": GUESS}))
-    if rel.startswith(f"/api/sessions/{SESSION}/meeting"):
-        method = route.request.method
-        if method == "POST" and rel.endswith("/meeting"):
-            HOST.posted.append(("POST", rel, None))
-            return route.fulfill(status=200, content_type="application/json", body=json.dumps(meeting_job(SESSION, "transcribing")))
-        if method == "GET":
-            return route.fulfill(status=200, content_type="application/json", body=json.dumps(meeting_job(SESSION, "done")))
-        data = json.loads(route.request.post_data or "{}")
-        HOST.posted.append((method, rel, data))
-        answer = {"event_id": "evt-meeting", "day": data.get("day", "")} if rel.endswith("/calendar") else {"run_id": "r-meeting"}
-        return route.fulfill(status=200, content_type="application/json", body=json.dumps(answer))
+    # A recording is a multipart form, which the composer's stub does not read: the shared stub's meetings answer it.
+    if rel.startswith(f"/api/sessions/{SESSION}/meeting") and fulfil_shared(route):
+        return None
     return composer_stub(route)
 
 
@@ -108,15 +101,19 @@ def main() -> None:
         expect(offer).to_contain_text("standup.m4a")
         offer.get_by_role("button", name="Make notes").click()
         expect(offer).to_have_count(0)
-        assert any(p[1] == f"/api/sessions/{SESSION}/meeting" for p in HOST.posted), HOST.posted
-        notes = page.locator(".meeting-done")
-        expect(notes).to_be_visible(timeout=10000)
-        expect(notes).to_contain_text("Weekly standup")
-        expect(notes.locator(".meeting-list li")).to_have_count(3)
+        posted = lambda: any(w[0] == "POST" and w[1].endswith(f"/sessions/{SESSION}/meeting") for w in MEETINGS.writes)  # noqa: E731
+        until(page, posted)
+        assert posted(), MEETINGS.writes
+        notes = page.locator(".meeting-sheet")
+        expect(notes).to_be_visible(timeout=15000)
+        expect(notes.locator(".meeting-sheet-title")).to_have_value("Weekly standup")
+        expect(notes.locator(".meeting-sheet-preview li")).to_have_count(4)
         notes.locator("input[type=date]").fill("2026-10-20")
         notes.locator("[data-action=calendar]").click()
         expect(notes).to_contain_text("On the calendar")
-        assert ("POST", f"/api/sessions/{SESSION}/meeting/mtg1/calendar", {"day": "2026-10-20"}) in HOST.posted, HOST.posted
+        assert ("POST", f"/api/sessions/{SESSION}/meeting/mtg1/calendar", {"day": "2026-10-20"}) in [(w[0], "/" + w[1].lstrip("/"), w[2]) for w in MEETINGS.writes], MEETINGS.writes
+        # An attached file's words are not put in the field: it is a file, not dictation.
+        assert field_text(field) == "", field_text(field)
         if os.environ.get("SHOTS"):
             page.screenshot(path=f"{os.environ['SHOTS']}/assist-meeting.png")
         # The recording did not stay in the pill as an attachment.

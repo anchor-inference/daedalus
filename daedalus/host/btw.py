@@ -10,8 +10,10 @@ and change nothing.
 
 Nothing flows back. The chat's run is neither waited for nor touched: the copy is taken from the chat's
 history as it stands, mid-run included, and the chat's history is not written. One side question is kept
-per chat; a new one replaces it, and closing the window deletes it, because the answer was the point and
-the exchange that led to it is not worth keeping.
+per chat. It is a conversation from the moment it opens, empty until the operator writes in it, and its
+messages, attachments included, go through the ordinary send; another ``/btw`` while it is open asks in
+it rather than starting over, "New question" replaces it, and closing the window deletes it, because the
+answer was the point and the exchange that led to it is not worth keeping.
 """
 
 from __future__ import annotations
@@ -83,9 +85,12 @@ def lent_history(history: list[Message], parent_id: str) -> list[Message]:
     return lent
 
 
-async def open_btw(manager: SessionManager, parent_id: str, question: str) -> dict[str, Any]:
-    """A new side question about ``parent_id``, replacing the chat's earlier one, started with ``question``.
+async def open_btw(manager: SessionManager, parent_id: str, question: str = "", *, fresh: bool = False) -> dict[str, Any]:
+    """The chat's side question, asked ``question`` when one is given; ``created`` says whether it is new.
 
+    The chat's open side question is kept unless ``fresh`` asks for a new one, and a question is then
+    asked in it, after its answer in progress if there is one. Without a question nothing is asked: the
+    window opens on the conversation and the operator writes the first message there, files and all.
     ``KeyError`` for a chat that is not there, :class:`BtwRefused` for one that cannot be asked about.
     """
     from daedalus.host import prompt_coach  # Lazy: it imports this module to know a side question when it sees one
@@ -101,10 +106,16 @@ async def open_btw(manager: SessionManager, parent_id: str, question: str) -> di
     if parent.project is None:
         raise BtwRefused("this session has no project to read")
     text = question.strip()
-    if not text:
-        raise BtwRefused("a side question needs a question")
     if len(text) > QUESTION_MAX_CHARS:
         raise BtwRefused(f"the question is {len(text)} characters; one longer than {QUESTION_MAX_CHARS} is a task for the chat itself")
+    existing = await btws_of(manager, parent_id)
+    if existing and not fresh and await manager.get_state(existing[-1]) is not None:
+        btw_id = existing[-1]
+        if text:
+            # A follow-up waits for an answer still being written rather than steering it: the operator
+            # asked a second question, not a correction of the first.
+            await manager.submit(btw_id, text, follow_up=True)
+        return {"session_id": btw_id, "parent_id": parent_id, "created": False}
     # Taken before anything awaits that could let the chat's run move on: the copy is the conversation as
     # it stood when the operator asked. A live engine's history is ahead of the stored one by the round
     # being written.
@@ -128,8 +139,9 @@ async def open_btw(manager: SessionManager, parent_id: str, question: str) -> di
     # instead of writing the lent history out again as if it were new.
     state.history_keys = [manager.sessions.transcript_key(m) for m in lent]
     await prompt_coach.inherit_model(manager, parent_id, btw_id)
-    await manager.submit(btw_id, text)
-    return {"session_id": btw_id, "parent_id": parent_id, "lent": len(lent)}
+    if text:
+        await manager.submit(btw_id, text)
+    return {"session_id": btw_id, "parent_id": parent_id, "created": True}
 
 
 async def close_btw(manager: SessionManager, parent_id: str) -> int:

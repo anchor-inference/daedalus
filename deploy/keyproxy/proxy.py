@@ -78,19 +78,28 @@ from subscriptions import (
     CODEX_FALLBACK_CATALOGUE,
     CODEX_FALLBACK_MODELS,
     GROK_BASE,
+    KIMI_USAGE_PATH,
+    MINIMAX_QUOTA_PATHS,
     OPENCODE_GO_BASE,
+    ZAI_QUOTA_PATH,
     CodexAuth,
     GrokAuth,
-    OpencodeAuth,
+    PlanKeyAuth,
     SubscriptionError,
     chat_to_responses,
     codex_usage_view,
     collect_completion,
+    fit_codex_effort,
     grok_usage_view,
+    kimi_error_words,
+    kimi_usage_view,
+    minimax_usage_view,
     opencode_usage_view,
     refused_reasoning,
     responses_events_to_chunks,
+    unreadable_usage,
     without_reasoning,
+    zai_usage_view,
 )
 
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s keyproxy %(levelname)s: %(message)s")
@@ -126,9 +135,12 @@ SEARCH_UPSTREAMS = {
 declared by hand in keyproxy.env (address, key and header), so a key typed into Settings had no
 upstream to go to: the proxy answered "unknown upstream" and the only way in was editing the file."""
 DEFAULT_UPSTREAMS.update(SEARCH_UPSTREAMS)
-PREPAID_UPSTREAMS = ("opencode",)
-"""Keyed upstreams that are prepaid plans (OpenCode Go): a call spends the plan's allowance, not money, so the daily
-dollar flag does not refuse it, the way it never refuses the subscriptions served through a CLI's login."""
+PREPAID_UPSTREAMS = ("opencode", "zai_coding", "minimax_plan", "kimi_coding")
+"""Keyed upstreams that are prepaid plans: a call spends the plan's allowance, not money, so the daily dollar flag
+does not refuse it, the way it never refuses the subscriptions served through a CLI's login. The host has always
+called all four plans prepaid (``billing = "subscription"`` in config.py) and records their calls at $0, but this
+list named only OpenCode Go, so once a metered key spent the day's dollars the proxy refused the Z.AI, MiniMax
+and Kimi plans too, though they had cost nothing."""
 DEFAULT_AUTH_SCHEMES = {"anthropic": "x-api-key", "serper": "X-API-KEY", "keenable": "X-API-Key", "exa": "x-api-key"}
 """Upstreams whose key is not an ``Authorization: Bearer`` one; ``KEYPROXY_AUTH_<NAME>`` still overrides."""
 ANTHROPIC_VERSION = "2023-06-01"
@@ -156,7 +168,7 @@ CAPTURE_LIMIT = 8 * 1024 * 1024
 CODEX_AUTH = CodexAuth(Path(os.environ.get("KEYPROXY_CODEX_AUTH", os.path.expanduser("~/.codex/auth.json"))))
 GROK_AUTH = GrokAuth(Path(os.environ.get("KEYPROXY_GROK_AUTH", os.path.expanduser("~/.grok/auth.json"))))
 # Looked up through settings() at call time, so a key saved from the app shows its allowance at once.
-OPENCODE_AUTH = OpencodeAuth(lookup=lambda var: settings().get(var, ""))
+OPENCODE_AUTH = PlanKeyAuth("OPENCODE_API_KEY", lookup=lambda var: settings().get(var, ""))
 CLAUDE_AUTH = ClaudeAuth(Path(os.environ.get("KEYPROXY_CLAUDE_AUTH", os.path.expanduser("~/.claude/.credentials.json"))))
 """The operator's subscriptions: served as ``/codex/v1``, ``/grok/v1`` and ``/claude/v1`` with the CLIs' own logins."""
 _usage_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -1061,6 +1073,8 @@ async def handle_codex(request: web.Request, rest: str) -> web.StreamResponse:
     model = str(body.get("model") or "")
     stream = bool(body.get("stream", False))
     sent = chat_to_responses(body)
+    catalogue = {**CODEX_FALLBACK_CATALOGUE, **codex_cached_windows(CODEX_AUTH.path.parent / "models_cache.json"), **codex_cached_windows(auth.path.parent / "models_cache.json")}
+    fit_codex_effort(sent, (catalogue.get(model) or {}).get("reasoning_efforts"))
     request_headers = {**headers, "accept": "text/event-stream", "content-type": "application/json"}
     if sent.get("prompt_cache_key"):
         # The CLI names its conversation in these headers as well as in the body's cache key. It wrote
@@ -1183,6 +1197,93 @@ async def _opencode_usage(client: httpx.AsyncClient, headers: dict[str, str], ac
     return view
 
 
+def plan_base(upstream: str) -> str:
+    """The plan's own address: ``KEYPROXY_UPSTREAM_<NAME>`` when the operator moved it (a mainland host), else
+    the default. Its usage is read on that host, because a key is valid only where it was issued."""
+    return extra_upstreams(settings()).get(upstream) or DEFAULT_UPSTREAMS[upstream][0]
+
+
+def zai_quota_url() -> str:
+    """The quota address on the host the plan is served from, so a plan moved to the mainland address
+    (``KEYPROXY_UPSTREAM_ZAI_CODING``) is read where its key is valid."""
+    parts = urlsplit(plan_base("zai_coding"))
+    return f"{parts.scheme}://{parts.netloc}{ZAI_QUOTA_PATH}"
+
+
+async def _zai_usage(client: httpx.AsyncClient, headers: dict[str, str], account: str = "") -> dict[str, Any]:
+    cached = _usage_cache.get(f"zai_coding@{account}")
+    if cached and time.monotonic() - cached[0] < USAGE_CACHE_SECONDS:
+        return cached[1]
+    # The bare key, as the vendor's own usage plugin sends it: the endpoint has refused ``Bearer`` before.
+    key = headers.get("authorization", "").removeprefix("Bearer ")
+    response = await client.get(zai_quota_url(), headers={"authorization": key, "accept": "application/json", "accept-language": "en-US,en"})
+    if response.status_code in (401, 403):
+        raise SubscriptionError(f"z.ai refused the key (HTTP {response.status_code}): it is wrong or expired")
+    if response.status_code != 200:
+        raise SubscriptionError(f"z.ai usage: HTTP {response.status_code}")
+    view = zai_usage_view(response.json())
+    _usage_cache[f"zai_coding@{account}"] = (time.monotonic(), view)
+    return view
+
+
+def answer_json(response: httpx.Response, plan: str) -> Any:
+    """The body of a usage answer, or the plan's "could not read" sentence when it is not JSON (a login page,
+    a gateway's HTML) rather than the parser's own words about line and column."""
+    try:
+        return response.json()
+    except ValueError:
+        raise unreadable_usage(plan, f"the answer is not JSON ({response.headers.get('content-type') or 'no type'})") from None
+
+
+def minimax_quota_urls() -> list[str]:
+    parts = urlsplit(plan_base("minimax_plan"))
+    return [f"{parts.scheme}://{parts.netloc}{path}" for path in MINIMAX_QUOTA_PATHS]
+
+
+async def _minimax_usage(client: httpx.AsyncClient, headers: dict[str, str], account: str = "") -> dict[str, Any]:
+    cached = _usage_cache.get(f"minimax_plan@{account}")
+    if cached and time.monotonic() - cached[0] < USAGE_CACHE_SECONDS:
+        return cached[1]
+    first: SubscriptionError | None = None
+    for url in minimax_quota_urls():
+        response = await client.get(url, headers={**headers, "accept": "application/json"})
+        try:
+            if response.status_code in (401, 403):
+                raise SubscriptionError(f"MiniMax refused the key (HTTP {response.status_code}): it is wrong or expired")
+            if response.status_code != 200:
+                raise SubscriptionError(f"MiniMax usage: HTTP {response.status_code}")
+            view = minimax_usage_view(answer_json(response, "MiniMax"))
+        except SubscriptionError as exc:
+            # An older plan's key is refused on the new path and read on the old one; the new path's reason is
+            # the one reported when both fail, since that is the address the vendor documents.
+            first = first or exc
+            continue
+        _usage_cache[f"minimax_plan@{account}"] = (time.monotonic(), view)
+        return view
+    raise first or SubscriptionError("MiniMax usage: no address answered")
+
+
+def kimi_usage_url() -> str:
+    return plan_base("kimi_coding").rstrip("/") + KIMI_USAGE_PATH
+
+
+async def _kimi_usage(client: httpx.AsyncClient, headers: dict[str, str], account: str = "") -> dict[str, Any]:
+    cached = _usage_cache.get(f"kimi_coding@{account}")
+    if cached and time.monotonic() - cached[0] < USAGE_CACHE_SECONDS:
+        return cached[1]
+    # Bearer and Accept alone: the vendor client's test holds that it sends no agent or device headers here.
+    response = await client.get(kimi_usage_url(), headers={**headers, "accept": "application/json"})
+    if response.status_code != 200:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        raise SubscriptionError(kimi_error_words(response.status_code, body))
+    view = kimi_usage_view(answer_json(response, "Kimi Code"))
+    _usage_cache[f"kimi_coding@{account}"] = (time.monotonic(), view)
+    return view
+
+
 async def _claude_profile(client: httpx.AsyncClient, headers: dict[str, str]) -> dict[str, Any]:
     try:
         pr = await client.get(CLAUDE_API + "/api/oauth/profile", headers={**headers, "accept": "application/json"})
@@ -1244,9 +1345,9 @@ async def _claude_usage(client: httpx.AsyncClient, headers: dict[str, str], acco
 
 
 def account_auth(upstream: str, account: str) -> Any:
-    """The login, or for OpenCode Go the key, that signs ``upstream`` for ``account``."""
-    if upstream == "opencode":
-        return OpencodeAuth(env_var=accounts.key_variable("OPENCODE_API_KEY", account), lookup=lambda var: settings().get(var, ""))
+    """The login, or for a prepaid plan the key, that signs ``upstream`` for ``account``."""
+    if upstream in USAGE_PLANS:
+        return PlanKeyAuth(accounts.key_variable(DEFAULT_UPSTREAMS[upstream][1], account), lookup=lambda var: settings().get(var, ""))
     return login_auth(upstream, account)
 
 
@@ -1259,7 +1360,10 @@ def extra_accounts(upstream: str) -> list[str]:
     return []
 
 
-USAGE_FETCHERS = (("codex", _codex_usage), ("grok", _grok_usage), ("claude", _claude_usage), ("opencode", _opencode_usage))
+USAGE_FETCHERS = (("codex", _codex_usage), ("grok", _grok_usage), ("claude", _claude_usage), ("opencode", _opencode_usage), ("zai_coding", _zai_usage),
+                  ("minimax_plan", _minimax_usage), ("kimi_coding", _kimi_usage))
+USAGE_PLANS = ("opencode", "zai_coding", "minimax_plan", "kimi_coding")
+"""The keyed plans whose windows the proxy reads, each account with its own key."""
 
 
 async def _usage_of(client: httpx.AsyncClient, name: str, fetch: Any, account: str) -> dict[str, Any]:

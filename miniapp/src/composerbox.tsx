@@ -2,8 +2,8 @@
 // actions are supplied by the parent so the card also works inside the voice page.
 
 import { forwardRef, type ReactNode, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { api, ApiError, AsrStatus, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
 import { PaneKeys } from "./splitstore";
-import { api, ApiError, AsrStatus, AutopilotStatus, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
 import { clipboardImages, nameIncoming, pastedFiles } from "./attachfiles";
 import { Banner } from "./ui/primitives";
 import { MenuRow, Popover } from "./ui/primitives";
@@ -16,8 +16,9 @@ import { AccessSelect } from "./toggles";
 import type { AgentLangChoice } from "./agentlang";
 import { ApprovalCard } from "./approvalcard";
 import { MicButton, VoiceBar, VoiceNoteFailed, useVoiceNote } from "./voicebar";
-import { landWords } from "./voicenote";
-import { MeetingCard, MeetingOffer, isAudio, useMeeting } from "./meeting";
+import { holdsWords, landWords, swapWords, type Versions } from "./voicenote";
+import { MeetingCard, MeetingNotesSheet, MeetingOffer, isAudio, useMeeting } from "./meeting";
+import { inShare } from "./visit";
 import { loadDraftFiles, saveDraftFiles } from "./project/draftfiles";
 import { MarkupButton, markable } from "./annotate/markup";
 import { useReply } from "./project/chat";
@@ -115,9 +116,6 @@ export type ComposerProps = {
   /** The session's YAGNI switch, in the access chip's menu; absent where the session offers no switches. */
   yagni?: boolean;
   onYagni?: (on: boolean) => void;
-  /** The session's autopilot switch, beside YAGNI in the access menu. */
-  autopilot?: AutopilotStatus | null;
-  onAutopilot?: (on: boolean) => void;
   /** The session's "Bypass all checks": the access chip says "Full access" while it is on. */
   bypass?: boolean;
   onBypass?: (on: boolean) => void;
@@ -436,30 +434,43 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // restored from another tab or edited while a note was on its way.
   const draftNow = useRef(draft);
   draftNow.current = draft;
+  // The tidy words and the recogniser's own, while the field still holds the ones shown: the operator
+  // can have back exactly what was heard with one press, and the offer goes once the words are edited.
+  const [versions, setVersions] = useState<Versions | null>(null);
+  const landHeard = (words: string, go: boolean, raw: string, by: string) => {
+    const landed = landWords(draftNow.current, words, go);
+    if (landed.send) void send(landed.text);
+    else {
+      setDraft(landed.text);
+      setVersions(raw ? { tidy: words, raw, by, showing: "tidy" } : null);
+      window.setTimeout(() => textarea.current?.focus(), 0);
+    }
+  };
+  const swapVersions = () => {
+    const swapped = versions && swapWords(draftNow.current, versions);
+    if (!swapped) return;
+    setDraft(swapped.draft);
+    setVersions(swapped.versions);
+  };
+  useEffect(() => setVersions(null), [sessionId]);
   const note = useVoiceNote({
     sessionId,
     asr: props.asr,
-    onWords: (words, go) => {
-      const landed = landWords(draftNow.current, words, go);
-      if (landed.send) void send(landed.text);
-      else {
-        setDraft(landed.text);
-        window.setTimeout(() => textarea.current?.focus(), 0);
-      }
-    },
+    onWords: landHeard,
     onAttach: (file) => addFiles([file]),
-    // A long recording the operator turned into a meeting: notes, not dictation. On the start page
-    // there is no session to keep them in yet, so the recording is attached instead.
-    onMeeting: sessionId ? (file) => void meeting.start(file, false) : undefined,
+    // A recording past a minute, or one marked for notes, is heard as a job with its progress shown. On
+    // the start page there is no session to keep a job or a note in yet, and a live link's visitor may not
+    // start one (it spends on the operator's models outside the link's limits): dictation as before.
+    onLong: sessionId && !inShare() ? (blob, notes, go) => void meeting.record(blob, notes, go) : undefined,
     toast,
   });
-  const meeting = useMeeting(sessionId, toast);
+  const meeting = useMeeting({ sessionId, toast, onWords: landHeard });
   // An audio file in the pill can be meeting notes instead of an attachment; the first one is offered.
-  const meetingFile = sessionId && !meeting.state ? files.find(isAudio) : undefined;
+  const meetingFile = sessionId && !inShare() && !meeting.view ? files.find(isAudio) : undefined;
   const startMeeting = (keep: boolean) => {
     if (!meetingFile) return;
     setFiles((current) => current.filter((file) => file !== meetingFile));
-    void meeting.start(meetingFile, keep);
+    void meeting.file(meetingFile, keep);
   };
   const voiceBar = note.state.phase === "recording" || note.state.phase === "transcribing";
 
@@ -667,7 +678,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       )}
       <VoiceNoteFailed note={note} />
       <MeetingCard meeting={meeting} />
+      <MeetingNotesSheet meeting={meeting} />
       {meetingFile && !voiceBar && <MeetingOffer file={meetingFile} onStart={startMeeting} />}
+      {!voiceBar && holdsWords(draft, versions) && versions && (
+        <div className="voice-versions sub" role="group" aria-label={t("voicenote.versions")}>
+          <Icon name="wand" size={13} />
+          <span className="truncate">{versions.showing === "tidy" ? t("voicenote.tidied", { model:versions.by }) : t("voicenote.original")}</span>
+          <button type="button" className="btn small ghost" data-action="swap" onClick={swapVersions}>{t(versions.showing === "tidy" ? "voicenote.showOriginal" : "voicenote.showTidied")}</button>
+        </div>
+      )}
       {/* A tap anywhere on the phone's pill that is not a control is a tap on its field. The box stays
           mounted under an approval card, hidden, so the draft and its height survive the question. */}
       <div className={`composer-box ${voiceBar ? "voicing" : ""}`} hidden={!!approval} onClick={phone ? (e) => { if (e.target === e.currentTarget) textarea.current?.focus(); } : undefined}>
@@ -733,7 +752,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             onAttach={(secret) => setSecrets((list) => [...list.filter((other) => other.name !== secret.name), secret])}
             onDetach={(id) => setSecrets((list) => list.filter((other) => other.id !== id))}
             onChanged={(id, name) => setSecrets((list) => (name === null ? list.filter((other) => other.id !== id) : list.map((other) => (other.id === id ? { ...other, name } : other))))} />}
-          <AccessSelect yagni={!!props.yagni} onYagni={props.onYagni} autopilot={props.autopilot} onAutopilot={props.onAutopilot} bypass={props.bypass} onBypass={props.onBypass}
+          <AccessSelect yagni={!!props.yagni} onYagni={props.onYagni} bypass={props.bypass} onBypass={props.onBypass}
             translation={props.translation} translationDefault={props.translationDefault} onAgentLang={props.onAgentLang} compact={phone} />
           {props.beside}
           {phone && offline && <span className="grow ph-hint">{t("ph.offline.kept")}</span>}

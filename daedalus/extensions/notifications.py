@@ -108,7 +108,7 @@ TELEGRAM_BODY_MAX = 1_500
 
 TELEGRAM_BUTTON_CATEGORIES = frozenset({"assistant"})
 """Categories whose actions ride on their Telegram line as buttons, answered through :meth:`NotificationService.act`.
-The other producers that want buttons in Telegram (a question, a permission, autopilot's choice) post their
+The other producers that want buttons in Telegram (a question, a permission, a goal's choice) post their
 own message there and mark Telegram handled, with buttons that know their own state."""
 BUTTON_CALLBACK = "nt"
 """Telegram callback prefix of those buttons: ``nt:<entry id>:<action id>``."""

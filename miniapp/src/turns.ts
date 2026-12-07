@@ -8,7 +8,7 @@
 
 import { atlasFamily } from "./atlas/tools";
 import type { WebSource } from "./rich";
-import type { MediaPresentation, MessageAttachment, MessageView, ModelFallback, RunOutcome, MessageTranslation, SubagentNotice, ToolImage, TurnAccount } from "./api";
+import type { GoalEvent, MediaPresentation, MessageAttachment, MessageView, ModelFallback, RunOutcome, MessageTranslation, SubagentNotice, ToolImage, TurnAccount } from "./api";
 
 /** A group of tools a run loaded, as `tool_group_loaded` said: which, how many, and how. */
 export type GroupLoad = { group: string; tools: number; via: string };
@@ -40,6 +40,9 @@ export type Turn = {
    *  reminder. Drawn as a folded system note, never as a bubble. */
   note?: SystemNote;
   summary?: MessageView;
+  /** The host's lines that the chat's goal changed state after this turn (or during it: a goal paused
+   *  while its run still works), drawn under the turn as centred lines. */
+  goalEvents?: GoalEvent[];
   activity: Activity[];
   answer: string;
   answerSeq?: number;
@@ -260,6 +263,15 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
       const note = systemNote(m);
       if (note) current.note = note;
       mark(`${m.text.length}:${m.origin ?? ""}:${m.run_id ?? ""}:${m.imported?.harness ?? ""}:${translationMark(m.translation)}`);
+      return;
+    }
+    if (m.goal_event) {
+      // A line under the turn it follows, part of that turn rather than a turn of its own: a goal paused
+      // while its run still works is written down mid-run, and a turn of its own there would cut the run
+      // in two and stand in for it as the turn the stream continues. Before any turn, it opens an empty one.
+      if (!current) current = open(`g${m.seq ?? i}`, at);
+      current.goalEvents = [...(current.goalEvents ?? []), m.goal_event];
+      sigs[turns.indexOf(current)].push(`g${m.seq ?? i}:${m.goal_event.event}`);
       return;
     }
     if (m.role === "system") return;
@@ -515,8 +527,8 @@ export function systemNote(m: Pick<MessageView, "role" | "text" | "origin" | "in
   }
   const ctx = CONTEXT_RE.exec(text);
   if (ctx) return { kind: ctx[1] === "heartbeat" ? "heartbeat" : "context", origin: origin || ctx[1], body: ctx[2] };
-  // Autopilot's turn is a message to the agent like the operator's, labelled where it is drawn.
-  if (!origin || origin === "operator" || origin === "autopilot" || origin.startsWith("inbound")) return null;
+  // A goal's turn is a message to the agent like the operator's, labelled where it is drawn.
+  if (!origin || origin === "operator" || origin === "goal" || origin.startsWith("inbound")) return null;
   // A custom page's message: the operator's request (a button, the page's composer) is their bubble
   // with the page named on it; the page reporting on its own is a note.
   if (origin.startsWith("page:")) return m.silent ? { kind: "page", origin: origin.slice(5), body: text } : null;

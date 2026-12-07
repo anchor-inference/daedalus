@@ -1280,9 +1280,24 @@ def page_note(slug: str, title: str, *, silent: bool) -> str:
     return f"(Sent from the page «{' '.join(title.split())[:120]}» (/app/p/{slug}){how}.)\n\n"
 
 
+ATTACHED_TEXT_OPEN, ATTACHED_TEXT_CLOSE = "<attached-file-text", "</attached-file-text>"
+ATTACHED_TEXT_RE = re.compile(r"\n*" + re.escape(ATTACHED_TEXT_OPEN) + r' name="[^"\n]*">\n.*?\n' + re.escape(ATTACHED_TEXT_CLOSE), re.S)
+"""Finds the text of an attachment the host wrote into a window's message (:func:`attached_text`)."""
+
+
+def attached_text(name: str, text: str) -> str:
+    """An attachment's text written into the message itself, for a window over a chat whose tools cannot
+    open the file. Fenced, so the app takes it out of the operator's bubble (the file is drawn as a card
+    there); a closing tag inside the file is broken so it cannot end the fence early and spill the rest of
+    the file into the bubble."""
+    clean = " ".join(name.replace('"', "'").split())
+    return f'{ATTACHED_TEXT_OPEN} name="{clean}">\n{text.replace(ATTACHED_TEXT_CLOSE, "</attached-file-text >")}\n{ATTACHED_TEXT_CLOSE}'
+
+
 def without_host_notes(text: str) -> str:
-    """A message as its writer wrote it: the turn context, a mid-turn note and a page's note are the host's, for the model."""
-    return PAGE_NOTE_RE.sub("", MID_TURN_NOTE_RE.sub("", without_turn_context(text)), count=1)
+    """A message as its writer wrote it: the turn context, a mid-turn note, a page's note and the text of
+    a window's attachments are the host's, for the model."""
+    return ATTACHED_TEXT_RE.sub("", PAGE_NOTE_RE.sub("", MID_TURN_NOTE_RE.sub("", without_turn_context(text)), count=1))
 
 
 def turn_context(*, now: datetime | None = None, notes: str = "") -> str:
