@@ -6,12 +6,12 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { t } from "../../i18n";
 import { copyText } from "../components";
-import { Menu, type MenuItem } from "./menu";
+import { MENU_OPENED, Menu, type MenuItem } from "./menu";
 import { toast } from "./toast";
 import type { VirtualAnchor } from "./responsive";
 
 const EVENT = "daedalus-context-menu";
-type Request = { x: number; y: number; items: MenuItem[]; owner: HTMLElement };
+type Request = { x: number; y: number; items: MenuItem[]; owner: HTMLElement; seq?: number };
 type RequestEvent = CustomEvent<Request>;
 export function openContextMenu(request: Request) {
   document.dispatchEvent(new CustomEvent(EVENT, { detail:request }));
@@ -41,7 +41,10 @@ export function useContextActions(ref: RefObject<HTMLElement | null>, items: Men
 }
 
 /** The open context menu: a point to hang from, and the ways it goes away that a menu hung from a
-    control does not have — a resize or a scroll moves what was clicked out from under it. */
+    control does not have — a resize or a scroll moves what was clicked out from under it, a window
+    that loses the focus (a click into a frame, another program) never sends the press outside that
+    closes it, and another menu opening is a new question. A press or tap outside and Escape are the
+    menu's own, as for every menu. */
 function PointMenu({ request, close }: { request: Request; close: () => void }) {
   // The point is kept 8 px inside the window: Base UI slides a menu along the edge only as far as
   // its anchor, and a click in the corner left the menu 2 px from the window's edge.
@@ -53,12 +56,17 @@ function PointMenu({ request, close }: { request: Request; close: () => void }) 
     const dismiss = () => close();
     window.addEventListener("resize", dismiss);
     window.addEventListener("popstate", dismiss);
+    window.addEventListener("blur", dismiss);
+    // Its own opening is announced too, before this listens: any announcement heard is another menu's.
+    document.addEventListener(MENU_OPENED, dismiss);
     // A scroll inside the menu is the menu's own; anywhere else it moves the page under it.
     const scrolled = (event: Event) => { if (!(event.target instanceof Element && event.target.closest(".menu"))) close(); };
     window.addEventListener("scroll", scrolled, true);
     return () => {
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("popstate", dismiss);
+      window.removeEventListener("blur", dismiss);
+      document.removeEventListener(MENU_OPENED, dismiss);
       window.removeEventListener("scroll", scrolled, true);
       if (document.activeElement === document.body || document.activeElement?.closest(".context-menu")) request.owner.focus({ preventScroll:true });
     };
@@ -73,7 +81,10 @@ export function ContextMenuHost() {
   const [request, setRequest] = useState<Request | null>(null);
   const close = useCallback(() => setRequest(null), []);
   useEffect(() => {
-    const receive = (event: Event) => setRequest((event as RequestEvent).detail);
+    // Each request is a menu of its own, drawn afresh: one opened over another kept the first one's
+    // side and its focus, which belonged to another point.
+    let seq = 0;
+    const receive = (event: Event) => setRequest({ ...(event as RequestEvent).detail, seq: ++seq });
     // A long press with a finger also arrives as contextmenu. Taking it over in a text field hid the
     // phone's own selection handles and Paste, and our menu then closed at once (the press's release
     // and the keyboard resizing the viewport both dismiss it), so a reader whose keyboard has no
@@ -147,7 +158,7 @@ export function ContextMenuHost() {
       if (!items.length) return;
       event.preventDefault();
       const rect = owner.getBoundingClientRect();
-      setRequest({ x:event instanceof MouseEvent ? event.clientX : rect.left, y:event instanceof MouseEvent ? event.clientY : rect.bottom, items, owner });
+      setRequest({ x:event instanceof MouseEvent ? event.clientX : rect.left, y:event instanceof MouseEvent ? event.clientY : rect.bottom, items, owner, seq: ++seq });
     };
     document.addEventListener(EVENT, receive);
     document.addEventListener("pointerdown", press, true);
@@ -155,5 +166,5 @@ export function ContextMenuHost() {
     document.addEventListener("keydown", fallback);
     return () => { document.removeEventListener(EVENT, receive); document.removeEventListener("pointerdown", press, true); document.removeEventListener("contextmenu", fallback); document.removeEventListener("keydown", fallback); };
   }, []);
-  return request && <PointMenu request={request} close={close} />;
+  return request && <PointMenu key={request.seq} request={request} close={close} />;
 }
