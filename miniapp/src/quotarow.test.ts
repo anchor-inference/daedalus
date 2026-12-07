@@ -17,6 +17,12 @@ describe("windowLabel", () => {
     expect(windowLabel("Gemini 4 Argon (high)")).toBe("Gemini 4 Argon (high)");
     expect(windowLabel("Fable")).toBe("Fable");
   });
+
+  it("names the Z.AI plan's tool-call ceiling by what it counts", () => {
+    expect(windowLabel("tools")).toBe("Tool calls, monthly");
+    setLang("ru");
+    expect(windowLabel("tools")).toBe("Вызовы инструментов, месяц");
+  });
 });
 
 describe("resetWords", () => {

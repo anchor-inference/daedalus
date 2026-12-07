@@ -662,10 +662,14 @@ SUBSCRIPTION_ACCOUNTS: dict[str, object] = {
             _account("opencode", "default", "", default=True, plan="OpenCode Go", windows=(("5 h", 3.0), ("weekly", 1.0), ("monthly", 40.0))),
             _account("opencode", "z8m1c5re", "team key", plan="OpenCode Go"),
         ]},
+        {"upstream": "zai_coding", "providers": ["zai_coding"], "sign_in": "key", "default_account": "default", "fallover": False, "accounts": [
+            _account("zai_coding", "default", "", default=True, plan="GLM Coding Lite", windows=(("5h", 12.0), ("weekly", 40.52))),
+        ]},
     ],
 }
 """Settings → Models → Providers → Subscription accounts: Claude with its own sign-in spent and resting, a work account
-answering, and a third not signed in yet; Codex with one account; OpenCode Go with a second key and fallover off."""
+answering, and a third not signed in yet; Codex with one account; OpenCode Go with a second key and fallover off; the Z.AI
+Coding Plan with its 5-hour and weekly windows."""
 
 
 

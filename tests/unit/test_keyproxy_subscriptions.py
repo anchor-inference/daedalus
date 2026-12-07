@@ -724,3 +724,119 @@ async def test_claude_usage_429_after_a_restart_shows_the_reply_headers(monkeypa
     claude = usage["claude"]
     assert [w["name"] for w in claude["windows"]] == ["5h", "weekly"] and claude["windows"][0]["used_percent"] == 23.0
     assert claude["limit_reached"] is True and "error" not in claude
+
+
+ZAI_LITE = {
+    # The shape the vendor answered for a Lite plan, its counts kept: nothing spent in the 5-hour window (which
+    # has no reset until its first call opens it) and 40 % of the week.
+    "code": 200, "msg": "Operation successful", "success": True,
+    "data": {"level": "lite", "limits": [
+        {"type": "CREDIT_LIMIT", "unit": 3, "number": 5, "usage": 2000, "currentValue": 0, "remaining": 2000, "percentage": 0},
+        {"type": "CREDIT_LIMIT", "unit": 6, "number": 1, "usage": 10000, "currentValue": 4052, "remaining": 5947, "percentage": 40, "nextResetTime": 1797182244997},
+    ]},
+}
+
+
+def test_zai_usage_view_reads_the_five_hour_and_weekly_windows() -> None:
+    view = subs.zai_usage_view(ZAI_LITE)
+    assert view["provider"] == "zai_coding" and view["plan"] == "GLM Coding Lite" and view["limit_reached"] is False
+    five, week = view["windows"]
+    assert five == {"name": "5h", "used_percent": 0.0, "resets_at": None, "window_seconds": 18000}
+    assert week["name"] == "weekly" and week["window_seconds"] == 7 * 86400
+    assert week["used_percent"] == 40.52, "the share is taken from the counts, not the whole-number percentage"
+    assert week["resets_at"] == 1797182244.997, "milliseconds become the seconds every other window is given in"
+
+
+def test_zai_usage_view_names_the_tool_calls_and_an_older_token_limit() -> None:
+    view = subs.zai_usage_view({"code": 200, "success": True, "data": {"level": "pro", "limits": [
+        {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 100, "nextResetTime": 1797182244997},
+        {"type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 12},
+        {"type": "TIME_LIMIT", "unit": 5, "number": 1, "usage": 1000, "currentValue": 250, "percentage": 25},
+    ]}})
+    assert [w["name"] for w in view["windows"]] == ["5h", "weekly", "tools"]
+    assert view["windows"][2]["used_percent"] == 25.0 and view["plan"] == "GLM Coding Pro"
+    assert view["limit_reached"] is True
+    unknown = subs.zai_usage_view({"success": True, "data": {"limits": [{"type": "CREDIT_LIMIT", "unit": 9, "number": 1, "percentage": 3}, {"type": "CREDIT_LIMIT", "percentage": 4}]}})
+    assert [w["name"] for w in unknown["windows"]] == ["5h", "weekly"], "a unit not known yet is named by its place"
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    ({"code": 1000, "msg": "身份验证失败。", "success": False}, "z.ai refused the key (code 1000)"),
+    ({"code": 1309, "msg": "plan expired", "success": False}, "z.ai usage: plan expired (code 1309)"),
+    ({"code": 200, "success": True, "data": {"limits": []}}, "z.ai: this key has no Coding Plan"),
+])
+def test_zai_usage_view_says_why_there_are_no_windows(answer: dict[str, Any], words: str) -> None:
+    with pytest.raises(subs.SubscriptionError) as caught:
+        subs.zai_usage_view(answer)
+    assert str(caught.value).startswith(words)
+
+
+async def test_proxy_reads_the_zai_plan_of_every_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path != "/api/monitor/usage/quota/limit":
+            return httpx.Response(404)
+        if request.headers["authorization"] == "zai-work":
+            return httpx.Response(200, json={"code": 1001, "msg": "expired", "success": False})
+        if request.headers["authorization"] == "zai-gone":
+            return httpx.Response(401, json={"error": "no"})
+        return httpx.Response(200, json=ZAI_LITE)
+
+    monkeypatch.setenv("ZAI_CODING_API_KEY", "zai-main")
+    monkeypatch.setenv("ZAI_CODING_API_KEY__WORK", "zai-work")
+    monkeypatch.setenv("ZAI_CODING_API_KEY__OLD", "zai-gone")
+    monkeypatch.setattr(proxy, "CODEX_AUTH", subs.CodexAuth(tmp_path / "no-codex.json"))
+    monkeypatch.setattr(proxy, "GROK_AUTH", subs.GrokAuth(tmp_path / "no-grok.json"))
+    monkeypatch.setattr(proxy, "CLAUDE_AUTH", claude_mod.ClaudeAuth(tmp_path / "no-claude.json"))
+    monkeypatch.setattr(proxy, "_usage_cache", {})
+    app = proxy.make_app()
+    await app["client"].aclose()
+    app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(vendor))
+    async with TestClient(TestServer(app)) as client:
+        usage = await (await client.get("/subscriptions/usage")).json()
+        again = await (await client.get("/subscriptions/usage")).json()
+    zai = usage["zai_coding"]
+    assert zai["logged_in"] is True and zai["plan"] == "GLM Coding Lite" and [w["name"] for w in zai["windows"]] == ["5h", "weekly"]
+    assert zai["accounts"]["work"]["error"].startswith("z.ai refused the key (code 1001)") and zai["accounts"]["work"]["logged_in"] is True
+    assert zai["accounts"]["old"]["error"] == "z.ai refused the key (HTTP 401): it is wrong or expired"
+    first = seen[0]
+    assert str(first.url) == "https://api.z.ai/api/monitor/usage/quota/limit"
+    assert first.headers["authorization"] == "zai-main", "the bare key, as the vendor's own usage plugin sends it"
+    assert again["zai_coding"]["windows"] == zai["windows"] and len([r for r in seen if r.headers["authorization"] == "zai-main"]) == 1, "a minute's readings come from the cache"
+
+
+async def test_proxy_reads_the_zai_plan_where_its_address_points(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def vendor(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json=ZAI_LITE)
+
+    monkeypatch.setenv("ZAI_CODING_API_KEY", "zai-main")
+    monkeypatch.setenv("KEYPROXY_UPSTREAM_ZAI_CODING", "https://open.bigmodel.cn/api/coding/paas/v4")
+    monkeypatch.setattr(proxy, "CODEX_AUTH", subs.CodexAuth(tmp_path / "no-codex.json"))
+    monkeypatch.setattr(proxy, "GROK_AUTH", subs.GrokAuth(tmp_path / "no-grok.json"))
+    monkeypatch.setattr(proxy, "CLAUDE_AUTH", claude_mod.ClaudeAuth(tmp_path / "no-claude.json"))
+    monkeypatch.setattr(proxy, "_usage_cache", {})
+    app = proxy.make_app()
+    await app["client"].aclose()
+    app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(vendor))
+    async with TestClient(TestServer(app)) as client:
+        usage = await (await client.get("/subscriptions/usage")).json()
+    assert usage["zai_coding"]["windows"][1]["used_percent"] == 40.52
+    assert seen == ["https://open.bigmodel.cn/api/monitor/usage/quota/limit"]
+
+
+async def test_proxy_reports_a_zai_plan_without_a_key_as_not_connected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("ZAI_CODING_API_KEY", raising=False)
+    monkeypatch.setattr(proxy, "CODEX_AUTH", subs.CodexAuth(tmp_path / "no-codex.json"))
+    monkeypatch.setattr(proxy, "GROK_AUTH", subs.GrokAuth(tmp_path / "no-grok.json"))
+    monkeypatch.setattr(proxy, "CLAUDE_AUTH", claude_mod.ClaudeAuth(tmp_path / "no-claude.json"))
+    app = proxy.make_app()
+    await app["client"].aclose()
+    app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    async with TestClient(TestServer(app)) as client:
+        usage = await (await client.get("/subscriptions/usage")).json()
+    assert usage["zai_coding"] == {"provider": "zai_coding", "logged_in": False}

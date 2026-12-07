@@ -48,7 +48,10 @@ type Subscription = { provider: string; logged_in: boolean; plan?: string; limit
 type UsageData = { daily: Daily[]; recent: Recent[]; sessions: BySession[]; subscriptions?: Record<string, Subscription>; forecasts?: QuotaForecast[] };
 type Balance = { balances: Record<string, number | null>; thresholds: number[] };
 
-const SUB_LABEL: Record<string, string> = { codex: "Codex · ChatGPT", claude: "Claude", opencode: "OpenCode Go", grok: "SuperGrok" };
+/** The plans signed with a key rather than a login, by the key proxy variable that holds it: without one
+ *  they have no key, not no login. */
+const PLAN_KEYS: Record<string, string> = { opencode: "OPENCODE_API_KEY", zai_coding: "ZAI_CODING_API_KEY" };
+const SUB_LABEL: Record<string, string> = { codex: "Codex · ChatGPT", claude: "Claude", opencode: "OpenCode Go", grok: "SuperGrok", zai_coding: "Z.AI Coding Plan" };
 // The call kinds of a run, then the helpers around the operator's messages, which the host books
 // under their own names so their cost can be read apart.
 export const PURPOSES = ["stream", "structured", "text", "compaction", "next_message", "meeting_notes", "memory", "memory_edit", "memory_classify"];
@@ -307,7 +310,7 @@ export function UsageScreen({ onOpen }: { onOpen?: (id: string) => void }) {
                         {s.plan && <span className="badge">{planName(s.plan)}</span>}
                         {s.limit_reached && <span className="badge attention">{t("usage.limitreached")}</span>}
                       </div>
-                      {!s.logged_in && <div className="pg-row sub">{t(name === "opencode" ? "usage.nokey" : "usage.notloggedin")}</div>}
+                      {!s.logged_in && <div className="pg-row sub">{PLAN_KEYS[name] ? t("usage.nokey", { key: PLAN_KEYS[name] }) : t("usage.notloggedin")}</div>}
                       {s.error && <div className="pg-row usage-error">{s.error}</div>}
                       {(s.windows ?? []).map((w) => <QuotaLine key={w.name} w={w} forecast={forecastFor(usage.forecasts, name, w.name)} />)}
                       {(s.products ?? []).filter((p) => p.used_percent !== undefined && p.used_percent !== null).map((p) => <QuotaLine key={p.product} w={{ name: p.product, used_percent: p.used_percent ?? 0 }} />)}

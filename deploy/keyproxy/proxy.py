@@ -79,9 +79,10 @@ from subscriptions import (
     CODEX_FALLBACK_MODELS,
     GROK_BASE,
     OPENCODE_GO_BASE,
+    ZAI_QUOTA_PATH,
     CodexAuth,
     GrokAuth,
-    OpencodeAuth,
+    PlanKeyAuth,
     SubscriptionError,
     chat_to_responses,
     codex_usage_view,
@@ -91,6 +92,7 @@ from subscriptions import (
     refused_reasoning,
     responses_events_to_chunks,
     without_reasoning,
+    zai_usage_view,
 )
 
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s keyproxy %(levelname)s: %(message)s")
@@ -156,7 +158,7 @@ CAPTURE_LIMIT = 8 * 1024 * 1024
 CODEX_AUTH = CodexAuth(Path(os.environ.get("KEYPROXY_CODEX_AUTH", os.path.expanduser("~/.codex/auth.json"))))
 GROK_AUTH = GrokAuth(Path(os.environ.get("KEYPROXY_GROK_AUTH", os.path.expanduser("~/.grok/auth.json"))))
 # Looked up through settings() at call time, so a key saved from the app shows its allowance at once.
-OPENCODE_AUTH = OpencodeAuth(lookup=lambda var: settings().get(var, ""))
+OPENCODE_AUTH = PlanKeyAuth("OPENCODE_API_KEY", lookup=lambda var: settings().get(var, ""))
 CLAUDE_AUTH = ClaudeAuth(Path(os.environ.get("KEYPROXY_CLAUDE_AUTH", os.path.expanduser("~/.claude/.credentials.json"))))
 """The operator's subscriptions: served as ``/codex/v1``, ``/grok/v1`` and ``/claude/v1`` with the CLIs' own logins."""
 _usage_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -1183,6 +1185,30 @@ async def _opencode_usage(client: httpx.AsyncClient, headers: dict[str, str], ac
     return view
 
 
+def zai_quota_url() -> str:
+    """The quota address on the host the plan is served from, so a plan moved to the mainland address
+    (``KEYPROXY_UPSTREAM_ZAI_CODING``) is read where its key is valid."""
+    base = extra_upstreams(settings()).get("zai_coding") or DEFAULT_UPSTREAMS["zai_coding"][0]
+    parts = urlsplit(base)
+    return f"{parts.scheme}://{parts.netloc}{ZAI_QUOTA_PATH}"
+
+
+async def _zai_usage(client: httpx.AsyncClient, headers: dict[str, str], account: str = "") -> dict[str, Any]:
+    cached = _usage_cache.get(f"zai_coding@{account}")
+    if cached and time.monotonic() - cached[0] < USAGE_CACHE_SECONDS:
+        return cached[1]
+    # The bare key, as the vendor's own usage plugin sends it: the endpoint has refused ``Bearer`` before.
+    key = headers.get("authorization", "").removeprefix("Bearer ")
+    response = await client.get(zai_quota_url(), headers={"authorization": key, "accept": "application/json", "accept-language": "en-US,en"})
+    if response.status_code in (401, 403):
+        raise SubscriptionError(f"z.ai refused the key (HTTP {response.status_code}): it is wrong or expired")
+    if response.status_code != 200:
+        raise SubscriptionError(f"z.ai usage: HTTP {response.status_code}")
+    view = zai_usage_view(response.json())
+    _usage_cache[f"zai_coding@{account}"] = (time.monotonic(), view)
+    return view
+
+
 async def _claude_profile(client: httpx.AsyncClient, headers: dict[str, str]) -> dict[str, Any]:
     try:
         pr = await client.get(CLAUDE_API + "/api/oauth/profile", headers={**headers, "accept": "application/json"})
@@ -1244,9 +1270,9 @@ async def _claude_usage(client: httpx.AsyncClient, headers: dict[str, str], acco
 
 
 def account_auth(upstream: str, account: str) -> Any:
-    """The login, or for OpenCode Go the key, that signs ``upstream`` for ``account``."""
-    if upstream == "opencode":
-        return OpencodeAuth(env_var=accounts.key_variable("OPENCODE_API_KEY", account), lookup=lambda var: settings().get(var, ""))
+    """The login, or for a prepaid plan the key, that signs ``upstream`` for ``account``."""
+    if upstream in USAGE_PLANS:
+        return PlanKeyAuth(accounts.key_variable(DEFAULT_UPSTREAMS[upstream][1], account), lookup=lambda var: settings().get(var, ""))
     return login_auth(upstream, account)
 
 
@@ -1259,7 +1285,9 @@ def extra_accounts(upstream: str) -> list[str]:
     return []
 
 
-USAGE_FETCHERS = (("codex", _codex_usage), ("grok", _grok_usage), ("claude", _claude_usage), ("opencode", _opencode_usage))
+USAGE_FETCHERS = (("codex", _codex_usage), ("grok", _grok_usage), ("claude", _claude_usage), ("opencode", _opencode_usage), ("zai_coding", _zai_usage))
+USAGE_PLANS = ("opencode", "zai_coding")
+"""The keyed plans whose windows the proxy knows how to read; MiniMax and Kimi are served but not read yet."""
 
 
 async def _usage_of(client: httpx.AsyncClient, name: str, fetch: Any, account: str) -> dict[str, Any]:
