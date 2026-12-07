@@ -31,13 +31,14 @@ from pathlib import Path
 from playwright.sync_api import Page, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from api_stub import DEFAULT_APP, Unhandled, expect_app, folders, fulfil_shared  # noqa: E402
+from api_stub import DEFAULT_APP, Unhandled, expect_app, field_text, folders, fulfil_shared  # noqa: E402
 
 UNHANDLED = Unhandled()
 BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 SHOTS = os.environ.get("SHOTS", "")
 CHAT = "chat-1"
+SIDE = "btw-1"
 WORDS = {
     "en": {
         "ask": "Make the menu show prices",
@@ -101,6 +102,9 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
             HOST.messages.append({**message(seq, "user", str((data or {}).get("text") or "")), "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                   "client_message_id": (data or {}).get("client_message_id")})
             body = {"run_id": f"run-{seq}", "receipt": {"status": "consumed", "run_id": f"run-{seq}", "client_message_id": (data or {}).get("client_message_id")}}
+        elif rel == f"/api/sessions/{CHAT}/btw" and req.method == "POST":
+            # Ask on the side opens the side question's own conversation, empty, for the quote to wait in.
+            body = {"btw": {"session_id": SIDE, "parent_id": CHAT, "created": True}}
         else:
             body = {}
         return route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
@@ -108,7 +112,9 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         body = {"user_id": 1, "via": "token"}
     elif rel == f"/api/sessions/{CHAT}":
         body = HOST.detail()
-    elif rel.startswith(f"/api/sessions/{CHAT}/"):
+    elif rel == f"/api/sessions/{SIDE}":
+        body = {**HOST.detail(), "id": SIDE, "title": "Side question", "status": "idle", "run_id": None, "btw_of": CHAT, "messages": []}
+    elif rel.startswith(f"/api/sessions/{CHAT}/") or rel.startswith(f"/api/sessions/{SIDE}/"):
         body = []
     elif rel == "/api/settings":
         body = {"model": {"preset": "opus"}, "presets": PRESETS}
@@ -199,7 +205,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     shot = lambda name: page.screenshot(path=f"{SHOTS}/reply-{'phone' if phone else 'wide'}-{lang}-{scheme}-{name}.png") if SHOTS else None  # noqa: E731
     viewport = {"width": 390, "height": 844} if phone else {"width": 1440, "height": 900}
     context = browser.new_context(viewport=viewport, color_scheme=scheme, is_mobile=phone, has_touch=phone, device_scale_factor=2 if phone else 1)
-    context.add_init_script("try { localStorage.setItem('daedalus.session.panel', '0'); localStorage.removeItem('daedalus.btw.position'); } catch (e) {}")
+    context.add_init_script("try { localStorage.setItem('daedalus.session.panel', '0'); } catch (e) {}")
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -371,20 +377,21 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     if not page.evaluate("() => typeof CSS !== 'undefined' && CSS.highlights && CSS.highlights.has('reply-reveal')"):
         say("a sent quote does not light its passage in the answer")
 
-    # Ask on the side: the side question opens with the passage quoted in its field.
+    # Ask on the side: the side question opens with the passage quoted in its composer.
     select(page, ".answer[data-quote='2']", words["first"][:6], words["first"])
     if page.locator(".reply-pill [data-action=aside]").count():
         page.locator(".reply-pill [data-action=aside]").click()
-        side = ".btw-sheet" if phone else ".btw-window"
+        side = ".sheet.side-chat-sheet" if phone else ".side-chat-docked"
+        field = f"{side} [data-side-chat=btw] .composer .composer-field"
         try:
-            page.wait_for_selector(f"{side} .btw-ask textarea", timeout=5000)
-            # The quote goes into the field in the effect after the window is drawn.
-            page.wait_for_timeout(300)
-            value = page.locator(f"{side} .btw-ask textarea").input_value()
+            page.wait_for_selector(field, timeout=8000)
+            # The quote goes into the composer once the side question's conversation is drawn.
+            page.wait_for_function(f"() => (document.querySelector({json.dumps(field)})?.innerText || '').startsWith('>')", timeout=5000)
+            value = field_text(page.locator(field).first)
             if not value.startswith(f"> {words['first']}"):
-                say(f"the side question's field does not start with the quote ({value!r})")
+                say(f"the side question's composer does not start with the quote ({value!r})")
         except Exception:  # noqa: BLE001 - reported
-            say("Ask on the side did not open the side question")
+            say("Ask on the side did not open the side question with the quote in its composer")
     else:
         say("the pill offers no Ask on the side")
     if errors:

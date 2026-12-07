@@ -9,11 +9,13 @@ from typing import Any
 
 import httpx
 import pytest
+from protocore.contracts.types import IMAGE_REFS_METADATA_KEY, MessageRole, TextBlock
 
 from daedalus.config import PROMPT_COACH_ONLY_TOOLS, PROMPT_COACH_TOOLS, Settings
 from daedalus.extensions import prompt_coach as coach_extension
 from daedalus.extensions.api import build_app
 from daedalus.host import prompt_coach, prompts
+from daedalus.host.engine_factory import TENANT
 from daedalus.host.prompt_coach import (
     COACH_KEY,
     RESULT_KEY,
@@ -27,6 +29,7 @@ from daedalus.host.services import PathOutsideProject
 from daedalus.host.session_runner import SessionManager
 from daedalus.stores.database import Database
 from tests.support.models import model_config
+from tests.unit.test_session_runner import ScriptedProvider
 
 H = {"X-Daedalus-Token": "tok"}
 
@@ -245,3 +248,37 @@ async def test_the_window_opens_and_reads_the_coach_over_the_api(manager: Sessio
         assert (await client.post(f"/api/sessions/{chat.session.id}/coach", json={"message": "x", "extra": 1}, headers=H)).status_code == 422
         listed = (await client.get("/api/sessions", headers=H)).json()
         assert [row["id"] for row in listed["sessions"]] == [chat.session.id]
+
+
+async def test_a_picture_and_a_file_sent_to_the_coach_reach_its_model(settings: Settings, db: Database) -> None:
+    # Before, the coach's read-only walls refused every attachment ("nowhere to go"): the window's
+    # composer offered files that could never be sent.
+    provider = ScriptedProvider([{"text": "What is the prompt for?"}, {"text": "I see the mock-up and the brief."}])
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
+    try:
+        chat = await manager.create_session("Bakery site", own_directory=True)
+        coach_id = (await open_coach(manager, chat.session.id, "Help me write a prompt."))["session_id"]
+        coach = await manager.get_state(coach_id)
+        assert coach is not None and coach.task is not None
+        await coach.task
+        picture = b"\x89PNG\r\n\x1a\n" + b"\x01" * 32
+        app = SimpleNamespace(settings=settings, config=manager.config, db=db, manager=manager, front=None, extensions={}, guard=None, create_session=manager.create_session)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(app, "tok")), base_url="http://test") as client:  # type: ignore[arg-type]
+            sent = await client.post(
+                f"/api/sessions/{coach_id}/upload",
+                data={"text": "make it match these"},
+                files=[("files", ("mockup.png", picture, "image/png")), ("files", ("brief.md", b"# Brief\nThree columns, prices on the right.", "text/markdown"))],
+                headers=H,
+            )
+            assert sent.status_code == 200, sent.text
+            assert sent.json()["files"] == ["mockup.png", "brief.md"]
+        await coach.task
+        asked = next(m for m in reversed(provider.requests[1].messages) if m.role is MessageRole.user and "make it match these" in "".join(b.text for b in m.content_blocks if isinstance(b, TextBlock)))
+        refs = asked.metadata[IMAGE_REFS_METADATA_KEY]
+        assert [await manager.blobs.get(TENANT, ref["blob_ref"]) for ref in refs] == [picture]
+        assert "Three columns, prices on the right." in "".join(b.text for b in asked.content_blocks if isinstance(b, TextBlock))
+        assert not (chat.workspace / "inbox" / "mockup.png").exists(), "nothing is written into the chat's folder"
+    finally:
+        await manager.close()

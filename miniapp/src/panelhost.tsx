@@ -63,6 +63,7 @@ import { t } from "./i18n";
 import { SnapshotButton } from "./annotate/Annotate";
 import { previewSnapshot } from "./annotate/source";
 import { fileIcon } from "./artifact";
+import { SPLIT_DEFAULT, clampSplit, readSplit, splitAt, writeSplit } from "./sidechat/layout";
 import "./panel.css";
 
 export type PanelHostProps = {
@@ -114,6 +115,9 @@ export type PanelHostProps = {
   onCloseEntry?: (entry: PanelEntry) => void;
   /** Where the panel is, for the tab a tool's close falls back to. */
   context?: PanelContext;
+  /** Desktop: a side chat docked in the panel's lower part (sidechat/SideChats.tsx draws into `slot`), or
+   *  over the panel's whole height when `full`; the tabs and their page share the rest with it. */
+  lower?: { full: boolean; slot: (element: HTMLDivElement | null) => void };
 };
 
 /** What the panel keeps for itself: a reload counter for the viewer, the phone-width toggle,
@@ -171,17 +175,87 @@ function Column(props: HostProps) {
     const active = document.activeElement as HTMLElement | null;
     const typing = !!active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
     if (typing && !box.current?.contains(active)) return;
+    // A side chat docked below is a conversation, not one of the panel's pages: an Escape typed in its
+    // composer (closing a palette, leaving the field) must not take the whole panel away with it.
+    if (active?.closest(".side-chat-docked")) return;
     if (state.expanded) props.onExpand();
     else props.onClose();
   });
+  const lower = props.lower;
   return (
-    <aside ref={box} inert={props.local.closing} className={`panel ${props.local.closing ? "panel-closing" : ""} ${state.expanded ? "full" : ""} ${visible ? "shown" : ""} ${props.local.narrow ? "phone-width" : ""}`} aria-label={t("panel.label")}>
+    <aside ref={box} inert={props.local.closing} className={`panel ${props.local.closing ? "panel-closing" : ""} ${state.expanded ? "full" : ""} ${visible ? "shown" : ""} ${props.local.narrow ? "phone-width" : ""} ${lower ? "has-lower" : ""} ${lower?.full ? "lower-full" : ""}`} aria-label={t("panel.label")}>
       {props.drag && !state.expanded && <PaneHandle side="right" drag={props.drag} />}
       <Tabs {...props} />
       {!splitOf(props) && <FileTabs {...props} />}
       {!splitOf(props) && <Toolbar {...props} />}
       <Body {...props} />
+      {lower && <LowerPart full={lower.full} slot={lower.slot} />}
     </aside>
+  );
+}
+
+/**
+ * The panel's lower part, where a side chat docks, under a divider that moves it. The share it takes is
+ * remembered on this device; a panel too short for both parts at their least is shared half and half.
+ * The divider is a separator the keyboard moves too, five per cent a press.
+ */
+function LowerPart({ full, slot }: { full: boolean; slot: (element: HTMLDivElement | null) => void }) {
+  const [share, setShare] = useState(readSplit);
+  const [height, setHeight] = useState(0);
+  // The panel is measured through this part's own element: the panel's ref is attached after a child's
+  // layout effect has run, so on the first drawing it was still empty, the height stayed 0 and every
+  // share came out as the half.
+  const own = useRef<HTMLDivElement | null>(null);
+  const panel = () => own.current?.parentElement ?? null;
+  const attach = useCallback((element: HTMLDivElement | null) => { own.current = element; slot(element); }, [slot]);
+  useLayoutEffect(() => {
+    const box = panel();
+    if (!box) return;
+    setHeight(box.getBoundingClientRect().height);
+    const observer = new ResizeObserver(([entry]) => setHeight(entry.contentRect.height));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const shown = clampSplit(share, height);
+  const keep = (next: number) => {
+    setShare(next);
+    writeSplit(next);
+  };
+  const drag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const box = panel()?.getBoundingClientRect();
+    if (!box || event.button !== 0) return;
+    event.preventDefault();
+    let last = shown;
+    const move = (e: PointerEvent) => {
+      last = splitAt(e.clientY, box);
+      setShare(last);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.classList.remove("side-chat-dragging");
+      writeSplit(last);
+    };
+    document.body.classList.add("side-chat-dragging");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+  const step = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const by = event.key === "ArrowUp" ? 0.05 : event.key === "ArrowDown" ? -0.05 : 0;
+    if (!by) return;
+    event.preventDefault();
+    keep(clampSplit(shown + by, height));
+  };
+  return (
+    <>
+      {!full && (
+        <div className="panel-split" role="separator" aria-orientation="horizontal" aria-label={t("side.divider")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(shown * 100)}
+          tabIndex={0} onPointerDown={drag} onKeyDown={step} onDoubleClick={() => keep(SPLIT_DEFAULT)} title={t("side.divider")} />
+      )}
+      <div ref={attach} className="panel-lower" style={full ? undefined : { height: `${shown * 100}%` }} />
+    </>
   );
 }
 

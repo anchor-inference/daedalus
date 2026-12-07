@@ -1,5 +1,4 @@
-// The prompt coach's window, the parts that are arithmetic and words rather than drawing: what the coach
-// is told first, and where the floating window stands.
+// The prompt coach, the parts that are words rather than drawing: what the coach is told first.
 
 import { t } from "../i18n";
 
@@ -16,6 +15,3 @@ export function seedMessage(draft: string): string {
   const text = draft.trim();
   return text ? t("coach.seed", { draft: text }) : t("coach.seed.empty");
 }
-
-/** Where the coach's window is remembered; the side question keeps its own. */
-export const POSITION_KEY = "daedalus.coach.position";

@@ -104,8 +104,8 @@ import { SourcesButton, SourcesPanel, hydrateRich, useTurnSources } from "../sou
 import { sourceCount, turnSources } from "../rich";
 import { RenameSheet, SearchSheet, SessionMenuSheet, SessionTopBar, StateSub, type SessionRow, type SessionTile } from "./SessionPhone";
 import { SubagentsTab, subagentIdFor } from "../subagents";
-import { PromptCoach } from "../coach/PromptCoach";
-import { SideQuestion } from "../btw/SideQuestion";
+import { type BtwOpen, type CoachOpen, type SideChatKind, SideChats } from "../sidechat/SideChats";
+import type { SideChatMode } from "../sidechat/layout";
 import { parseReplies, type SentReply } from "../quotereply";
 import { SelectionReply, SentReplies, revealPassage } from "../replyselect";
 import { Translatable, useAskedTranslation } from "../msgtranslate";
@@ -216,9 +216,12 @@ export type SessionScreenProps = {
   /** A second action of the composer beside the send (Atlas's Save, which keeps the draft as a drop rather
    *  than asking); absent everywhere else. */
   composerSave?: ComposerSave;
+  /** Words put into the composer, replacing its draft, each time `n` changes: the passage a side question
+   *  was opened on, which the question is typed after. */
+  draft?: { text: string; n: number };
 };
 
-export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, composerSave }: SessionScreenProps) {
+export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, composerSave, draft }: SessionScreenProps) {
   // Each pane says which session it shows, so a split view reports both and the voice screen's
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
@@ -261,14 +264,57 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
   );
   const tabsNow = useRef<PanelTab[]>([]);
   const panel = usePanel(id, sessionBase(id), { route: pane === "right" || embedded || bare || visit ? null : route.query, beside: pane === "left" ? route.with : null, pane, context: panelContext, at: panelAt, closed: embedded || bare, shown: () => tabsNow.current });
-  // The prompt coach's window over this chat, with the draft it was opened on; `raise` brings an open
-  // window back up when the button is pressed again. It belongs to this chat and closes when the chat changes.
-  const [coach, setCoach] = useState<{ draft: string; raise: number } | null>(null);
-  useEffect(() => setCoach(null), [id]);
-  // The side question's window (/btw), with what was asked; `ask` changes with each /btw or press of the
-  // button. Like the coach's, it belongs to this chat and closes when the chat changes.
-  const [btw, setBtw] = useState<{ question: string; ask: number; prefill?: string } | null>(null);
-  useEffect(() => setBtw(null), [id]);
+  // The side chats beside this chat (sidechat/SideChats.tsx): the prompt coach, with the draft it was
+  // opened on, and the side question (/btw), with what was asked. `raise` and `ask` change with each press
+  // and each /btw, which brings the chat forward. They belong to this chat and close when the chat changes.
+  const [coach, setCoach] = useState<CoachOpen | null>(null);
+  const [btw, setBtw] = useState<BtwOpen | null>(null);
+  const [sideActive, setSideActive] = useState<SideChatKind>("coach");
+  const [sideMode, setSideMode] = useState<SideChatMode>("docked");
+  // The panel's lower part, where a docked side chat is drawn, while the panel is drawn with one.
+  const [sideSlot, setSideSlot] = useState<HTMLDivElement | null>(null);
+  // A side chat opens in the panel's lower half, opening the panel when it was closed (and closing it
+  // again with the last side chat, as it was found); one already open stays where the operator put it,
+  // and the other joins it as a second tab.
+  const sideOpenedPanel = useRef(false);
+  useEffect(() => { setCoach(null); setBtw(null); sideOpenedPanel.current = false; }, [id]);
+  const showSide = (kind: SideChatKind) => {
+    setSideActive(kind);
+    const mode = coach || btw ? sideMode : "docked";
+    setSideMode(mode);
+    if (!phone && mode !== "floating" && panel.state.tab === null) {
+      sideOpenedPanel.current = true;
+      panel.toggle();
+    }
+  };
+  const openCoach = (draft: string) => {
+    setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
+    showSide("coach");
+  };
+  const openBtw = (question: string, prefill?: string) => {
+    setBtw((open) => ({ question, prefill, ask: (open?.ask ?? 0) + 1 }));
+    showSide("btw");
+  };
+  const closeSide = (kind: SideChatKind) => {
+    if (kind === "coach") setCoach(null);
+    else setBtw(null);
+    if (kind === "coach" ? btw : coach) {
+      setSideActive(kind === "coach" ? "btw" : "coach");
+      return;
+    }
+    if (sideOpenedPanel.current && sideMode !== "floating" && panel.state.tab !== null) panel.close();
+    sideOpenedPanel.current = false;
+    // The keyboard goes back to the chat's own composer, where it was before the side chat took it; a
+    // phone's would raise its keyboard under a sheet that is closing.
+    if (!phone) composer.current?.focus();
+  };
+  // The words a side question's composer was handed (`draft`), put in once per `n`, once it is drawn.
+  const drafted = useRef(0);
+  useEffect(() => {
+    if (!draft || draft.n === drafted.current || detail?.id !== id || !composer.current) return;
+    drafted.current = draft.n;
+    composer.current.replace(draft.text);
+  }, [draft, detail?.id, id]);
   // An ordinary session's side questions decide whether it has a Questions tab at all, so they are read
   // before the tabs are; the orchestrator's and the main chat's lists are read below, with their scope.
   const sideWaiting = useQuestions(panelContext === "session" && !bare ? { sessionId: id } : null).questions?.length ?? 0;
@@ -2267,7 +2313,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
               reply waits in this composer as a card, and the side question can take the passage instead. */}
           {detail?.id === id && <SelectionReply sessionId={id} scroller={scroller} phone={phone}
             onAskAside={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined
-              : (quote) => setBtw((open) => ({ question: "", prefill: `${quote.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n")}\n\n`, ask: (open?.ask ?? 0) + 1 }))} />}
+              : (quote) => openBtw("", `${quote.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n")}\n\n`)} />}
           {detail?.id === id && <Composer
             ref={composer}
             above={orchestrating ? <>{showGoalLine && <GoalStrip projectId={focus!.projectId} />}<ReplyChip sessionId={id} /></> : <TalkApprovals sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} phone={phone} toast={toast} />}
@@ -2300,8 +2346,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
             translation={detail?.translation ?? { agent: "", operator: lang(), active: false, explicit: false }}
             translationDefault={detail?.translation ? detail.translation.default ?? (detail.translation.explicit ? undefined : detail.translation.agent) : undefined}
             onAgentLang={bare || visit ? undefined : chooseAgentLang}
-            onCoach={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (draft) => setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }))}
-            onBtw={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => setBtw((open) => ({ question, ask: (open?.ask ?? 0) + 1 }))}
+            onCoach={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : openCoach}
+            onBtw={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => openBtw(question)}
             place={{ project: detail?.project?.name, workspace: detail?.workspace_name || detail?.workspace, system: !!(detail?.project?.system || detail?.project?.settings.system) }}
             targetProject={detail?.project?.id}
             targetWorkspace={detail?.workspace}
@@ -2355,6 +2401,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
           alongside={boardOffered && boardFigures.open > 0 ? ["board"] : undefined}
           context={panelContext}
           figures={panelFigures}
+          lower={!phone && (coach || btw) && sideMode !== "floating" ? { full: sideMode === "full", slot: setSideSlot } : undefined}
           pages={{
             overview: <Overview sessionId={id} board={chatBoard.tasks} status={overviewStatus} title={detail.title} meta={overviewMeta} rows={overviewRows} usage={panelTabs.includes("usage") ? overviewUsage : null} facts={panelTabs.includes("details") ? overviewFacts : undefined} onDifference={openDifference} jobs={panelTabs.includes("jobs")} onOpen={panel.open}
               onBoard={boardOffered ? () => panel.open("board") : () => navigate(pathFor("board", null, { scope: "chat", session: id }))}
@@ -2461,15 +2508,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, pane, onSplit, focus,
       {phoneSheet === "search" && <SearchSheet sessionId={id} onPick={openMessage} onClose={() => setPhoneSheet(null)} />}
       {phoneSheet === "rename" && <RenameSheet title={detail?.title ?? ""} onSave={(title) => { setPhoneSheet(null); void rename(title); }} onClose={() => setPhoneSheet(null)} />}
 
-      {coach && (
-        <PromptCoach parentId={id} draft={coach.draft} raise={coach.raise} phone={phone} toast={toast} onClose={() => setCoach(null)}
+      {(coach || btw) && (
+        <SideChats parentId={id} phone={phone} coach={coach} btw={btw} active={sideActive} onActive={setSideActive} onClose={closeSide}
+          mode={sideMode} onMode={setSideMode} slot={sideSlot} toast={toast}
           onInsert={(prompt) => composer.current?.replace(prompt)}
           onOpenFile={hasDetails && panelTabs.includes("files") ? (path) => openPreview({ base: sessionBase(id), path }) : undefined}
-          chat={(coachId) => <SessionScreen key={coachId} id={coachId} onBack={() => setCoach(null)} toast={toast} bare />} />
-      )}
-      {btw && (
-        <SideQuestion parentId={id} question={btw.question} prefill={btw.prefill} ask={btw.ask} phone={phone} onClose={() => setBtw(null)}
-          chat={(btwId) => <SessionScreen key={btwId} id={btwId} onBack={() => setBtw(null)} toast={toast} placeholder={t("btw.followup")} bare />} />
+          chat={(sideId, options) => <SessionScreen key={sideId} id={sideId} onBack={() => closeSide(sideActive)} toast={toast} bare {...options} />} />
       )}
 
     </div>

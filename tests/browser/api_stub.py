@@ -2267,11 +2267,11 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         coach = {"session_id": f"coach-{parts[3]}", "parent_id": parts[3], "finished": False, "result": None}
         return 200, "application/json", json.dumps({"coach": {**coach, "created": True} if method.upper() == "POST" else None})
     if len(parts) == 5 and parts[2] == "sessions" and parts[4] == "btw" and method.upper() in ("POST", "DELETE"):
-        # The chat's side question (/btw): asked, its own session; closed, gone. A harness that draws
-        # the window (check_btw.py) answers these itself.
+        # The chat's side question (/btw): opened, its own session; closed, gone. A harness that draws
+        # the side chat (check_btw.py, check_side_chats.py) answers these itself.
         if method.upper() == "DELETE":
             return 200, "application/json", json.dumps({"deleted": 1})
-        return 200, "application/json", json.dumps({"btw": {"session_id": f"btw-{parts[3]}", "parent_id": parts[3], "lent": 2}})
+        return 200, "application/json", json.dumps({"btw": {"session_id": f"btw-{parts[3]}", "parent_id": parts[3], "created": True}})
     if method.upper() == "GET" and path == "/api/computer/preview":
         # A picture for the Computer control's cards; a harness with a native desktop installs
         # ComputerStub, which also refuses a protected window and counts the reads.
