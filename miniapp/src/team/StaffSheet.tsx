@@ -30,7 +30,7 @@ import {
   modelGroups,
 } from "./team";
 
-const DAEDALUS_EFFORTS = ["", "off", "low", "medium", "high", "xhigh"];
+const DAEDALUS_EFFORTS = ["", "off", "low", "medium", "high", "xhigh", "max"];
 
 /** The harness catalogs of both environments, asked for once per sheet. An installation without the
  *  harness manager answers 404; that, and any other failure, is "no catalog" — every command-line

@@ -20,6 +20,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { api, ModelFallback, ModelHealth, Preset, ProviderConf, Settings } from "./api";
 import { MenuRow, Popover, Segmented, toast } from "./ui/primitives";
 import { REASONING_EFFORTS, effortIndex } from "./models";
+import { type EffortPlan, mappedNote, sentAs } from "./effortlevels";
 import { Icon } from "./icons";
 import { errorText } from "./ui";
 import { shortModel, tokens } from "./format";
@@ -67,6 +68,8 @@ type Catalogue = {
   providers: Record<string, ProviderConf>;
   keys: Settings["provider_keys"];
   health: Record<string, ModelHealth>;
+  /** Per preset, what each reasoning level is sent as on its model. */
+  efforts: Record<string, EffortPlan>;
   global: string;
   globalId: string;
 };
@@ -105,13 +108,13 @@ export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, eff
     let gone = false;
     setFailed(null);
     api
-      .get<Pick<Settings, "presets" | "providers" | "provider_keys" | "model_health"> & { model?: { preset?: string } }>("/api/settings")
+      .get<Pick<Settings, "presets" | "providers" | "provider_keys" | "model_health" | "effort_levels"> & { model?: { preset?: string } }>("/api/settings")
       .then((st) => {
         if (gone) return;
         const presets = st.presets ?? {};
         const globalId = String(st.model?.preset ?? "");
         const def = presets[globalId];
-        setCat({ presets, providers: st.providers ?? {}, keys: st.provider_keys, health: st.model_health ?? {}, globalId,
+        setCat({ presets, providers: st.providers ?? {}, keys: st.provider_keys, health: st.model_health ?? {}, efforts: st.effort_levels ?? {}, globalId,
           global: def ? def.label || `${def.provider}/${def.model}` : globalId || t("settings.heartbeat.default") });
       })
       .catch((e) => !gone && setFailed(String(e)));
@@ -439,7 +442,8 @@ function ModelPicker({ cat, failed, model, fallback, onPick, onStar, onClose, ef
   // every effort on offer until it came. The host names no thinking "none"; this row names it "off".
   const visitPreset = inShare() ? visitPick()?.preset || currentEntry?.[0] : undefined;
   const visitEfforts = visitPreset ? allowedEfforts("main", visitPreset)?.map((id) => (id === "none" ? "off" : id)) ?? null : null;
-  const efforts = onChooseEffort ? <EffortRow presetThinks={currentEntry ? currentEntry[1].thinking !== false : true} effort={effort} thinking={thinking} onChoose={onChooseEffort} account={account} only={visitEfforts} /> : null;
+  const plan = currentEntry ? cat?.efforts[currentEntry[0]] : undefined;
+  const efforts = onChooseEffort ? <EffortRow presetThinks={currentEntry ? currentEntry[1].thinking !== false : true} effort={effort} thinking={thinking} onChoose={onChooseEffort} account={account} only={visitEfforts} plan={plan} /> : null;
   const settingsKey = MAC ? "⌘ ," : "Ctrl ,";
   return (
     <div ref={box} className="model-picker-body" onKeyDown={onKeyDown}>
@@ -537,11 +541,14 @@ function focusStop(el: HTMLElement | undefined) {
 /**
  * The reasoning as one row of choices: the efforts the host takes, "Off" first where the model in use
  * reasons (it can then be told not to). A model that does not reason has nothing to set, and the row
- * says so in its place rather than offering choices it would ignore.
+ * says so in its place rather than offering choices it would ignore. Every level stays on offer on every
+ * model; one the model lacks says in its tooltip what it is sent as, and the chosen one says it under the row.
  */
-function EffortRow({ presetThinks, effort, thinking, onChoose, account, only = null }: { presetThinks: boolean; effort?: string; thinking?: boolean; onChoose: (value: string) => void; account?: AccountChoice; only?: string[] | null }) {
+function EffortRow({ presetThinks, effort, thinking, onChoose, account, only = null, plan }: { presetThinks: boolean; effort?: string; thinking?: boolean; onChoose: (value: string) => void; account?: AccountChoice; only?: string[] | null; plan?: EffortPlan }) {
   const value = thinking ? REASONING_EFFORTS[effortIndex(effort)] : "off";
-  const options = [...(presetThinks ? ["off"] : []), ...REASONING_EFFORTS].filter((id) => !only || only.includes(id) || id === value).map((id) => ({ id, label: t(id === "off" ? "add.effort.off" : `add.effort.${id}`) }));
+  const options = [...(presetThinks ? ["off"] : []), ...REASONING_EFFORTS].filter((id) => !only || only.includes(id) || id === value)
+    .map((id) => ({ id, label: t(id === "off" ? "add.effort.off" : `add.effort.${id}`), title: mappedNote(plan, id) || undefined }));
+  const note = presetThinks || thinking ? mappedNote(plan, value) : "";
   return (
     <div className="model-picker-effort">
       <div className="model-picker-label">
@@ -551,6 +558,7 @@ function EffortRow({ presetThinks, effort, thinking, onChoose, account, only = n
       {presetThinks || thinking
         ? <div data-stop className="model-effort-stop"><Segmented className="model-effort-seg" label={t("composer.effort")} value={value} options={options} onChange={onChoose} /></div>
         : <div className="model-effort-none sub">{t("composer.effort.none")}</div>}
+      {note && <div className="model-effort-sent sub" data-sent={sentAs(plan, value) ?? ""}>{note}</div>}
     </div>
   );
 }

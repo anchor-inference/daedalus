@@ -85,7 +85,7 @@ function AgentLanguage({ s, save, presetLabel }: SaveProps) {
       {/* The translator is a model like every other one in Settings; empty is Automatic, naming the
           model the host would use. */}
       <Row title={t("settings.translation.preset")} desc={t("settings.translation.preset.sub")} stack data-setting="translation.preset">
-        <WithEffort id="translation-effort" value={current.effort} onChange={(effort) => put({ effort })} fallback="off">
+        <WithEffort id="translation-effort" value={current.effort} onChange={(effort) => put({ effort })} fallback="off" plan={s.effort_levels?.[current.preset || s.translation?.suggested || ""]}>
           <ModelPicker
             id="translation-preset"
             label={t("settings.translation.preset")}

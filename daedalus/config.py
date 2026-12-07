@@ -202,11 +202,11 @@ def sandbox_never_writable() -> frozenset[str]:
     """
     return frozenset(SYSTEM_NEVER_WRITABLE) | frozenset(_runtime_paths())
 
-ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
-REASONING_EFFORTS: tuple[ReasoningEffort, ...] = ("low", "medium", "high", "xhigh")
-"""Efforts a preset or a session may ask for. Hosted vendors map these onto their own names;
-Bonsai's chat template only knows ``low``, ``medium`` and ``xhigh`` (and defaults to xhigh)."""
-TaskEffort = Literal["", "none", "low", "medium", "high", "xhigh"]
+ReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]
+REASONING_EFFORTS: tuple[ReasoningEffort, ...] = ("low", "medium", "high", "xhigh", "max")
+"""Efforts a preset or a session may ask for; with thinking off, the six levels the app offers. A model
+that lacks one is sent the nearest it has (:mod:`daedalus.providers.effort`)."""
+TaskEffort = Literal["", "none", "low", "medium", "high", "xhigh", "max"]
 TASK_EFFORTS: tuple[TaskEffort, ...] = ("", "none", *REASONING_EFFORTS)
 """How hard a task that names a model preset has its model think: empty for the task's default, ``none``
 for no thinking, or one of the reasoning efforts. What the default is depends on the task, and
@@ -3186,7 +3186,7 @@ def _seed_presets(raw: dict[str, Any]) -> bool:
     return True
 
 
-SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model")
+SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model", "effort-top-is-max")
 """Every seed a config can have had applied, in the order they were introduced. The seeds that follow
 the setup wizard's environment (``voice-cloud``, ``local-model:<id>``) are not listed: a new file
 should get them, because the wizard's answers are about this installation."""
@@ -3707,9 +3707,42 @@ def _seed_output_caps(raw: dict[str, Any]) -> bool:
     return True
 
 
+EFFORT_TOP_SEED = "effort-top-is-max"
+
+
+def _migrate_top_effort(raw: dict[str, Any]) -> bool:
+    """The app's top level, labelled "Max", was stored as ``xhigh``; the real ``max`` is a level of its own now.
+
+    What the operator chose as the top level stays the top level he gets: every effort setting at ``xhigh``
+    (a preset's ``reasoning_effort``, a task's ``effort`` or ``*_effort``) becomes ``max``. Once, recorded
+    in ``seeded``, since ``xhigh`` chosen after this is the new level below the top and is meant.
+    """
+    seeded = raw.setdefault("seeded", [])
+    if not isinstance(seeded, list):
+        seeded = raw["seeded"] = []
+    if EFFORT_TOP_SEED in seeded:
+        return False
+    seeded.append(EFFORT_TOP_SEED)
+
+    def lift(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, str) and value == "xhigh" and (key in ("effort", "reasoning_effort") or key.endswith("_effort")):
+                    node[key] = "max"
+                else:
+                    lift(value)
+        elif isinstance(node, list):
+            for item in node:
+                lift(item)
+
+    lift(raw)
+    return True
+
+
 def _migrate(raw: dict[str, Any]) -> bool:
     """Rewrite config shapes older versions wrote; returns True when something changed."""
     changed = _seed_presets(raw)
+    changed = _migrate_top_effort(raw) or changed
     changed = _seed_output_caps(raw) or changed
     changed = _migrate_compaction_ratio(raw) or changed
     changed = _migrate_inbox_retention(raw) or changed

@@ -19,6 +19,7 @@ import { errorText, numInput } from "../ui";
 import { BLANK, ModelEntry, Picked, PricingDraft, REASONING_EFFORTS, RouteListing, prefilled, presetIdFor, priceFor, pricingFromDraft, retyped, routeBill } from "../models";
 import { FreeModels } from "./FreeModels";
 import { OpenRouterProviders } from "./OpenRouterProviders";
+import { type EffortPlan, mappedNote } from "../effortlevels";
 import { ProviderMark } from "../ui/provider-mark";
 import { useProviderTest } from "../providertest";
 import { Billing, OPENCODE_KEY_URL, OPENCODE_PLANS, OpencodePlan, missingPlans, opencodePlanOf, opencodeProvider } from "../opencode";
@@ -439,6 +440,20 @@ export function AddModel({ onSaved, onCancel, toast }: { onSaved: (presetId: str
   const visibleDraft = priceDraft?.model === model ? priceDraft : null;
   const onRouter = providerKind === "openrouter";
 
+  // What each level is sent as on this model, so a level the model lacks names the one it gets before the
+  // preset is saved. Asked after the same short wait as the routes below; a failure names nothing.
+  const [effortPlan, setEffortPlan] = useState<EffortPlan>({});
+  useEffect(() => {
+    if (!provider || !model) { setEffortPlan({}); return; }
+    let current = true;
+    const timer = setTimeout(() => {
+      api.get<EffortPlan>(`/api/effort-levels?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`)
+        .then((plan) => { if (current) setEffortPlan(plan ?? {}); })
+        .catch(() => { if (current) setEffortPlan({}); });
+    }, 300);
+    return () => { current = false; clearTimeout(timer); };
+  }, [provider, model]);
+
   // A short wait, because a model id can also be typed: asking on every keystroke would ask about
   // every prefix of it. Nothing here can stop the flow: no list, an empty one or a failure all leave
   // the step out and the model is added as it always was, on OpenRouter's own routing.
@@ -549,9 +564,12 @@ export function AddModel({ onSaved, onCancel, toast }: { onSaved: (presetId: str
               <Switch checked={preset.thinking} onChange={(thinking) => setPreset({ ...preset, thinking })} label={t("add.thinking")} />
               <span>{t("add.thinking")}</span>
             </label>
-            <Segmented value={preset.reasoning_effort} options={REASONING_EFFORTS.map((e) => ({ id: e, label: t(`add.effort.${e}`), disabled: !preset.thinking }))}
+            <Segmented value={preset.reasoning_effort} options={REASONING_EFFORTS.map((e) => ({ id: e, label: t(`add.effort.${e}`), disabled: !preset.thinking, title: mappedNote(effortPlan, e) || undefined }))}
               onChange={(reasoning_effort) => setPreset({ ...preset, reasoning_effort })} label={t("add.effort")} />
           </div>
+          {preset.thinking && mappedNote(effortPlan, preset.reasoning_effort) && (
+            <div className="addmodel-row sub" data-testid="add-effort-sent">{mappedNote(effortPlan, preset.reasoning_effort)}</div>
+          )}
           <div className="addmodel-row" title={t("add.images.title")}>
             <label className="addmodel-opt">
               <Switch checked={preset.images} onChange={(images) => setPreset({ ...preset, images })} label={t("add.images")} />

@@ -573,7 +573,7 @@ async def assign(
     else:
         raise Refused("Assign needs staff: who takes the new task")
     if effort is not None and (member.harness != "daedalus" or effort not in DAEDALUS_EFFORTS[1:]):
-        raise Refused("an assignment's effort is a Daedalus effort: off, low, medium, high or xhigh")
+        raise Refused("an assignment's effort is a Daedalus effort: off, low, medium, high, xhigh or max")
     # Before anything is written, so a misspelt name refuses the whole hand-over; and before the launch, which
     # reads the member's secrets when it starts (a Daedalus member's session, when its turn does).
     secrets_handed = await _hand_secrets(project, session_id, member, secrets)
@@ -1369,7 +1369,7 @@ async def harnesses(orch: Orchestrators, project: Project, session_id: str, *, h
     if harness is None:
         local = orch.manager.projects.local_env
         reach = f"in the {local}" + (" and, through the host terminal, in host folders" if local == "container" else "")
-        lines.append("Daedalus: " + ("ready" if "daedalus" in runtimes else "no runtime") + f", {reach}; efforts off, low, medium, high, xhigh")
+        lines.append("Daedalus: " + ("ready" if "daedalus" in runtimes else "no runtime") + f", {reach}; efforts off, low, medium, high, xhigh, max")
         if manager is None:
             lines.append("the command-line agents are not set up on this installation")
             return "\n".join(lines)
@@ -1397,7 +1397,7 @@ async def harnesses(orch: Orchestrators, project: Project, session_id: str, *, h
             "Daedalus: " + ("ready" if "daedalus" in runtimes else "no runtime"),
             f"models (presets): {', '.join(presets) or 'the default only'}",
             f"agents (personas): {', '.join(orch.manager.staff.personas()) or 'none'}",
-            "efforts: off, low, medium, high, xhigh; the preset is the default, Hire/StaffEdit sets a member default, Assign overrides one assignment",
+            "efforts: off, low, medium, high, xhigh, max; the preset is the default, Hire/StaffEdit sets a member default, Assign overrides one assignment",
         ])
     if manager is None:
         raise Refused("the command-line agents are not set up on this installation")

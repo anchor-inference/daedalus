@@ -412,8 +412,8 @@ async def test_core_tier2_keeps_operator_turns_verbatim() -> None:
 
 
 async def test_deepseek_gets_the_effort_names_it_knows() -> None:
-    """``medium`` is DeepSeek's default ``high``; an unknown name would silently mean ``high`` for ``minimal`` too."""
-    for asked, sent_as in (("medium", "high"), ("minimal", "low"), ("xhigh", "max"), ("low", "low")):
+    """DeepSeek knows ``low``, ``high`` and ``max``: medium goes as the nearer-higher ``high``, xhigh as ``max``."""
+    for asked, sent_as in (("medium", "high"), ("xhigh", "max"), ("low", "low"), ("high", "high"), ("max", "max")):
         provider = _provider(_sse([_chunk({"content": "ok"}), _chunk({}, finish="stop")]))
         async for _ in provider.stream_with_tools(_request(enable_thinking=True, reasoning_effort=asked)):
             pass

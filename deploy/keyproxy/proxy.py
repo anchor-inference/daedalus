@@ -86,6 +86,7 @@ from subscriptions import (
     chat_to_responses,
     codex_usage_view,
     collect_completion,
+    fit_codex_effort,
     grok_usage_view,
     opencode_usage_view,
     refused_reasoning,
@@ -1061,6 +1062,8 @@ async def handle_codex(request: web.Request, rest: str) -> web.StreamResponse:
     model = str(body.get("model") or "")
     stream = bool(body.get("stream", False))
     sent = chat_to_responses(body)
+    catalogue = {**CODEX_FALLBACK_CATALOGUE, **codex_cached_windows(CODEX_AUTH.path.parent / "models_cache.json"), **codex_cached_windows(auth.path.parent / "models_cache.json")}
+    fit_codex_effort(sent, (catalogue.get(model) or {}).get("reasoning_efforts"))
     request_headers = {**headers, "accept": "text/event-stream", "content-type": "application/json"}
     if sent.get("prompt_cache_key"):
         # The CLI names its conversation in these headers as well as in the body's cache key. It wrote

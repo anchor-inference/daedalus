@@ -2526,6 +2526,8 @@ export type Settings = {
   answer_style?: string;
   model: { preset: string; chain: string[]; auto_fallback: boolean; fallback_to_session?: boolean };
   presets: Record<string, Preset>;
+  /** Per preset, what each reasoning level is sent as on its model (level → sent); empty for a model the host does not know. */
+  effort_levels?: Record<string, Record<string, string>>;
   /** What each preset left to its model does with the tool groups on demand, as the host knows the model. */
   on_demand_defaults?: Record<string, boolean>;
   /** Per preset, what every context-window source says, so the settings can explain the number. */

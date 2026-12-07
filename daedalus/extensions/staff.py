@@ -864,7 +864,7 @@ class Team:
         from daedalus.extensions.task_launch import queue_launch  # Lazy: the durable handler also calls Team.
 
         if effort is not None and (member.harness != "daedalus" or effort not in DAEDALUS_EFFORTS[1:]):
-            raise StaffError("an assignment's effort is a Daedalus effort: off, low, medium, high or xhigh")
+            raise StaffError("an assignment's effort is a Daedalus effort: off, low, medium, high, xhigh or max")
         task_id = str(task["id"]) if isinstance(task, dict) else task
 
         async def launch(chosen: Staff, chosen_effort: str | None) -> dict[str, Any]:

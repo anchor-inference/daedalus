@@ -17,6 +17,7 @@ import { tokens } from "../format";
 import { ModelPrice } from "../modelprice";
 import { healthAlert, modelItems } from "../modelitems";
 import { ON_DEMAND_CHOICES, REASONING_EFFORTS, type RouteListing, onDemandGroups } from "../models";
+import { mappedNote, sentHint } from "../effortlevels";
 import { OpenRouterProviders } from "./OpenRouterProviders";
 import { ProviderLimit } from "./ProviderLimit";
 import { ProviderMark, providerName, providerState } from "../ui/provider-mark";
@@ -285,10 +286,12 @@ function ModelEditor({ id, p, s, accounts, take, toast, providers, onPatch, onDe
         <Row title={t("settings.preset.thinking")}>
           <Switch checked={p.thinking} onChange={(thinking) => onPatch({ thinking })} label={t("settings.preset.thinking")} />
         </Row>
-        <Row title={t("settings.preset.effort")} desc={p.thinking ? undefined : t("settings.preset.effort.off")}>
-          <div className="segmented inline" role="group" aria-label={t("settings.preset.effort")}>
+        {/* Under its title rather than beside it: five levels in Russian are wider than the room beside a title. */}
+        <Row title={t("settings.preset.effort")} desc={p.thinking ? mappedNote(s.effort_levels?.[id], p.reasoning_effort) || undefined : t("settings.preset.effort.off")} stack>
+          <div className="segmented inline preset-efforts" role="group" aria-label={t("settings.preset.effort")}>
             {REASONING_EFFORTS.map((e) => (
-              <button key={e} className={p.reasoning_effort === e ? "on" : ""} disabled={!p.thinking} onClick={() => onPatch({ reasoning_effort: e })}>{t(`add.effort.${e}`)}</button>
+              <button key={e} className={p.reasoning_effort === e ? "on" : ""} disabled={!p.thinking} title={mappedNote(s.effort_levels?.[id], e) || undefined} data-value={e}
+                onClick={() => onPatch({ reasoning_effort: e })}>{t(`add.effort.${e}`)}</button>
             ))}
           </div>
         </Row>
@@ -609,7 +612,7 @@ function DefaultsCard({ s, save, onPatchPreset }: { s: Settings; save: (patch: P
               label={t("models.defaults.effort")}
               value={effort}
               onChange={(next) => onPatchPreset(s.model.preset, next === "off" ? { thinking: false } : { thinking: true, reasoning_effort: next })}
-              options={[{ id: "off", label: t("add.effort.off") }, ...REASONING_EFFORTS.map((e) => ({ id: e, label: t(`add.effort.${e}`) }))]}
+              options={["off", ...REASONING_EFFORTS].map((e) => ({ id: e, label: t(`add.effort.${e}`), hint: sentHint(s.effort_levels?.[s.model.preset], e) }))}
             />
           </div>
         )}

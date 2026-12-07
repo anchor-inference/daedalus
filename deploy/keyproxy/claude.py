@@ -68,8 +68,30 @@ CLAUDE_FALLBACK_MODELS = (
 )
 REFRESH_SKEW_SECONDS = 300
 TOOL_PREFIX = "mcp_"
-EFFORT_BUDGET = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 31999, "max": 31999}
-EFFORT_MODELS = ("claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-fable-5-1", "claude-opus-4-8", "claude-sonnet-4-6")
+EFFORT_BUDGET = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 31999, "max": 63999}
+"""The thinking budget each level asks of a model that still takes one. Max used to be 31,999 like xhigh,
+which made the top two levels the same request."""
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORT_LEVELS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("claude-opus-4-6", ("low", "medium", "high", "max")),
+    ("claude-sonnet-4-6", ("low", "medium", "high", "max")),
+    ("claude-opus-4-5", ("low", "medium", "high")),
+    ("claude-opus-4-1", ()),
+    ("claude-opus-4-0", ()),
+    ("claude-sonnet-4-5", ()),
+    ("claude-sonnet-4-0", ()),
+    ("claude-haiku-4-5", ()),
+    ("claude-3-", ()),
+    ("claude-", EFFORTS),
+)
+"""The ``output_config.effort`` levels each model takes, as Anthropic's effort table lists them; the first
+prefix that matches wins. Empty is a model with no effort parameter, whose level is its thinking budget.
+
+The bot sends a level the model has already (``daedalus/providers/effort.py``, held to this table by a
+test), but this proxy also serves other callers: a level the model lacks is sent as the nearest one it
+has, the higher of two equally near, rather than refused with a 400. Only Opus 4.8 and the Fable, Opus 5
+and Sonnet 5 lines were listed before, so Haiku 5.5 and Opus 4.7 got no effort at all and thought at
+their default whatever the level, and xhigh went to Sonnet 4.6, which has no xhigh."""
 OUTPUT_LIMITS = (
     ("claude-haiku-4-5", 64_000),
     ("claude-3-", 8_192),
@@ -744,10 +766,27 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
             budget = max(1024, EFFORT_BUDGET.get(effort, 8192))
             out["thinking"] = {"type": "enabled", "budget_tokens": min(budget, max_tokens - 1), "display": "omitted"}
         out["context_management"] = {"edits": [dict(_KEEP_THINKING_EDIT)]}
-        if any(model.startswith(prefix) for prefix in EFFORT_MODELS) and effort in EFFORT_BUDGET:
-            out["output_config"] = {"effort": effort}
+        levels = effort_levels(model)
+        if levels and effort in EFFORT_BUDGET:
+            out["output_config"] = {"effort": nearest_effort(effort, levels)}
     out.update(thinking_off)
     return out, names
+
+
+def effort_levels(model: str) -> tuple[str, ...]:
+    """The effort levels ``model`` takes (:data:`EFFORT_LEVELS`); empty when it takes none."""
+    for prefix, levels in EFFORT_LEVELS:
+        if model.startswith(prefix):
+            return levels
+    return ()
+
+
+def nearest_effort(effort: str, levels: tuple[str, ...]) -> str:
+    """``effort`` if the model has it, else the nearest level it has, the higher of two equally near."""
+    if effort in levels or effort not in EFFORTS:
+        return effort
+    want = EFFORTS.index(effort)
+    return min(levels, key=lambda have: (abs(EFFORTS.index(have) - want), -EFFORTS.index(have)))
 
 
 def _without_thinking(model: str) -> dict[str, Any]:
@@ -990,6 +1029,7 @@ def claude_usage_view(data: dict[str, Any], profile: dict[str, Any] | None = Non
 __all__ = [
     "CLAUDE_API",
     "CLAUDE_FALLBACK_MODELS",
+    "EFFORT_LEVELS",
     "PREFIX_MISMATCH_HEADER",
     "REASONING_FORMAT",
     "ClaudeAuth",
@@ -998,10 +1038,12 @@ __all__ = [
     "claude_betas",
     "claude_header_windows",
     "claude_usage_view",
+    "effort_levels",
     "forced_choice_refused",
     "forces_tools",
     "learn_unforceable",
     "messages_events_to_chunks",
+    "nearest_effort",
     "prefix_locked",
     "request_betas",
     "steers_tool_choice",
