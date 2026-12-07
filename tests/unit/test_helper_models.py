@@ -141,6 +141,10 @@ def test_every_background_role_says_what_it_resolves_to_what_it_was_and_why() ->
     assert view["memory_classify"]["chosen_by"] == "off" and view["compaction"]["chosen_by"] == "chat" and view["title"]["chosen_by"] == "chat"
     assert view["memory_synthesis"]["preset"] == "deepseek.flash"
     assert view["quick"]["chosen_by"] == "unlisted" and view["subagents"]["chosen_by"] == "chat"
+    assert view["meeting_notes"]["chosen_by"] == "chat" and "voice_cleanup" not in view, "tidying is listed only while it is on"
+    config.asr.cleanup = True
+    view = {row["id"]: row for row in background_roles.describe(config, providers)}
+    assert (view["voice_cleanup"]["preset"], view["voice_cleanup"]["chosen_by"]) == ("deepseek.flash", "cheapest")
     assert not any(row["preset"] in EXPENSIVE for row in view.values()), "no top-tier model reached unnamed"
 
 

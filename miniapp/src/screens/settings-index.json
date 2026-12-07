@@ -43,6 +43,12 @@
       "synonyms": ["dictation", "voice notes", "speech to text", "STT", "ASR", "transcription", "диктовка", "голосовые", "речь в текст", "расшифровка", "распознавание"]
     },
     {
+      "id": "transcripts", "group": "voice", "icon": "wand",
+      "title": { "en": "Transcripts", "ru": "Расшифровки" },
+      "about": { "en": "What a model makes of the words once they are heard: tidying voice notes, and the meeting notes written from a long recording.", "ru": "Что модель делает со словами после распознавания: чистит голосовые заметки и пишет заметки встречи по длинной записи." },
+      "synonyms": ["post-processing", "cleanup", "tidy", "punctuation", "filler words", "meeting notes", "meeting", "summary", "постобработка", "очистка", "пунктуация", "слова-паразиты", "заметки встречи", "встреча", "протокол"]
+    },
+    {
       "id": "speech-models", "group": "voice", "icon": "download",
       "title": { "en": "Recognition models", "ru": "Модели распознавания" },
       "about": { "en": "The speech recognition models that run on this machine: downloading one, the one in use, its language and threads.", "ru": "Модели распознавания речи на этой машине: загрузка, модель в работе, её язык и потоки." },
@@ -487,6 +493,24 @@
       "title": { "en": "Language hint (empty = auto)", "ru": "Подсказка языка (пусто — определять само)" },
       "about": { "en": "The language the cloud transcriber should expect; empty lets it detect the language itself.", "ru": "Язык, которого ждёт облачная расшифровка; пусто — определяет сама." },
       "synonyms": ["transcription language", "STT language", "recognition language", "язык распознавания", "язык расшифровки"]
+    },
+    {
+      "section": "transcripts", "anchor": "asr.cleanup", "config": "asr.cleanup",
+      "title": { "en": "Tidy voice transcripts", "ru": "Чистить расшифровки голоса" },
+      "about": { "en": "A model adds punctuation and paragraphs and takes out fillers and false starts, in the speaker's language, adding nothing. The original stays one press away.", "ru": "Модель расставляет знаки препинания и абзацы, убирает слова-паразиты и оговорки, на языке говорящего и ничего не добавляя. Оригинал — в одно нажатие." },
+      "synonyms": ["post-processing", "cleanup", "punctuation", "filler words", "um uh", "clean transcript", "постобработка", "пост обработка", "очистка текста", "пунктуация", "слова-паразиты", "эээ"]
+    },
+    {
+      "section": "transcripts", "anchor": "asr.cleanup_preset", "config": "asr.cleanup_preset",
+      "title": { "en": "Tidying model", "ru": "Модель для чистки" },
+      "about": { "en": "The model that tidies transcripts, and how hard it thinks; automatic picks the cheapest capable one.", "ru": "Модель, которая чистит расшифровки, и её усилие; «автоматически» — самая дешёвая подходящая." },
+      "synonyms": ["cleanup model", "post-processing model", "tidy model", "модель постобработки", "модель очистки"]
+    },
+    {
+      "section": "transcripts", "anchor": "assist.meeting_preset", "config": "assist.meeting_preset",
+      "title": { "en": "Meeting notes model", "ru": "Модель заметок встречи" },
+      "about": { "en": "The model that writes a note from a long recording: summary, decisions, action items and open questions. Empty uses the chat's own model.", "ru": "Модель, которая пишет заметку по длинной записи: итоги, решения, задачи и открытые вопросы. Пусто — модель самого чата." },
+      "synonyms": ["meeting notes", "meeting summary", "minutes", "action items", "заметки встречи", "протокол встречи", "итоги встречи", "задачи"]
     },
     {
       "section": "speech-models", "anchor": "stt.local_model", "config": "stt.local_model",

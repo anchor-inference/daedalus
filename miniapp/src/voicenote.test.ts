@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { CLOUD, transcriberChoices } from "./asrchoices";
-import { IDLE, NoteEvent, NoteState, appendWords, clock, forgetNote, keepNote, keptNote, landWords, noteStep, readRefusal, recordingName } from "./voicenote";
+import { IDLE, NoteEvent, NoteState, appendWords, clock, forgetNote, holdsWords, keepNote, keptNote, landWords, noteStep, readRefusal, recordingName, swapWords } from "./voicenote";
 
 const run = (...events: NoteEvent[]): NoteState => events.reduce(noteStep, IDLE);
 
@@ -123,5 +123,24 @@ describe("the transcriber choices in Settings", () => {
   it("a configured model that was deleted stays visible, marked", () => {
     const choices = transcriberChoices(models, "whisper-small");
     expect(choices.at(-1)).toMatchObject({ value: "whisper-small", missing: true });
+  });
+});
+
+describe("a tidied note's two versions", () => {
+  const versions = { tidy: "Buy milk, please.", raw: "uh buy milk please", by: "Flash", showing: "tidy" as const };
+
+  it("swaps the words shown for the other version, and back", () => {
+    const once = swapWords("Note to self\n\nBuy milk, please.", versions)!;
+    expect(once.draft).toBe("Note to self\n\nuh buy milk please");
+    expect(once.versions.showing).toBe("raw");
+    const twice = swapWords(once.draft, once.versions)!;
+    expect(twice.draft).toBe("Note to self\n\nBuy milk, please.");
+  });
+
+  it("offers no swap once the operator has changed the words", () => {
+    expect(holdsWords("Buy milk, please.", versions)).toBe(true);
+    expect(holdsWords("Buy oat milk, please.", versions)).toBe(false);
+    expect(swapWords("Buy oat milk, please.", versions)).toBeNull();
+    expect(holdsWords("anything", null)).toBe(false);
   });
 });

@@ -177,15 +177,23 @@
 .meeting-bar { display:block; height:3px; border-radius:2px; background:var(--surface-3, var(--line)); overflow:hidden; margin-top:2px; }
 .meeting-bar i { display:block; height:100%; width:calc(var(--v) * 1%); background:var(--fg); transition:width .3s; }
 .meeting-failed { border-color:var(--bad, var(--line)); }
-.meeting-done { flex-direction:column; align-items:stretch; max-height:min(50vh, 420px); overflow:auto; }
-.meeting-head { display:flex; align-items:center; gap:var(--space-2); }
-.meeting-summary { margin:0; line-height:1.45; }
-.meeting-list ul { margin:2px 0 0; padding-left:1.2em; }
-.meeting-label { font-size:var(--fs-12); font-weight:500; color:var(--fg-3); }
-.meeting-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2); justify-content:flex-end; }
-.meeting-added { display:inline-flex; align-items:center; gap:4px; }
 .voicebar-meeting { white-space:nowrap; }
-.voicebar-meeting.on { font-size:var(--fs-12); color:var(--accent); }
+.voicebar-meeting.on { color:var(--accent); border-color:var(--accent); }
+.voicebar-meeting.on svg { margin-right:2px; }
+.meeting-added { display:inline-flex; align-items:center; gap:4px; }
+/* The note's window: the title as a field, then the note read or edited, the decision in the foot. */
+.meeting-sheet .meeting-sheet-title { width:100%; font-size:var(--fs-15); font-weight:600; margin-bottom:var(--space-3); }
+.meeting-sheet .meeting-sheet-body { width:100%; min-height:min(60vh, 520px); font-family:var(--mono); font-size:var(--fs-13); line-height:1.5; resize:vertical; }
+.meeting-sheet .meeting-sheet-preview { line-height:1.55; }
+.meeting-sheet .meeting-sheet-note { margin-top:var(--space-2); }
+/* A text field on a touch screen is 16 px, or Safari zooms the page into it on focus. */
+@media (max-width: 1023px) { .meeting-sheet .meeting-sheet-title, .meeting-sheet .meeting-sheet-body { font-size:var(--fs-16); } }
+.meeting-sheet-foot { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2); width:100%; }
+.meeting-sheet-foot .grow { flex:1; }
+.meeting-calendar { display:inline-flex; align-items:center; gap:var(--space-2); }
+/* Which words of a tidied voice note the field holds, and the other version one press away. */
+.voice-versions { display:flex; align-items:center; gap:var(--space-2); margin-bottom:var(--space-1); padding:0 var(--space-2); min-width:0; }
+.voice-versions .truncate { min-width:0; }
 
 
 /* Chat kinds (chatkind.tsx): the tint a computer or Chrome chat carries on its plate, and the new

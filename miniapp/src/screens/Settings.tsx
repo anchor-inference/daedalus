@@ -48,6 +48,7 @@ import { ToolGroupsSettings } from "../toolgroupsview";
 import { CompactionModelSelect } from "../compactionmodel";
 import { WithEffort } from "../taskeffort";
 import { AsrSettingsCard } from "./AsrSettings";
+import { TranscriptSettingsCard } from "./TranscriptSettings";
 import { McpServers } from "./McpServers";
 import { GoalSettings, UserStyleCard } from "./GoalSettings";
 import { TranslationSettings } from "./TranslationSettings";
@@ -491,7 +492,7 @@ function SecurityTab({ toast, phone, newSecret }: { toast: (t: string) => void; 
 
 type Section =
   | "appearance" | "text" | "notifications" | "navigation" | "desktop"
-  | "voice" | "dictation" | "speech-models"
+  | "voice" | "dictation" | "transcripts" | "speech-models"
   | "models" | "tasks" | "accounts" | "keyproxy" | "free-models" | "budget"
   | "chat" | "rules" | "approvals" | "limits" | "context" | "memory" | "memory-upkeep" | "atlas" | "translation" | "schedules"
   | "tools" | "search" | "browser" | "browser-safety" | "environments"
@@ -993,6 +994,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
         );
       case "dictation":
         return <AsrSettingsCard s={s} save={save} />;
+      case "transcripts":
+        return <TranscriptSettingsCard s={s} save={save} />;
       case "speech-models":
         return <SpeechModels />;
       case "components":
