@@ -128,9 +128,12 @@ SEARCH_UPSTREAMS = {
 declared by hand in keyproxy.env (address, key and header), so a key typed into Settings had no
 upstream to go to: the proxy answered "unknown upstream" and the only way in was editing the file."""
 DEFAULT_UPSTREAMS.update(SEARCH_UPSTREAMS)
-PREPAID_UPSTREAMS = ("opencode",)
-"""Keyed upstreams that are prepaid plans (OpenCode Go): a call spends the plan's allowance, not money, so the daily
-dollar flag does not refuse it, the way it never refuses the subscriptions served through a CLI's login."""
+PREPAID_UPSTREAMS = ("opencode", "zai_coding", "minimax_plan", "kimi_coding")
+"""Keyed upstreams that are prepaid plans: a call spends the plan's allowance, not money, so the daily dollar flag
+does not refuse it, the way it never refuses the subscriptions served through a CLI's login. The host has always
+called all four plans prepaid (``billing = "subscription"`` in config.py) and records their calls at $0, but this
+list named only OpenCode Go, so once a metered key spent the day's dollars the proxy refused the Z.AI, MiniMax
+and Kimi plans too, though they had cost nothing."""
 DEFAULT_AUTH_SCHEMES = {"anthropic": "x-api-key", "serper": "X-API-KEY", "keenable": "X-API-Key", "exa": "x-api-key"}
 """Upstreams whose key is not an ``Authorization: Bearer`` one; ``KEYPROXY_AUTH_<NAME>`` still overrides."""
 ANTHROPIC_VERSION = "2023-06-01"

@@ -629,6 +629,16 @@ async def test_the_daily_flag_refuses_zen_but_not_the_prepaid_go_plan(monkeypatc
         assert (await refused.json())["error"]["type"] == "budget_exceeded"
 
 
+def test_every_plan_the_host_calls_prepaid_passes_the_daily_flag() -> None:
+    """The host and the proxy must agree on which keyed upstreams are plans: the proxy once exempted only OpenCode
+    Go, so a spent daily budget refused the Z.AI, MiniMax and Kimi plans that the host records at $0."""
+    from daedalus.config import RuntimeConfig
+
+    providers = RuntimeConfig().providers
+    plans = {name for name, provider in providers.items() if provider.billing == "subscription" and name in proxy.DEFAULT_UPSTREAMS}
+    assert plans and plans == set(proxy.PREPAID_UPSTREAMS)
+
+
 async def test_claude_silent_thinking_forwards_keepalive_comments() -> None:
     # display "omitted" yields no thinking text, so these events are the only sign of life
     # during a long think; dropping them let the caller's idle watchdog kill a healthy stream.
