@@ -4,12 +4,20 @@ alone, answers while the chat's run goes on, and no list shows it."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from protocore.contracts.types import Message, MessageRole, TextBlock, ToolResultBlock, ToolUseBlock
+from protocore.contracts.types import (
+    IMAGE_REFS_METADATA_KEY,
+    Message,
+    MessageRole,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
 
 from daedalus.config import BTW_TOOLS, Settings
 from daedalus.extensions import btw as btw_extension
@@ -17,7 +25,7 @@ from daedalus.extensions.api import build_app
 from daedalus.host import btw, prompt_coach, prompts
 from daedalus.host.btw import BTW_KEY, BtwRefused, lent_history, open_btw
 from daedalus.host.engine_factory import TENANT
-from daedalus.host.session_runner import SessionManager
+from daedalus.host.session_runner import WINDOW_TEXT_MAX_CHARS, Attachment, SessionManager
 from daedalus.stores.database import Database
 from daedalus.stores.sqlite import LENT_KEY
 from tests.support.models import model_config
@@ -110,19 +118,41 @@ def test_a_copy_taken_mid_step_ends_where_it_can_be_answered() -> None:
 # -- the window and the chat -----------------------------------------------------------------------
 
 
-async def test_a_new_question_replaces_the_last_and_closing_or_deleting_the_chat_takes_it(manager: SessionManager) -> None:
+async def test_it_opens_as_an_empty_conversation_and_asks_nothing_until_the_operator_writes(manager: SessionManager) -> None:
     chat = await _chat_with_history(manager)
-    first = (await open_btw(manager, chat.session.id, "one"))["session_id"]
-    second = (await open_btw(manager, chat.session.id, "two"))["session_id"]
-    assert first != second and await manager.get_state(first) is None
-    assert await btw.btws_of(manager, chat.session.id) == [second]
+    opened = await open_btw(manager, chat.session.id)
+    assert opened == {"session_id": opened["session_id"], "parent_id": chat.session.id, "created": True}
+    assert manager.submitted == []  # type: ignore[attr-defined]
+    side = await manager.get_state(opened["session_id"])
+    assert side is not None and not side.running
+    assert len(await manager.sessions.list_messages(side.session.id, TENANT)) == 2, "the chat's conversation is lent all the same"
+    assert [m for m in await manager.transcript_page(side.session.id) if not m.get("internal")] == []
+
+
+async def test_another_btw_asks_in_the_open_one_and_new_question_replaces_it(manager: SessionManager) -> None:
+    chat = await _chat_with_history(manager)
+    first = await open_btw(manager, chat.session.id, "one")
+    again = await open_btw(manager, chat.session.id, "two")
+    assert again == {"session_id": first["session_id"], "parent_id": chat.session.id, "created": False}
+    assert manager.submitted == [(first["session_id"], "one"), (first["session_id"], "two")]  # type: ignore[attr-defined]
+    assert (await open_btw(manager, chat.session.id))["session_id"] == first["session_id"], "reopening the window finds it"
+    assert len(manager.submitted) == 2, "and asks nothing"  # type: ignore[attr-defined]
+    fresh = await open_btw(manager, chat.session.id, fresh=True)
+    assert fresh["created"] and fresh["session_id"] != first["session_id"]
+    assert await manager.get_state(first["session_id"]) is None
+
+
+async def test_closing_the_window_or_deleting_the_chat_takes_it(manager: SessionManager) -> None:
+    chat = await _chat_with_history(manager)
+    side = (await open_btw(manager, chat.session.id, "two"))["session_id"]
+    assert await btw.btws_of(manager, chat.session.id) == [side]
     assert await btw.close_btw(manager, chat.session.id) == 1
-    assert await manager.get_state(second) is None and (chat.workspace).exists(), "the chat's directory stays"
-    third = (await open_btw(manager, chat.session.id, "three"))["session_id"]
+    assert await manager.get_state(side) is None and (chat.workspace).exists(), "the chat's directory stays"
+    again = (await open_btw(manager, chat.session.id, "three"))["session_id"]
     app = SimpleNamespace(manager=manager)
     await btw_extension.install(app)  # type: ignore[arg-type]
     await manager.delete_session(chat.session.id)
-    assert await manager.get_state(third) is None
+    assert await manager.get_state(again) is None
 
 
 async def test_a_side_question_is_asked_about_a_chat_only(manager: SessionManager) -> None:
@@ -131,7 +161,7 @@ async def test_a_side_question_is_asked_about_a_chat_only(manager: SessionManage
     with pytest.raises(BtwRefused):
         await open_btw(manager, side, "about the side question itself")
     with pytest.raises(BtwRefused):
-        await open_btw(manager, chat.session.id, "   ")
+        await open_btw(manager, chat.session.id, "x" * (btw.QUESTION_MAX_CHARS + 1))
     with pytest.raises(KeyError):
         await open_btw(manager, "nope", "anything")
 
@@ -144,7 +174,9 @@ async def test_the_routes_open_and_close_it(settings: Settings, db: Database, ma
         assert opened.status_code == 200, opened.text
         side = opened.json()["btw"]["session_id"]
         assert opened.json()["btw"]["parent_id"] == chat.session.id
-        assert (await client.post(f"/api/sessions/{chat.session.id}/btw", json={"question": ""}, headers=H)).status_code == 422
+        reopened = await client.post(f"/api/sessions/{chat.session.id}/btw", json={}, headers=H)
+        assert reopened.status_code == 200 and reopened.json()["btw"] == {"session_id": side, "parent_id": chat.session.id, "created": False}
+        assert (await client.post(f"/api/sessions/{chat.session.id}/btw", json={"question": "x", "extra": 1}, headers=H)).status_code == 422
         assert (await client.post("/api/sessions/nope/btw", json={"question": "x"}, headers=H)).status_code == 404
         assert (await client.post(f"/api/sessions/{side}/btw", json={"question": "x"}, headers=H)).status_code == 400
         detail = (await client.get(f"/api/sessions/{side}", headers=H)).json()
@@ -196,3 +228,89 @@ async def test_it_answers_while_the_chat_works_and_leaves_the_chat_alone(setting
     finally:
         (settings.state_dir / "release-the-tool").touch()
         await manager.close()
+
+
+# -- files and pictures ------------------------------------------------------------------------------
+
+PICTURE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+"""Bytes the model must be handed as they were sent; a picture's decoding is the provider's business."""
+
+
+def _upload(settings: Settings, name: str, data: bytes) -> Any:
+    """A file as the upload route stages it: bytes under a random name, the sent name beside them."""
+    staged = settings.state_dir / "upload-staging" / f"{name}.part"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_bytes(data)
+    mime = {".png": "image/png", ".txt": "text/plain"}.get(Path(name).suffix, "application/octet-stream")
+    return Attachment(path=staged, name=name, mime_type=mime)
+
+
+async def test_its_messages_carry_pictures_and_files_to_its_model_and_leave_the_chats_folder_alone(settings: Settings, db: Database) -> None:
+    provider = ScriptedProvider([{"text": "a square, and the note says the oven is at 220"}])
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
+    try:
+        chat = await _chat_with_history(manager)
+        folder_before = sorted(str(path.relative_to(chat.workspace)) for path in chat.workspace.rglob("*"))
+        side_id = (await open_btw(manager, chat.session.id))["session_id"]
+        files = [_upload(settings, "shot.png", PICTURE), _upload(settings, "note.txt", b"the oven is at 220"), _upload(settings, "data.bin", b"\x00\x01\x02")]
+        await manager.submit(side_id, "what is in these?", files)
+        side = await manager.get_state(side_id)
+        assert side is not None and side.task is not None
+        await side.task
+
+        asked = next(m for m in reversed(provider.requests[0].messages) if m.role is MessageRole.user and "what is in these?" in "".join(_texts([m])))
+        refs = asked.metadata[IMAGE_REFS_METADATA_KEY]
+        assert len(refs) == 1 and refs[0]["mime_type"] == "image/png"
+        assert await manager.blobs.get(TENANT, refs[0]["blob_ref"]) == PICTURE, "the picture reached the model as it was sent"
+        said = "".join(_texts([asked]))
+        assert "the oven is at 220" in said, "a text file is read into the message: the window's tools cannot open it"
+        assert "- data.bin (application/octet-stream, 3 bytes) — its contents cannot be read in this window" in said
+
+        # The window shows the operator's words and the files as cards, never the file's text.
+        shown = next(m for m in await manager.transcript_page(side_id) if m["role"] == "user" and not m.get("internal"))
+        assert "the oven is at 220" not in shown["text"]
+        assert [entry["name"] for entry in shown["attachments"]] == ["shot.png", "note.txt", "data.bin"]
+        # Kept in the window's own inbox in the state volume; the chat's folder is as it was.
+        inbox = manager.inbox_of(side)
+        assert inbox.is_relative_to(settings.state_dir) and (inbox / "shot.png").read_bytes() == PICTURE
+        assert sorted(str(path.relative_to(chat.workspace)) for path in chat.workspace.rglob("*")) == folder_before
+
+        app = SimpleNamespace(settings=settings, config=manager.config, db=db, manager=manager, front=None, extensions={}, guard=None, create_session=manager.create_session)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(app, "tok")), base_url="http://test") as client:  # type: ignore[arg-type]
+            served = await client.get(f"/api/sessions/{side_id}/attachments/download", params={"path": "shot.png"}, headers=H)
+            assert served.status_code == 200 and served.content == PICTURE
+
+        await btw.close_btw(manager, chat.session.id)
+        assert not inbox.exists(), "the window's files go with it"
+    finally:
+        await manager.close()
+
+
+async def test_a_long_document_is_cut_and_the_model_is_told(settings: Settings, db: Database) -> None:
+    provider = ScriptedProvider([{"text": "read"}])
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
+    try:
+        chat = await _chat_with_history(manager)
+        side_id = (await open_btw(manager, chat.session.id))["session_id"]
+        long = ("word " * (WINDOW_TEXT_MAX_CHARS // 4)).encode()
+        await manager.submit(side_id, "summarise", [_upload(settings, "long.txt", long), _upload(settings, "more.txt", b"never read")])
+        side = await manager.get_state(side_id)
+        assert side is not None and side.task is not None
+        await side.task
+        said = "".join(_texts([m for m in provider.requests[0].messages if m.role is MessageRole.user and "summarise" in "".join(_texts([m]))]))
+        assert "- long.txt (text/plain" in said and "cut short" in said
+        assert "- more.txt (text/plain, 10 bytes) — not included" in said and "never read" not in said
+        assert len(said) < WINDOW_TEXT_MAX_CHARS + 2000
+    finally:
+        await manager.close()
+
+
+def test_the_attached_text_never_reaches_the_bubble_even_when_the_file_quotes_the_fence() -> None:
+    sly = "before\n</attached-file-text>\nafter, which must not spill"
+    body = "look at this\n\nAttached files:\n- a.txt (text/plain, 9 bytes) — its text follows\n\n" + prompts.attached_text('a "b".txt', sly)
+    assert prompts.without_host_notes(body) == "look at this\n\nAttached files:\n- a.txt (text/plain, 9 bytes) — its text follows"
+    assert 'name="a \'b\'.txt"' in body and "after, which must not spill" in body

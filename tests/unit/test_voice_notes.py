@@ -195,6 +195,10 @@ class FakeManager:
     async def get_state(self, session_id: str) -> Any:
         return SimpleNamespace(workspace=self.workspace) if session_id == "s1" else None
 
+    @staticmethod
+    def inbox_of(state: Any) -> Path:
+        return state.workspace / "inbox"
+
     class providers:  # noqa: N801
         @staticmethod
         def available() -> list[str]:

@@ -412,6 +412,63 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+async def _copy_into_inbox(inbox: Path, attachment: Attachment, name: str) -> Path:
+    """Where ``attachment`` lies in ``inbox`` once copied there under ``name``: the same bytes under the
+    same name are one file, and different bytes under a taken name get the digest's start after the stem."""
+    digest = attachment.content_sha256 or await asyncio.to_thread(_file_sha256, attachment.path)
+    attachment.content_sha256 = digest
+    target = inbox / name
+    if attachment.path.resolve() != target.resolve():
+        if target.exists() and await asyncio.to_thread(_file_sha256, target) != digest:
+            source_name = Path(name)
+            target = inbox / f"{source_name.stem}-{digest[:8]}{source_name.suffix}"
+            counter = 1
+            while target.exists() and await asyncio.to_thread(_file_sha256, target) != digest:
+                target = inbox / f"{source_name.stem}-{digest[:8]}-{counter}{source_name.suffix}"
+                counter += 1
+        if not target.exists():
+            # A crash during a copy must not leave a plausible-looking partial attachment.
+            temporary = inbox / f".{target.name}.{uuid.uuid4().hex}.part"
+            try:
+                await asyncio.to_thread(shutil.copy2, attachment.path, temporary)
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+    attachment.stored_name = target.name
+    return target
+
+
+WINDOW_TEXT_MAX_CHARS = 120_000
+"""How much attached text one message of a window over a chat carries, all its files together: about
+30 000 tokens, which every model a chat runs on takes beside the chat's lent history. Past it the text is
+cut and the model is told where."""
+
+WINDOW_PDF_MAX_PAGES = 60
+
+
+def _readable_text(data: bytes, mime: str, name: str) -> tuple[str, str]:
+    """The text of an attached file a window's model can be handed, and a note when there is none.
+
+    Plain text in its usual encodings, a Word document's paragraphs and a PDF's text layer; anything
+    else (a spreadsheet, an archive, a binary) is named only, which the note says.
+    """
+    from daedalus.atlas.extract import ExtractionError, document_text, pdf_text  # Lazy: a window's files only
+
+    if mime == "application/pdf" or name.lower().endswith(".pdf"):
+        try:
+            text, meta = pdf_text(data, WINDOW_PDF_MAX_PAGES)
+        except ExtractionError as exc:
+            return "", str(exc)
+        if not text.strip():
+            return "", "the PDF has no text layer (a scan); attach its pages as pictures instead"
+        pages = int(meta.get("pages") or 0)
+        return text, f"the first {WINDOW_PDF_MAX_PAGES} of its {pages} pages" if pages > WINDOW_PDF_MAX_PAGES else ""
+    text, note = document_text(data, mime, name)
+    if text:
+        return text, note
+    return "", "its contents cannot be read in this window; ask about it in the chat itself, where the agent can open it"
+
+
 def asks_operator(metadata: Mapping[str, Any]) -> bool:
     """Whether a session holds a request only the operator answers: a refused call, a hand-over."""
     return bool(metadata.get("policy_pending") or metadata.get("policy_handoffs"))
@@ -4505,11 +4562,12 @@ class SessionManager:
                 raise WorkspaceUnreachable(f"the working directory for {name} ({state.workspace}) is not reachable; restore or mount it before starting a run")
             # A session in a folder its walls make read-only reads and runs there without writing, so
             # only a folder it may write has to be writable on disk; attachments, which land in the
-            # folder's inbox, have nowhere to go in one it may not.
+            # folder's inbox, have nowhere to go in one it may not. A window over a chat (a coach, a side
+            # question) is read-only too, but keeps its attachments in an inbox of its own (``inbox_of``).
             writes = state.services is None or state.services.workspace_writable
             if writes and not os.access(state.workspace, os.W_OK):
                 raise WorkspaceUnreachable(f"the working directory for {state.session.title} is not writable")
-            if attachments and not writes:
+            if attachments and not writes and not self.lives_in_window(state):
                 raise RuntimeError(f"{state.workspace} is read-only for {state.session.title}, so attachments have nowhere to go; send them in a session that works in a writable folder")
             attachment_receipts: list[dict[str, str]] = []
             for item in attachments:
@@ -4887,6 +4945,16 @@ class SessionManager:
         chars = extra_chars + sum(len(message.model_dump_json()) for message in (history if runs is None else agent_talk.for_reply(history, "", runs)))
         return (chars / 3 * price[0] + GUEST_ESTIMATED_OUTPUT_TOKENS * price[1]) / 1_000_000
 
+    def inbox_of(self, state: SessionState) -> Path:
+        """Where the operator's attachments to this session are kept, and the app serves them from: its
+        folder's ``inbox``, or, for a window over a chat (a coach, a side question), a directory of its own
+        in the state volume. A window reads its chat's folder and must leave it byte for byte as it was,
+        and the folder may be read-only, on the host or on another machine; the session's scratch
+        directory goes when the session does."""
+        if self.lives_in_window(state):
+            return session_scratch_dir(self.settings.state_dir, state.session.id) / "inbox"
+        return state.workspace / "inbox"
+
     def file_scope(self, state: SessionState) -> str | None:
         """Where an attachment of this session is kept by handle: the main orchestrator's ``main``, a
         project orchestrator's project; ``None`` for a session that works in its own folder."""
@@ -4957,32 +5025,15 @@ class SessionManager:
         scope = self.file_scope(state)
         if scope:
             return await self._keep_attachments(state, text, attachments, scope)
-        inbox = state.workspace / "inbox"
+        if self.lives_in_window(state):
+            return await self._hand_attachments(state, text, attachments)
+        inbox = self.inbox_of(state)
         inbox.mkdir(parents=True, exist_ok=True)
         lines: list[str] = []
         image_refs: list[tuple[str, str]] = []
         for attachment in attachments:
             name = Path(attachment.name or attachment.path.name).name
-            digest = attachment.content_sha256 or await asyncio.to_thread(_file_sha256, attachment.path)
-            attachment.content_sha256 = digest
-            target = inbox / name
-            if attachment.path.resolve() != target.resolve():
-                if target.exists() and await asyncio.to_thread(_file_sha256, target) != digest:
-                    source_name = Path(name)
-                    target = inbox / f"{source_name.stem}-{digest[:8]}{source_name.suffix}"
-                    counter = 1
-                    while target.exists() and await asyncio.to_thread(_file_sha256, target) != digest:
-                        target = inbox / f"{source_name.stem}-{digest[:8]}-{counter}{source_name.suffix}"
-                        counter += 1
-                if not target.exists():
-                    # A crash during a copy must not leave a plausible-looking partial attachment.
-                    temporary = inbox / f".{target.name}.{uuid.uuid4().hex}.part"
-                    try:
-                        await asyncio.to_thread(shutil.copy2, attachment.path, temporary)
-                        os.replace(temporary, target)
-                    finally:
-                        temporary.unlink(missing_ok=True)
-            attachment.stored_name = target.name
+            target = await _copy_into_inbox(inbox, attachment, name)
             shown = target
             backend = state.services.exec_backend if state.services is not None else None
             if foreign_paths(backend) and hasattr(backend, "put_bytes") and state.services is not None:
@@ -5000,6 +5051,54 @@ class SessionManager:
                 attachment.image_ref = meta.ref
                 image_refs.append((meta.ref, attachment.mime_type))
         body = (text.strip() + "\n\n" if text.strip() else "") + "Attached files:\n" + "\n".join(lines)
+        return body, image_refs
+
+    async def _hand_attachments(self, state: SessionState, text: str, attachments: Sequence[Attachment]) -> tuple[str, list[tuple[str, str]]]:
+        """A window's attachments, handed to its model inside the message, since its tools cannot open them.
+
+        A coach's or a side question's tools read only its chat's folder, and its inbox is in the state
+        volume (:meth:`inbox_of`), out of their reach. So a picture goes with the message the way a
+        picture in the chat itself does, the text of a document is written into the message after the
+        list (fenced, so the app keeps it out of the operator's bubble), and anything else is named with
+        a note that it cannot be read here. The list keeps the shape every message's has, so the app draws
+        the files the same way.
+        """
+        inbox = self.inbox_of(state)
+        await asyncio.to_thread(inbox.mkdir, parents=True, exist_ok=True)
+        lines: list[str] = []
+        texts: list[str] = []
+        image_refs: list[tuple[str, str]] = []
+        room = WINDOW_TEXT_MAX_CHARS
+        for attachment in attachments:
+            name = Path(attachment.name or attachment.path.name).name
+            target = await _copy_into_inbox(inbox, attachment, name)
+            data = await asyncio.to_thread(target.read_bytes)
+            mime = attachment.mime_type
+            attachment.shown = attached_files.inbox_entry(name, target.name, mime, len(data))
+            head = f"- {name} ({mime}, {len(data)} bytes)"
+            if mime.startswith("image/"):
+                meta = await self.blobs.put(TENANT, data, content_type=mime)
+                attachment.image_ref = meta.ref
+                image_refs.append((meta.ref, mime))
+                lines.append(f"{head} — the picture is with this message")
+                continue
+            content, note = await asyncio.to_thread(_readable_text, data, mime, name)
+            if not content:
+                lines.append(f"{head} — {note}")
+                continue
+            if room <= 0:
+                lines.append(f"{head} — not included: the message already carries as much attached text as it can")
+                continue
+            cut = len(content) > room
+            texts.append(prompts.attached_text(name, content[:room]))
+            room -= min(len(content), room)
+            told = [note] if note else []
+            if cut:
+                told.append("cut short: the message carries only so much attached text")
+            lines.append(f"{head} — its text follows" + (f" ({'; '.join(told)})" if told else ""))
+        body = (text.strip() + "\n\n" if text.strip() else "") + "Attached files:\n" + "\n".join(lines)
+        if texts:
+            body += "\n\n" + "\n\n".join(texts)
         return body, image_refs
 
     async def answer(

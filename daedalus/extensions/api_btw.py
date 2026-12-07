@@ -1,7 +1,8 @@
-"""The routes of a chat's side question (``/btw``): ask one from the composer, and close its window.
+"""The routes of a chat's side question (``/btw``): open it from the composer, and close its window.
 
-The window embeds the side question's session like any other, so its answer streams, renders and takes
-follow-ups the way a chat does (:mod:`daedalus.host.btw`).
+The window embeds the side question's session like any other, so its answer streams and renders, and its
+messages, with their files and pictures, go through the ordinary send the way a chat's do
+(:mod:`daedalus.host.btw`).
 """
 
 from __future__ import annotations
@@ -21,7 +22,10 @@ if TYPE_CHECKING:
 class BtwBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    question: str = Field(min_length=1, max_length=btw.QUESTION_MAX_CHARS)
+    question: str = Field(default="", max_length=btw.QUESTION_MAX_CHARS)
+    """What ``/btw`` carried; empty opens the conversation for the operator to write in, files and all."""
+    fresh: bool = False
+    """"New question": replace the chat's side question even while it is open."""
 
 
 def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
@@ -33,9 +37,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     @api.post("/api/sessions/{session_id}/btw")
     async def btw_open(session_id: str, body: BtwBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """A new side question about the chat, replacing its earlier one; the chat's run goes on untouched."""
+        """The chat's side question, open or new, asked what ``/btw`` carried; the chat's run goes on untouched."""
         try:
-            opened = await btw.open_btw(manager(), session_id, body.question)
+            opened = await btw.open_btw(manager(), session_id, body.question, fresh=body.fresh)
         except KeyError:
             raise HTTPException(404, "no such session") from None
         except btw.BtwRefused as exc:

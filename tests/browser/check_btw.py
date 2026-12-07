@@ -1,14 +1,15 @@
 """The side question (/btw), driven from a chat's composer in a real browser.
 
 The unit tests pin the server: the side question reads its chat's conversation, may only look, leaves the
-chat's history alone and answers while the chat's run goes on. What only a browser shows is the way in and
-the window: that the composer's helpers (the wand's menu on a desktop, a row of the "+" sheet on a phone)
-offer it beside the prompt coach, that `/btw <question>` typed while the agent works opens the window and
-is never sent to the chat as a steer, that the window embeds the side question's own conversation with
-the answer rendered, that the button opens it on an empty field which asks on Ask, that the desktop window
-floats inside the screen and a phone draws a tall sheet, and that Escape closes it (ending the side
-question on the host) without doing anything else to the chat. In English and Russian, at 1440×900 and
-390×844.
+chat's history alone and answers while the chat's run goes on. What only a browser shows is the way in:
+that the composer's "+" menu offers it under Helpers beside the prompt coach, that the button opens it as
+a conversation at once (no field to fill first) docked in the right panel's lower half, or a sheet on a
+phone, where a question typed goes to the side question's own session and never to the chat; that
+`/btw <question>` typed while the agent works asks it there and is never sent to the chat as a steer; that
+the answer is rendered; that the side chat's composer offers no helpers of its own; and that Escape typed
+in the chat leaves a docked side chat alone, while a phone's sheet closes on it (ending the side question
+on the host). The frame itself — split, full height, window, phone sheet, files — is check_side_chats.py.
+In English and Russian, at 1440×900 and 390×844.
 
     cd miniapp && npm run build
     mkdir -p /tmp/app-root && ln -sfn "$PWD/miniapp/dist" /tmp/app-root/app
@@ -67,7 +68,7 @@ class Host:
         side = sid == SIDE
         ru = self.lang == "ru"
         if side:
-            messages = [message(1, "user", self.asked), message(2, "assistant", WORDS[self.lang]["answer"])]
+            messages = [message(1, "user", self.asked), message(2, "assistant", WORDS[self.lang]["answer"])] if self.asked else []
         else:
             messages = [message(1, "user", "Сделай меню с ценами" if ru else "Make the menu show prices"), message(2, "assistant", "Работаю над этим." if ru else "Working on it.")]
         return {
@@ -95,8 +96,11 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         data = json.loads(req.post_data) if req.post_data else None
         HOST.posted.append((req.method, rel, data))
         if rel == f"/api/sessions/{CHAT}/btw" and req.method == "POST":
-            HOST.asked = str((data or {}).get("question") or "")
-            body = {"btw": {"session_id": SIDE, "parent_id": CHAT, "lent": 2}}
+            HOST.asked = str((data or {}).get("question") or "") or HOST.asked
+            body = {"btw": {"session_id": SIDE, "parent_id": CHAT, "created": True}}
+        elif rel == f"/api/sessions/{SIDE}/messages" and req.method == "POST":
+            HOST.asked = str((data or {}).get("text") or "")
+            body = {"run_id": "run-side", "receipt": {"status": "consumed", "run_id": "run-side"}}
         elif rel == f"/api/sessions/{CHAT}/btw":
             body = {"deleted": 1}
         else:
@@ -123,8 +127,8 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
 
 
 def parent_field(page: Page):  # type: ignore[no-untyped-def]
-    """The chat's own composer field, not the one inside the side question's window."""
-    return page.locator(".composer .composer-field").filter(has_not=page.locator("xpath=ancestor::*[contains(@class,'coach-')]")).first
+    """The chat's own composer field, not the one inside the side chat."""
+    return page.locator(".composer .composer-field").filter(has_not=page.locator("xpath=ancestor::*[contains(@class,'side-chat-bodies')]")).first
 
 
 def overflow(page: Page, root: str) -> list[str]:
@@ -147,8 +151,8 @@ def overflow(page: Page, root: str) -> list[str]:
 
 
 def leaked(question: str) -> list[str]:
-    """Every write other than the side question's own that carried the question: a steer, a message, a queue."""
-    return [f"{method} {rel}" for method, rel, data in HOST.posted if rel != f"/api/sessions/{CHAT}/btw" and question in json.dumps(data or {}, ensure_ascii=False)]
+    """Every write to the chat other than opening its side question that carried the question: a steer, a message, a queue."""
+    return [f"{method} {rel}" for method, rel, data in HOST.posted if rel.startswith(f"/api/sessions/{CHAT}/") and rel != f"/api/sessions/{CHAT}/btw" and question in json.dumps(data or {}, ensure_ascii=False)]
 
 
 def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
@@ -160,7 +164,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     shot = lambda name: page.screenshot(path=f"{SHOTS}/btw-{'phone' if phone else 'wide'}-{lang}-{scheme}-{name}.png") if SHOTS else None  # noqa: E731
     viewport = {"width": 390, "height": 844} if phone else {"width": 1440, "height": 900}
     context = browser.new_context(viewport=viewport, color_scheme=scheme, is_mobile=phone, has_touch=phone, device_scale_factor=2 if phone else 1)
-    context.add_init_script("try { localStorage.removeItem('daedalus.btw.position'); localStorage.setItem('daedalus.session.panel', '0'); } catch (e) {}")
+    context.add_init_script("try { localStorage.removeItem('daedalus.sidechat.split'); localStorage.setItem('daedalus.session.panel', '0'); } catch (e) {}")
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -168,7 +172,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     page.goto(f"{BASE}/agents/{CHAT}?token=t&scheme={scheme}&lang={lang}")
     page.wait_for_selector(".composer .roundbtn.primary", timeout=15000)
     page.evaluate(f"() => localStorage.removeItem('daedalus.draft.{CHAT}')")
-    root = ".btw-sheet" if phone else ".btw-window"
+    root = ".sheet.side-chat-sheet" if phone else ".panel .side-chat-docked"
 
     # The way in by the button: a row of the + menu (a sheet on a phone), under Helpers beside the coach.
     if page.locator(".composer .coach-open").count():
@@ -195,34 +199,45 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     item.click()
 
     try:
-        page.wait_for_selector(f"{root} .btw-ask textarea", timeout=8000)
+        page.wait_for_selector(f"{root} .btw-empty", timeout=8000)
+        page.wait_for_selector(f"{root} .coach-chat .composer .composer-field", timeout=8000)
     except Exception:  # noqa: BLE001 - reported
-        say("the button did not open the window on its empty field")
+        say("the button did not open the side question as a conversation with its composer")
         context.close()
         return
-    title = page.locator(f"{root} .coach-title, {root} .sheet-head h3").first.inner_text().strip()
+    if page.locator(f"{root} .btw-ask").count():
+        say("the side question still opens on a form before its conversation")
+    title = page.locator(f"{root} .side-chat-title").first.inner_text().strip()
     if title != words["title"]:
-        say(f"the window's title is {title!r}, not {words['title']!r}")
+        say(f"the side chat's title is {title!r}, not {words['title']!r}")
+    asked = [data for method, rel, data in HOST.posted if rel == f"/api/sessions/{CHAT}/btw" and method == "POST"]
+    if asked != [{"question": "", "fresh": False}]:
+        say(f"the button asked something before anything was typed ({asked})")
     page.wait_for_timeout(300)
     shot("empty")
     off = overflow(page, root)
     if off:
-        say(f"the empty window runs off the side: {off}")
-    page.locator(f"{root} .btw-ask textarea").fill(words["typed"])
-    page.locator(f"{root} .btw-ask button[type=submit]").click()
+        say(f"the empty side question runs off the side: {off}")
+    side_field = page.locator(f"{root} .coach-chat .composer .composer-field").first
+    side_field.click()
+    side_field.fill(words["typed"])
+    page.locator(f"{root} .coach-chat .composer .roundbtn.primary").first.click()
     try:
-        page.wait_for_selector(f"{root} .coach-chat .chat", timeout=8000)
+        page.wait_for_function(f"() => document.querySelector('{root} .coach-chat .chat')?.innerText.includes({json.dumps(words['typed'])})", timeout=8000)
     except Exception:  # noqa: BLE001 - reported
-        say("Ask did not show the side question's conversation")
-    asked = [data for method, rel, data in HOST.posted if rel == f"/api/sessions/{CHAT}/btw" and method == "POST"]
-    if not asked or asked[-1] != {"question": words["typed"]}:
-        say(f"Ask did not send the typed question ({asked})")
-    page.locator(f"{root} .sheet-head button[aria-label], {root} .coach-head button[aria-label]").last.click()
+        say("a question typed in the side question did not show in its conversation")
+    if not any(rel == f"/api/sessions/{SIDE}/messages" and words["typed"] in json.dumps(data or {}, ensure_ascii=False) for _, rel, data in HOST.posted):
+        say("a question typed in the side question did not go to its own session")
+    if leaked(words["typed"]):
+        say(f"the side question's words also went to the chat: {leaked(words['typed'])}")
+    close = f"{root} .sheet-head > button[aria-label]" if phone else f"{root} [data-side=close]"
+    page.locator(close).last.click()
     page.wait_for_timeout(300)
     if page.locator(root).count():
-        say("Close does not close the window")
+        say("Close does not close the side question")
     if not any(method == "DELETE" and rel == f"/api/sessions/{CHAT}/btw" for method, rel, _ in HOST.posted):
-        say("closing the window did not end the side question on the host")
+        say("closing the side question did not end it on the host")
+    HOST.asked = ""
 
     # The way in by the command, while the agent works: the line opens the window and never steers.
     field = parent_field(page)
@@ -240,7 +255,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
         context.close()
         return
     asked = [data for method, rel, data in HOST.posted if rel == f"/api/sessions/{CHAT}/btw" and method == "POST"]
-    if not asked or asked[-1] != {"question": words["question"]}:
+    if not asked or asked[-1] != {"question": words["question"], "fresh": False}:
         say(f"/btw did not ask the question it carried ({asked[-1:]})")
     if leaked(words["question"]):
         say(f"the /btw line also went to the chat: {leaked(words['question'])}")
@@ -253,7 +268,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     if not page.locator(f"{root} .coach-chat strong, {root} .coach-chat b").count() or not page.locator(f"{root} .coach-chat li").count():
         say("the answer is not rendered as markdown (no bold, no list)")
     if page.locator(f"{root} .chat-head, {root} .ph-topbar, {root} .terminal-dock").count():
-        say("the embedded conversation draws a header or a terminal dock of its own")
+        say("the side chat's conversation draws a header or a terminal dock of its own")
     if page.locator(f"{root} .composer .coach-open").count():
         say("the side question's own composer offers the helpers")
     if page.locator(f"{root} .composer .plus").count():
@@ -267,30 +282,32 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
         say("the window has no field for a follow-up")
     box = page.locator(root).bounding_box()
     if phone:
-        if not box or box["height"] < viewport["height"] * 0.8:
-            say(f"the phone's sheet is not a tall one ({box})")
-    elif not box or box["x"] < 0 or box["y"] < 0 or box["x"] + box["width"] > viewport["width"] or box["y"] + box["height"] > viewport["height"]:
-        say(f"the window is not inside the screen ({box})")
+        if not box or abs(box["y"] + box["height"] - viewport["height"]) > 2:
+            say(f"the phone's sheet does not stand on the bottom edge ({box})")
+    elif not box or box["x"] < 0 or box["y"] < viewport["height"] * 0.4 or box["x"] + box["width"] > viewport["width"] or box["y"] + box["height"] > viewport["height"] + 1:
+        say(f"the side chat is not in the lower part of the panel ({box})")
     off = overflow(page, root)
     if off:
         say(f"the window runs off the side with the answer showing: {off}")
     shot("answer")
 
-    # Escape closes the window and does nothing else: the chat's field keeps what is typed in it.
-    field = parent_field(page)
+    # Escape in the chat's own field leaves a docked side chat alone; a phone's sheet is a layer over the
+    # chat, and Escape closes it, ending the side question on the host.
     if not phone:
+        field = parent_field(page)
         field.click()
-        field.fill("/")  # the palette is open: an Escape the composer heard would clear the field
-        page.wait_for_timeout(150)
-    before = len(HOST.posted)
-    page.keyboard.press("Escape")
-    page.wait_for_timeout(300)
-    if page.locator(root).count():
-        say("Escape does not close the window")
-    if not any(method == "DELETE" and rel == f"/api/sessions/{CHAT}/btw" for method, rel, _ in HOST.posted[before:]):
-        say("Escape did not end the side question on the host")
-    if not phone and field_text(parent_field(page)) != "/":
-        say(f"the same Escape also cleared the chat's field ({field_text(parent_field(page))!r})")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        if not page.locator(root).count():
+            say("Escape in the chat's field closed the docked side question")
+    else:
+        before = len(HOST.posted)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+        if page.locator(root).count():
+            say("Escape does not close the phone's sheet")
+        if not any(method == "DELETE" and rel == f"/api/sessions/{CHAT}/btw" for method, rel, _ in HOST.posted[before:]):
+            say("Escape did not end the side question on the host")
     if f"/agents/{CHAT}" not in page.url:
         say(f"the same Escape also left the chat ({page.url})")
     if errors:

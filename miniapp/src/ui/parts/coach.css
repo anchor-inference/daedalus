@@ -1,18 +1,53 @@
-/* The prompt coach: a panel floating over the chat on a desktop, a tall sheet on a phone. Under the
-   overlays (30 and up), so the coach's own model list, question sheets and menus open above it. */
-.coach-window { position: fixed; z-index: 26; display: flex; flex-direction: column; background: var(--surface-1); border-radius: var(--radius-lg); box-shadow: var(--shadow-xl); overflow: hidden; animation: rise var(--t-base) var(--ease-out); }
-.coach-window.min { width: 260px; }
-.coach-head { flex: none; display: flex; align-items: center; gap: 6px; height: var(--row-h); padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); color: var(--fg-2); cursor: grab; user-select: none; touch-action: none; }
-.coach-head:active { cursor: grabbing; }
-.coach-window.min .coach-head { border-bottom: 0; cursor: default; }
-.coach-title { min-width: 0; color: var(--fg); font-size: var(--fs-13); font-weight: 500; }
-.coach-frame { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.coach-frame[hidden] { display: none; }
+/* The side chats: the prompt coach and the side question (sidechat/SideChats.tsx). Docked, the frame is
+   the right panel's lower part under a divider, or the panel's whole height; detached, a window over the
+   chat that is moved by its head and resized by its edges, under the overlays (30 and up) so the chat's
+   own model list, question sheets and menus open above it; on a phone, a bottom sheet. */
+.panel.has-lower .panel-body { min-height: 0; }
+.panel-lower { flex: none; min-height: 0; display: flex; flex-direction: column; }
+.panel.lower-full > :not(.panel-lower):not(.pane-handle) { display: none; }
+.panel.lower-full .panel-lower { flex: 1; }
+/* The divider is a band wider than it looks, laid over the chat's top hairline. */
+.panel-split { flex: none; position: relative; z-index: 2; height: 9px; margin: -4px 0 -5px; cursor: row-resize; touch-action: none; outline: 0; }
+.panel-split::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 1px; background: transparent; transition: background var(--t-fast) var(--ease-out); }
+.panel-split:hover::after, .panel-split:focus-visible::after { height: 3px; top: 3px; background: var(--accent); }
+.side-chat-docked { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--panel-bg, var(--bg)); }
+.side-chat-docked.full { border-top: 0; }
+/* At the panel's whole height the head stands where the panel's tab row stood, level with the chat's header. */
+.side-chat-docked.full .side-chat-head { height: var(--head-h); }
+.side-window { position: fixed; z-index: 26; display: flex; flex-direction: column; background: var(--surface-1); border-radius: var(--radius-lg); box-shadow: var(--shadow-xl); animation: rise var(--t-base) var(--ease-out); }
+.side-chat-head { flex: none; display: flex; align-items: center; gap: 6px; height: var(--row-h); padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); color: var(--fg-2); user-select: none; }
+.side-chat-head.movable { cursor: grab; touch-action: none; }
+.side-chat-head.movable:active { cursor: grabbing; }
+.side-chat-title { min-width: 0; color: var(--fg); font-size: var(--fs-13); font-weight: 500; }
+.side-chat-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; margin-left: -6px; }
+.side-chat-tab { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: var(--ctl-h-sm); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-13); cursor: pointer; }
+.side-chat-tab:hover { background: var(--hover); color: var(--fg); }
+.side-chat-tab.on { background: var(--selected); color: var(--fg); font-weight: 500; }
+.side-chat-mount, .side-chat-bodies, .side-chat-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.side-chat-body[hidden] { display: none; }
+/* The window's chat is clipped to its rounded corners; the resize bands stand outside that clip. */
+.side-window .side-chat-mount { overflow: hidden; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.side-resize { position: absolute; z-index: 1; touch-action: none; }
+.side-resize.n, .side-resize.s { left: 10px; right: 10px; height: 8px; cursor: ns-resize; }
+.side-resize.e, .side-resize.w { top: 10px; bottom: 10px; width: 8px; cursor: ew-resize; }
+.side-resize.n { top: -4px; }
+.side-resize.s { bottom: -4px; }
+.side-resize.e { right: -4px; }
+.side-resize.w { left: -4px; }
+.side-resize.ne, .side-resize.nw, .side-resize.se, .side-resize.sw { width: 14px; height: 14px; }
+.side-resize.ne { top: -4px; right: -4px; cursor: nesw-resize; }
+.side-resize.sw { bottom: -4px; left: -4px; cursor: nesw-resize; }
+.side-resize.nw { top: -4px; left: -4px; cursor: nwse-resize; }
+.side-resize.se { bottom: -4px; right: -4px; cursor: nwse-resize; }
+/* While a frame or the divider is dragged, nothing under the pointer selects text or swallows the moves. */
+body.side-chat-dragging { user-select: none; }
+body.side-chat-dragging iframe { pointer-events: none; }
 .coach-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .coach-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* The conversation takes the window's surface as its page colour, so the composer's fade and the
-   question tray blend into the window instead of drawing a band of the page behind it. */
+/* The conversation takes its frame's surface as its page colour, so the composer's fade and the question
+   tray blend into the window, or the panel, instead of drawing a band of the page behind it. */
 .coach-chat > .chat { flex: 1; height: auto; --bg: var(--surface-1); }
+.side-chat-docked .coach-chat > .chat { --bg: var(--panel-bg, var(--bg)); }
 .coach-note { padding: var(--space-4); }
 .coach-result { flex: none; display: flex; flex-direction: column; gap: 8px; margin: 8px 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); }
 .coach-result-head { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ok); }
@@ -24,26 +59,22 @@ button.coach-path:hover { color: var(--fg); }
 .coach-prompt.open { max-height: 40vh; overflow-y: auto; -webkit-mask-image: none; mask-image: none; }
 .coach-result-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .coach-result-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.sheet.coach-sheet { padding-left: 0; padding-right: 0; }
-.coach-sheet .sheet-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; margin: 0; padding: 0; }
 /* The coach's composer is for answering it: the mode chip and the folder chip of a working chat are noise
    in a window this small (the folder is the chat's, which the window sits over). */
 /* The helpers' menu names the command each row also answers to, on the right where a shortcut stands. */
-/* The side question's empty window: one field, a line on what happens, and Ask. */
-.btw-ask { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px; }
-.btw-ask textarea { width: 100%; resize: vertical; font: inherit; font-size: var(--fs-14); line-height: 1.45; }
-.btw-note { margin: 0; font-size: var(--fs-12); line-height: 1.45; }
-.btw-actions { display: flex; justify-content: flex-end; }
+/* The side question's empty conversation: what it is for, where the first message of a chat would be. */
+.btw-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 360px; margin: auto; padding: var(--space-4); color: var(--fg-2); text-align: center; }
+.btw-empty p { margin: 0; font-size: var(--fs-13); line-height: 1.5; }
 
-/* On a phone: the prompt coach and the side question. */
+/* On a phone: a bottom sheet over the lower part of the screen, as the docked half is on a desktop, and
+   the screen's height under the top bar when made full; its conversation and composer fill it to the
+   bottom edge (the composer keeps its own room for the home indicator). */
 @media (max-width: 1023px) {
-  /* The prompt coach: as tall as the session's sheet, its conversation and composer filling it to the
-     bottom edge (the composer keeps its own room for the home indicator). */
-  .sheet.full.coach-sheet { height: calc(100% - var(--top-h) - env(safe-area-inset-top) + 2px); border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding-top: 0; padding-bottom: 0; }
-  .coach-sheet .sheet-head { margin: 0; padding: 0 var(--space-2) 0 var(--gutter); border-bottom: 1px solid var(--line); }
-  .coach-sheet .sheet-head h3 { flex: 1; min-width: 0; }
-  .coach-sheet .coach-result-actions .btn { flex: 1; justify-content: center; }
-  .btw-ask { padding: var(--space-3) var(--gutter); }
-  .btw-ask textarea { font-size: var(--fs-16); }
-  .btw-actions .btn { flex: 1; justify-content: center; min-height: 44px; }
+  .sheet.full.side-chat-sheet { height: min(64dvh, calc(100% - var(--top-h) - env(safe-area-inset-top) + 2px)); border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding: 0; transition: height var(--t-base) var(--ease-out); }
+  .sheet.full.side-chat-sheet.tall { height: calc(100% - var(--top-h) - env(safe-area-inset-top) + 2px); }
+  .side-chat-sheet .sheet-head { margin: 0; padding: 0 var(--space-2) 0 0; border-bottom: 1px solid var(--line); }
+  .side-chat-sheet-head { flex: 1; min-width: 0; }
+  .side-chat-sheet .side-chat-head { height: var(--row-h-touch); border-bottom: 0; padding-left: var(--gutter); }
+  .side-chat-sheet .sheet-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; margin: 0; padding: 0; }
+  .side-chat-sheet .coach-result-actions .btn { flex: 1; justify-content: center; }
 }

@@ -3339,14 +3339,15 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         once every link is followed. The inbox is in the session's workspace, which the agent writes,
         so a link it left there pointing elsewhere is refused rather than followed. The copy read is
         the one this process made when the message arrived; a session working on the host was handed
-        its own copy, which this does not need to reach.
+        its own copy, which this does not need to reach. A window over a chat keeps its inbox in the
+        state volume instead (``SessionManager.inbox_of``).
         """
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
         if not attached_files.inbox_name_ok(path):
             raise HTTPException(400, "an attachment is named by its file name alone")
-        inbox = state.workspace / "inbox"
+        inbox = manager.inbox_of(state)
         target = inbox / path
         try:
             inside = not target.is_symlink() and target.resolve().parent == inbox.resolve()
@@ -3696,7 +3697,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
-        return state.workspace / "inbox" / KEPT_RECORDINGS
+        # Beside the session's attachments: a side chat's microphone keeps its recording in the side
+        # chat's own inbox, never in the folder of the chat it reads.
+        return manager.inbox_of(state) / KEPT_RECORDINGS
 
     def new_chat_recordings() -> Path:
         # A note spoken on the start page belongs to no session yet: it waits in the host's state,
