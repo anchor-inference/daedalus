@@ -15,7 +15,7 @@ import "./quotarow.css";
 export type QuotaWindow = { name: string; used_percent: number; resets_at?: number | string | null };
 
 /** The window's name in words. The host names the time windows by their length ("5h", "7d", "90m")
- *  or their period ("weekly"), which read as code beside a full model name; anything else (a model's
+ *  or their period ("weekly"), or what they count ("tools"), which read as code beside a full model name; anything else (a model's
  *  own window, "Gemini 4 Argon (high)") is already a name and is kept whole. */
 export function windowLabel(name: string): string {
   const length = /^(\d+)\s*([mhd])$/i.exec(name.trim());
@@ -26,6 +26,8 @@ export function windowLabel(name: string): string {
   }
   const period = name.trim().toLowerCase();
   if (period === "daily" || period === "weekly" || period === "monthly") return t(`quota.window.${period}`);
+  // The Z.AI plan's monthly ceiling on its web search and reader tools, counted in calls, not in model use.
+  if (period === "tools") return t("quota.window.tools");
   return name;
 }
 

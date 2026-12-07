@@ -107,6 +107,27 @@ async def test_readings_are_kept_spaced_bounded_and_forecast(tmp_path: Path) -> 
         await db.close()
 
 
+async def test_a_zai_plan_and_its_second_key_are_kept_as_two_series(tmp_path: Path) -> None:
+    db = Database(tmp_path / "state.sqlite")
+    await db.open()
+    try:
+        week = RESET + timedelta(days=4)
+        answer = {"zai_coding": {"logged_in": True, "plan": "GLM Coding Lite", "windows": [
+            {"name": "5h", "used_percent": 0.0, "resets_at": None, "window_seconds": 18000},
+            {"name": "weekly", "used_percent": 40.52, "resets_at": week.timestamp() + 0.997, "window_seconds": 604800}],
+            "accounts": {"work": {"logged_in": True, "error": "z.ai refused the key (code 1001): it is wrong or expired"},
+                         "spare": {"logged_in": True, "windows": [{"name": "weekly", "used_percent": 5.0, "resets_at": week.timestamp()}]}}}}
+        assert await record_subscriptions(db, answer, at=T0) == 3, "a refused key keeps nothing"
+        rows = await db.fetchall("SELECT account, window_name, used_percent, resets_at, window_seconds FROM quota_samples ORDER BY account, window_name")
+        assert [(r["account"], r["window_name"]) for r in rows] == [("zai_coding", "5h"), ("zai_coding", "weekly"), ("zai_coding@spare", "weekly")]
+        weekly = rows[1]
+        assert weekly["used_percent"] == 40.52 and weekly["window_seconds"] == 604800
+        assert reset_time(weekly["resets_at"]) is not None and abs(reset_time(weekly["resets_at"]) - week) < timedelta(seconds=1)  # type: ignore[operator]
+        assert rows[0]["resets_at"] is None, "a 5-hour window not opened yet has no reset"
+    finally:
+        await db.close()
+
+
 async def test_the_usage_answer_carries_the_forecasts(settings: Settings, config: RuntimeConfig, db: Database) -> None:
     manager = SessionManager(settings, config, db=db)
     await manager.start()

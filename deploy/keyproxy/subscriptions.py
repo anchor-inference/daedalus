@@ -742,15 +742,15 @@ __all__ = [
 OPENCODE_GO_BASE = "https://opencode.ai/zen/go/v1"
 
 
-class OpencodeAuth:
-    """OpenCode Go: a plain API key, no login to refresh.
+class PlanKeyAuth:
+    """A prepaid plan's plain API key (OpenCode Go, the Z.AI Coding Plan): no login to refresh.
 
     ``lookup`` reads the key at each call. The proxy passes one that sees its keys file, because a key
     saved from the app lands there and never in this process's environment: read from the environment,
     the allowance stayed "not connected" until a restart.
     """
 
-    def __init__(self, env_var: str = "OPENCODE_API_KEY", lookup: Callable[[str], str] | None = None) -> None:
+    def __init__(self, env_var: str, lookup: Callable[[str], str] | None = None) -> None:
         self.env_var = env_var
         self.lookup = lookup or (lambda var: os.environ.get(var, ""))
 
@@ -774,3 +774,74 @@ def opencode_usage_view(data: dict[str, Any]) -> dict[str, Any]:
     reached = any(w["used_percent"] >= 100 or (w.get("status") not in (None, "ok")) for w in windows)
     return {"provider": "opencode", "plan": "OpenCode Go", "limit_reached": reached, "windows": windows}
 
+
+
+ZAI_QUOTA_PATH = "/api/monitor/usage/quota/limit"
+"""The Coding Plan's quota, on the host of the plan's own address (``api.z.ai``, or ``open.bigmodel.cn`` for
+the mainland plan). Not a documented API: it is what the vendor's console and its usage plugin for coding
+tools read, and its answer is the one shape the tests hold it to."""
+ZAI_UNIT_SECONDS = {3: 3600, 4: 86400, 5: 30 * 86400, 6: 7 * 86400}
+"""A limit's period is ``number`` of ``unit``. Seen on the vendor: 3 (hours: the 5-hour window is 5 of it),
+5 (months: the tool-call ceiling) and 6 (weeks). Days are the gap between them and a guess; a unit not
+here is named by its place instead."""
+ZAI_REFUSED_KEY_CODES = frozenset({1000, 1001, 1002, 1003, 1004})
+"""The vendor's codes for a key it does not accept (refused, missing, invalid, expired). It answers them
+with HTTP 200 and a Chinese message, which would reach the Usage screen as it is."""
+ZAI_TOOL_LIMIT = "TIME_LIMIT"
+"""The limit on web search, reader and other tool calls, counted in calls rather than in model use."""
+
+
+def _zai_window_name(seconds: int | None, kind: str, place: int) -> str:
+    """A window's name from its length, the way the other plans name theirs ("5h", "weekly", "monthly")."""
+    if kind == ZAI_TOOL_LIMIT:
+        return "tools"
+    if seconds is None:
+        return ("5h", "weekly")[place] if place < 2 else f"limit {place + 1}"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    if seconds == 7 * 86400:
+        return "weekly"
+    if 28 * 86400 <= seconds <= 31 * 86400:
+        return "monthly"
+    return f"{seconds // 86400}d"
+
+
+def zai_usage_view(data: dict[str, Any]) -> dict[str, Any]:
+    """``GET /api/monitor/usage/quota/limit`` → the plan's windows (5 h, weekly, the monthly tool calls) as percent used.
+
+    The vendor answers a refused or expired key with HTTP 200 and ``success: false``, so the body decides,
+    not the status. A key with no plan behind it has no limits, and says so rather than showing no bars.
+    """
+    if data.get("success") is False or data.get("code") not in (None, 200):
+        code = data.get("code")
+        if code in ZAI_REFUSED_KEY_CODES:
+            raise SubscriptionError(f"z.ai refused the key (code {code}): it is wrong or expired")
+        raise SubscriptionError(f"z.ai usage: {str(data.get('msg') or 'refused')[:120]} (code {code})")
+    body = data.get("data") if isinstance(data.get("data"), dict) else {}
+    windows = []
+    place = 0
+    for limit in body.get("limits") or []:
+        if not isinstance(limit, dict):
+            continue
+        kind = str(limit.get("type") or "")
+        unit, number = limit.get("unit"), limit.get("number")
+        seconds = ZAI_UNIT_SECONDS[unit] * int(number) if unit in ZAI_UNIT_SECONDS and isinstance(number, int) and number > 0 else None
+        name = _zai_window_name(seconds, kind, place)
+        if kind != ZAI_TOOL_LIMIT:
+            place += 1
+        # The share from the counts: ``percentage`` is a whole number, and a window that is 0.4 % spent read
+        # as idle to the forecast for hours.
+        allowance, spent = limit.get("usage"), limit.get("currentValue")
+        if isinstance(allowance, int | float) and allowance > 0 and isinstance(spent, int | float):
+            used = round(100.0 * spent / allowance, 2)
+        else:
+            used = float(limit.get("percentage") or 0)
+        # Milliseconds; absent while a window has not started (a 5-hour window opens with the first call).
+        reset = limit.get("nextResetTime")
+        resets_at = reset / 1000 if isinstance(reset, int | float) and reset > 1e12 else reset if isinstance(reset, int | float) and reset > 0 else None
+        windows.append({"name": name, "used_percent": used, "resets_at": resets_at, "window_seconds": seconds})
+    if not windows:
+        raise SubscriptionError("z.ai: this key has no Coding Plan")
+    level = str(body.get("level") or "").strip()
+    plan = f"GLM Coding {level.title()}" if level else "GLM Coding Plan"
+    return {"provider": "zai_coding", "plan": plan, "limit_reached": any(w["used_percent"] >= 100 for w in windows), "windows": windows}

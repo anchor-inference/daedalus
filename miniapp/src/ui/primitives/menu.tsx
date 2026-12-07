@@ -186,10 +186,22 @@ function trimSeparators(items: MenuItem[]): MenuItem[] {
   return out;
 }
 
+/** Sent when a menu is drawn, so a right-click menu still open elsewhere goes: two menus at once read
+    as two sets of commands for the same thing. */
+export const MENU_OPENED = "daedalus-menu-opened";
+
 function MenuFloating({ anchor, items, label, side, align, width, onClose, onTicked, className }: { anchor: Anchor | null; items: MenuItem[]; label: string; side?: "top" | "bottom"; align: "start" | "center" | "end"; width?: number; onClose: () => void; onTicked?: () => void; className: string }) {
   const isTop = useLayer(onClose);
   const popup = useRef<HTMLDivElement>(null);
   const element = anchorElement(anchor);
+  // A press on the control that opened the menu is that control's own toggle, not a press outside.
+  // A menu hung from a point has no such control: its anchor's element is only where it was opened,
+  // the whole message, row or focused field under the right click, and sparing presses inside that
+  // left a menu over a long answer open through every left click on the screen but a scroll.
+  const control = anchor instanceof Element ? anchor : null;
+  useEffect(() => {
+    document.dispatchEvent(new Event(MENU_OPENED));
+  }, []);
   // A control in the lower half opens its menu upward: a menu that runs off the bottom edge has to
   // be scrolled to. Chosen once, on open.
   const placed = useRef(side ?? lowerHalf(anchor));
@@ -212,7 +224,7 @@ function MenuFloating({ anchor, items, label, side, align, width, onClose, onTic
     return () => document.removeEventListener("keydown", early, { capture: true });
   }, [isTop]);
   return (
-    <Base.Root open modal={false} onOpenChange={closeHandler(isTop, onClose, (target) => element?.contains(target) ?? false)}>
+    <Base.Root open modal={false} onOpenChange={closeHandler(isTop, onClose, (target) => control?.contains(target) ?? false)}>
       <Base.Portal>
         <Base.Positioner className="layer-pos menu-pos" anchor={anchor ?? undefined} side={placed.current} align={align} sideOffset={4} collisionPadding={8} collisionAvoidance={SHIFT}>
           <Base.Popup ref={popup} className={`menu ${className}`} aria-label={label} style={{ width }}
