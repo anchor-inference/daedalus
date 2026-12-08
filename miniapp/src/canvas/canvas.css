@@ -203,6 +203,31 @@
 .cv-sites-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .cv-sites-none { margin: 0; color: var(--fg-3); font-size: var(--fs-13); }
 
+/* -- the chat's Canvas tab ---------------------------------------------------------------------
+   The tab is a column: the way to every canvas over the chat's list, or one canvas filling it. The
+   editor's element moves between the tab and the full-screen layer (CanvasPane.tsx), so each place it
+   stands in only has to be a column it can fill. */
+.panel-body.tab-canvas { display: flex; flex-direction: column; overflow: hidden; }
+.cv-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.cv-pane-head { display: flex; justify-content: flex-end; flex: none; padding: var(--space-2) var(--space-3) 0; }
+.cv-pane-list { flex: 1; min-height: 0; overflow-y: auto; }
+.cv-pane-dock, .cv-full-dock, .cv-dock-host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+/* While the canvas loads, the bar holds only Back and the holder's own controls, pushed to its end. */
+.cv-bar-gap { flex: 1; }
+.cv-pane-away { display: flex; align-items: center; justify-content: center; gap: var(--space-2); flex: 1; padding: var(--space-4); color: var(--fg-3); font-size: var(--fs-13); text-align: center; }
+/* A column as narrow as the panel keeps the bar's icons and drops their words, as a phone does, at the
+   desktop's control size. The page's room for the folded sidebar's button is not needed here. */
+.cv-editor.narrow .cv-bar, .app.sidebar-folded .cv-editor.narrow .cv-bar { gap: var(--space-1); padding: 0 var(--space-2); }
+.cv-editor.narrow .cv-title { flex: 1 1 auto; field-sizing: fixed; min-width: 0; max-width: none; }
+.cv-editor.narrow .cv-tool-word, .cv-editor.narrow .cv-status-word, .cv-editor.narrow .cv-scope-chip { display: none; }
+.cv-editor.narrow .cv-status { margin-right: 0; padding: 0 var(--space-1); }
+.cv-editor.narrow .cv-bar .btn { width: var(--ctl-h); padding: 0; justify-content: center; }
+
+/* The layer: the canvas over 95 % of the window, the chat dimmed in the margin around it. */
+.cv-full-backdrop { position: fixed; inset: 0; z-index: var(--z-overlay); display: flex; align-items: center; justify-content: center; background: var(--scrim); animation: scrim-in var(--t-base) var(--ease-out); }
+.cv-full { display: flex; flex-direction: column; width: 95vw; height: 95vh; height: 95dvh; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg); box-shadow: var(--shadow-xl); animation: layer-in var(--t-base) var(--ease-out); }
+[data-motion="reduce"] .cv-full-backdrop, [data-motion="reduce"] .cv-full { animation: none; }
+
 /* -- a phone -------------------------------------------------------------------------------------
    The list gives its row the touch height, the bar keeps icons only, and the tools get a finger's size. */
 @media (max-width: 1023px) {
@@ -224,4 +249,6 @@
   .cv-comment-row textarea { font-size: var(--fs-16); }
   .cv-comment-send { width: var(--row-h-touch); min-height: var(--row-h-touch); }
   .cv-mode.segmented button { height: var(--ctl-h); }
+  /* A phone has no margin to spare: the layer is the screen, as the canvas page was. */
+  .cv-full { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
 }
