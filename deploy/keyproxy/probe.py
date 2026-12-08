@@ -306,7 +306,7 @@ def _environment(port: int, home: Path) -> dict[str, str]:
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_AUTOUPDATER": "1",
         "DISABLE_AUTOUPDATER": "1",
-        "TERM": "dumb",
+        "TERM": "xterm-256color",
     }
 
 

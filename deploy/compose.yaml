@@ -605,12 +605,13 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [keys]
 
-  # Measures the installed Claude Code CLI's real request shape, locally, and writes a profile the key
+  # Measures the installed Claude Code and Codex CLIs' real request shapes, locally, and writes profiles
+  # the key proxy reads. It is a separate container on purpose:
   # proxy reads. It is a separate container on purpose: the key proxy holds the provider keys and must
   # never run a vendor binary with them in reach. This one has no env_file, no network, a read-only
-  # root and only the CLI's version directory mounted; it drops to the operator uid before running the
+  # root and only the CLI install directories mounted; it drops to the operator uid before running a
   # binary. The profile is the CLI's own first-party request, captured against a loopback TLS endpoint
-  # presenting itself as api.anthropic.com, so no request leaves the container.
+  # presenting itself as the vendor host, so no request leaves the container.
   claude-probe:
     build:
       context: ..
