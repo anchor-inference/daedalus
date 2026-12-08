@@ -28,8 +28,9 @@ type App struct {
 	// mode is which of the two shapes this installation has. It is resolved before anything is
 	// started and every method below asks it once: the launcher does the same things either way,
 	// and only how it does them differs.
-	mode   Mode
-	native *Native
+	mode      Mode
+	native    *Native
+	hostProbe *hostProbe
 
 	// show puts an address in the desktop application's window. It is set under the shell
 	// (shell.go), where opening a browser is the one thing the launcher must not do.
@@ -311,7 +312,23 @@ func (a *App) start(ctx context.Context) error {
 	}
 	a.log("the app is up at %s", AppURL(APIPort(a.paths), a.Lang()))
 	a.mountProjects(ctx) // projects: folders the container cannot see yet (desktop/projects.go)
+	a.startHostProbe()
 	return nil
+}
+
+// startHostProbe begins measuring the CLIs on this machine for the key proxy. A Linux container can
+// run them; a macOS or Windows one cannot, so the native launcher writes the profiles compose mounts.
+func (a *App) startHostProbe() {
+	if a.hostProbe == nil {
+		a.hostProbe = startHostProbe(a.paths, a.log)
+	}
+}
+
+func (a *App) stopHostProbe() {
+	if a.hostProbe != nil {
+		a.hostProbe.Close()
+		a.hostProbe = nil
+	}
 }
 
 // settleDockerPorts is ports.go's check for what compose publishes: the app's port and the
@@ -360,6 +377,7 @@ func (a *App) startNative(ctx context.Context) error {
 	if err := a.native.Start(ctx); err != nil {
 		return err
 	}
+	a.startHostProbe()
 	a.log("the app is up at %s", AppURL(APIPort(a.paths), a.Lang()))
 	return nil
 }
@@ -380,6 +398,7 @@ func (a *App) Stop(ctx context.Context) error {
 func (a *App) stop(ctx context.Context) error {
 	if a.Native() {
 		a.log("stopping the agent")
+		a.stopHostProbe()
 		a.native.Stop(ctx)
 		// And what a launcher that died left running, which no Process of this one knows about.
 		return StopOrphans(ctx, a.paths, a.log)
@@ -391,6 +410,7 @@ func (a *App) stop(ctx context.Context) error {
 		return err
 	}
 	a.log("stopping the stack")
+	a.stopHostProbe()
 	// The Telegram profile is always on for a stop: a container started under it must be stopped
 	// even when the token was removed from the configuration since.
 	_, err := compose(ctx, a.paths, true, "stop")

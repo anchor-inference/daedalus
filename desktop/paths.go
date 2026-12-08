@@ -60,6 +60,11 @@ type Paths struct {
 	// mounts it whether or not one runs, and a missing source would be created by Docker as root.
 	HostTerminals string
 
+	// HostProbe is where the desktop's host probe writes the profiles measured from the CLIs on this
+	// machine. A Linux container can execute them; a macOS/Windows container cannot, so the launcher
+	// measures them natively and compose mounts the result into the key proxy.
+	HostProbe string
+
 	Runtime         string
 	RuntimeEnvs     string
 	RuntimeCache    string
@@ -116,6 +121,7 @@ func NewPaths(dataDir string) (Paths, error) {
 		Lang:        filepath.Join(abs, "lang"),
 
 		HostTerminals: filepath.Join(abs, "daedalus-host-terminals"),
+		HostProbe:     filepath.Join(abs, "daedalus-host-probe"),
 
 		Runtime:          runtimeDir,
 		RuntimeEnvs:      filepath.Join(runtimeDir, "envs"),
@@ -198,6 +204,9 @@ func (p Paths) EnsureDirs() error {
 		return err
 	}
 	if err := os.MkdirAll(p.HostTerminals, 0o700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.HostProbe, 0o755); err != nil {
 		return err
 	}
 	return os.MkdirAll(p.SSH, 0o700)

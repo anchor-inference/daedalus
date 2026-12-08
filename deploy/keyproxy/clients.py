@@ -266,9 +266,9 @@ class _Hooks:
 _hooks = _Hooks()
 _latest: dict[str, dict[str, Any]] = {}
 """Per client: ``latest``, ``checked_at`` (wall clock), ``error``, ``failures`` and ``due`` (monotonic)."""
+PROBE_DIRS_VARIABLE = "KEYPROXY_PROBE_DIRS"
 PROBE_DIR_VARIABLE = "KEYPROXY_PROBE_DIR"
 PROBE_DIR_DEFAULT = "/run/keyproxy-probe"
-_probe_bad_until: dict[str, float] = {}
 _probe_bad_version: dict[str, str] = {}
 """A measured version the vendor refused is not presented again; a newer probe replaces it."""
 _feed: dict[str, dict[str, dict[str, str]]] = {}
@@ -390,40 +390,48 @@ def feed_status() -> dict[str, Any]:
     return {"checked_at": _feed_state.get("checked_at"), "error": _feed_state.get("error") or None, "clients": {name: sorted(versions) for name, versions in _feed.items()}}
 
 
-def probe_profile(name: str) -> dict[str, str]:
-    """The fields measured from the installed CLI by the probe sidecar, or ``{}``.
+def _probe_dirs() -> list[Path]:
+    """Every directory a probe may write to: the Linux sidecar and the desktop's host probe."""
+    env = _hooks.read()
+    raw = str(env.get(PROBE_DIRS_VARIABLE) or os.environ.get(PROBE_DIRS_VARIABLE) or "")
+    if raw:
+        parts = raw.split(os.pathsep)
+    else:
+        parts = [str(env.get(PROBE_DIR_VARIABLE) or os.environ.get(PROBE_DIR_VARIABLE) or PROBE_DIR_DEFAULT)]
+    return [Path(part) for part in parts if part.strip()]
 
-    The file is written by a separate container with no provider secrets and no network; it names the
-    version it measured and every field this proxy already knows. A version without all of them is
-    ignored whole, exactly like a feed profile.
+
+def probe_profile(name: str) -> dict[str, str]:
+    """The newest fields measured from an installed CLI, by whichever local probe wrote them.
+
+    A file is written by a separate container (the Linux sidecar) or by the desktop's host probe on a
+    machine whose CLI the container cannot execute; both use the same schema. A version without every
+    field this proxy knows is ignored whole, exactly like a feed profile.
     """
-    if time.monotonic() < _probe_bad_until.get(name, 0.0):
-        return {}
     spec = SPECS[name]
-    folder = Path(str(_hooks.read().get(PROBE_DIR_VARIABLE) or os.environ.get(PROBE_DIR_VARIABLE) or PROBE_DIR_DEFAULT))
-    try:
-        data = json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict) or data.get("schema") != 1 or data.get("client") != name:
-        return {}
-    fields = _fields(data.get("fields"), spec)
-    version = fields.get("version", "")
-    if not version_key(version):
-        return {}
-    if _probe_bad_version.get(name) == version:
-        # This exact release was refused. Re-presenting it because the sidecar re-measured the same
-        # binary would only repeat the refusal; a newer version, or an operator clearing the marker,
-        # is what changes the answer.
-        return {}
-    if not (set(spec.defaults) - {"version"}).issubset(fields):
-        return {}
-    return fields
+    bad = _probe_bad_version.get(name)
+    newest: dict[str, str] = {}
+    for folder in _probe_dirs():
+        try:
+            data = json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("schema") != 1 or data.get("client") != name:
+            continue
+        fields = _fields(data.get("fields"), spec)
+        version = fields.get("version", "")
+        if not version_key(version) or version == bad:
+            continue
+        if not (set(spec.defaults) - {"version"}).issubset(fields):
+            continue
+        if not newest or version_key(version) > version_key(newest["version"]):
+            newest = fields
+    return newest
 
 
 def probe_status() -> dict[str, Any]:
-    folder = Path(str(_hooks.read().get(PROBE_DIR_VARIABLE) or os.environ.get(PROBE_DIR_VARIABLE) or PROBE_DIR_DEFAULT))
-    out: dict[str, Any] = {"dir": str(folder), "clients": {}}
+    dirs = [str(folder) for folder in _probe_dirs()]
+    out: dict[str, Any] = {"dirs": dirs, "dir": dirs[0] if dirs else "", "clients": {}}
     for name in SPECS:
         fields = probe_profile(name)
         out["clients"][name] = {"version": fields.get("version"), "measured": bool(fields)}
@@ -432,7 +440,6 @@ def probe_status() -> dict[str, Any]:
 
 def clear_probe_bad(name: str) -> None:
     _probe_bad_version.pop(name, None)
-    _probe_bad_until.pop(name, None)
 
 
 def mark_probe_bad(name: str) -> None:
@@ -440,7 +447,6 @@ def mark_probe_bad(name: str) -> None:
     current = probe_profile(name)
     if current.get("version"):
         _probe_bad_version[name] = str(current["version"])
-    _probe_bad_until[name] = time.monotonic() + 3600.0
 
 
 def profile(name: str) -> dict[str, Any]:
@@ -663,7 +669,7 @@ async def verify(name: str, status: int, text: str = "") -> None:
         # The measured profile itself was refused: stop presenting it and let the sidecar measure
         # again. There is no "previous" to revert to, because no update was stored.
         mark_probe_bad(name)
-        logger.warning("%s refused the locally measured profile; falling back for an hour", name)
+        logger.warning("%s refused the locally measured version; falling back until a newer profile is measured", name)
     if not saved.get("pending"):
         return
     if status < 400:

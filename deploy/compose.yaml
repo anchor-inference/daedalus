@@ -588,13 +588,15 @@ services:
       # of the models the agent lists in guest-models.json beside the database above.
       KEYPROXY_GUEST_SOCKET: /run/keyproxy-guest/guest.sock
       KEYPROXY_GUEST_UPSTREAMS: ${KEYPROXY_GUEST_UPSTREAMS:-*}
-      # The measured profile the Claude probe sidecar writes; read-only here.
-      KEYPROXY_PROBE_DIR: /run/keyproxy-probe
+      # Measured profiles: the Linux sidecar writes the first, the desktop's host probe (for a CLI
+      # the container cannot execute) the second. Read-only here.
+      KEYPROXY_PROBE_DIRS: /run/keyproxy-probe:/run/keyproxy-host-probe
     volumes:
       - daedalus-state:/srv/state:ro
       - ${DAEDALUS_SECRETS_FILE:-../../daedalus-secrets/keyproxy.env}:/run/keyproxy/keyproxy.env
       - guest-model:/run/keyproxy-guest
       - keyproxy-probe:/run/keyproxy-probe:ro
+      - ${DAEDALUS_HOST_PROBE_DIR:-../../daedalus-host-probe}:/run/keyproxy-host-probe:ro
       # Subscriptions: the CLIs' logins, served as /codex/v1, /grok/v1 and /claude/v1.
       - ${DAEDALUS_HARNESS_HOME:-~}/.codex:/home/keyproxy/.codex
       - ${DAEDALUS_HARNESS_HOME:-~}/.grok:/home/keyproxy/.grok

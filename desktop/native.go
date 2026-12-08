@@ -881,6 +881,7 @@ func keyproxyEnv(p Paths, base []string, keys map[string]string, settings map[st
 		"KEYPROXY_BUDGET_FLAG="+filepath.Join(p.State, "BUDGET_EXCEEDED"),
 		"KEYPROXY_BUDGET_DB="+filepath.Join(p.State, "daedalus.sqlite"),
 		"KEYPROXY_AGENT_API=http://127.0.0.1:"+parsePort(settings["API_PORT"], "8765"),
+		"KEYPROXY_PROBE_DIRS="+p.HostProbe,
 		"PYTHONPATH="+filepath.Join(p.Bot, "deploy", "keyproxy"),
 	)
 	if home != "" {

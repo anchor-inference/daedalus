@@ -48,7 +48,7 @@ REQUIRED_HEADERS = (
     "x-stainless-arch",
     "anthropic-beta",
 )
-ALLOWED_HOSTS = frozenset({"api.anthropic.com", "chatgpt.com", "auth.openai.com"})
+ALLOWED_HOSTS = frozenset({"api.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com"})
 CAPTURE_LIMIT = 4 * 1024 * 1024
 
 
@@ -103,7 +103,7 @@ def _certificates(folder: Path) -> tuple[Path, Path, Path]:
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=2))
         .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName(host) for host in ("api.anthropic.com", "chatgpt.com", "auth.openai.com")]),
+            x509.SubjectAlternativeName([x509.DNSName(host) for host in ("api.anthropic.com", "chatgpt.com", "auth.openai.com", "api.openai.com")]),
             critical=False,
         )
         .sign(ca_key, hashes.SHA256())

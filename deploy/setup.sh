@@ -145,6 +145,10 @@ if ! bash deploy/host-terminal.sh prepare-dir; then
   esac
 fi
 
+# The host probe's directory is mounted into the key proxy whether or not a desktop host probe runs.
+# A server has the Linux sidecar instead, but Docker would create a missing bind source as root.
+install -d -m 0755 "$(cd "$ROOT/.." && pwd)/daedalus-host-probe"
+
 say "5/6 Starting the stack (the first build takes a few minutes)."
 PROFILE=()
 [ -n "$(current TELEGRAM_BOT_TOKEN "$ENV_FILE")" ] && PROFILE=(--profile telegram)  # the local Bot API server is only for a bot

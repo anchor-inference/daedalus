@@ -366,14 +366,24 @@ vendor may limit or block an account it judges to be using one elsewhere. This i
 otherwise; an API key is the safe route for an account that must not be lost. The app says so on first run and on the
 provider's card.
 
-The proxy ships one measured profile per imitated client. It can also learn the installed Claude Code CLI's shape
-locally: the `claude-probe` sidecar runs the CLI once with a fake token against a loopback TLS endpoint that presents
-itself as `api.anthropic.com`, reads the real first-party `/v1/messages` request, and writes the measured fields to a
-volume the key proxy reads. The sidecar has no provider secrets, no network, a read-only root and only the CLI's
-version directory mounted; the request never leaves the container. It re-measures when the installed CLI changes (and
-periodically), so updating `claude` on the host does not need a new Daedalus image. The binary must be a Linux build
-the container can execute; on a host where it is not available the built-in profile remains. This covers Claude Code;
-the Codex route still uses its built-in profile.
+The proxy ships one measured profile per imitated client. It can also learn the installed Claude Code and Codex
+shapes locally, so updating either CLI on the host does not need a new Daedalus image. Two probes write the same
+schema and the proxy reads both directories:
+
+- On a Linux server, the `claude-probe` sidecar runs each CLI once with a fake token against a loopback TLS endpoint
+  that presents itself as the vendor host, reads the real first-party request, and writes the measured fields to a
+  volume. It has no provider secrets, no network, a read-only root and only the CLI install directories mounted; the
+  request never leaves the container. It finds Codex under the mounted nvm directory.
+- On the desktop (native, or Docker Desktop on macOS or Windows), the container cannot execute a Mach-O or PE
+  binary. The launcher runs a host probe instead, in its own process with the same fake-token technique, and writes
+  the profile into `daedalus-host-probe` beside the data folder; compose mounts that directory into the key proxy.
+  Native mode's key proxy reads it directly. The launcher's child environment is rebuilt from an allowlist, so the
+  provider keys it holds never reach the CLI. The host probe measures `claude` and `codex` from `PATH` and common
+  install directories.
+
+The renderers ignore a version that lacks a field they need, and a version the vendor refused is not presented again
+until a newer one is measured. If neither probe can run — no CLI on the machine, or a command that is not installed —
+the built-in profile remains in force.
 
 A signed profile feed remains available for installations that prefer a published profile: set `KEYPROXY_CLIENT_FEED`
 and `KEYPROXY_CLIENT_FEED_KEY` (an Ed25519 public key, hex) in `keyproxy.env`. The feed is JSON

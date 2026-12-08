@@ -217,6 +217,9 @@ func TestTheKeysGoToTheKeyProxyAndNotToTheAgent(t *testing.T) {
 	if proxy["KEYPROXY_KEYS_FILE"] != paths.KeyproxyEnv {
 		t.Errorf("the key proxy was told its keys live in %q, not %q", proxy["KEYPROXY_KEYS_FILE"], paths.KeyproxyEnv)
 	}
+	if proxy["KEYPROXY_PROBE_DIRS"] != paths.HostProbe {
+		t.Errorf("the key proxy reads measured profiles from %q, not %q", proxy["KEYPROXY_PROBE_DIRS"], paths.HostProbe)
+	}
 	agent := envMap(supervisorEnv(paths, nil, settings))
 	for name := range keys {
 		if _, found := agent[name]; found {

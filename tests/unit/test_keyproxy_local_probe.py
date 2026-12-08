@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -43,10 +44,11 @@ def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for spec in clients.SPECS.values():
         monkeypatch.delenv(spec.pin_variable, raising=False)
         monkeypatch.delenv(spec.variable, raising=False)
+    monkeypatch.delenv("KEYPROXY_PROBE_DIRS", raising=False)
     monkeypatch.setenv("KEYPROXY_PROBE_DIR", str(tmp_path / "probe"))
-    clients._probe_bad_until.clear()
+    clients._probe_bad_version.clear()
     yield
-    clients._probe_bad_until.clear()
+    clients._probe_bad_version.clear()
 
 
 def _write(folder: Path, value: dict[str, Any]) -> None:
@@ -121,3 +123,12 @@ def test_codex_binaries_are_found_under_an_nvm_layout(tmp_path: Path) -> None:
     binary.parent.mkdir(parents=True)
     binary.write_text("binary")
     assert probe.codex_binaries(str(tmp_path)) == [binary.resolve()]
+
+
+def test_two_probe_directories_choose_the_newer_measurement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    one, two = tmp_path / "one", tmp_path / "two"
+    _write(one, {"schema": 1, "client": "claude", "fields": _profile("2.1.338")})
+    _write(two, {"schema": 1, "client": "claude", "fields": _profile("2.1.339")})
+    monkeypatch.setenv("KEYPROXY_PROBE_DIRS", f"{one}{os.pathsep}{two}")
+    current = clients.profile("claude")
+    assert current["version"] == "2.1.339" and current["source"] == "probe"
