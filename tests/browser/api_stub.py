@@ -3916,6 +3916,55 @@ def file_entries(path: str) -> list[dict]:
     return list(entries.values())
 
 
+FILE_OPS = ("rename", "copy", "mkdir", "create", "delete", "restore")
+FILE_TRASH: dict[str, dict[str, str]] = {}
+
+
+def file_op(op: str, body: dict) -> tuple[int, dict]:
+    """The pane's writes over ``FILE_TEXT``: what the host does to a folder, done to the stub's files.
+
+    A folder exists here only through the files under it, so an empty one made by ``mkdir`` holds a
+    hidden ``.keep``, which the tree leaves out unless hidden files are shown.
+    """
+    def under(path: str) -> list[str]:
+        return [name for name in FILE_TEXT if name == path or name.startswith(f"{path}/")]
+
+    if op in ("rename", "copy"):
+        source, target = str(body.get("from") or ""), str(body.get("to") or "")
+        moved = under(source)
+        if not moved:
+            return 404, {"detail": "no such path"}
+        if under(target) and not body.get("replace"):
+            return 409, {"detail": f"{target} already exists"}
+        for name in under(target):
+            FILE_TEXT.pop(name)
+        for name in moved:
+            FILE_TEXT[target + name[len(source):]] = FILE_TEXT[name] if op == "copy" else FILE_TEXT.pop(name)
+        return 200, {"path": target}
+    if op in ("mkdir", "create"):
+        path = str(body.get("path") or "")
+        if under(path):
+            return 409, {"detail": f"{path} already exists"}
+        FILE_TEXT[f"{path}/.keep" if op == "mkdir" else path] = ""
+        return 200, {"path": path}
+    if op == "delete":
+        paths = [str(p) for p in body.get("paths") or []]
+        if any(not under(p) for p in paths):
+            return 404, {"detail": "no such path"}
+        trashed = []
+        for path in paths:
+            key = f"t{len(FILE_TRASH) + 1:04d}"
+            FILE_TRASH[key] = {name: FILE_TEXT.pop(name) for name in under(path)}
+            trashed.append({"id": key, "path": path})
+        return 200, {"deleted": paths} if body.get("permanent") else {"trashed": trashed}
+    restored = []
+    for key in body.get("ids") or []:
+        for name, text in FILE_TRASH.pop(str(key), {}).items():
+            FILE_TEXT[name] = text
+            restored.append(name)
+    return 200, {"restored": restored}
+
+
 def file_search(path: str, query: str, limit: int = 200) -> dict | None:
     """Both bounded search routes, shared by screenshots and behaviour checks."""
     import fnmatch

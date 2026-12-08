@@ -20,6 +20,12 @@ import {
   canGoForward,
   closeEntry,
   openBeside,
+  openPreview,
+  keepEntry,
+  isGlance,
+  replaceCurrent,
+  renameEntries,
+  dropEntries,
   openEntries,
   readPanelPinned,
   rememberPanelPinned,
@@ -506,5 +512,48 @@ describe("a canvas open in the Canvas tab", () => {
     const s = openTab(openCanvas(PANEL_CLOSED, "c9"), "files");
     expect(openTab(s, "canvas").canvas).toBe("c9");
     expect(closeTool(s, "canvas").canvas).toBeNull();
+  });
+});
+
+describe("the glanced tab", () => {
+  const a = { base: "/b", path: "a.ts" }, b = { base: "/b", path: "b.ts" }, c = { base: "/b", path: "c.ts" };
+  it("is replaced by the next glance instead of adding a tab", () => {
+    let s = openPreview(PANEL_CLOSED, a);
+    s = openPreview(s, b);
+    expect(openEntries(s).map((e) => e.path)).toEqual(["b.ts"]);
+    expect(isGlance(s, b)).toBe(true);
+  });
+  it("stays once kept, and a file opened on purpose is kept", () => {
+    let s = keepEntry(openPreview(PANEL_CLOSED, a), a);
+    s = openPreview(s, b);
+    expect(openEntries(s).map((e) => e.path)).toEqual(["a.ts", "b.ts"]);
+    s = openFile(s, c);
+    s = openPreview(s, a);
+    expect(openEntries(s).map((e) => e.path)).toEqual(["a.ts", "b.ts", "c.ts"]);
+  });
+  it("is forgotten when its tab is closed", () => {
+    const s = closeEntry(openPreview(PANEL_CLOSED, a), a);
+    expect(s.preview ?? null).toBeNull();
+  });
+});
+
+describe("tabs that follow the files", () => {
+  it("walks a folder's view in place", () => {
+    const s = replaceCurrent(openFile(PANEL_CLOSED, { base: "/b", path: "src", dir: true }), { base: "/b", path: "src/lib", dir: true });
+    expect(openEntries(s)).toEqual([{ base: "/b", path: "src/lib", dir: true }]);
+  });
+  it("renames the tabs of a moved folder and closes those of a deleted one", () => {
+    let s = openFile(openFile(PANEL_CLOSED, { base: "/b", path: "src/a.ts" }), { base: "/b", path: "srcx/b.ts" });
+    s = renameEntries(s, "/b", "src", "app/src");
+    expect(openEntries(s).map((e) => e.path)).toEqual(["app/src/a.ts", "srcx/b.ts"]);
+    s = dropEntries(s, "/b", ["app"]);
+    expect(openEntries(s).map((e) => e.path)).toEqual(["srcx/b.ts"]);
+  });
+  it("writes a folder's view into the link with a slash after it, and reads it back", () => {
+    const s = { ...openFile(PANEL_CLOSED, { base: "/b", path: "src", dir: true }), tab: "preview" as const };
+    expect(panelQuery(s).path).toBe("src/");
+    const q = readPanelQuery(new URLSearchParams("panel=preview&path=src/"));
+    expect(q?.dir).toBe(true);
+    expect(currentEntry(applyPanelQuery(PANEL_CLOSED, q, "/b"))).toEqual({ base: "/b", path: "src", dir: true });
   });
 });

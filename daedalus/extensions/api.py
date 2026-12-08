@@ -113,6 +113,7 @@ from daedalus.extensions import (
     api_memory,
     api_notes,
     api_pages,
+    api_pane_ops,
     api_panel,
     api_plugins,
     api_project_approvals,
@@ -6483,6 +6484,80 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         if isinstance(root, HostPane):
             return await root.download(where, request.headers.get("range", ""))
         return _file_response(root, where)
+
+    # The pane's changes. Each one passes the write gate of an upload, and every path in it the read
+    # containment, for the source and the destination alike; the work is ``api_pane_ops`` here and the
+    # methods of ``HostPane`` for a folder on the host, so these handlers only pick which.
+
+    async def _changing(session_id: str, folder_id: str) -> tuple[Path | HostPane, api_pane_ops.Trash, api_pane_ops.Owner]:
+        root = await _files_root(session_id, folder_id, write=True)
+        named = root.root if isinstance(root, HostPane) else str(root)
+        return root, api_pane_ops.Trash(manager.settings.state_dir / "trash"), api_pane_ops.Owner(session_id, folder_id, named)
+
+    def _body_flag(body: dict[str, Any], key: str) -> bool:
+        value = body.get(key, False)
+        if not isinstance(value, bool):
+            raise HTTPException(400, f"{key} must be true or false")
+        return value
+
+    @api.post("/api/sessions/{session_id}/files/rename")
+    @api.post("/api/sessions/{session_id}/folders/{folder_id}/files/rename")
+    async def files_rename(session_id: str, body: dict[str, Any], folder_id: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """``{"from", "to", "replace": false}``: rename or move inside the pane → ``{"path"}``, and
+        ``"replaced": {"id", "path"}`` when a taken destination went to the trash first."""
+        root, trash, owner = await _changing(session_id, folder_id)
+        replace = _body_flag(body, "replace")
+        if isinstance(root, HostPane):
+            return await root.rename(body.get("from"), body.get("to"), replace=replace, trash=trash, owner=owner)
+        return await asyncio.to_thread(api_pane_ops.rename, root, body.get("from"), body.get("to"), replace=replace, trash=trash, owner=owner, locate=_safe_path)
+
+    @api.post("/api/sessions/{session_id}/files/copy")
+    @api.post("/api/sessions/{session_id}/folders/{folder_id}/files/copy")
+    async def files_copy(session_id: str, body: dict[str, Any], folder_id: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """``{"from", "to", "replace": false}``: copy inside the pane, a folder whole → ``{"path"}``, as rename answers."""
+        root, trash, owner = await _changing(session_id, folder_id)
+        replace = _body_flag(body, "replace")
+        if isinstance(root, HostPane):
+            return await root.copy(body.get("from"), body.get("to"), replace=replace, trash=trash, owner=owner)
+        return await asyncio.to_thread(api_pane_ops.copy, root, body.get("from"), body.get("to"), replace=replace, trash=trash, owner=owner, locate=_safe_path)
+
+    @api.post("/api/sessions/{session_id}/files/mkdir")
+    @api.post("/api/sessions/{session_id}/folders/{folder_id}/files/mkdir")
+    async def files_mkdir(session_id: str, body: dict[str, Any], folder_id: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """``{"path"}``: a new folder, with the folders above it → ``{"path"}``."""
+        root, _trash, _owner = await _changing(session_id, folder_id)
+        if isinstance(root, HostPane):
+            return await root.mkdir(body.get("path"))
+        return await asyncio.to_thread(api_pane_ops.mkdir, root, body.get("path"), locate=_safe_path)
+
+    @api.post("/api/sessions/{session_id}/files/create")
+    @api.post("/api/sessions/{session_id}/folders/{folder_id}/files/create")
+    async def files_create(session_id: str, body: dict[str, Any], folder_id: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """``{"path"}``: a new empty file → ``{"path"}``."""
+        root, _trash, _owner = await _changing(session_id, folder_id)
+        if isinstance(root, HostPane):
+            return await root.create(body.get("path"))
+        return await asyncio.to_thread(api_pane_ops.create, root, body.get("path"), locate=_safe_path)
+
+    @api.post("/api/sessions/{session_id}/files/delete")
+    @api.post("/api/sessions/{session_id}/folders/{folder_id}/files/delete")
+    async def files_delete(session_id: str, body: dict[str, Any], folder_id: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """``{"paths": [...], "permanent": false}`` → ``{"trashed": [{"id", "path"}]}``, or with
+        ``permanent`` ``{"deleted": [paths]}``. All paths are checked before any is touched."""
+        root, trash, owner = await _changing(session_id, folder_id)
+        permanent = _body_flag(body, "permanent")
+        if isinstance(root, HostPane):
+            return await root.delete(body.get("paths"), permanent=permanent, trash=trash, owner=owner)
+        return await asyncio.to_thread(api_pane_ops.delete, root, body.get("paths"), permanent=permanent, trash=trash, owner=owner, locate=_safe_path)
+
+    @api.post("/api/sessions/{session_id}/files/restore")
+    @api.post("/api/sessions/{session_id}/folders/{folder_id}/files/restore")
+    async def files_restore(session_id: str, body: dict[str, Any], folder_id: str = "", _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """``{"ids": [...]}`` → ``{"restored": [paths]}``: trashed entries of this same pane, back where they were."""
+        root, trash, owner = await _changing(session_id, folder_id)
+        if isinstance(root, HostPane):
+            return await root.restore(body.get("ids"), trash=trash, owner=owner)
+        return await asyncio.to_thread(api_pane_ops.restore, root, body.get("ids"), trash=trash, owner=owner, locate=_safe_path)
 
     # -- the queue: what was sent to a working agent and has not reached it yet -------------
 

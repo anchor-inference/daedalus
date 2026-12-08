@@ -4,6 +4,9 @@
    numbers and dots that the eye had to read past to find a name. */
 
 .explorer { position:relative; display:flex; flex-direction:column; min-height:0; height:100%; font-size:var(--fs-13); }
+/* The solid colours of a row under the pointer and of a chosen one, for what is drawn over a row's end
+   to blend into it: the row's own colours are translucent and would show the name through. */
+.files.explorer { --row-hover-solid:color-mix(in srgb, var(--panel-bg, var(--bg)), var(--fg) 6%); --row-selected-solid:var(--surface-3); }
 
 .explorer-head { display:flex; align-items:center; gap:6px; flex:none; min-width:0; padding:8px 8px 6px 12px; }
 .explorer-head > .ic { flex:none; color:var(--fg-3); }
@@ -36,27 +39,61 @@ button.explorer-where:hover { background: var(--hover); }
 
 .explorer-note { display:flex; flex-wrap:wrap; gap:2px 10px; flex:none; margin:0 12px 6px; font-size:var(--fs-12); color:var(--fg-3); animation:menu-enter 180ms var(--ease-out); }
 
-.explorer-tree { flex:1; min-height:0; overflow:auto; padding:2px 6px 8px; }
-.files.explorer .tree-row { position:relative; display:flex; align-items:center; gap:6px; height:28px; min-height:28px; margin:0; padding-right:4px; border:1px solid transparent; border-radius:var(--radius-xs); background:none; color:var(--fg-2); cursor:pointer; animation:row-enter 180ms var(--ease-out); }
-.files.explorer .tree-row:hover { background: var(--hover); color:var(--fg); }
-.files.explorer .tree-row.selected { background:var(--surface-3); border-color:var(--line); color:var(--fg); }
+.explorer-tree { flex:1; min-height:0; overflow:auto; padding:2px 6px 8px; outline:none; }
+/* Rows are 26 px: a tree is read by its names, and at 28 a tall panel showed two rows fewer of them. */
+.files.explorer .tree-row { position:relative; display:flex; align-items:center; gap:5px; height:26px; min-height:26px; margin:0; padding-right:4px; border:1px solid transparent; border-radius:var(--radius-xs); background:none; color:var(--fg-2); cursor:pointer; user-select:none; animation:row-enter 180ms var(--ease-out); --row-bg:var(--panel-bg, var(--bg)); }
+.files.explorer .tree-row:hover { --row-bg:var(--row-hover-solid); background:var(--hover); color:var(--fg); }
+.files.explorer .tree-row.selected { --row-bg:var(--row-selected-solid); background:var(--surface-3); border-color:var(--line); color:var(--fg); }
 .files.explorer .tree-row:focus-visible { outline: 2px solid var(--ring); outline-offset:-2px; }
-.files.explorer .tree-row .title { min-width:0; font-size:inherit; font-weight:400; }
-.tree-row > .ic { flex:none; color:var(--fg-3); }
-.tree-row.dim { color:var(--fg-3); }
-.tree-row.dim > .ic { opacity:.6; }
+.files.explorer .tree-row .title { display:flex; min-width:0; font-size:inherit; font-weight:400; }
+.files.explorer .tree-row.cut { opacity:.5; }
+/* Where a dragged row or a file from the desktop would land: the folder's row, or the whole tree for its top. */
+.files.explorer .tree-row.drop { background:color-mix(in srgb, var(--accent) 14%, transparent); border-color:var(--accent); color:var(--fg); }
+.explorer-tree.drop-root { box-shadow:inset 0 0 0 1.5px var(--accent); border-radius:var(--radius-sm); background:color-mix(in srgb, var(--accent) 7%, transparent); }
+/* One hairline per level, shown while the pointer is over the tree: the levels of a deep folder can
+   be followed without a guide drawn over every row all the time. */
+.tree-indent { position:absolute; left:4px; top:-1px; bottom:-1px; width:calc(var(--depth) * 14px); background:repeating-linear-gradient(90deg, transparent 0 6.5px, var(--line) 6.5px 7.5px, transparent 7.5px 14px); opacity:0; transition:opacity var(--t-fast) var(--ease-out); pointer-events:none; }
+.explorer-tree:hover .tree-indent { opacity:1; }
+.explorer-icon { display:inline-grid; place-items:center; flex:none; width:16px; height:16px; color:var(--fg-3); }
+.tree-row.dim .explorer-icon { opacity:.55; }
+.explorer-icon[data-tint="ts"] { color:#4ea1f3; }
+.explorer-icon[data-tint="js"] { color:#d9b648; }
+.explorer-icon[data-tint="py"] { color:#5fb4d8; }
+.explorer-icon[data-tint="css"] { color:#b77fe0; }
+.explorer-icon[data-tint="html"] { color:#e8794f; }
+.explorer-icon[data-tint="sh"] { color:#6fbf73; }
+.explorer-icon[data-tint="code"] { color:#5fb4d8; }
+.explorer-icon[data-tint="json"] { color:#e0a24b; }
+.explorer-icon[data-tint="md"] { color:#7fb0e8; }
+.explorer-icon[data-tint="img"] { color:#4fc1b0; }
+.explorer-icon[data-tint="doc"] { color:#e07b6a; }
+.explorer-icon[data-tint="sheet"] { color:#5cb87a; }
+/* A two-tone folder, its back a shade darker than its front, as file managers draw it. */
+.folder-glyph .folder-back { fill:var(--folder-back, #a9823d); }
+.folder-glyph .folder-front { fill:var(--folder, #d9ae5c); }
+:root[data-theme="light"] .folder-glyph .folder-back { fill:#c48d27; }
+:root[data-theme="light"] .folder-glyph .folder-front { fill:#e7b24a; }
 .tree-chevron { display:inline-flex; justify-content:center; width:14px; flex:none; color:var(--fg-3); }
 .tree-chevron .ic { transform:rotate(-90deg); transition:transform var(--t-fast) var(--ease-out); }
 .tree-chevron.open .ic { transform:none; }
+.explorer-loc { flex:0 10 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg-3); font-size:var(--fs-12); }
 .written-badge { width:6px; height:6px; flex:none; border-radius:50%; background:var(--live); }
-.file-size { flex:none; color:var(--fg-3); font-size:var(--fs-12); font-variant-numeric:tabular-nums; white-space:nowrap; visibility:hidden; }
-.explorer-actions { display:inline-flex; flex:none; visibility:hidden; }
+/* The size and the row's "…" float over the end of the row on hover rather than keeping a column of
+   their own on every row: hidden but still laid out, that column took some 70 px from every name and
+   cut names short in a tree with room to spare. They sit on the row's own colour, faded in from the
+   left, so what they cover reads as going under them. */
+.explorer-actions { position:absolute; right:2px; top:0; bottom:0; display:flex; align-items:center; gap:2px; padding-left:20px; background:linear-gradient(90deg, transparent, var(--row-bg) 16px); border-radius:0 var(--radius-xs) var(--radius-xs) 0; opacity:0; pointer-events:none; }
 .explorer-actions .iconbtn { width:22px; height:22px; min-width:22px; min-height:22px; }
-.tree-row:hover .file-size, .tree-row.selected .file-size, .tree-row:focus-within .file-size,
-.tree-row:hover .explorer-actions, .tree-row.selected .explorer-actions, .tree-row:focus-within .explorer-actions,
-.explorer-actions:has([aria-expanded="true"]) { visibility:visible; }
-.explorer-count { display:inline-flex; align-items:center; justify-content:center; flex:none; min-width:18px; height:18px; padding:0 5px; border-radius:4px; background:var(--surface-3); color:var(--fg-2); font-size:var(--fs-12); font-variant-numeric:tabular-nums; }
+.tree-row:hover .explorer-actions, .tree-row.focused:focus-within .explorer-actions, .explorer-actions:has([aria-expanded="true"]) { opacity:1; pointer-events:auto; }
+/* A row with the keyboard on it shows only its "…": the size covered the end of the name the reader was on. */
+.tree-row:not(:hover) .file-size { display:none; }
+.file-size { flex:none; color:var(--fg-3); font-size:var(--fs-12); font-variant-numeric:tabular-nums; white-space:nowrap; padding-right:2px; }
+.explorer-count { display:inline-flex; align-items:center; justify-content:center; flex:none; min-width:18px; height:18px; margin-left:auto; padding:0 5px; border-radius:4px; background:var(--surface-3); color:var(--fg-2); font-size:var(--fs-12); font-variant-numeric:tabular-nums; }
 .tree-error { flex:none; color:var(--bad); }
+/* A name typed in its row, and what is wrong with it said under the row, over the rows below. */
+.explorer-name { flex:1; min-width:40px; height:22px; margin:0; padding:0 5px; border:1px solid var(--accent); border-radius:5px; outline:none; background:var(--card); color:var(--fg); font:inherit; box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.explorer-name.bad { border-color:var(--bad); box-shadow:0 0 0 3px color-mix(in srgb, var(--bad) 18%, transparent); }
+.explorer-name-error { position:absolute; z-index:3; left:36px; right:6px; top:calc(100% + 2px); padding:5px 8px; border-radius:var(--radius-xs); background:var(--bad); color:#fff; font-size:var(--fs-12); line-height:1.35; white-space:normal; box-shadow:var(--shadow-md, 0 6px 20px rgba(0,0,0,.3)); }
 
 /* A found line: its number, then the line with the match marked, under its file. */
 .files.explorer .tree-row.grep-row { height:auto; min-height:24px; gap:8px; padding-top:2px; padding-bottom:2px; }
@@ -72,6 +109,7 @@ button.explorer-where:hover { background: var(--hover); }
 .explorer-status-path button:hover { color:var(--fg); text-decoration:underline; }
 .explorer-status-path b { color:var(--fg-2); font-weight:500; }
 .explorer-status-size { flex:none; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.explorer-status-clip { display:inline-flex; align-items:center; gap:4px; flex:none; color:var(--accent); white-space:nowrap; }
 .explorer-status-written { display:inline-flex; align-items:center; gap:5px; flex:none; white-space:nowrap; }
 .explorer-status-written::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--live); }
 
@@ -81,7 +119,8 @@ button.explorer-where:hover { background: var(--hover); }
 
 /* Without a pointer that hovers there is no way to reveal what hover shows, so a touch screen shows it. */
 @media (hover: none) {
-  .file-size, .explorer-actions { visibility:visible; }
+  .explorer-actions { position:static; opacity:1; pointer-events:auto; background:none; padding-left:0; }
+  .tree-row:not(:hover) .file-size { display:inline; }
 }
 
 @media (max-width: 1023px) {
@@ -97,7 +136,8 @@ button.explorer-where:hover { background: var(--hover); }
   /* The phone sheet's older rule gives every file title of a sheet a 44 px box of its own; inside a row
      that is already 44 px the name sat at the top of that box, above its icon and size. */
   .panel-sheet .files.explorer .tree-row .title { min-height:0; }
-  .file-size, .explorer-actions { visibility:visible; }
+  .explorer-actions { position:static; opacity:1; pointer-events:auto; background:none; padding-left:0; margin-left:auto; }
+  .tree-row:not(:hover) .file-size { display:inline; }
   .file-size { font-size:var(--fs-12); }
   .explorer-actions .iconbtn { width:32px; height:32px; min-width:32px; min-height:32px; }
   .explorer-count, .explorer-ln, .grep-snippet, .explorer-status { font-size:var(--fs-12); }

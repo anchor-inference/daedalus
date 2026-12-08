@@ -99,6 +99,17 @@ async def test_the_visitor_s_files_tab_obeys_the_link_s_files_setting(rig: Rig) 
             if not listing:
                 assert (await door.get(f"{v}/api/sessions/{sid}/download", params={"path": "a.txt"})).status_code == 403
                 assert (await door.get(f"{v}/api/sessions/{sid}/files/search", params={"q": "a"})).status_code == 403
+            # The tab's other changes to the folder are its hands exactly as an upload is, under either address.
+            for route, body in (("mkdir", {"path": f"made-{reach}"}), ("create", {"path": f"made-{reach}.txt"}),
+                                ("rename", {"from": "nope", "to": "x"}), ("copy", {"from": "nope", "to": "x"}),
+                                ("delete", {"paths": ["nope"]}), ("restore", {"ids": ["0" * 32]})):
+                for prefix in ("", "/folders/f-anything"):
+                    changed = await door.post(f"{v}/api/sessions/{sid}{prefix}/files/{route}", json=body)
+                    assert "not a route this link opens" not in changed.text, (route, prefix)
+                    refused = changed.status_code == 403 and "does not open the conversation's files" in changed.text
+                    assert refused is not sent, (reach, prefix, route, changed.status_code, changed.text)
+            if sent:
+                assert (await door.post(f"{v}/api/sessions/{sid}/files/mkdir", json={"path": "made"})).json() == {"path": "made"}
             # The visitor's page is told, so it draws the tab the link leaves.
             assert (await door.get(f"{v}/api/share")).json()["limits"]["files"] == reach
 

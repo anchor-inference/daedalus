@@ -51,6 +51,7 @@ import { insideTerminal } from "./terminal/keys";
 import { raiseFromError } from "./settinglink";
 import { AskCard, type AskCardHandle } from "./questions/AskCard";
 import { useDropTarget } from "./filedrop";
+import { DRAG_TYPE, type DragFiles } from "./fileops";
 import { CodeField, type CodeFieldHandle } from "./codefield";
 import { btwCommand, btwQuestion } from "./btw/btw";
 import type { Answer } from "./questions/ask";
@@ -72,6 +73,9 @@ export type ComposerHandle = {
   openModel: (anchor?: HTMLElement | null) => void;
   /** Put text in the field instead of whatever is there: the prompt coach's prompt replaces the draft it improved. */
   replace: (text: string) => void;
+  /** An @-mention of files put where the caret is, or after the words when the field is not in use:
+   *  "Add to message" in the Files tab, and a file dragged from it onto the composer. */
+  mention: (text: string) => void;
 };
 
 /** A second action beside the send: Atlas's Save keeps the draft (words, a link, files) as a drop instead of
@@ -282,6 +286,46 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // a drop attaches to the chat. Not while the files of another conversation are still being restored.
   useDropTarget(root, fileReadySession === sessionId ? addFiles : null);
 
+  // A file dragged from the Files tab becomes an @-mention. Let go of over the field, the field puts
+  // the mention where the pointer is, as it does any dropped text; anywhere else on the composer it
+  // goes where the caret was.
+  const mention = useCallback((text: string) => {
+    const field = textarea.current;
+    const focused = !!field?.element && document.activeElement === field.element;
+    const at = focused ? field!.selectionStart : draft.length;
+    const before = draft.slice(0, at);
+    const after = draft.slice(at);
+    const words = `${before && !/\s$/.test(before) ? " " : ""}${text}${after.startsWith(" ") ? "" : " "}`;
+    setDraft(before + words + after);
+    const caret = before.length + words.length;
+    window.setTimeout(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(caret, caret); }, 0);
+  }, [draft, setDraft]);
+  const mentionRef = useRef(mention);
+  mentionRef.current = mention;
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const carries = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes(DRAG_TYPE);
+    const over = (e: DragEvent) => {
+      if (!carries(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      el.setAttribute("data-mention-over", "");
+    };
+    const leave = (e: DragEvent) => { if (!el.contains(e.relatedTarget as Node | null)) el.removeAttribute("data-mention-over"); };
+    const drop = (e: DragEvent) => {
+      if (!carries(e)) return;
+      el.removeAttribute("data-mention-over");
+      if (textarea.current?.element?.contains(e.target as Node)) return;
+      e.preventDefault();
+      try { mentionRef.current((JSON.parse(e.dataTransfer!.getData(DRAG_TYPE)) as DragFiles).mention); } catch { /* not ours after all */ }
+    };
+    el.addEventListener("dragover", over);
+    el.addEventListener("dragleave", leave);
+    el.addEventListener("drop", drop);
+    return () => { el.removeEventListener("dragover", over); el.removeEventListener("dragleave", leave); el.removeEventListener("drop", drop); };
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -291,6 +335,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         if (focus) textarea.current?.focus();
       },
       addFiles,
+      mention,
       openModel: (anchor) => {
         const from = anchor ?? null;
         if (modelOpen && modelAnchor === from) { setModelOpen(false); return; }

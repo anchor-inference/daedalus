@@ -249,3 +249,98 @@ async def test_a_file_the_session_sent_is_fetched_from_the_host(served: Any, tmp
     assert absolute.status_code == 200 and absolute.text.startswith("import wave")
     outside = await client.get(f"/api/sessions/{sid}/sent/s3/download", headers=HEADERS)
     assert outside.status_code == 403, "a transcript cannot name a host file outside the session's folders"
+
+
+async def test_the_pane_renames_copies_and_makes_on_the_host(served: Any, tmp_path: Path) -> None:
+    manager, client = served
+    sid, folder, _ = await _host_chat(manager, client, tmp_path)
+    base = f"/api/sessions/{sid}/files"
+
+    async def post(route: str, **body: Any) -> Any:
+        return await client.post(f"{base}/{route}", headers=HEADERS, json=body)
+
+    moved = await post("rename", **{"from": "tts.py", "to": "video1/tts.py"})
+    assert moved.status_code == 200 and moved.json() == {"path": "video1/tts.py"}, moved.text
+    assert (folder / "video1" / "tts.py").read_text().startswith("import wave") and not (folder / "tts.py").exists()
+    assert (await post("rename", **{"from": "video1/tts.py", "to": "video1/TTS.py"})).json() == {"path": "video1/TTS.py"}
+    assert sorted(p.name for p in (folder / "video1").iterdir()) == ["TTS.py", "clip.mp4"], "a change of case alone, nothing left behind"
+    assert (await post("rename", **{"from": "nope", "to": "x"})).status_code == 404
+    assert (await post("rename", **{"from": "voice.wav", "to": "nowhere/voice.wav"})).status_code == 404
+    assert (await post("rename", **{"from": "video1", "to": "video1/inner"})).status_code == 400
+    (folder / "into").symlink_to(folder / "video1", target_is_directory=True)
+    assert (await post("rename", **{"from": "video1", "to": "into/again"})).status_code == 400, "seen through a link, too"
+
+    copied = await post("copy", **{"from": "video1", "to": "video2"})
+    assert copied.status_code == 200 and (folder / "video2" / "clip.mp4").read_bytes() == (folder / "video1" / "clip.mp4").read_bytes()
+    assert (await post("copy", **{"from": "inside", "to": "inside-copy"})).status_code == 200
+    assert (folder / "inside-copy").is_symlink(), "a link is copied as a link"
+
+    assert (await post("mkdir", path="notes/today")).json() == {"path": "notes/today"} and (folder / "notes" / "today").is_dir()
+    assert (await post("mkdir", path="notes")).status_code == 409
+    assert (await post("create", path="notes/today/plan.md")).json() == {"path": "notes/today/plan.md"}
+    assert (folder / "notes" / "today" / "plan.md").read_bytes() == b""
+    assert (await post("create", path="voice.wav")).status_code == 409
+    assert (await post("create", path="missing/plan.md")).status_code == 404
+    assert (folder / "voice.wav").read_bytes() == b"RIFF\x00\xff\xfe" * 10
+
+
+async def test_a_taken_name_on_the_host_is_refused_or_replaced_into_the_host_s_trash(served: Any, tmp_path: Path, settings: Settings) -> None:
+    manager, client = served
+    sid, folder, _ = await _host_chat(manager, client, tmp_path)
+    base = f"/api/sessions/{sid}/files"
+    (folder / "old.txt").write_text("old\n")
+    clash = await client.post(f"{base}/rename", headers=HEADERS, json={"from": "tts.py", "to": "old.txt"})
+    assert clash.status_code == 409 and (folder / "old.txt").read_text() == "old\n"
+    assert (await client.post(f"{base}/copy", headers=HEADERS, json={"from": "tts.py", "to": "old.txt"})).status_code == 409
+    replaced = (await client.post(f"{base}/rename", headers=HEADERS, json={"from": "tts.py", "to": "old.txt", "replace": True})).json()
+    assert replaced["path"] == "old.txt" and replaced["replaced"]["path"] == "old.txt"
+    assert (folder / "old.txt").read_text().startswith("import wave")
+    held = tmp_path / "operator-machine" / ".local/share/daedalus/trash" / replaced["replaced"]["id"] / "item"
+    assert held.read_text() == "old\n", "the replaced file waits on the host, not in this container"
+    meta = settings.state_dir / "trash" / replaced["replaced"]["id"] / "meta.json"
+    assert '"host": true' in meta.read_text() and not (meta.parent / "item").exists()
+
+
+async def test_a_delete_on_the_host_goes_to_its_trash_and_comes_back(served: Any, tmp_path: Path) -> None:
+    manager, client = served
+    sid, folder, _ = await _host_chat(manager, client, tmp_path)
+    base = f"/api/sessions/{sid}/files"
+    missing = await client.post(f"{base}/delete", headers=HEADERS, json={"paths": ["tts.py", "nope"]})
+    assert missing.status_code == 404 and (folder / "tts.py").exists(), "every path is checked before any is touched"
+    gone = await client.post(f"{base}/delete", headers=HEADERS, json={"paths": ["tts.py", "video1", "video1/clip.mp4", "inside"]})
+    assert gone.status_code == 200, gone.text
+    trashed = gone.json()["trashed"]
+    assert [t["path"] for t in trashed] == ["tts.py", "video1", "inside"]
+    assert not (folder / "tts.py").exists() and not (folder / "video1").exists() and not os.path.lexists(folder / "inside")
+
+    (folder / "tts.py").write_text("a new one\n")
+    taken = await client.post(f"{base}/restore", headers=HEADERS, json={"ids": [t["id"] for t in trashed]})
+    assert taken.status_code == 409 and not (folder / "video1").exists(), "nothing comes back while one path is taken"
+    (folder / "tts.py").unlink()
+    other = (await client.post("/api/sessions", headers=HEADERS, json={"title": "Other", "env": "host"})).json()["id"]
+    elsewhere = await client.post(f"/api/sessions/{other}/files/restore", headers=HEADERS, json={"ids": [trashed[0]["id"]]})
+    assert elsewhere.status_code == 404
+    back = await client.post(f"{base}/restore", headers=HEADERS, json={"ids": [t["id"] for t in trashed]})
+    assert back.status_code == 200 and back.json() == {"restored": ["tts.py", "video1", "inside"]}, back.text
+    assert (folder / "video1" / "clip.mp4").exists() and (folder / "inside").is_symlink()
+    assert not any((tmp_path / "operator-machine" / ".local/share/daedalus/trash").iterdir()), "a restored entry leaves the host's trash"
+
+    forever = await client.post(f"{base}/delete", headers=HEADERS, json={"paths": ["video1", "inside"], "permanent": True})
+    assert forever.json() == {"deleted": ["video1", "inside"]} and not (folder / "video1").exists()
+    assert (folder / "tts.py").exists(), "a link removed is the link, not what it points at"
+
+
+async def test_no_change_on_the_host_leaves_the_session_folder(served: Any, tmp_path: Path) -> None:
+    manager, client = served
+    sid, folder, _ = await _host_chat(manager, client, tmp_path)
+    base = f"/api/sessions/{sid}/files"
+    disk = tmp_path / "operator-machine"
+    for path in ("../../../README.md", "/etc/passwd", "outside", "away", "away/new", "video1/../../x"):
+        for route, body in (("rename", {"from": "tts.py", "to": path}), ("rename", {"from": path, "to": "x"}),
+                            ("copy", {"from": path, "to": "x"}), ("mkdir", {"path": path}), ("create", {"path": path}),
+                            ("delete", {"paths": [path], "permanent": True})):
+            answer = await client.post(f"{base}/{route}", headers=HEADERS, json=body)
+            assert answer.status_code == 400, (route, path, answer.status_code, answer.text)
+    assert (await client.post(f"{base}/delete", headers=HEADERS, json={"paths": [""], "permanent": True})).status_code == 400
+    assert (disk / "README.md").read_text() == "Labs: experiments\n" and not (disk / "src" / "new").exists()
+    assert (folder / "tts.py").exists()

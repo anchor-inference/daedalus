@@ -242,7 +242,7 @@ export function readGrep(body: unknown): GrepSearch | null {
 }
 
 
-export const TREE_W = 224;
+export const TREE_W = 288;
 export const TREE_W_MIN = 160;
 export const TREE_W_MAX = 480;
 /** A panel this wide keeps the tree beside the viewer. */
@@ -312,4 +312,30 @@ export function markMatches(line: string, query: string, lead = 24): { text: str
   }
   if (at < text.length) out.push({ text: text.slice(at), hit: false });
   return out;
+}
+
+/** The tree after `from` became `to`: a folder moved or renamed keeps its listing and stays open
+ *  where it went, and so does everything open under it. */
+export function moveTree(tree: Tree, from: string, to: string): Tree {
+  if (!from) return tree;
+  const out: Tree = {};
+  for (const [path, folder] of Object.entries(tree)) {
+    if (path === from) out[to] = folder;
+    else if (path.startsWith(`${from}/`)) out[to + path.slice(from.length)] = folder;
+    else out[path] = folder;
+  }
+  return out;
+}
+
+/** The tree without a folder that was deleted, nor anything under it. */
+export function dropTree(tree: Tree, path: string): Tree {
+  if (!path) return tree;
+  return Object.fromEntries(Object.entries(tree).filter(([p]) => p !== path && !p.startsWith(`${path}/`)));
+}
+
+/** The rows between two paths, both included, in the order on screen: a Shift-click's selection. */
+export function rangeOf(rows: readonly { path: string }[], from: string, to: string): string[] {
+  const a = rows.findIndex((r) => r.path === from), b = rows.findIndex((r) => r.path === to);
+  if (a < 0 || b < 0) return [to];
+  return rows.slice(Math.min(a, b), Math.max(a, b) + 1).map((r) => r.path);
 }

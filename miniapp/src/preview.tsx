@@ -51,8 +51,29 @@ export function previewKind(name: string): PreviewKind {
   return "other";
 }
 
+/** How much of a file of an unknown kind is read to tell text from binary. */
+const SNIFF_BYTES = 8192;
+
+/** Whether the first bytes of a file are text: no NUL, and valid UTF-8 (a character cut at the end of
+ *  the sample is allowed — the sample ends wherever it ends). */
+export function looksLikeText(head: Uint8Array): boolean {
+  if (head.includes(0)) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Kinds no viewer reads, known by name: an archive, a program, a font, a database. Opening one only
+ *  to be offered its download is a wasted download, so these go straight to the download. */
+const BINARY_RE = /\.(zip|gz|tgz|bz2|xz|zst|7z|rar|tar|exe|dll|so|dylib|bin|iso|dmg|msi|deb|rpm|apk|ipa|jar|class|o|a|lib|obj|pyc|wasm|woff2?|ttf|otf|eot|sqlite3?|db|psd|ai|sketch|fig|doc|xls|ppt|pptx|odt|odp|key|numbers|pages|heic|tiff?|raw|cr2|nef|mkv|avi|wmv|flv)$/i;
+
+/** Whether a file opens in the viewer: a kind it draws, or one it may find to be text once it reads the
+ *  first bytes. */
 export function canPreview(name: string): boolean {
-  return previewKind(name) !== "other";
+  return previewKind(name) !== "other" || !BINARY_RE.test(name);
 }
 
 /** What a file's row draws before its name: the glyph of its kind, or a folder's. */
@@ -251,8 +272,20 @@ export function Viewer({ src, onInfo, onNavigation, className }: { src: PreviewS
   const cited = "path" in src && src.lines ? parseRange(src.lines) : null;
   const [source, setSource] = useState(!!cited);
   const [binary, setBinary] = useState(false);
-  const kind = binary ? "other" : source && ["markdown", "csv", "html", "json", "diff", "text"].includes(previewKind(name)) ? "text" : previewKind(name);
   const { url, blob, error, progress } = useBlobUrl(src);
+  // A name the list of kinds does not know (".proto", ".hcl", ".nfo", a lock file) used to be "no
+  // preview, download": the bytes now decide. Text in UTF-8 without a NUL reads as text whatever the
+  // name ends with; anything else keeps the download card.
+  const [sniffed, setSniffed] = useState<boolean | null>(null);
+  useEffect(() => {
+    setSniffed(null);
+    if (previewKind(name) !== "other" || !blob) return;
+    let gone = false;
+    void blob.slice(0, SNIFF_BYTES).arrayBuffer().then((head) => { if (!gone) setSniffed(looksLikeText(new Uint8Array(head))); }, () => { if (!gone) setSniffed(false); });
+    return () => { gone = true; };
+  }, [blob, name]);
+  const natural = previewKind(name) === "other" && sniffed ? "text" : previewKind(name);
+  const kind = binary ? "other" : source && ["markdown", "csv", "html", "json", "diff", "text"].includes(natural) ? "text" : natural;
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [body, setBody] = useState<{ html?: string; text?: string; rows?: string[][]; sheets?: { name: string; rows: string[][] }[]; error?: string } | null>(null);
@@ -310,8 +343,9 @@ export function Viewer({ src, onInfo, onNavigation, className }: { src: PreviewS
     };
   }, [blob, kind]);
 
+  const sniffing = previewKind(name) === "other" && !!blob && sniffed === null;
   const failure = error ?? pdfError ?? (body?.rows ? null : body?.error);
-  const loading = !failure && (!url || (kind === "pdf" && !pdfUrl) || (kind !== "image" && kind !== "pdf" && kind !== "audio" && kind !== "video" && kind !== "other" && !body));
+  const loading = !failure && (!url || sniffing || (kind === "pdf" && !pdfUrl) || (kind !== "image" && kind !== "pdf" && kind !== "audio" && kind !== "video" && kind !== "other" && !body));
 
   useEffect(() => { onInfo?.({ url, size: blob?.size ?? null, name, kind, loading, progress }); }, [url, blob, name, kind, loading, progress, onInfo]);
 
@@ -347,7 +381,7 @@ export function Viewer({ src, onInfo, onNavigation, className }: { src: PreviewS
         {!failure && body?.text !== undefined && kind === "diff" && <PatchView text={body.text} />}
         {!failure && body?.rows && <Grid rows={body.rows} note={body.error} />}
         {!failure && body?.sheets && <Grid rows={body.sheets[sheet]?.rows ?? []} note={(body.sheets[sheet]?.rows.length ?? 0) >= 2000 ? t("preview.rows") : undefined} />}
-        {!failure && url && kind === "other" && (
+        {!failure && url && kind === "other" && !sniffing && (
           <div className="preview-none">
             <FileTile family="file" size="lg" />
             <b>{name}</b>

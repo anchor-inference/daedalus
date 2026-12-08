@@ -181,7 +181,13 @@
 /* The open files as tabs over the viewer. */
 /* The open files are chips on the panel's own surface: as notebook tabs on a band of another grey
    they were a second tab strip under the first. */
-.panel-filetabs { flex: none; display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 6px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.panel-filetabs-row { flex: none; display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--line); }
+.panel-filetabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 6px; overflow-x: auto; scrollbar-width: none; }
+.panel-filetabs-all { flex: none; margin-right: 6px; }
+/* The tab the next glance replaces: its name in italics, as an editor draws a file it is only previewing. */
+.file-tab.glance .file-tab-name .truncate { font-style: italic; }
+.file-tab-dir { flex: none; color: var(--fg-3); font-size: var(--fs-12); }
+.file-tab-name .folder-glyph { flex: none; }
 .panel-filetabs::-webkit-scrollbar { display: none; }
 .file-tab { position: relative; flex: none; display: flex; align-items: center; height: var(--ctl-h-sm); max-width: 220px; border-radius: var(--radius-xs); color: var(--fg-2); transition: background var(--t-fast) var(--ease-out); }
 .file-tab.on { background: var(--surface-3); color: var(--fg); }

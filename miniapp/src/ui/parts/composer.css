@@ -13,6 +13,9 @@
    over the whole conversation once repainted the transcript on every frame of a drag. */
 .drop-hint { display:none; }
 .composer[data-drop-over] .composer-box, .ask[data-drop-over], .q-card[data-drop-over] { position:relative; }
+/* A file dragged from the Files tab: no cover over the field, since it is let go of where the words
+   should go; the box's edge says it will be taken as a mention. */
+.composer[data-mention-over] .composer-box { box-shadow:0 0 0 1.5px var(--accent); }
 .composer[data-drop-over] .composer-box > .drop-hint, .ask[data-drop-over] > .drop-hint, .q-card[data-drop-over] > .drop-hint { position:absolute; inset:0; z-index:4; display:flex; align-items:center; justify-content:center; gap:8px; padding:0 12px; border:1px dashed var(--fg-3); border-radius:inherit; background:color-mix(in srgb, var(--surface-2) 94%, transparent); color:var(--fg); font-size:var(--fs-13); font-weight:500; text-align:center; pointer-events:none; }
 .drop-hint .ic { flex:none; color:var(--fg-2); }
 .composer-row { display:flex; align-items:center; gap:4px; min-width:0; height:var(--ctl-h); margin-left:-8px; }
