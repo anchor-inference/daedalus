@@ -641,7 +641,7 @@ services:
       KEYPROXY_CLAUDE_VERSIONS_DIR: /claude/versions
     volumes:
       - ${DAEDALUS_HARNESS_HOME:-~}/.local/share/claude:/claude:ro
-      - ${DAEDALUS_HARNESS_HOME:-~}/.nvm:/nvm:ro
+      - ${DAEDALUS_HARNESS_HOME:-~}/.nvm/versions/node:/nvm/versions/node:ro
       - keyproxy-probe:/run/keyproxy-probe
 
   # The only container that can talk to Docker. It rebuilds and replaces the agent container when
