@@ -657,6 +657,7 @@ class ProjectStore:
         up and then writes to it, with awaits in between; nothing else serialised them, so two callers
         that asked at the same moment each saw a table without the row the other was about to add."""
         self._roots: tuple[Path, ...] = ()
+        self._writable_roots: tuple[Path, ...] = ()
         self._reserved = tuple(dict.fromkeys(Path(os.path.normpath(Path(p).expanduser())) for p in reserved))
         """This installation's own directories. A project folder may not be one, contain one or sit inside one."""
         self._home = Path(os.path.normpath(Path(home).expanduser())) if home is not None else None
@@ -679,6 +680,12 @@ class ProjectStore:
         other environment is not here: its path names nothing this process's tools can touch.
         """
         return self._roots
+
+    @property
+    def writable_roots(self) -> tuple[Path, ...]:
+        """:attr:`roots` without the folders the operator marked read-only: what a command under Full
+        access may write besides its own walls."""
+        return self._writable_roots
 
     # -- reading -------------------------------------------------------------------
 
@@ -720,6 +727,7 @@ class ProjectStore:
             by_project.setdefault(folder_row["project_id"], []).append(self._folder(folder_row))
         projects = [self._project(r, by_project.get(r["id"], [])) for r in rows]
         self._roots = tuple(f.path for p in projects for f in p.folders if f.local(self.local_env))
+        self._writable_roots = tuple(f.path for p in projects for f in p.folders if f.local(self.local_env) and not f.readonly)
         return projects
 
     async def get(self, project_id: str) -> Project | None:

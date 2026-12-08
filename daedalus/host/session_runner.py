@@ -3968,6 +3968,7 @@ class SessionManager:
             walls=self.walls_of(state),
             # Full access lifts the walls of the operator's own turns, not of a guest's held to a link.
             unwalled=lambda: state.bypass and guest_turns.restricted(state.guest_turn) is None,
+            unwalled_writable=lambda: [*self.projects.writable_roots, self.settings.workspaces_dir],
             read_only_everywhere=(self.settings.skills_dir,),
             extra={"skill_store": self.skills_for(state), "manager": self, "vision": _LiveVision(self, state.session.id), "jobs": self.jobs.setdefault(state.session.id, {})},
         )

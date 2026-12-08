@@ -102,6 +102,11 @@ class SessionServices:
     project, the refusal told the agent not to reach it through Exec, and Exec reached it anyway.
     What stays is what Full access promises to keep: the installation (``is_protected``, asked by the
     tools apart from this), a folder the operator marked read-only, and a session that writes nothing."""
+    unwalled_writable: Callable[[], list[Path]] | None = None
+    """What the sandbox binds writable besides the walls while :attr:`unwalled` holds: every project folder
+    not marked read-only and the workspaces. The sandbox binds the root
+    read-only and only named paths writable, so Full access had to name them; the installation stays
+    covered after them (``hidden_installation``), and a read-only folder is never among them."""
     remote_readonly: bool = False
     """A session driving the host whose folder (or staff isolation) is read-only. It has no walls of
     this process to say so, so ``resolve`` refuses its writes by this flag instead."""
@@ -233,6 +238,8 @@ class SessionServices:
         make a read-only folder writable under ``Exec`` while every file tool refused it.
         """
         base = list(self.walls.writable) if self.walls is not None else [self.workspace_dir]
+        if self.walls is not None and self.walls.writable and self.unwalled is not None and self.unwalled() and self.unwalled_writable is not None:
+            base += [p for p in self.unwalled_writable() if p not in base and self.lifted(p, write=True)]
         return [*base, *(p for p in self.writable if p not in base)]
 
     def is_protected(self, path: Path) -> bool:

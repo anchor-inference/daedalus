@@ -179,6 +179,16 @@ def test_full_access_lifts_the_walls_but_keeps_read_only_folders_read_only(tree:
         services.resolve(str(other / "notes.md"))
 
 
+def test_full_access_opens_other_projects_to_exec_but_not_a_read_only_folder(tree: SimpleNamespace, tmp_path: Path) -> None:
+    other = tmp_path / "another-project"
+    other.mkdir()
+    services = _services(tree)
+    services.unwalled_writable = lambda: [other, tree.docs]
+    assert services.sandbox_writable() == [tree.code, tree.assets]
+    services.unwalled = lambda: True
+    assert services.sandbox_writable() == [tree.code, tree.assets, other]
+
+
 def test_full_access_does_not_let_a_session_that_writes_nothing_write(tree: SimpleNamespace, tmp_path: Path) -> None:
     services = SessionServices(session_id="c-3", workspace_dir=tree.code, walls=walls_for(tree.project, folder_id=None, directory=None, local_env="container", isolation="readonly"), unwalled=lambda: True)
     assert services.contains(tmp_path / "elsewhere.txt")
