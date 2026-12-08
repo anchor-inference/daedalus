@@ -360,13 +360,10 @@ the transcript and posts a notification; or a question, which waits in the sessi
 that called no tool, as `capped` with the cap in `note`. `POST …/goal/pause`, `POST …/goal/resume` (its caps
 afresh, and a turn when nothing else waits) and `DELETE …/goal` act on it, each answering `{"goal"}`; a
 `session.goal` event says it changed. Nothing is judged while a question, an approval or a queued message
-waits, or after a run in which another agent's reply was read; a stopped or failed run pauses it. Before the
-judge, a fixed check reads the run's own tool calls (no model): a run that changed a migration that existed
-when the goal was set, started, stopped or removed containers, restarted a service, force-pushed or
-hard-reset a shared branch, deleted a tree or wrote a file outside the session's folder, or dropped data is
-not judged. You get a question instead, with what broke which rule and what files and commands the turn
-ran, and two options: continue, or continue and allow those kinds for the rest of the goal. `[goal_risk]`
-holds the migration patterns, the shared branches and the switch.
+waits, or after a run in which another agent's reply was read; a stopped or failed run pauses it. While a
+subagent of the session still works, the end of the turn is not judged: the helper's report wakes the session
+and that run's end is. Background jobs still running do not hold it back; the next step names them, and the
+agent waits on the one it needs with JobWait.
 `GET /api/goals` is the judge's spend today against `goal.usd_per_day`, the day's verdicts and how many
 goals are active.
 `GET /api/user-style` is the profile of how you write that the next-message guess learns from your own

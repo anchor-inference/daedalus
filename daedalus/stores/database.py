@@ -5163,8 +5163,8 @@ MIGRATIONS.append(_damaged_media)
 # session, its own table rather than a key of the session's metadata, which whatever touches a session
 # rewrites whole: a goal must not come back, or go, as the side effect of a title change.
 # ``turns``, ``quiet_turns`` (the goal's own turns in a row that called no tool) and ``started_at``
-# count from the moment it was set or last resumed, so a resume gives it its caps afresh; ``since_seq`` is the transcript row before it was set, where the
-# fixed risk check starts reading and where the kinds of action the operator allowed for it begin.
+# count from the moment it was set or last resumed, so a resume gives it its caps afresh; ``since_seq`` is the transcript row before it was set,
+# where reading the goal's own runs begins.
 # ``goal_decisions`` is autopilot's decision table under the goal it served: one row per judged run,
 # the admission key a continuation goes in under written before the turn is placed. Autopilot's state
 # carries over to nothing: a session switched on had no objective written down (its "goal" was
