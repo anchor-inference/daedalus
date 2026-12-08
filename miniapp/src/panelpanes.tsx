@@ -1,8 +1,8 @@
 // The panel's tools that are not a whole screen elsewhere: the chat's working-tree changes with their
-// diff, revert and commit; the files that went in and out of the conversation; the canvases and the
-// memory it made; and the context and the spend, whose pages Details used to hold. Each reads its own
-// listing when it opens and again when the host says the thing changed, so a tool that is not open
-// costs nothing.
+// diff, revert and commit; the files that went in and out of the conversation; the memory it made;
+// and the context and the spend, whose pages Details used to hold. Each reads its own listing when it
+// opens and again when the host says the thing changed, so a tool that is not open costs nothing. The
+// canvases have a tab of their own in canvas/CanvasPane.tsx, as they open the editor inside it.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type MemoryRecord, type ProviderUsage, type SessionDetail } from "./api";
@@ -20,8 +20,6 @@ import { Button, confirmDialog } from "./ui/primitives";
 import { errorText } from "./ui";
 import { fmtUsd } from "./ui/components";
 import { navigate, pathFor } from "./router";
-import { CanvasRow } from "./canvas/parts";
-import type { CanvasItem } from "./canvas/model";
 import { ContextBody, ProviderUsageBody, UsageBody, providerLabel } from "./details";
 
 // ── the chat's changes ───────────────────────────────────────────────────────────────────────
@@ -211,21 +209,6 @@ export function AttachmentsPane({ sessionId, onJump }: { sessionId: string; onJu
           {onJump && file.message_seq != null && <button type="button" className="iconbtn small" onClick={() => onJump(file.message_seq!)} aria-label={t("panel.attachments.jump")} title={t("panel.attachments.jump")}><Icon name="reply" size={14} /></button>}
         </div>
       ))}
-    </div>
-  );
-}
-
-// ── canvases ─────────────────────────────────────────────────────────────────────────────────
-
-/** The canvases this chat made or was given, each opening on the canvas page, and the way to all of them. */
-export function CanvasPane({ sessionId, canvases }: { sessionId: string; canvases: CanvasItem[] | undefined }) {
-  const all = pathFor("canvas", null, { session: sessionId });
-  return (
-    <div className="tool-list" data-tool-page="canvas">
-      {canvases === undefined ? <div className="tool-empty">…</div> : canvases.length === 0 ? <div className="tool-empty">{t("panel.canvas.none")}</div> : canvases.map((canvas) => (
-        <CanvasRow key={canvas.id} item={canvas} onOpen={() => navigate(pathFor("canvas", canvas.id, { session: sessionId }))} />
-      ))}
-      <div className="tool-foot"><a className="btn" href={all} onClick={(e) => { e.preventDefault(); navigate(all); }}>{t("panel.canvas.open")}</a></div>
     </div>
   );
 }

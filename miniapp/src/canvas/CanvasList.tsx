@@ -7,7 +7,7 @@ import { lazy, Suspense, useMemo, useState, type ReactElement } from "react";
 import { api } from "../api";
 import { Icon, type IconName } from "../icons";
 import { t } from "../i18n";
-import { navigate, pathFor, useRoute } from "../router";
+import { back, navigate, pathFor, useRoute } from "../router";
 import { invalidate, useQuery } from "../store";
 import { errorText } from "../ui";
 import { OverflowMenu, PageHeader, Segmented, Sheet, Skeleton, useMedia } from "../ui/index";
@@ -30,10 +30,15 @@ export function CanvasScreen({ toast, selected }: { toast: (message: string) => 
   const sessionId = route.query.get("session");
   const projectId = route.query.get("project");
   const listPath = pathFor("canvas", null, { session: sessionId, project: projectId });
+  const exits = useMemo(() => ({
+    back: () => back(listPath),
+    gone: () => navigate(listPath, { replace: true }),
+    open: (id: string) => navigate(pathFor("canvas", id, { session: sessionId, project: projectId })),
+  }), [listPath, sessionId, projectId]);
   if (selected) {
     return (
       <Suspense fallback={<div className="cv-editor"><div className="cv-loading">{t("common.loading")}</div></div>}>
-        <CanvasEditor id={selected} listPath={listPath} toast={toast} />
+        <CanvasEditor id={selected} exits={exits} toast={toast} />
       </Suspense>
     );
   }

@@ -51,6 +51,10 @@ export type BoardProps = {
   /** Items the last save could not merge, outlined until the operator decides. */
   marked?: ReadonlySet<string>;
   compact?: boolean;
+  /** Where the board is drawn: a page of its own, or a column as narrow as the chat's panel. In a column
+   *  it opens at a size the words can be read, as on a phone: fitted whole into 400 px, a three-card
+   *  flow was a strip of unreadable boxes. */
+  placement?: "page" | "column";
   /** Told whenever the operator starts or ends something under way (typing in a card, a drag), so the
    *  owner holds back a newer version from elsewhere until it ends instead of swapping the card out
    *  from under a half-typed edit. */
@@ -81,7 +85,7 @@ function typing(target: EventTarget | null): boolean {
   return !!element && (element.tagName === "INPUT" || element.tagName === "TEXTAREA" || element.isContentEditable);
 }
 
-export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, onRedo, canUndo, canRedo, marked, compact, onBusy, renderFrame, mode = "interact", onModeChange, onPoint }: BoardProps) {
+export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, onRedo, canUndo, canRedo, marked, compact, placement = "page", onBusy, renderFrame, mode = "interact", onModeChange, onPoint }: BoardProps) {
   const root = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, zoom: 1 });
   const viewRef = useRef(view);
@@ -163,8 +167,31 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
   useLayoutEffect(() => {
     if (fitted.current || !root.current?.clientWidth) return;
     fitted.current = true;
-    fit(!compact);
+    fit(!compact && placement === "page");
   });
+
+  // The box the board is drawn in changes size under it: a window resized, a chat's panel dragged
+  // wider, a canvas in that panel lifted to full screen and back. The point at the middle stays at the
+  // middle, at the same zoom: held by its top-left corner, a canvas lifted to full screen showed what
+  // it had in the corner and empty board everywhere else. Scaling the zoom with the box was tried and
+  // dropped: the way back into the narrow panel shrank the cards to a third. A box with no size is
+  // not a size to measure from.
+  useEffect(() => {
+    const element = root.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    let last = { width: element.clientWidth, height: element.clientHeight };
+    const observer = new ResizeObserver(() => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      if (!width || !height) return;
+      const before = last;
+      last = { width, height };
+      if (!fitted.current || !before.width || !before.height || (before.width === width && before.height === height)) return;
+      setView((current) => ({ ...current, x: current.x + (width - before.width) / 2, y: current.y + (height - before.height) / 2 }));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const zoomAt = useCallback((factor: number, clientX?: number, clientY?: number) => {
     const element = root.current;
@@ -343,6 +370,11 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
     if (target.closest("[data-ui]") || typing(target)) return;
+    // A link in a card opens with Ctrl or ⌘ held, as in an editor, and with a plain click on a board
+    // that cannot be edited. The press is left to the browser entirely: the board's own press took
+    // pointer capture, which hands the click to the board instead of the link, and read the Ctrl as
+    // "add to the selection", so not even a held Ctrl could open a link.
+    if (event.button === 0 && (readOnly || event.ctrlKey || event.metaKey) && target.closest("[data-node] a[href]")) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     root.current?.focus({ preventScroll: true });
     setPalette(false);

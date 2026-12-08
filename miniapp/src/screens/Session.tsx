@@ -115,7 +115,8 @@ import { COMPOSE_EVENT, ComposeTarget, type ComposeRequest } from "../annotate/c
 import { noticeFromEvent, raiseFromError, raiseSettingNotice, SettingNoticeLines, settingRef } from "../settinglink";
 import { MoveLive, useFolderMove } from "../project/moves";
 import { MoveFolderSheet, movable } from "../project/MoveFolder";
-import { AttachmentsPane, CanvasPane, ChangesPane, ContextPane, MemoryPane, UsagePane, changesSummary, spendToday, useChatBoard, useChatChanges } from "../panelpanes";
+import { AttachmentsPane, ChangesPane, ContextPane, MemoryPane, UsagePane, changesSummary, spendToday, useChatBoard, useChatChanges } from "../panelpanes";
+import { CanvasPane } from "../canvas/CanvasPane";
 import { Overview, type OverviewRow, type OverviewStatus, type OverviewUsage } from "../paneloverview";
 import type { DifferenceTarget } from "../overviewfacts";
 import { providerLabel } from "../details";
@@ -1947,7 +1948,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(panelTabs.includes("subagents") ? [{ id: "subagents", icon: "spawn" as IconName, label: t("panel.tab.subagents"), count: detail?.subagents?.length || undefined, onSelect: () => panel.openSubagent(null) }] : []),
     ...(panelTabs.includes("agents") ? [{ id: "agents", icon: "bots" as IconName, label: t("panel.tab.agents"), count: talksWaiting || undefined, attn: guestHeld.length > 0 || agentTalks.some((talk) => talk.held > 0), onSelect: openAgents }] : []),
     ...(hasDetails ? [{ id: "mcp", icon: "plug" as IconName, label: t("session.mcp"), onSelect: () => { setDetailsFocus("mcp"); panel.open("details"); } }] : []),
-    ...(sessionCanvases?.length && !visit ? [{ id: "canvas", icon: "grid" as IconName, label: t("session.phone.canvas"), count: sessionCanvases.length, onSelect: () => navigate(pathFor("canvas", null, { session: id })) }] : []),
+    ...(sessionCanvases?.length && !visit ? [{ id: "canvas", icon: "grid" as IconName, label: t("session.phone.canvas"), count: sessionCanvases.length, onSelect: () => panel.open("canvas") }] : []),
   ] : [];
   const contextPct = detail?.context?.window ? Math.round((100 * detail.context.tokens) / detail.context.window) : null;
   // A chat that is still alone in a project of its own can become a project from its own menu too.
@@ -2249,7 +2250,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             </button>
           )}
           {phone && browserShown && <BrowserHeadButton groups={browsers.groups} onOpen={openBrowser} streaming={panel.state.tab !== "browser"} saving={deviceSaving(true)} />}
-          {!visit && !!sessionCanvases?.length && <CanvasesButton sessionId={id} count={sessionCanvases.length} />}
+          {!visit && !!sessionCanvases?.length && <CanvasesButton count={sessionCanvases.length} on={panel.state.tab === "canvas"} onToggle={() => (panel.state.tab === "canvas" ? panel.close() : panel.open("canvas"))} />}
           {!visit && <ComputerButton view={computer.view} onOpen={() => setComputerOpen(true)} />}
           {!noTerminals && <TerminalButton dock={terminalDock} phone={phone} />}
           {/* Search, the panel and the menu close the row in that order on every chat, the three a
@@ -2482,7 +2483,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             context: <ContextPane detail={detail} busy={busy} onCompact={compact} />,
             usage: <UsagePane sessionId={id} detail={detail} provider={provider} providerUsage={providerUsage} />,
             memory: <MemoryPane sessionId={id} />,
-            canvas: <CanvasPane sessionId={id} canvases={sessionCanvases} />,
+            canvas: <CanvasPane canvases={sessionCanvases} open={panel.state.canvas} onOpen={panel.openCanvas} toast={toast} />,
             attachments: <AttachmentsPane sessionId={id} onJump={openMessage} />,
             ...(focus ? {
               board: <ProjectBoard projectId={focus.projectId} toast={toast} embedded />,
@@ -2617,15 +2618,16 @@ function SubagentsButton({ detail, on, onToggle }: { detail: SessionDetail; on: 
 
 /** The chat's canvases, in the header's own form: a glyph with how many, the name in the tooltip. A
  *  labelled button ("Chat canvases (2)") was the widest thing in the row and pushed the title and the
- *  run's state under the buttons. */
-function CanvasesButton({ sessionId, count }: { sessionId: string; count: number }) {
-  const href = pathFor("canvas", null, { session: sessionId });
+ *  run's state under the buttons. It opens and closes the panel's Canvas tab, as the helpers' button
+ *  does its tab: it used to leave the chat for the canvas page, and the conversation the canvas was
+ *  drawn for went out of sight. */
+function CanvasesButton({ count, on, onToggle }: { count: number; on: boolean; onToggle: () => void }) {
   const label = `${t("canvas.session")} (${count})`;
   return (
-    <a className="iconbtn canvases-trigger" href={href} aria-label={label} title={label} onClick={(event) => { event.preventDefault(); navigate(href); }}>
+    <button type="button" className={`iconbtn canvases-trigger ${on ? "on" : ""}`} aria-label={label} title={label} aria-pressed={on} onClick={onToggle}>
       <Icon name="grid" />
       <span className="canvases-count" aria-hidden="true">{count}</span>
-    </a>
+    </button>
   );
 }
 

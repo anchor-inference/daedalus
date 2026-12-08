@@ -1,6 +1,8 @@
-// One canvas open: the board fills the window under one compact bar (back, the title, where the canvas
-// belongs, whether it is saved, history, sharing, the .canvas file), and nothing sits beside it. The
-// history opens as a drawer on the right on a desktop and as a sheet on a phone, closed until asked for.
+// One canvas open: the board fills what holds it under one compact bar (back, the title, where the
+// canvas belongs, whether it is saved, history, sharing, the .canvas file), and nothing sits beside it.
+// The history opens as a drawer on the right on a desktop and as a sheet on a phone or in a column too
+// narrow for a drawer, closed until asked for. What holds it is the canvas page, or the chat's Canvas
+// tab and the full-screen layer it grows into; the editor knows none of them, only the exits it is given.
 //
 // Saving sends what the operator did as operations on single items with the version the editor last
 // had. The host applies a stale batch anyway when nobody else touched the same items and answers
@@ -8,13 +10,12 @@
 // same card was changed on both sides does it stop and ask, naming the cards, instead of the old
 // whole-drawing "someone changed it, reload or overwrite".
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { useEvent, useStreamUp } from "../events";
 import { Icon } from "../icons";
 import { t } from "../i18n";
 import { latinKey } from "../navigation";
-import { back, navigate, pathFor } from "../router";
 import { invalidate } from "../store";
 import { errorText } from "../ui";
 import { OverflowMenu, Popover, Sheet, useMedia } from "../ui/index";
@@ -48,7 +49,22 @@ function received(canvas: Canvas): Canvas {
   return { ...canvas, doc: normalizeDoc(canvas.doc), files: canvas.files ?? [] };
 }
 
-export function CanvasEditor({ id, listPath, toast }: { id: string; listPath: string; toast: (message: string) => void }) {
+/** Where the editor leaves for: back to what opened it, away from a canvas deleted under it, and on to a
+ *  canvas it made by importing a file. The page answers with addresses; the chat's tab with its own state,
+ *  so a canvas opened beside the conversation never navigates the conversation away. */
+export type EditorExits = { back: () => void; gone: () => void; open: (id: string) => void };
+
+export type CanvasEditorProps = {
+  id: string;
+  exits: EditorExits;
+  toast: (message: string) => void;
+  /** A column narrower than a page (the chat's panel): the bar keeps icons only and the history is a sheet. */
+  narrow?: boolean;
+  /** More at the end of the bar: the holder's own controls, such as full screen. */
+  tools?: ReactNode;
+};
+
+export function CanvasEditor({ id, exits, toast, narrow = false, tools }: CanvasEditorProps) {
   const [canvas, setCanvas] = useState<Canvas | null>(null);
   const [failure, setFailure] = useState("");
   useEffect(() => {
@@ -60,18 +76,22 @@ export function CanvasEditor({ id, listPath, toast }: { id: string; listPath: st
   }, [id]);
   if (!canvas) {
     return (
-      <div className="cv-editor">
-        <div className="cv-bar"><IconButton icon="back" label={t("canvas.back")} onClick={() => back(listPath)} /></div>
+      <div className={`cv-editor ${narrow ? "narrow" : ""}`}>
+        <div className="cv-bar"><IconButton icon="back" label={t("canvas.back")} onClick={exits.back} /><span className="cv-bar-gap" />{tools}</div>
         <div className="cv-loading">{failure || t("common.loading")}</div>
       </div>
     );
   }
-  return <Editor key={canvas.id} initial={canvas} listPath={listPath} toast={toast} />;
+  return <Editor key={canvas.id} initial={canvas} exits={exits} toast={toast} narrow={narrow} tools={tools} />;
 }
 
-function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: string; toast: (message: string) => void }) {
+function Editor({ initial, exits, toast, narrow: column = false, tools }: Omit<CanvasEditorProps, "id"> & { initial: Canvas }) {
   const id = initial.id;
   const phone = useMedia("(max-width: 1023px)");
+  // The board's own touch layout follows the device; the bar and the drawers follow the room they have.
+  const narrow = phone || column;
+  const exitsRef = useRef(exits);
+  exitsRef.current = exits;
   const [meta, setMeta] = useState(initial);
   const [doc, setDoc] = useState<CanvasDoc>(initial.doc);
   const [title, setTitle] = useState(initial.title);
@@ -216,10 +236,10 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         toast(t("canvas.gone"));
-        navigate(listPath, { replace: true });
+        exitsRef.current.gone();
       }
     }
-  }, [adopt, id, listPath, rebuild, toast]);
+  }, [adopt, id, rebuild, toast]);
 
   // What was held back while the operator typed or dragged is taken in once they stop, unless their own
   // work is now queued, in which case the save settles it (merged, or a conflict that names the card).
@@ -233,7 +253,7 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
     if (payload.canvas_id !== id) return;
     if (payload.change === "deleted") {
       toast(t("canvas.gone"));
-      navigate(listPath, { replace: true });
+      exitsRef.current.gone();
       return;
     }
     if ((payload.version ?? 0) > server.current.version) void pull();
@@ -328,7 +348,7 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
       const made = await api.post<Canvas>("/api/canvases/import", { title: picked.name || t("canvas.untitled"), scope: meta.scope, scope_id: meta.scope_id, owner_session_id: meta.owner_session_id, text: picked.text });
       invalidate("/api/canvases");
       toast(t("canvas.imported", { title: made.title }));
-      navigate(pathFor("canvas", made.id, Object.fromEntries(new URLSearchParams(listPath.split("?")[1] ?? ""))));
+      exitsRef.current.open(made.id);
     } catch (error) { toast(errorText(error)); }
   }
 
@@ -439,9 +459,9 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
   }, [conflict, doc]);
 
   return (
-    <div className={`cv-editor ${historyOpen ? "history-open" : ""}`}>
+    <div className={`cv-editor ${historyOpen ? "history-open" : ""} ${column ? "narrow" : ""}`} data-own-keys="">
       <header className="cv-bar">
-        <IconButton icon="back" label={t("canvas.back")} onClick={() => { void flush(); back(listPath); }} />
+        <IconButton icon="back" label={t("canvas.back")} onClick={() => { void flush(); exits.back(); }} />
         <input className="cv-title" aria-label={t("canvas.title")} value={title} maxLength={160} onChange={(event) => setTitle(event.target.value)} onBlur={(event) => void rename(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); if (event.key === "Escape") { setTitle(meta.title); (event.target as HTMLInputElement).blur(); } }} />
         <span className="cv-scope-chip" title={meta.scope_name}><Icon name={meta.scope === "project" ? "folder" : "chat"} size={12} />{meta.scope_name}</span>
         <span className={`cv-status ${status}`} role="status" aria-label={t(`canvas.status.${status}`)} title={status === "saved" ? t("canvas.status.saved.version", { n: meta.version }) : t(`canvas.status.${status}`)}>
@@ -450,13 +470,14 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
         <Button variant="quiet" icon="clock" aria-pressed={historyOpen} aria-label={t("canvas.history")} onClick={() => { setHistoryOpen((open) => !open); setSelected(null); }}>
           <span className="cv-tool-word">{t("canvas.history")}</span>
         </Button>
-        {!phone && (
+        {!narrow && (
           <button ref={shareButton} type="button" className={`btn ghost ${shareOpen ? "on" : ""}`} onClick={() => setShareOpen((open) => !open)} aria-haspopup="dialog" aria-expanded={shareOpen} aria-label={t("canvas.share")}>
             <Icon name={meta.share_token ? "link" : "share"} size={16} /><span className="cv-tool-word">{t("canvas.share")}</span>
           </button>
         )}
-        {!phone && <OverflowMenu className="btn ghost" label={t("canvas.file")} items={fileItems} trigger={<><Icon name="download" size={16} /><span className="cv-tool-word">{t("canvas.file")}</span><Icon name="down" size={14} /></>} />}
-        {phone && <OverflowMenu label={t("canvas.more")} items={[{ label: t("canvas.share"), icon: "share", onSelect: () => setShareOpen(true) }, "-", ...fileItems]} />}
+        {!narrow && <OverflowMenu className="btn ghost" label={t("canvas.file")} items={fileItems} trigger={<><Icon name="download" size={16} /><span className="cv-tool-word">{t("canvas.file")}</span><Icon name="down" size={14} /></>} />}
+        {narrow && <OverflowMenu label={t("canvas.more")} items={[{ label: t("canvas.share"), icon: "share", onSelect: () => setShareOpen(true) }, "-", ...fileItems]} />}
+        {tools}
       </header>
       {conflict && (
         <div className="cv-banner conflict" role="alert">
@@ -471,7 +492,7 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
             beside it, whose rows choose what it shows. */}
         <div className="cv-board-wrap">
           <FrameContext.Provider value={frameHost}>
-            <Board doc={doc} label={meta.title} fileUrl={fileUrl} onOps={onOps} onUndo={onUndo} onRedo={onRedo} canUndo={undoState.undo} canRedo={undoState.redo} marked={marked} compact={phone} onBusy={onBusy} renderFrame={renderFrame} mode={mode} onModeChange={changeMode} onPoint={onPoint} />
+            <Board doc={doc} label={meta.title} fileUrl={fileUrl} onOps={onOps} onUndo={onUndo} onRedo={onRedo} canUndo={undoState.undo} canRedo={undoState.redo} marked={marked} compact={phone} placement={column ? "column" : "page"} onBusy={onBusy} renderFrame={renderFrame} mode={mode} onModeChange={changeMode} onPoint={onPoint} />
           </FrameContext.Provider>
           {selected !== null && <RevisionPreview id={id} version={selected} current={selected === meta.version} onRestore={() => void restore(selected)} onClose={() => setSelected(null)} />}
         </div>
@@ -480,8 +501,8 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
             id={id}
             current={meta.version}
             selected={selected}
-            phone={phone}
-            hidden={phone && selected !== null}
+            phone={narrow}
+            hidden={narrow && selected !== null}
             onSelect={(next) => setSelected(next === meta.version ? null : next)}
             onClose={() => { setHistoryOpen(false); setSelected(null); }}
             register={registerHistory}
@@ -503,8 +524,8 @@ function Editor({ initial, listPath, toast }: { initial: Canvas; listPath: strin
         </Sheet>
       )}
       {pickNote}
-      {shareOpen && !phone && <Popover anchor={shareButton.current} onClose={() => setShareOpen(false)} align="end" role="dialog" className="cv-share-pop" label={t("canvas.share")}>{sharePanel}</Popover>}
-      {shareOpen && phone && <Sheet title={t("canvas.share")} onClose={() => setShareOpen(false)} size="sm">{sharePanel}</Sheet>}
+      {shareOpen && !narrow && <Popover anchor={shareButton.current} onClose={() => setShareOpen(false)} align="end" role="dialog" className="cv-share-pop" label={t("canvas.share")}>{sharePanel}</Popover>}
+      {shareOpen && narrow && <Sheet title={t("canvas.share")} onClose={() => setShareOpen(false)} size="sm">{sharePanel}</Sheet>}
     </div>
   );
 }

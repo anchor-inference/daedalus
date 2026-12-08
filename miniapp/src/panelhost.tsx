@@ -43,6 +43,7 @@ import {
   openFile,
   openSubagent,
   openTask,
+  openCanvas,
   openTab,
   panelQuery,
   readPanelPx,
@@ -178,6 +179,9 @@ function Column(props: HostProps) {
     // A side chat docked below is a conversation, not one of the panel's pages: an Escape typed in its
     // composer (closing a palette, leaving the field) must not take the whole panel away with it.
     if (active?.closest(".side-chat-docked")) return;
+    // A canvas open in the Canvas tab owns its Escape: on the board it clears the selection, and the
+    // panel closing under that press took the canvas away with it.
+    if (active?.closest("[data-own-keys]")) return;
     if (state.expanded) props.onExpand();
     else props.onClose();
   });
@@ -609,6 +613,8 @@ export type PanelControls = {
   openSubagent: (sub: string | null) => void;
   /** The Board tab on one task, or on its list with null. */
   openTask: (task: string | null) => void;
+  /** The Canvas tab on one canvas, or on its list with null. */
+  openCanvas: (canvas: string | null) => void;
   /** A file opened beside the one on screen, as a tab of its own. */
   openBeside: (entry: PanelEntry) => void;
   showEntry: (entry: PanelEntry) => void;
@@ -755,6 +761,14 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
           // A card opened is a step the browser's Back can undo; leaving it for the list replaces that
         // entry rather than stacking a second list on top of the first.
         commit(openTask(s, task), s.tab === null || (task !== null && s.task !== task));
+      },
+      [commit],
+    ),
+    openCanvas: useCallback(
+      (canvas: string | null) => {
+        const s = stateRef.current;
+        // As with a task: a canvas opened is a step Back undoes, the way back to the list is not.
+        commit(openCanvas(s, canvas), s.tab === null || (canvas !== null && s.canvas !== canvas));
       },
       [commit],
     ),

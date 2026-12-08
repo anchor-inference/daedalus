@@ -536,6 +536,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // Ctrl+M is Enter in a terminal and Ctrl+Shift+S nothing the composer should hear.
       if (insideTerminal(e.target)) return;
       const target = e.target as HTMLElement | null;
+      // A canvas open in the chat's panel takes its own keys: on the board Y and N are not words being
+      // typed, and they answered the approval card under the operator's hand.
+      if (target?.closest?.("[data-own-keys]")) return;
       const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
       if (typing && target === textarea.current?.element) return;
       if (typing) return;
