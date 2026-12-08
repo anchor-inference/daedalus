@@ -1,0 +1,100 @@
+"""The local probe: the sidecar's measured file, and the key proxy consuming it without trusting a shape."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+KEYPROXY_DIR = Path(__file__).resolve().parents[2] / "deploy" / "keyproxy"
+if str(KEYPROXY_DIR) not in sys.path:
+    sys.path.insert(0, str(KEYPROXY_DIR))
+
+
+def _load(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, KEYPROXY_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules[name] = module
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+clients = _load("clients")
+probe = _load("probe")
+
+
+def _profile(version: str = "2.1.339") -> dict[str, str]:
+    return {
+        "version": version,
+        "stainless_package_version": "0.129.0",
+        "stainless_runtime_version": "v26.13.0",
+        "stainless_os": "Linux",
+        "stainless_arch": "x64",
+        "betas": "claude-code-20250219,oauth-2025-04-20",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for spec in clients.SPECS.values():
+        monkeypatch.delenv(spec.pin_variable, raising=False)
+        monkeypatch.delenv(spec.variable, raising=False)
+    monkeypatch.setenv("KEYPROXY_PROBE_DIR", str(tmp_path / "probe"))
+    clients._probe_bad_until.clear()
+    yield
+    clients._probe_bad_until.clear()
+
+
+def _write(folder: Path, value: dict[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "claude.json").write_text(json.dumps(value), encoding="utf-8")
+
+
+def test_a_complete_local_profile_is_used_whole(tmp_path: Path) -> None:
+    _write(tmp_path / "probe", {"schema": 1, "client": "claude", "fields": _profile()})
+    current = clients.profile("claude")
+    assert current["version"] == "2.1.339" and current["source"] == "probe"
+    assert current["stainless_runtime_version"] == "v26.13.0" and current["betas"] == "claude-code-20250219,oauth-2025-04-20"
+
+
+def test_an_incomplete_local_profile_is_ignored(tmp_path: Path) -> None:
+    _write(tmp_path / "probe", {"schema": 1, "client": "claude", "fields": {"version": "2.1.339", "betas": "x"}})
+    current = clients.profile("claude")
+    assert current["version"] != "2.1.339" and current["source"] == "default"
+
+
+def test_a_refused_local_profile_falls_back_for_an_hour(tmp_path: Path) -> None:
+    _write(tmp_path / "probe", {"schema": 1, "client": "claude", "fields": _profile()})
+    assert clients.profile("claude")["source"] == "probe"
+    clients.mark_probe_bad("claude")
+    current = clients.profile("claude")
+    assert current["source"] == "default" and current["version"] == clients.SPECS["claude"].defaults["version"]
+
+
+def test_the_probe_capture_yields_the_fields_the_proxy_needs() -> None:
+    captured = {
+        "headers": [
+            "Accept: application/json",
+            "User-Agent: claude-cli/2.1.339 (external, sdk-cli)",
+            "x-stainless-package-version: 0.129.0",
+            "x-stainless-runtime-version: v26.13.0",
+            "x-stainless-os: Linux",
+            "x-stainless-arch: x64",
+            "anthropic-beta: claude-code-20250219,oauth-2025-04-20",
+        ],
+        "body": "{}",
+    }
+    fields = probe.profile_from_capture(captured)
+    assert fields == _profile()
+    assert probe.profile_from_capture({"headers": ["User-Agent: something"]}) == {}
+
+
+def test_newest_version_accepts_the_file_layout_the_cli_uses(tmp_path: Path) -> None:
+    for version in ("2.1.331", "2.1.337", "2.1.339"):
+        (tmp_path / version).write_text("binary")
+    (tmp_path / "notes").write_text("not a version")
+    assert probe.newest_version(tmp_path) == "2.1.339"

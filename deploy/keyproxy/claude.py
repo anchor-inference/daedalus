@@ -63,6 +63,9 @@ _BETA_EFFORT = "effort-2025-11-24"
 _BETA_CACHE_TTL = "extended-cache-ttl-2025-04-11"
 _BETA_TOOL_SEARCH = "advanced-tool-use-2025-11-20"
 _BETA_CACHE_DIAGNOSIS = "cache-diagnosis-2026-04-07"
+_BETA_PER_TURN = "per-turn-control-2026-07-01"
+_BETA_MID_TOOL_CHANGES = "mid-conversation-tool-changes-2026-07-01"
+_BETA_TOOL_PROVENANCE = "tool-provenance-2026-10-26"
 _BETA_PROMPT_CACHE_SCOPE = "prompt-caching-scope-2026-01-05"
 _BETA_MID_SYSTEM = "mid-conversation-system-clear-at-2026-08-21"
 # The body attestation the CLI writes into its billing block. The CLI computes it with xxHash64 over a
@@ -363,6 +366,14 @@ def _filtered_betas(payload: dict[str, Any] | None = None) -> list[str]:
         if beta == _BETA_CACHE_DIAGNOSIS and not diagnostics:
             continue
         if beta == _BETA_EFFORT and not effort:
+            continue
+        # These describe features this proxy does not put on the wire: per-turn control, a tool set
+        # changed in the middle of a conversation, and provenance on a tool call. A profile measured
+        # from the CLI's own agent loop carries them because that loop uses the features; sending them
+        # without the body fields would be the same impossible combination as a new UA with old betas.
+        if beta in (_BETA_PER_TURN, _BETA_MID_TOOL_CHANGES):
+            continue
+        if beta == _BETA_TOOL_PROVENANCE and not tools:
             continue
         if beta == "claude-code-20250219" and "haiku" in model:
             continue

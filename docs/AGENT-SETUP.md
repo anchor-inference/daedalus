@@ -366,12 +366,20 @@ vendor may limit or block an account it judges to be using one elsewhere. This i
 otherwise; an API key is the safe route for an account that must not be lost. The app says so on first run and on the
 provider's card.
 
-The proxy ships one measured profile per imitated client. A signed profile feed lets a maintainer publish a new
-release's fields without rebuilding Daedalus: set `KEYPROXY_CLIENT_FEED` and `KEYPROXY_CLIENT_FEED_KEY` (an Ed25519
-public key, hex) in `keyproxy.env`. The feed is JSON `{"payload": {...}, "signature": "..."}`; the signature covers the
-payload serialized with sorted keys, compact separators and no ASCII escaping. Unknown fields, partial profiles and
-bad signatures are ignored whole. A version is only presented when every field it needs is known; a version alone is
-never mixed with a previous release's headers.
+The proxy ships one measured profile per imitated client. It can also learn the installed Claude Code CLI's shape
+locally: the `claude-probe` sidecar runs the CLI once with a fake token against a loopback TLS endpoint that presents
+itself as `api.anthropic.com`, reads the real first-party `/v1/messages` request, and writes the measured fields to a
+volume the key proxy reads. The sidecar has no provider secrets, no network, a read-only root and only the CLI's
+version directory mounted; the request never leaves the container. It re-measures when the installed CLI changes (and
+periodically), so updating `claude` on the host does not need a new Daedalus image. The binary must be a Linux build
+the container can execute; on a host where it is not available the built-in profile remains. This covers Claude Code;
+the Codex route still uses its built-in profile.
+
+A signed profile feed remains available for installations that prefer a published profile: set `KEYPROXY_CLIENT_FEED`
+and `KEYPROXY_CLIENT_FEED_KEY` (an Ed25519 public key, hex) in `keyproxy.env`. The feed is JSON
+`{"payload": {...}, "signature": "..."}`; the signature covers the payload serialized with sorted keys, compact
+separators and no ASCII escaping. Unknown fields, partial profiles and bad signatures are ignored whole. A version is
+only presented when every field it needs is known; a version alone is never mixed with a previous release's headers.
 
 A direct link's turn reads the chat's messages and nothing the host added to them: memory, the folder's notes, the board,
 the project's facts and side questions are taken out of what its model is sent, in that turn only.

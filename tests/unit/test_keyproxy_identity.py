@@ -157,3 +157,19 @@ def test_a_built_in_upstream_address_cannot_be_moved_by_the_bot(monkeypatch: Any
     monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "*")
     monkeypatch.setenv("KEYPROXY_KEY_DEEPSEEK", "the-key")
     assert not ({"claude", "codex", "grok", "opencode", "zai_coding", "minimax_plan", "kimi_coding"} & proxy.guest_upstreams())
+
+
+def test_a_probe_beta_list_is_filtered_to_the_body_features() -> None:
+    payload = {
+        "model": "claude-sonnet-5",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"name": "Read"}],
+        "diagnostics": {"previous_message_id": None},
+    }
+    betas = claude.request_betas(payload).split(",")
+    # The CLI's own agent loop uses per-turn control and mid-conversation tool changes; this proxy does
+    # not put their body fields on the wire, so the probe's copy of the list must not either.
+    assert "per-turn-control-2026-07-01" not in betas
+    assert "mid-conversation-tool-changes-2026-07-01" not in betas
+    assert "advanced-tool-use-2025-11-20" not in betas
+    assert "tool-provenance-2026-10-26" in betas and "cache-diagnosis-2026-04-07" in betas

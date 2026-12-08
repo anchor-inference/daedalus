@@ -188,7 +188,7 @@ export type KeyproxyClient = {
   label: string;
   logged_in: boolean | null;
   version: string;
-  source: "default" | "stored" | "installed" | "environment" | "feed";
+  source: "default" | "stored" | "installed" | "environment" | "feed" | "probe";
   pinned_by: string | null;
   latest: string | null;
   checked_at: number | null;

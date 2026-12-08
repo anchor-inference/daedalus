@@ -5414,6 +5414,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "keyproxy.clients.source.stored": { en: "updated from the app", ru: "обновлена из приложения" },
   "keyproxy.clients.source.installed": { en: "taken from the installed command-line tool", ru: "взята у установленной утилиты" },
   "keyproxy.clients.source.feed": { en: "from the signed release feed", ru: "из подписанного фида релизов" },
+  "keyproxy.clients.source.probe": { en: "measured from the installed CLI on this machine", ru: "снята с установленного CLI на этой машине" },
   "keyproxy.clients.source.pinned": { en: "pinned by {name}", ru: "закреплена переменной {name}" },
   "keyproxy.clients.out": { en: "{version} is out", ru: "вышла {version}" },
   "keyproxy.clients.current": { en: "up to date", ru: "актуальна" },

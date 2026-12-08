@@ -588,10 +588,13 @@ services:
       # of the models the agent lists in guest-models.json beside the database above.
       KEYPROXY_GUEST_SOCKET: /run/keyproxy-guest/guest.sock
       KEYPROXY_GUEST_UPSTREAMS: ${KEYPROXY_GUEST_UPSTREAMS:-*}
+      # The measured profile the Claude probe sidecar writes; read-only here.
+      KEYPROXY_PROBE_DIR: /run/keyproxy-probe
     volumes:
       - daedalus-state:/srv/state:ro
       - ${DAEDALUS_SECRETS_FILE:-../../daedalus-secrets/keyproxy.env}:/run/keyproxy/keyproxy.env
       - guest-model:/run/keyproxy-guest
+      - keyproxy-probe:/run/keyproxy-probe:ro
       # Subscriptions: the CLIs' logins, served as /codex/v1, /grok/v1 and /claude/v1.
       - ${DAEDALUS_HARNESS_HOME:-~}/.codex:/home/keyproxy/.codex
       - ${DAEDALUS_HARNESS_HOME:-~}/.grok:/home/keyproxy/.grok
@@ -601,6 +604,41 @@ services:
     # as host.docker.internal; this makes that name resolve to the Docker host.
     extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [keys]
+
+  # Measures the installed Claude Code CLI's real request shape, locally, and writes a profile the key
+  # proxy reads. It is a separate container on purpose: the key proxy holds the provider keys and must
+  # never run a vendor binary with them in reach. This one has no env_file, no network, a read-only
+  # root and only the CLI's version directory mounted; it drops to the operator uid before running the
+  # binary. The profile is the CLI's own first-party request, captured against a loopback TLS endpoint
+  # presenting itself as api.anthropic.com, so no request leaves the container.
+  claude-probe:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        BROWSER_GPU: ${BROWSER_GPU:-0}
+    image: daedalus:local
+    restart: unless-stopped
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    network_mode: none
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        install -d -o 1000 -g 1000 -m 0755 /run/keyproxy-probe
+        chown 1000:1000 /run/keyproxy-probe
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups /srv/venv/bin/python /opt/keyproxy/probe.py           --versions /claude/versions --out /run/keyproxy-probe/claude.json --interval 21600
+    environment:
+      HOME: /tmp
+      KEYPROXY_CLAUDE_VERSIONS_DIR: /claude/versions
+    volumes:
+      - ${DAEDALUS_HARNESS_HOME:-~}/.local/share/claude:/claude:ro
+      - keyproxy-probe:/run/keyproxy-probe
 
   # The only container that can talk to Docker. It rebuilds and replaces the agent container when
   # the supervisor drops a trigger file; the agent container itself never sees the docker socket.
@@ -673,3 +711,4 @@ volumes:
   guest-token:
   guest-front:
   guest-model:
+  keyproxy-probe:

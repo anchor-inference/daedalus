@@ -266,6 +266,10 @@ class _Hooks:
 _hooks = _Hooks()
 _latest: dict[str, dict[str, Any]] = {}
 """Per client: ``latest``, ``checked_at`` (wall clock), ``error``, ``failures`` and ``due`` (monotonic)."""
+PROBE_DIR_VARIABLE = "KEYPROXY_PROBE_DIR"
+PROBE_DIR_DEFAULT = "/run/keyproxy-probe"
+_probe_bad_until: dict[str, float] = {}
+"""A locally measured profile the server refused is ignored for an hour; the sidecar keeps its file."""
 _feed: dict[str, dict[str, dict[str, str]]] = {}
 """A signed release feed's profiles, by client then version; empty until one is verified."""
 _feed_state: dict[str, Any] = {"checked_at": None, "error": "", "due": 0.0}
@@ -385,6 +389,46 @@ def feed_status() -> dict[str, Any]:
     return {"checked_at": _feed_state.get("checked_at"), "error": _feed_state.get("error") or None, "clients": {name: sorted(versions) for name, versions in _feed.items()}}
 
 
+def probe_profile(name: str) -> dict[str, str]:
+    """The fields measured from the installed CLI by the probe sidecar, or ``{}``.
+
+    The file is written by a separate container with no provider secrets and no network; it names the
+    version it measured and every field this proxy already knows. A version without all of them is
+    ignored whole, exactly like a feed profile.
+    """
+    if time.monotonic() < _probe_bad_until.get(name, 0.0):
+        return {}
+    spec = SPECS[name]
+    folder = Path(str(_hooks.read().get(PROBE_DIR_VARIABLE) or os.environ.get(PROBE_DIR_VARIABLE) or PROBE_DIR_DEFAULT))
+    try:
+        data = json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != 1 or data.get("client") != name:
+        return {}
+    fields = _fields(data.get("fields"), spec)
+    version = fields.get("version", "")
+    if not version_key(version):
+        return {}
+    if not (set(spec.defaults) - {"version"}).issubset(fields):
+        return {}
+    return fields
+
+
+def probe_status() -> dict[str, Any]:
+    folder = Path(str(_hooks.read().get(PROBE_DIR_VARIABLE) or os.environ.get(PROBE_DIR_VARIABLE) or PROBE_DIR_DEFAULT))
+    out: dict[str, Any] = {"dir": str(folder), "clients": {}}
+    for name in SPECS:
+        fields = probe_profile(name)
+        out["clients"][name] = {"version": fields.get("version"), "measured": bool(fields)}
+    return out
+
+
+def mark_probe_bad(name: str) -> None:
+    """Ignore a measured profile the vendor just refused; the next sidecar write may try again."""
+    _probe_bad_until[name] = time.monotonic() + 3600.0
+
+
 def profile(name: str) -> dict[str, Any]:
     """The values in force for one client: every field, plus ``source`` saying where the version came from.
 
@@ -414,12 +458,17 @@ def profile(name: str) -> dict[str, Any]:
     for version in _feed.get(name, {}):
         if _feed_profile(name, version):
             candidates.append((version, "feed"))
+    local = probe_profile(name)
+    if local:
+        candidates.append((local["version"], "probe"))
     version, source = max(candidates, key=lambda pair: version_key(pair[0]))
     fields = dict(spec.defaults)
     if source == "stored":
         fields.update(saved_fields)
     elif source == "feed":
         fields.update(_feed_profile(name, version))
+    elif source == "probe":
+        fields.update(local)
     pin = env.get(spec.pin_variable, "").strip()
     if pin:
         version, source = pin, "environment"
@@ -595,6 +644,12 @@ async def verify(name: str, status: int, text: str = "") -> None:
     if name not in SPECS:
         return
     saved = stored(name)
+    refused = status == 426 or (status in (400, 401, 403) and _IDENTITY_REFUSAL.search(text or ""))
+    if refused and profile(name).get("source") == "probe":
+        # The measured profile itself was refused: stop presenting it and let the sidecar measure
+        # again. There is no "previous" to revert to, because no update was stored.
+        mark_probe_bad(name)
+        logger.warning("%s refused the locally measured profile; falling back for an hour", name)
     if not saved.get("pending"):
         return
     if status < 400:
@@ -605,7 +660,7 @@ async def verify(name: str, status: int, text: str = "") -> None:
                 current["verified_at"] = time.time()
                 _write(name, current)
         return
-    if status == 426 or (status in (400, 401, 403) and _IDENTITY_REFUSAL.search(text or "")):
+    if refused:
         try:
             await revert(name, reason=f"HTTP {status}: {(text or '').strip()[:160]}")
         except ClientError as exc:
@@ -629,6 +684,9 @@ __all__ = [
     "configure",
     "feed_status",
     "installed_grok_version",
+    "mark_probe_bad",
+    "probe_profile",
+    "probe_status",
     "newer",
     "profile",
     "revert",

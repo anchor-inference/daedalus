@@ -658,7 +658,7 @@ def ensure_claude_device_id() -> None:
 
 
 def clients_view() -> dict[str, Any]:
-    return {"writable": clients.writable(), "check_seconds": clients.CHECK_SECONDS, "feed": clients.feed_status(), "clients": [clients.view(name, logged_in(name)) for name in clients.SPECS]}
+    return {"writable": clients.writable(), "check_seconds": clients.CHECK_SECONDS, "feed": clients.feed_status(), "probe": clients.probe_status(), "clients": [clients.view(name, logged_in(name)) for name in clients.SPECS]}
 
 
 async def handle_clients(request: web.Request) -> web.Response:
