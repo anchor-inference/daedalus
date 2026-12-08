@@ -101,7 +101,7 @@ export function groupTools(tabs: readonly PanelTab[], context: PanelContext): { 
 }
 
 /** One file the Preview tab showed: where the bytes come from, and the lines an answer cited, if any. */
-export type PanelEntry = { base: string; path: string; lines?: string };
+export type PanelEntry = { base: string; path: string; lines?: string; dir?: boolean };
 
 export type PanelState = {
   /** The tab on screen, or null while the panel is closed. */
@@ -120,6 +120,11 @@ export type PanelState = {
   task: string | null;
   /** The canvas the Canvas tab has open in place of its list, or null for the list. */
   canvas: string | null;
+  /** The open file that is only being looked at: a single click in the Files tab opens it here, and
+   *  the next single click replaces it rather than adding a tab. Opening it on purpose (a double
+   *  click, Enter, a link) keeps it. Without this every file glanced at stayed a tab, and a minute of
+   *  browsing left a strip of twenty. */
+  preview?: PanelEntry | null;
 };
 
 export const PANEL_CLOSED: PanelState = { tab: null, open: [], stack: [], at: -1, expanded: false, sub: null, task: null, canvas: null };
@@ -183,6 +188,49 @@ export function openFile(s: PanelState, entry: PanelEntry): PanelState {
   return { ...openTab(s, "preview"), stack, at: stack.length - 1 };
 }
 
+/** A file glanced at: it takes the place of the file that was only being looked at, if there is one,
+ *  instead of joining the tabs. A file already open stays as it was, kept or not. */
+export function openPreview(s: PanelState, entry: PanelEntry): PanelState {
+  if (s.stack.some((e) => sameEntry(e, entry))) return showEntry(s, entry);
+  const glanced = s.preview && s.stack.some((e) => sameEntry(e, s.preview!)) ? s.preview : null;
+  const base = glanced ? closeEntry(s, glanced) : s;
+  return { ...openFile(base, entry), preview: entry };
+}
+
+/** The file that was only being looked at, kept: its tab stays when the next file is glanced at. */
+export function keepEntry(s: PanelState, entry: PanelEntry): PanelState {
+  return s.preview && sameEntry(s.preview, entry) ? { ...s, preview: null } : s;
+}
+
+/** Whether `entry` is the tab that the next glance replaces. */
+export function isGlance(s: PanelState, entry: PanelEntry): boolean {
+  return !!s.preview && sameEntry(s.preview, entry);
+}
+
+/** The step on screen swapped for another, in place: a folder's view walking into a subfolder or up
+ *  to its parent stays one tab, as a file manager's window does, rather than opening a tab per folder. */
+export function replaceCurrent(s: PanelState, entry: PanelEntry): PanelState {
+  if (s.at < 0) return openFile(s, entry);
+  const stack = s.stack.map((e, i) => (i === s.at ? entry : e));
+  return { ...s, stack, preview: s.preview && sameEntry(s.preview, s.stack[s.at]) ? entry : s.preview };
+}
+
+/** Every step showing a path, or a path under it, renamed: a file or a folder moved in the Files tab
+ *  keeps its tabs, now pointing at where it went. */
+export function renameEntries(s: PanelState, base: string, from: string, to: string): PanelState {
+  const move = (e: PanelEntry): PanelEntry => (e.base === base && (e.path === from || e.path.startsWith(`${from}/`)) ? { ...e, path: to + e.path.slice(from.length) } : e);
+  if (!s.stack.some((e) => move(e) !== e)) return s;
+  return { ...s, stack: s.stack.map(move), preview: s.preview ? move(s.preview) : s.preview };
+}
+
+/** Every step showing a path, or a path under it, closed: what was deleted has nothing left to show. */
+export function dropEntries(s: PanelState, base: string, paths: string[]): PanelState {
+  const gone = (e: PanelEntry) => e.base === base && paths.some((p) => e.path === p || e.path.startsWith(`${p}/`));
+  let next = s;
+  for (const entry of openEntries(s)) if (gone(entry)) next = closeEntry(next, entry);
+  return next;
+}
+
 /** A file opened next to the one on screen without taking its place: it joins the open files right after
  *  the current one, and the reader stays where they are. The Files tab's "Open beside" is this: in a wide
  *  panel the open files are tabs, and a reader comparing two files wants the second one a click away
@@ -216,7 +264,7 @@ export function closeEntry(s: PanelState, entry: PanelEntry): PanelState {
   if (stack.length === s.stack.length) return s;
   const onIt = isCurrent(s, entry);
   const at = stack.length === 0 ? -1 : onIt ? Math.max(0, Math.min(stack.length - 1, before - 1 < 0 ? 0 : before - 1)) : Math.min(stack.length - 1, before);
-  return { ...s, stack, at };
+  return { ...s, stack, at, preview: s.preview && sameEntry(s.preview, entry) ? null : s.preview };
 }
 
 /** Makes an open file the one on screen without growing the history: a click on its tab. */
@@ -248,12 +296,12 @@ export function currentEntry(s: PanelState): PanelEntry | null {
 }
 
 function sameEntry(a: PanelEntry, b: PanelEntry): boolean {
-  return a.base === b.base && a.path === b.path && (a.lines ?? "") === (b.lines ?? "");
+  return a.base === b.base && a.path === b.path && (a.lines ?? "") === (b.lines ?? "") && !!a.dir === !!b.dir;
 }
 
 // ── the route ────────────────────────────────────────────────────────────────────────────────
 
-export type PanelQuery = { tab: PanelTab; path: string | null; lines?: string; sub?: string | null; task?: string | null; canvas?: string | null };
+export type PanelQuery = { tab: PanelTab; path: string | null; dir?: boolean; lines?: string; sub?: string | null; task?: string | null; canvas?: string | null };
 
 /** What a link carries: the open tab, the previewed file, the subagent the Subagents tab shows, the
  *  task the Board tab has open, the canvas the Canvas tab has open.
@@ -264,18 +312,22 @@ export function readPanelQuery(query: URLSearchParams, tabs: readonly PanelTab[]
   const panel = query.get("panel");
   const which = isPanelTab(tab, tabs) ? tab : isPanelTab(panel, tabs) ? panel : null;
   if (!which) return null;
-  const path = query.get("path");
+  // A folder's view is written as its path with a slash after it ("src/", or "/" for the top), so a
+  // link to it opens the folder rather than asking for the folder's bytes as a file.
+  const raw = query.get("path");
+  const dir = !!raw && raw.endsWith("/");
+  const path = dir ? raw!.replace(/\/+$/, "") : raw;
   const lines = query.get("lines") ?? "";
   const sub = which === "subagents" ? query.get("sub") || null : null;
   const task = which === "board" ? query.get("task") || null : null;
   const canvas = which === "canvas" ? query.get("canvas") || null : null;
-  return { tab: which, path: path || null, ...(/^\d+(?:-\d+)?$/.test(lines) ? { lines } : {}), ...(which === "subagents" ? { sub } : {}), ...(which === "board" ? { task } : {}), ...(which === "canvas" ? { canvas } : {}) };
+  return { tab: which, path: dir ? path ?? "" : path || null, ...(dir ? { dir } : {}), ...(/^\d+(?:-\d+)?$/.test(lines) ? { lines } : {}), ...(which === "subagents" ? { sub } : {}), ...(which === "board" ? { task } : {}), ...(which === "canvas" ? { canvas } : {}) };
 }
 
 /** The query parameters the state writes; null for the ones to drop. */
 export function panelQuery(s: PanelState): Record<string, string | null> {
   const current = currentEntry(s);
-  return { panel: s.tab, path: s.tab === "preview" && current ? current.path : null, lines: s.tab === "preview" ? current?.lines ?? null : null, sub: s.tab === "subagents" ? s.sub : null, task: s.tab === "board" ? s.task : null, canvas: s.tab === "canvas" ? s.canvas : null, tab: null };
+  return { panel: s.tab, path: s.tab === "preview" && current ? (current.dir ? `${current.path}/` : current.path) : null, lines: s.tab === "preview" ? current?.lines ?? null : null, sub: s.tab === "subagents" ? s.sub : null, task: s.tab === "board" ? s.task : null, canvas: s.tab === "canvas" ? s.canvas : null, tab: null };
 }
 
 /** The state a route describes, over what the pane already holds: the tab from the link, the file
@@ -283,9 +335,9 @@ export function panelQuery(s: PanelState): Record<string, string | null> {
 export function applyPanelQuery(s: PanelState, q: PanelQuery | null, base: string): PanelState {
   if (!q) return closePanel(s);
   let next = q.tab === "subagents" ? openSubagent(s, q.sub ?? null) : q.tab === "board" ? openTask(s, q.task ?? null) : q.tab === "canvas" ? openCanvas(s, q.canvas ?? null) : openTab(s, q.tab);
-  if (q.path && (q.tab === "preview" || !currentEntry(next))) {
+  if (q.path !== null && (q.path || q.dir) && (q.tab === "preview" || !currentEntry(next))) {
     const current = currentEntry(next);
-    if (!current || current.path !== q.path || current.lines !== q.lines) next = openFile(next, { base, path: q.path, ...(q.lines ? { lines: q.lines } : {}) });
+    if (!current || current.path !== q.path || current.lines !== q.lines || !!current.dir !== !!q.dir) next = openFile(next, { base, path: q.path, ...(q.dir ? { dir: true } : {}), ...(q.lines ? { lines: q.lines } : {}) });
     if (q.tab !== "preview") next = openTab(next, q.tab);
   }
   return next;

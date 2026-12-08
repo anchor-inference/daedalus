@@ -1,0 +1,40 @@
+/* A folder opened as a tab: a thin bar (up, the count, hidden files, table or icons), then the
+   folder's files as a table a reader sorts by its column heads, or as icons. Rows share the tree's
+   look — the same height, the same chosen and dimmed states — so a file reads the same in both. */
+
+.folder-view { display:flex; flex-direction:column; flex:1; min-height:0; font-size:var(--fs-13); }
+.fv-bar { flex:none; display:flex; align-items:center; gap:4px; height:36px; padding:0 8px; border-bottom:1px solid var(--line); }
+.fv-count { color:var(--fg-3); font-size:var(--fs-12); margin-left:4px; }
+.fv-bar .iconbtn.on { color:var(--fg); }
+.fv-mode { display:inline-flex; gap:2px; padding:2px; border-radius:var(--radius-xs); background:var(--surface-2); }
+.fv-mode button { display:inline-grid; place-items:center; width:26px; height:22px; min-height:22px; padding:0; border:0; border-radius:4px; background:none; color:var(--fg-3); cursor:pointer; }
+.fv-mode button.on { background:var(--card); color:var(--fg); box-shadow:var(--shadow-xs); }
+
+.fv-body { --cols:minmax(160px, 1fr) minmax(90px, 140px) minmax(90px, 150px) 76px; position:relative; flex:1; min-height:0; overflow:auto; padding:0 8px 24px; outline:none; }
+.fv-body.drop-root { box-shadow:inset 0 0 0 1.5px var(--accent); background:color-mix(in srgb, var(--accent) 6%, transparent); }
+.fv-head { position:sticky; top:0; z-index:2; display:grid; grid-template-columns:var(--cols); align-items:center; height:30px; margin:0 -8px 2px; padding:0 8px; border-bottom:1px solid var(--line); background:var(--panel-bg, var(--bg)); }
+.fv-head button { justify-self:start; display:inline-flex; align-items:center; gap:4px; height:24px; min-height:24px; padding:0 6px; border:0; border-radius:var(--radius-xs); background:none; color:var(--fg-3); font-size:var(--fs-12); font-weight:500; cursor:pointer; }
+.fv-head button:hover { background:var(--hover); color:var(--fg); }
+.fv-head button.r { justify-self:end; }
+
+.fv-row { position:relative; display:grid; grid-template-columns:var(--cols); align-items:center; height:26px; padding-left:6px; border:1px solid transparent; border-radius:var(--radius-xs); color:var(--fg-2); cursor:default; user-select:none; }
+.fv-row:hover { background:var(--hover); color:var(--fg); }
+.fv-row.selected { background:var(--surface-3); border-color:var(--line); color:var(--fg); }
+.fv-row.dim { color:var(--fg-3); }
+.fv-row.cut { opacity:.5; }
+.fv-row.drop { background:color-mix(in srgb, var(--accent) 14%, transparent); border-color:var(--accent); }
+.fv-row.creating { display:flex; }
+.fv-c1 { display:flex; align-items:center; gap:8px; min-width:0; }
+.fv-c1 .folder-glyph, .fv-c1 > .ic { flex:none; color:var(--fg-3); }
+.fv-name { display:flex; min-width:0; }
+.fv-c { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:6px; color:var(--fg-3); font-size:var(--fs-12); }
+.fv-c.r { text-align:right; padding-right:8px; font-variant-numeric:tabular-nums; }
+.fv-row .explorer-name { flex:1; }
+.fv-row .explorer-name-error { left:30px; }
+
+.fv-icons { display:grid; grid-template-columns:repeat(auto-fill, minmax(104px, 1fr)); gap:4px; padding-top:8px; }
+.fv-icons .fv-row { display:flex; flex-direction:column; align-items:center; gap:6px; height:auto; padding:10px 6px 8px; text-align:center; }
+.fv-icons .fv-name { justify-content:center; max-width:100%; font-size:var(--fs-12); }
+.fv-thumb { display:grid; place-items:center; width:56px; height:56px; color:var(--fg-3); }
+.fv-thumb img { max-width:56px; max-height:56px; border-radius:4px; object-fit:contain; box-shadow:0 1px 4px rgba(0, 0, 0, .25); }
+.fv-icons .explorer-name { width:100%; flex:none; }

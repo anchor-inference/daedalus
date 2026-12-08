@@ -59,10 +59,10 @@ export async function reveal(target: RevealTarget): Promise<boolean> {
 }
 
 /** The capability and the label, for a component that offers the action; null when it must not. */
-export function useReveal(): { label: string; reveal: (target: RevealTarget) => Promise<boolean> } | null {
+export function useReveal(): { label: string; platform: RevealPlatform; reveal: (target: RevealTarget) => Promise<boolean> } | null {
   const { data } = useQuery<Capabilities>(ownerOnly("/api/capabilities"), { staleMs: 20000 });
   const capability = revealAvailable(data);
-  return capability ? { label: revealLabel(capability.platform), reveal } : null;
+  return capability ? { label: revealLabel(capability.platform), platform: capability.platform, reveal } : null;
 }
 
 /** The action as an icon button, or nothing where it must not be offered. */

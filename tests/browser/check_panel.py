@@ -86,7 +86,9 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     if not page.locator(".panel-toolbar button[aria-label='Back'][disabled]").count():
         problems.append("Back is enabled with one file in the history")
 
-    # A second file: Back returns to the first, Forward to the second.
+    # A second file: Back returns to the first, Forward to the second. A file opened with one click is
+    # only glanced at and the next glance takes its tab; kept (a double click on its tab), it stays.
+    page.locator(".panel-filetabs .file-tab").first.dblclick()
     page.locator(".panel-tab[data-tab='files']").click()
     page.wait_for_selector(".panel-files .filerow", timeout=5000)
     page.locator(".panel-files .filerow .title", has_text="PLAN.md").click()

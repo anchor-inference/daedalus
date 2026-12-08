@@ -20,6 +20,7 @@ import { Activity, LiveStore, RunFailure, Segment, SummaryItem, SystemNote, Tool
 import { mergeSpeeds, speedWords } from "../turnspeed";
 import { uiStep } from "../computerstep";
 import { Explorer } from "../explorerpanel";
+import { watchChanges } from "../fileops";
 import { DiffView } from "../previewparts";
 import { looksLikeDiff } from "../diff";
 import { KeptFiles, LineFigures, TurnFiles } from "../artifact";
@@ -1758,6 +1759,22 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     },
     [showInPanel],
   );
+  // A single click in the Files tab: the file takes the glanced tab's place instead of adding a tab.
+  const glanceFile = useCallback(
+    (src: PreviewSource) => {
+      const media = viewerTarget(src, panelFullNow.current);
+      if (media) return setGallery({ items: [media], index: 0 });
+      if ("file" in src) setPreview(src);
+      else panel.openPreview(src);
+    },
+    [panel.openPreview],
+  );
+  // A file renamed, moved or deleted in the Files tab or a folder's view takes its tabs with it.
+  const { renameEntries, dropEntries } = panel;
+  useEffect(() => watchChanges((change) => {
+    for (const [from, to] of change.moved) renameEntries(change.base, from, to);
+    if (change.removed.length) dropEntries(change.base, change.removed);
+  }), [renameEntries, dropEntries]);
 
   // What the conversation opens: the same, with the conversation's other media a swipe away. The
   // turns are read through a ref so the context, and with it every drawn turn, does not change with
@@ -2468,6 +2485,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           onPin={phone ? undefined : panel.togglePin}
           onShowEntry={panel.showEntry}
           onCloseEntry={panel.closeEntry}
+          onKeepEntry={panel.keepEntry}
+          onOpenEntry={openPreview}
+          onNavigateEntry={panel.replaceCurrent}
           onCloseTool={panel.closeTool}
           attention={waitingRequests.length || (questionsShown && waiting > 0) ? [...(waitingRequests.length ? ["approvals" as PanelTab] : []), ...(questionsShown && waiting > 0 ? ["questions" as PanelTab] : [])] : undefined}
           alongside={boardOffered && boardFigures.open > 0 ? ["board"] : undefined}
@@ -2549,7 +2569,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
               effort={effortText}
             />
           : undefined}
-          files={hasDetails && panelTabs.includes("files") ? <Explorer key={id} base={sessionBase(id)} rootPath={detail?.workspace} env={detail?.env} upload={!orchestrating} folders={paneFolders} home={detail?.folder_id} onPreview={openPreview} onOpenBeside={(src) => ("file" in src ? openPreview(src) : panel.openBeside(src))} toast={toast} refresh={filesGeneration} written={producedFiles(turns.at(-1)?.activity ?? []).filter((f) => f.how === "wrote").map((f) => { const place = placeOf(f.path, detail.workspace); return place && !place.folder ? place.rel : ""; })} /> : undefined}
+          files={hasDetails && panelTabs.includes("files") ? <Explorer key={id} base={sessionBase(id)} sessionId={id} rootPath={detail?.workspace} env={detail?.env} upload={!orchestrating} folders={paneFolders} home={detail?.folder_id} onPreview={glanceFile} onOpen={openPreview} onOpenFolder={(src) => panel.openFile({ ...src, dir: true })} onMention={orchestrating ? undefined : (text) => composer.current?.mention(text)} onOpenBeside={(src) => ("file" in src ? openPreview(src) : panel.openBeside(src))} toast={toast} refresh={filesGeneration} written={producedFiles(turns.at(-1)?.activity ?? []).filter((f) => f.how === "wrote").map((f) => { const place = placeOf(f.path, detail.workspace); return place && !place.folder ? place.rel : ""; })} /> : undefined}
           jobs={hasDetails ? <JobsTab sessionId={id} messages={detail.messages} onOpen={panel.openFile} onPreview={openPreview} openJob={jobOpen} onOpenJob={setJobOpen} /> : undefined}
         />
       ))}

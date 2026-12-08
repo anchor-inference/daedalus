@@ -24,6 +24,7 @@ import fnmatch
 import mimetypes
 import posixpath
 import re
+import secrets
 import shlex
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
@@ -33,6 +34,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
+from daedalus.extensions.api_pane_ops import Owner, Trash, case_only, paths_of, refuse_into, relative
 from daedalus.host.host_exec import PRELUDE, STDIN_CHUNK
 
 if TYPE_CHECKING:
@@ -451,6 +453,300 @@ class HostPane:
             first = False
             if not piece:
                 return
+
+    # -- changes: rename, copy, make, delete, restore -------------------------------------------
+    #
+    # Each change is a short bash program on the host, given its paths as arguments and never spliced
+    # into the text. A move is ``mv -n`` and its result is checked afterwards, so a name that appears in
+    # the instant after the check is not overwritten whichever way that ``mv`` reports a skip.
+
+    async def _held(self, paths: list[str]) -> None:
+        """400 unless every path, and the folder each sits in, resolves under the folder's real path.
+
+        The folder is checked as well as the path because the operations act on the entry itself: a
+        link in the middle of a path could otherwise carry the entry outside while its own target
+        points back in. One program run answers for all of them; a path that does not exist yet is
+        checked through its nearest existing parent.
+        """
+        probes = list(dict.fromkeys(p for path in paths for p in (path, posixpath.dirname(path)) if p != self.root))
+        answers = await self.reals([self.root, *probes])
+        real_root = self._found_root(answers[0])
+        for probe, real in zip(probes, answers[1:], strict=True):
+            if real is None:
+                await self.contained(probe)
+            elif not self.inside(real, real_root):
+                raise HTTPException(400, "path escapes the workspace")
+
+    async def _script(self, body: str, *args: str) -> tuple[int, str]:
+        """Run ``body`` on the host with ``args`` as ``$1…``; its exit code and its last line of output."""
+        script = PRELUDE + _HELPERS + body
+        result = await self._exec(["bash", "-c", script, "pane", *args], cwd=self.root, timeout=120.0)
+        if result.timed_out:
+            raise HTTPException(504, "the host took too long to make the change; it may be partly done")
+        lines = [line for line in (result.stdout or "").split("\n") if line.strip()]
+        return result.exit_code, lines[-1] if lines else ""
+
+    async def _probe_pair(self, s_rel: str, d_rel: str, *, moving: bool) -> tuple[str, str, bool, str]:
+        """The checks a rename and a copy share, as :func:`api_pane_ops._prepare` makes them locally: (source,
+        destination, whether only the case changes on a file system that ignores it, and the kind of
+        entry taking the destination, empty when it is free)."""
+        refuse_into(s_rel, d_rel)
+        source, dest = self.target(s_rel), self.target(d_rel)
+        await self._held([source, dest])
+        code, state = await self._script(_PROBE_PAIR, self.root, source, dest, "1" if case_only(s_rel, d_rel) else "0")
+        if code != 0:
+            raise HTTPException(502, f"the host could not check the paths: {state or 'no answer'}")
+        if state == "missing":
+            raise HTTPException(404, f"no such path: {s_rel}")
+        if state == "noparent":
+            raise HTTPException(404, f"the folder {posixpath.dirname(d_rel) or '.'} does not exist")
+        if state == "into":
+            raise HTTPException(400, "a folder cannot go inside itself")
+        if state == "holds":
+            raise HTTPException(400, f"{d_rel} holds {s_rel}, so it cannot be replaced by it")
+        if state == "same" and not moving:
+            raise HTTPException(400, "the source and the destination are the same file on this file system")
+        word, _, kind = state.partition(" ")
+        if word not in ("same", "taken", "free"):
+            raise HTTPException(502, f"the host could not check the paths: {state or 'no answer'}")
+        return source, dest, word == "same", kind if word == "taken" else ""
+
+    async def rename(self, src: Any, dst: Any, *, replace: bool, trash: Trash, owner: Owner) -> dict[str, Any]:
+        """:func:`api_pane_ops.rename` on the host: the same answers, the replaced entry trashed on the host."""
+        s_rel, d_rel = relative(src), relative(dst)
+        source, dest, _, taken = await self._probe_pair(s_rel, d_rel, moving=True)
+        if taken and not replace:
+            raise HTTPException(409, f"{d_rel} already exists; replace it, or choose another name")
+        answer: dict[str, Any] = {"path": d_rel}
+        if taken:
+            [answer["replaced"]] = await self._trash([(d_rel, dest, taken)], trash, owner)
+        interim = posixpath.join(posixpath.dirname(source), f".{posixpath.basename(source)}.{secrets.token_hex(4)}.renaming")
+        code, said = await self._script(_MOVE, source, dest, "1" if case_only(s_rel, d_rel) else "0", interim)
+        if code == 6:
+            raise HTTPException(409, f"{d_rel} already exists; replace it, or choose another name")
+        if code != 0:
+            raise HTTPException(502, f"the host could not move {s_rel}: {said or 'no answer'}")
+        return answer
+
+    async def copy(self, src: Any, dst: Any, *, replace: bool, trash: Trash, owner: Owner) -> dict[str, Any]:
+        """:func:`api_pane_ops.copy` on the host, by ``cp -a``: a folder whole, a symlink as a link."""
+        s_rel, d_rel = relative(src), relative(dst)
+        source, dest, _, taken = await self._probe_pair(s_rel, d_rel, moving=False)
+        if taken and not replace:
+            raise HTTPException(409, f"{d_rel} already exists; replace it, or choose another name")
+        answer: dict[str, Any] = {"path": d_rel}
+        if taken:
+            [answer["replaced"]] = await self._trash([(d_rel, dest, taken)], trash, owner)
+        code, said = await self._script(_COPY, source, dest)
+        if code == 6:
+            raise HTTPException(409, f"{d_rel} already exists; replace it, or choose another name")
+        if code != 0:
+            # Not removed here: the check and the copy are not one step on the host, and what stands at
+            # the destination after a failure might not be this copy's alone.
+            raise HTTPException(502, f"the host could not copy {s_rel}, and may have copied part of it: {said or 'no answer'}")
+        return answer
+
+    async def mkdir(self, rel: Any) -> dict[str, Any]:
+        """:func:`api_pane_ops.mkdir` on the host."""
+        clean = relative(rel)
+        target = self.target(clean)
+        await self._held([target])
+        code, said = await self._script(_MKDIR, target)
+        if code == 6:
+            raise HTTPException(409, f"{clean} already exists")
+        if code != 0:
+            raise HTTPException(409, f"could not make {clean} on the host: {said or 'no answer'}")
+        return {"path": clean}
+
+    async def create(self, rel: Any) -> dict[str, Any]:
+        """:func:`api_pane_ops.create` on the host, under the shell's noclobber."""
+        clean = relative(rel)
+        target = self.target(clean)
+        await self._held([target])
+        code, said = await self._script(_CREATE, target)
+        if code == 5:
+            raise HTTPException(404, f"the folder {posixpath.dirname(clean) or '.'} does not exist")
+        if code == 6:
+            raise HTTPException(409, f"{clean} already exists")
+        if code != 0:
+            raise HTTPException(502, f"could not make {clean} on the host: {said or 'no answer'}")
+        return {"path": clean}
+
+    async def _kinds(self, paths: list[str]) -> list[str]:
+        """What each path names — ``file``, ``dir``, ``link`` (dangling or not), or ``none`` — in one program run."""
+        result = await self._exec(["bash", "-c", PRELUDE + _HELPERS + _KINDS, "kinds", *paths], cwd=self.root)
+        kinds = [line for line in (result.stdout or "").split("\n") if line in ("file", "dir", "link", "none")]
+        if result.exit_code != 0 or len(kinds) != len(paths):
+            raise HTTPException(502, f"the host could not check the paths: {(result.stdout or '').strip()[-300:] or 'no answer'}")
+        return kinds
+
+    async def delete(self, paths: Any, *, permanent: bool, trash: Trash, owner: Owner) -> dict[str, Any]:
+        """:func:`api_pane_ops.delete` on the host: every path checked first, then trashed on the host or removed."""
+        rels = paths_of(paths)
+        targets = [self.target(rel) for rel in rels]
+        await self._held(targets)
+        kinds = await self._kinds(targets)
+        for rel, kind in zip(rels, kinds, strict=True):
+            if kind == "none":
+                raise HTTPException(404, f"no such path: {rel}")
+        if permanent:
+            code, said = await self._script(_REMOVE, *targets)
+            if code != 0:
+                raise HTTPException(502, f"the host could not remove everything asked: {said or 'no answer'}")
+            return {"deleted": rels}
+        return {"trashed": await self._trash(list(zip(rels, targets, kinds, strict=True)), trash, owner)}
+
+    async def _trash(self, items: list[tuple[str, str, str]], trash: Trash, owner: Owner) -> list[dict[str, str]]:
+        """Move each (rel, host path, kind) into the host's trash, its metadata into the local one.
+
+        The metadata is written first and dropped again for every item the host did not take, so no
+        entry is listed whose item is not there; the host's own expired entries are swept by the same
+        program, since the local sweep cannot reach them.
+        """
+        made = [(trash.new(owner, rel, kind, host=True)[0], rel, path) for rel, path, kind in items]
+        args = [str(int(trash.days * 24 * 60))]
+        for entry_id, _, path in made:
+            args += [entry_id, path]
+        result = await self._exec(["bash", "-c", PRELUDE + _HELPERS + _TRASH, "trash", *args], cwd=self.root, timeout=120.0)
+        moved = {line[3:] for line in (result.stdout or "").split("\n") if line.startswith("ok ")}
+        for entry_id, _, _ in made:
+            if entry_id not in moved:
+                trash.drop(entry_id)
+        if len(moved) != len(made):
+            done = f"; {len(moved)} of them went to the trash before it" if moved else ""
+            raise HTTPException(502, f"the host could not move everything to the trash: {(result.stdout or '').strip()[-300:] or 'no answer'}{done}")
+        return [{"id": entry_id, "path": rel} for entry_id, rel, _ in made]
+
+    async def restore(self, ids: Any, *, trash: Trash, owner: Owner) -> dict[str, Any]:
+        """:func:`api_pane_ops.restore` on the host: the items come back from the host's trash with ``mv -n``."""
+        metas = trash.owned(ids, owner, host=True)
+        rels = [relative(meta["path"]) for meta in metas]
+        if len(set(rels)) != len(rels):
+            raise HTTPException(409, "two of these were trashed from the same path; restore one at a time")
+        targets = [self.target(rel) for rel in rels]
+        await self._held(targets)
+        flags = await self._script_flags(_RESTORE_PROBE, [arg for meta, path in zip(metas, targets, strict=True) for arg in (meta["id"], path)], len(metas))
+        for rel, (in_trash, taken) in zip(rels, flags, strict=True):
+            if not in_trash:
+                raise HTTPException(404, f"{rel} is no longer in the trash")
+            if taken:
+                raise HTTPException(409, f"{rel} exists again; move it away before restoring the one in the trash")
+        args: list[str] = []
+        for meta, path in zip(metas, targets, strict=True):
+            args += [meta["id"], path]
+        result = await self._exec(["bash", "-c", PRELUDE + _HELPERS + _RESTORE, "restore", *args], cwd=self.root, timeout=120.0)
+        back = {line[3:] for line in (result.stdout or "").split("\n") if line.startswith("ok ")}
+        for meta in metas:
+            if meta["id"] in back:
+                trash.drop(meta["id"])
+        if len(back) != len(metas):
+            raise HTTPException(502, f"the host could not restore everything asked: {(result.stdout or '').strip()[-300:] or 'no answer'}")
+        return {"restored": rels}
+
+    async def _script_flags(self, body: str, args: list[str], count: int) -> list[tuple[bool, bool]]:
+        result = await self._exec(["bash", "-c", PRELUDE + _HELPERS + body, "probe", *args], cwd=self.root)
+        pairs = [line for line in (result.stdout or "").split("\n") if re.fullmatch(r"[01] [01]", line)]
+        if result.exit_code != 0 or len(pairs) != count:
+            raise HTTPException(502, f"the host could not check the trash: {(result.stdout or '').strip()[-300:] or 'no answer'}")
+        return [(pair[0] == "1", pair[2] == "1") for pair in pairs]
+
+
+_HELPERS = (
+    'exists() { [ -e "$1" ] || [ -L "$1" ]; }\n'
+    'TRASH="${XDG_DATA_HOME:-$HOME/.local/share}/daedalus/trash"\n'
+)
+"""What every change program starts with: an entry test that counts a dangling link, which ``-e``
+alone does not, and the host's trash, in the place the desktop's own trash keeps its data."""
+
+_PROBE_PAIR = (
+    'root=$1 src=$2 dst=$3 case_only=$4\n'
+    # Whether $2 is the folder $1 or inside it, by the file system's identity (``-ef``), walking up
+    # to the root: a link or a name in another case is seen through where the spelling is not.
+    'under() { p=$2; while :; do [ "$p" -ef "$1" ] && return 0; [ "$p" = "$root" ] && return 1;'
+    ' case "$p" in /|.) return 1;; esac; p=$(dirname -- "$p"); done; }\n'
+    'exists "$src" || { echo missing; exit 0; }\n'
+    '[ -d "$(dirname -- "$dst")" ] || { echo noparent; exit 0; }\n'
+    'if [ -d "$src" ] && [ ! -L "$src" ] && under "$src" "$(dirname -- "$dst")"; then echo into; exit 0; fi\n'
+    'if exists "$dst"; then\n'
+    '  if [ "$case_only" = 1 ] && [ ! -L "$src" ] && [ "$src" -ef "$dst" ]; then echo same; exit 0; fi\n'
+    '  if [ -d "$dst" ] && [ ! -L "$dst" ] && under "$dst" "$(dirname -- "$src")"; then echo holds; exit 0; fi\n'
+    '  if [ -L "$dst" ]; then echo taken link; elif [ -d "$dst" ]; then echo taken dir; else echo taken file; fi; exit 0\n'
+    'fi\n'
+    'echo free\n'
+)
+
+_MOVE = (
+    'src=$1 dst=$2 via=$3 interim=$4\n'
+    'if [ "$via" = 1 ]; then\n'
+    # A change of case alone goes through a temporary name: a file system that ignores case sees the
+    # destination as the source and would do nothing. Where case does count and a second name for the
+    # same file stands there, the source is put back and the rename refused.
+    '  mv -n -- "$src" "$interim" || exit 9\n'
+    '  if exists "$dst"; then mv -n -- "$interim" "$src"; exit 6; fi\n'
+    '  mv -n -- "$interim" "$dst" || { mv -n -- "$interim" "$src"; exit 9; }\n'
+    '  if exists "$interim"; then mv -n -- "$interim" "$src"; exit 6; fi\n'
+    '  exit 0\n'
+    'fi\n'
+    'exists "$dst" && exit 6\n'
+    'if ! mv -n -- "$src" "$dst"; then exists "$dst" && exit 6; exit 9; fi\n'
+    'exists "$src" && exit 6\n'
+    'exit 0\n'
+)
+
+_COPY = (
+    'src=$1 dst=$2\n'
+    'exists "$dst" && exit 6\n'
+    'cp -a -- "$src" "$dst" || exit 9\n'
+)
+
+_MKDIR = (
+    'exists "$1" && exit 6\n'
+    'mkdir -p -- "$1" || exit 9\n'
+)
+
+_CREATE = (
+    '[ -d "$(dirname -- "$1")" ] || exit 5\n'
+    'exists "$1" && exit 6\n'
+    'set -C\n'
+    ': > "$1" || { exists "$1" && exit 6; exit 9; }\n'
+)
+
+_KINDS = 'for p in "$@"; do if [ -L "$p" ]; then echo link; elif [ -d "$p" ]; then echo dir; elif [ -e "$p" ]; then echo file; else echo none; fi; done\n'
+
+_REMOVE = 'for p in "$@"; do rm -rf -- "$p" || exit 9; done\n'
+
+_TRASH = (
+    'minutes=$1; shift\n'
+    'mkdir -p -- "$TRASH" || exit 9\n'
+    'find "$TRASH" -mindepth 1 -maxdepth 1 -type d -mmin "+$minutes" -exec rm -rf -- {} + 2>/dev/null\n'
+    'while [ $# -ge 2 ]; do\n'
+    '  id=$1 p=$2; shift 2\n'
+    '  mkdir -- "$TRASH/$id" || exit 9\n'
+    '  mv -n -- "$p" "$TRASH/$id/item" || exit 9\n'
+    '  if exists "$p" || ! exists "$TRASH/$id/item"; then exit 9; fi\n'
+    '  echo "ok $id"\n'
+    'done\n'
+)
+
+_RESTORE_PROBE = (
+    'while [ $# -ge 2 ]; do\n'
+    '  if exists "$TRASH/$1/item"; then a=1; else a=0; fi\n'
+    '  if exists "$2"; then b=1; else b=0; fi\n'
+    '  echo "$a $b"; shift 2\n'
+    'done\n'
+)
+
+_RESTORE = (
+    'while [ $# -ge 2 ]; do\n'
+    '  id=$1 p=$2; shift 2\n'
+    '  exists "$p" && exit 6\n'
+    '  mkdir -p -- "$(dirname -- "$p")" || exit 9\n'
+    '  mv -n -- "$TRASH/$id/item" "$p" || exit 9\n'
+    '  exists "$TRASH/$id/item" && exit 6\n'
+    '  rmdir -- "$TRASH/$id" 2>/dev/null\n'
+    '  echo "ok $id"\n'
+    'done\n'
+)
 
 
 __all__ = ["HostPane", "content_disposition", "parse_range"]

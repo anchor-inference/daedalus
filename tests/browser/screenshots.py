@@ -37,6 +37,7 @@ from api_stub import (  # noqa: E402
     ATTACHED_PRESENTATION,
     CALENDAR,
     DEFAULT_APP,
+    FILE_OPS,
     FILE_TEXT,
     FOCUS_WORDS,
     GATES,
@@ -60,6 +61,7 @@ from api_stub import (  # noqa: E402
     create_session,
     expect_app,
     file_entries,
+    file_op,
     file_search,
     folders,
     fulfil_shared,
@@ -1330,6 +1332,10 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         if tail == "subagents" and request.method == "GET":
             # Its helpers, drawn under the conversation: one at work on the operator's machine, one done in the container.
             return respond(route, {"subagents": ATLAS.helpers()})
+    if request.method == "POST" and rel.startswith("/api/sessions/") and "/files/" in rel and rel.rsplit("/", 1)[-1] in FILE_OPS:
+        # The Files tab's writes, done to the stub's files so the tree shows what they did.
+        answer = file_op(rel.rsplit("/", 1)[-1], json.loads(request.post_data or "{}"))
+        return respond(route, answer[1], status=answer[0])
     if request.method != "GET":
         return respond(route, {"ok": True})
     if rel == "/api/events" and getattr(stub, "events", ""):

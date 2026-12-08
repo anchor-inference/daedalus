@@ -54,7 +54,11 @@ const SAME_IN_BOTH = [
   "composer.yagni",
   // A multiplier is written the same way in both languages.
   "disk.limit.times",
+  "files.renamed",
   "fmt.cron.utc",
+  "folderview.kind.json",
+  "folderview.kind.markdown",
+  "folderview.kind.pdf",
   // A CLI's own words for the account it is signed in with, and a dash where it is not installed.
   "harness.signin.absent",
   "harness.signin.as",

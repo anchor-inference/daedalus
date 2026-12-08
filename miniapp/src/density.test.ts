@@ -269,6 +269,9 @@ const CONTENT_BOXES = [
   { selector: ".html-frame", property: "min-height", max: 400 },
   // A note card's picture and the card-shaped placeholders the Notes tab shows while it loads.
   { selector: ".note-thumb", property: "height", max: 52 },
+  // A folder's view drawn as icons: each file a 56 px picture or glyph over its name, as a file
+  // manager's icon view draws it; the table view keeps the tree's 26 px rows.
+  { selector: ".fv-thumb", property: "height", max: 56 },
   // A file of the notes is the large 48 px row of a list of tools; the strip that says what is wrong
   // with a note is a row and a half, the editor's foot a row of small print, a message's attached file
   // the design's 52 px card, and an empty list's mark the one 48 px square.

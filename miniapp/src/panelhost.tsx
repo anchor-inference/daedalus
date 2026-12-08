@@ -7,7 +7,7 @@
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { Sheet, toast as statusToast, useLayer } from "./ui/dialogs";
+import { Sheet, toast as statusToast, useLayer, type MenuItem } from "./ui/dialogs";
 import { OverflowMenu, Popover } from "./ui/primitives";
 import { useEdgeFade, useMoreBelow, useWheelSideways } from "./edgefade";
 import { Icon, IconName } from "./icons";
@@ -35,6 +35,12 @@ import {
   isCurrent,
   openBeside,
   openEntries,
+  openPreview,
+  keepEntry,
+  isGlance,
+  replaceCurrent,
+  renameEntries,
+  dropEntries,
   readPanelPinned,
   rememberPanelPinned,
   showEntry,
@@ -64,6 +70,9 @@ import { t } from "./i18n";
 import { SnapshotButton } from "./annotate/Annotate";
 import { previewSnapshot } from "./annotate/source";
 import { fileIcon } from "./artifact";
+import { FolderGlyph, rowIcon, usePaneInfo } from "./filemenu";
+import { FolderView } from "./folderview";
+import { openContextMenu } from "./ui/context-menu";
 import { SPLIT_DEFAULT, clampSplit, readSplit, splitAt, writeSplit } from "./sidechat/layout";
 import "./panel.css";
 
@@ -114,6 +123,11 @@ export type PanelHostProps = {
   /** The open files' tabs: show one, close one. */
   onShowEntry?: (entry: PanelEntry) => void;
   onCloseEntry?: (entry: PanelEntry) => void;
+  /** The glanced tab kept: a double click on it. */
+  onKeepEntry?: (entry: PanelEntry) => void;
+  /** A file opened to keep from a folder's view, and the folder's view walking to another folder in its own tab. */
+  onOpenEntry?: (entry: PanelEntry) => void;
+  onNavigateEntry?: (entry: PanelEntry) => void;
   /** Where the panel is, for the tab a tool's close falls back to. */
   context?: PanelContext;
   /** Desktop: a side chat docked in the panel's lower part (sidechat/SideChats.tsx draws into `slot`), or
@@ -488,7 +502,8 @@ function Toolbar(props: HostProps) {
         {crumbs.length > 0 && <span className="crumb last"><span className="sep">›</span><FileName name={crumbs[crumbs.length - 1]} /></span>}
         {!entry && <span className="sub">{t("panel.preview.none")}</span>}
       </div>
-      {entry && (
+      {entry && <RevealCurrent entry={entry} />}
+      {entry && !entry.dir && (
         <a className="iconbtn small" href={html ? downloadUrl({ ...entry, path: html.path.split("#")[0] }) : downloadUrl(entry)} target="_blank" rel="noreferrer" aria-label={t("panel.opennew")} title={t("panel.opennew")}><Icon name="external" size={16} /></a>
       )}
       {entry && (local.info?.kind === "html" || local.info?.kind === "image") && !local.info.loading && (
@@ -497,12 +512,20 @@ function Toolbar(props: HostProps) {
           frame: document.getElementById(`${local.ids}-body`)?.querySelector(".html-frame")?.getBoundingClientRect() ?? null,
         })} />
       )}
-      {entry && <a className="iconbtn small" href={downloadUrl(html ? { ...entry, path: html.path.split("#")[0] } : entry)} download={entry.path.split("/").pop()} aria-label={t("common.download")} title={t("common.download")}><Icon name="download" size={16} /></a>}
-      {!sheet && (
+      {entry && !entry.dir && <a className="iconbtn small" href={downloadUrl(html ? { ...entry, path: html.path.split("#")[0] } : entry)} download={entry.path.split("/").pop()} aria-label={t("common.download")} title={t("common.download")}><Icon name="download" size={16} /></a>}
+      {!sheet && !entry?.dir && (
         <button className={`iconbtn small ${local.narrow ? "on" : ""}`} aria-pressed={local.narrow} onClick={local.toggleNarrow} aria-label={t("panel.phonewidth")} title={t("panel.phonewidth")}><Icon name="phone" size={16} /></button>
       )}
     </div>
   );
+}
+
+/** "Show in Explorer" for the file or folder on screen, where the tree that shows its folder says the
+ *  operator's own file manager can be reached. */
+function RevealCurrent({ entry }: { entry: PanelEntry }) {
+  const pane = usePaneInfo(entry.base);
+  if (!pane?.reveal) return null;
+  return <button type="button" className="iconbtn small" onClick={() => pane.reveal!.run(entry.path)} aria-label={pane.reveal.label} title={pane.reveal.label}><Icon name="folder" size={16} /></button>;
 }
 
 /** Whether the panel draws the tree and the open files side by side: a panel wide enough for both, on
@@ -516,10 +539,13 @@ function splitOf({ state, files, sheet, local }: HostProps): boolean {
 /** The open files as tabs over the viewer, each closable. Shown on Preview and in the wide view; the
  *  history behind Back and Forward still holds every step, the tabs are its files once each. */
 function FileTabs(props: HostProps) {
-  const { state, onShowEntry, onCloseEntry } = props;
+  const { state, onShowEntry, onCloseEntry, onKeepEntry } = props;
   const entries = openEntries(state);
   const strip = useRef<HTMLDivElement>(null);
   useEdgeFade(strip, state.at);
+  // A plain wheel scrolls the open files sideways, as it does the panel's own tabs. The strip had only
+  // the edge fade, and a mouse without a sideways wheel reached a hidden tab only with Shift held.
+  useWheelSideways(strip);
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>(".file-tab.on")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [state.at]);
@@ -537,23 +563,54 @@ function FileTabs(props: HostProps) {
       e.preventDefault();
     }
   };
+  const nameOf = (entry: PanelEntry) => entry.path.split("/").pop() || (entry.dir ? t("files.top") : entry.path);
+  const closeAll = (keep: PanelEntry | null, from = 0) => { for (const other of entries.slice(from)) if (other !== keep) onCloseEntry?.(other); };
+  const tabMenu = (entry: PanelEntry, at: number): MenuItem[] => [
+    ...(onCloseEntry ? [
+      { label: t("panel.files.closeone"), icon: "close" as const, onSelect: () => onCloseEntry(entry) },
+      { label: t("panel.files.closeothers"), disabled: entries.length < 2, onSelect: () => closeAll(entry) },
+      { label: t("panel.files.closeright"), disabled: at === entries.length - 1, onSelect: () => closeAll(null, at + 1) },
+      { label: t("panel.files.closeall"), onSelect: () => closeAll(null) },
+    ] : []),
+    ...(onKeepEntry && isGlance(state, entry) ? ["-" as const, { label: t("panel.files.keep"), icon: "pin" as const, onSelect: () => onKeepEntry(entry) }] : []),
+  ];
+  // Names that two open files share say which folder each is in, as an editor's tabs do.
+  const twice = new Set(entries.map(nameOf).filter((name, i, all) => all.indexOf(name) !== i));
   return (
+    <div className="panel-filetabs-row">
     <div ref={strip} className="panel-filetabs" role="tablist" aria-label={t("panel.files.open")} onKeyDown={onKey}>
-      {entries.map((entry) => {
+      {entries.map((entry, at) => {
         const on = isCurrent(state, entry);
-        const name = entry.path.split("/").pop() || entry.path;
+        const name = nameOf(entry);
+        const glance = isGlance(state, entry);
         return (
-          <div key={`${entry.base}:${entry.path}:${entry.lines ?? ""}`} className={`file-tab ${on ? "on" : ""}`} title={entry.path}>
+          <div key={`${entry.base}:${entry.path}:${entry.lines ?? ""}:${entry.dir ? "d" : ""}`} className={`file-tab ${on ? "on" : ""} ${glance ? "glance" : ""}`} title={glance ? t("panel.files.glance", { path: entry.path }) : entry.path}
+            onContextMenu={(e) => { e.preventDefault(); openContextMenu({ x: e.clientX, y: e.clientY, items: tabMenu(entry, at), owner: e.currentTarget as HTMLElement }); }}
+            onDoubleClick={() => { if (glance) onKeepEntry?.(entry); }}>
             <button role="tab" aria-selected={on} tabIndex={on ? 0 : -1} className="file-tab-name" onClick={() => onShowEntry(entry)} onAuxClick={(e) => { if (e.button === 1 && onCloseEntry) { e.preventDefault(); onCloseEntry(entry); } }}>
-              <Icon name={fileIcon(name)} size={14} />
+              {entry.dir ? <FolderGlyph size={14} /> : <Icon name={rowIcon(name)} size={14} />}
               <span className="truncate">{name}{entry.lines ? `:${entry.lines}` : ""}</span>
+              {twice.has(name) && entry.path.includes("/") && <span className="file-tab-dir">{entry.path.split("/").slice(-2, -1)[0]}</span>}
             </button>
             {onCloseEntry && <button className="file-tab-close" tabIndex={-1} aria-label={t("panel.files.close", { name })} title={t("panel.files.close", { name })} onClick={() => onCloseEntry(entry)}><Icon name="close" size={12} /></button>}
           </div>
         );
       })}
     </div>
+    {entries.length > 1 && <OverflowMenu className="panel-filetabs-all" small icon="chevron" label={t("panel.files.all")} items={[
+      { group: t("panel.files.count", { n: entries.length }) },
+      ...entries.map((entry) => ({ label: nameOf(entry), hint: entry.path, checked: isCurrent(state, entry), onSelect: () => onShowEntry(entry) })),
+      ...(onCloseEntry ? ["-" as const, { label: t("panel.files.closeall"), icon: "close" as const, onSelect: () => closeAll(null) }] : []),
+    ]} />}
+    </div>
   );
+}
+
+/** What a tab shows: a file in the viewer, or a folder as a file manager's window does. */
+function EntryView(props: HostProps & { entry: PanelEntry }) {
+  const { entry, local, onOpenEntry, onNavigateEntry } = props;
+  if (entry.dir) return <FolderView key={`${entry.base}:${entry.path}:${local.gen}`} base={entry.base} path={entry.path} onOpen={(src) => onOpenEntry?.(src)} onNavigate={(path) => onNavigateEntry?.({ base: entry.base, path, dir: true })} />;
+  return <Viewer key={`${entry.base}:${entry.path}:${entry.lines ?? ""}:${local.gen}`} src={entry as PreviewSource} onInfo={local.setInfo} onNavigation={local.setNav} className="panel-viewer" />;
 }
 
 function Body(props: HostProps) {
@@ -587,9 +644,9 @@ function Body(props: HostProps) {
         <div className="panel-beside">
           <FileTabs {...props} />
           <Toolbar {...props} />
-          {entry ? <Viewer key={`${entry.base}:${entry.path}:${entry.lines ?? ""}:${local.gen}`} src={entry as PreviewSource} onInfo={local.setInfo} onNavigation={local.setNav} className="panel-viewer" /> : <div className="empty">{t("panel.preview.empty")}</div>}
+          {entry ? <EntryView {...props} entry={entry} /> : <div className="empty">{t("panel.preview.empty")}</div>}
         </div>
-      ) : state.tab === "preview" && (entry ? <Viewer key={`${entry.base}:${entry.path}:${entry.lines ?? ""}:${local.gen}`} src={entry as PreviewSource} onInfo={local.setInfo} onNavigation={local.setNav} className="panel-viewer" /> : <div className="empty">{t("panel.preview.empty")}</div>)}
+      ) : state.tab === "preview" && (entry ? <EntryView {...props} entry={entry} /> : <div className="empty">{t("panel.preview.empty")}</div>)}
       {state.tab === "jobs" && props.jobs}
       {state.tab && props.pages?.[state.tab]}
     </div>
@@ -619,6 +676,15 @@ export type PanelControls = {
   openBeside: (entry: PanelEntry) => void;
   showEntry: (entry: PanelEntry) => void;
   closeEntry: (entry: PanelEntry) => void;
+  /** A file glanced at from the Files tab: it takes the glanced tab's place rather than adding one. */
+  openPreview: (entry: PanelEntry) => void;
+  /** The glanced tab kept, as a double click on it or on its file does. */
+  keepEntry: (entry: PanelEntry) => void;
+  /** The tab on screen shows another path: a folder's view walking in or up. */
+  replaceCurrent: (entry: PanelEntry) => void;
+  /** Tabs follow a file or folder that was renamed or moved, and close for one that was deleted. */
+  renameEntries: (base: string, from: string, to: string) => void;
+  dropEntries: (base: string, paths: string[]) => void;
   /** Whether the panel opens in every chat on this device, and the switch for it. */
   pinned: boolean;
   togglePin: () => void;
@@ -661,6 +727,8 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
   atRef.current = at;
   const commit = useCallback(
     (next: PanelState, push = false) => {
+      // Read again by the next command before React renders: "Close others" closes tab after tab.
+      stateRef.current = next;
       setState(next);
       rememberPanel(next, undefined, context);
       if (!route) return;
@@ -733,10 +801,19 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
     openFile: useCallback(
       (entry: PanelEntry) => {
         const s = stateRef.current;
-          commit(openFile(s, entry), s.tab === null);
+        // Opened on purpose, so it is kept: a file that was only glanced at becomes a tab of its own.
+        commit(keepEntry(openFile(s, entry), entry), s.tab === null);
       },
       [commit],
     ),
+    openPreview: useCallback((entry: PanelEntry) => {
+      const s = stateRef.current;
+      commit(openPreview(s, entry), s.tab === null);
+    }, [commit]),
+    keepEntry: useCallback((entry: PanelEntry) => commit(keepEntry(stateRef.current, entry)), [commit]),
+    replaceCurrent: useCallback((entry: PanelEntry) => commit(replaceCurrent(stateRef.current, entry)), [commit]),
+    renameEntries: useCallback((base: string, from: string, to: string) => commit(renameEntries(stateRef.current, base, from, to)), [commit]),
+    dropEntries: useCallback((base: string, paths: string[]) => commit(dropEntries(stateRef.current, base, paths)), [commit]),
     openBeside: useCallback(
       (entry: PanelEntry) => {
         const s = stateRef.current;

@@ -97,6 +97,8 @@ _SID = r"(?P<sid>[A-Za-z0-9_-]{1,64})"
 _S = rf"/api/sessions/{_SID}"
 _PART = r"[A-Za-z0-9_.:-]{1,200}"
 _ID = r"[A-Za-z0-9_-]{1,80}"
+_FILE_CHANGES = r"(?:upload|rename|copy|mkdir|create|delete|restore)"
+"""What the Files tab does to a folder, as the last part of its address."""
 
 SESSION = "session"
 """Names the link's session by ``sid``."""
@@ -166,8 +168,10 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("GET", _S + f"/folders/{_ID}/download", SESSION),
         ("POST", _S + "/messages", SESSION),
         ("POST", _S + "/upload", SESSION),
-        ("POST", _S + "/files/upload", SESSION),
-        ("POST", _S + f"/folders/{_ID}/files/upload", SESSION),
+        # The Files tab's own hands on the folder: an upload, and the changes beside it, each obeying the
+        # link's ``files`` setting below exactly as an upload does.
+        ("POST", _S + f"/files/{_FILE_CHANGES}", SESSION),
+        ("POST", _S + f"/folders/{_ID}/files/{_FILE_CHANGES}", SESSION),
         ("POST", _S + "/stop", SESSION),
         ("POST", _S + "/answer", SESSION),
         ("POST", _S + "/retry", SESSION),
@@ -262,10 +266,11 @@ A message sent with files (``upload``) starts a turn as a plain one does, and wa
 until it was listed here; a voice note is a call of the speech service, which may cost."""
 FOLDER_READS = re.compile(_S + rf"(/folders/{_ID})?/(files|files/grep|files/search|download)")
 """The Files tab's reads of the session's folders: refused when the link's ``files`` is ``none``."""
-FOLDER_WRITES = re.compile(_S + rf"(/folders/{_ID})?/files/upload")
-"""The Files tab's uploads into the session's folders: refused unless the link's ``files`` is ``all``. A
-message's own attachments (``…/upload``) are not among them: they land in the conversation's inbox under
-names of their own, replace nothing of what is there, and are the message the visitor came to send."""
+FOLDER_WRITES = re.compile(_S + rf"(/folders/{_ID})?/files/{_FILE_CHANGES}")
+"""The Files tab's uploads into the session's folders, and its renames, copies, new files and folders,
+deletes and restores: refused unless the link's ``files`` is ``all``. A message's own attachments
+(``…/upload``) are not among them: they land in the conversation's inbox under names of their own,
+replace nothing of what is there, and are the message the visitor came to send."""
 NO_TERMINALS = {"envs": [], "terminals": [], "capacity": {"running": 0, "cap": 0, "queued": 0}}
 KEPT_QUERY = frozenset({"after", "types", "client", "kind", "limit", "tail", "before"})
 

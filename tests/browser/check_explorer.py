@@ -128,9 +128,9 @@ def run() -> int:
         assert sum("files?path=src" in r for r in requests) > before_refresh, "settling did not refresh an open folder"
         tree.locator('[data-path="data"]').click()
         expect(tree.locator('[data-path="data/menu.json"] .written-badge')).to_be_visible()
-        # Rows are 28 px with a thin border that only the selected one shows.
+        # Rows are 26 px with a thin border that only the selected one shows.
         height = src.evaluate("e => e.getBoundingClientRect().height")
-        assert height == 28, height
+        assert height == 26, height
         src.focus()
         expect(src).to_have_class(re.compile(r"\bselected\b"))
         assert src.evaluate("e => getComputedStyle(e).borderTopColor") != "rgba(0, 0, 0, 0)"
@@ -206,7 +206,12 @@ def run() -> int:
         search.fill("")
         note = tree.locator('[data-path="NOTES.md"]')
         note.click(button="right")
+        # "Copy path" is where the file is on the disk; the path inside the folder is the next command.
         page.get_by_role("menuitem", name="Copy path").click()
+        copied = page.evaluate("navigator.clipboard.readText()")
+        assert copied.endswith("/NOTES.md") and copied.startswith("/"), copied
+        note.click(button="right")
+        page.get_by_role("menuitem", name="Copy relative path").click()
         assert page.evaluate("navigator.clipboard.readText()") == "NOTES.md"
         note.click(button="right")
         with page.expect_download() as downloaded:
@@ -217,7 +222,7 @@ def run() -> int:
             page.get_by_role("menuitem", name="Open in a new tab").click()
         opened.value.close()
         note.click(button="right")
-        page.get_by_role("menuitem", name="preview", exact=True).click()
+        page.get_by_role("menuitem", name="Open", exact=True).click()
         expect(page.locator(".preview-doc")).to_be_visible()
         open_tool(page, "details")
         # Details is an inspector: one line a section, a section's page opened in place of the list and left
