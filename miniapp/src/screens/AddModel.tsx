@@ -631,6 +631,9 @@ export function OnboardingScreen({ onDone, toast }: { onDone: () => void; toast:
           <h1>{t("add.title")}</h1>
           <p className="sub">{t("add.sub")}</p>
         </header>
+        <div className="result-warning" role="note" data-oauth-warning="">
+          <b>{t("warn.oauth.title")}</b> {t("warn.oauth.body")}
+        </div>
         <AddModel toast={toast} onSaved={onDone} />
       </div>
     </div>

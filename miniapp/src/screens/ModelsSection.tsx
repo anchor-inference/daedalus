@@ -478,6 +478,11 @@ function ProviderRow({ id, conf, s, presets, kinds, accounts, open, onToggle, ta
       </button>
       {open && (
         <div className="prov-body">
+          {id === "claude" || id === "codex" ? (
+            <div className="result-warning" role="note" data-oauth-warning="">
+              <b>{t("warn.oauth.title")}</b> {t("warn.oauth.settings")} {t("warn.oauth.body")}
+            </div>
+          ) : null}
           {presets.length > 0 ? (
             <>
               <div className="pmodel-head" aria-hidden>

@@ -16,10 +16,12 @@ import base64
 import json
 import logging
 import os
+import platform
 import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -67,15 +69,132 @@ def _jwt_claims(token: str) -> dict[str, Any]:
         return {}
 
 
-def codex_headers() -> dict[str, str]:
-    """The Codex CLI's identity, from its profile in clients.py.
+@dataclass(frozen=True)
+class CodexIdentity:
+    """The per-conversation and per-turn ids the Codex backend sees in headers and ``client_metadata``."""
 
-    Until 0.163 was compared this sent ``OpenAI-Beta: responses=experimental``, which the CLI no
-    longer sends, and no User-Agent at all, so every call went out as python-httpx: the CLI names
-    itself, its version and its platform in that header on every request.
+    session_id: str
+    thread_id: str
+    installation_id: str
+    window_id: str
+    context_window_id: str
+    turn_id: str
+    root_turn_id: str
+    turn_started_ms: int
+    request_id: str
+
+
+def codex_platform() -> str:
+    """The ``(system; arch)`` part of the User-Agent, from the profile or from the running system.
+
+    The CLI builds this at run time from ``/etc/os-release``, uname and ``$TERM``; a hard-coded Ubuntu
+    string was wrong on every macOS or Windows desktop and on a non-Ubuntu server.
     """
     current = clients.profile("codex")
-    return {"originator": current["originator"], "User-Agent": f"{current['originator']}/{current['version']} {current['platform']}"}
+    override = os.environ.get("KEYPROXY_CODEX_PLATFORM", "").strip()
+    if override:
+        return override
+    configured = str(current.get("platform") or "").strip()
+    if configured and configured.startswith("("):
+        return configured
+    system = "Linux"
+    try:
+        for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                system = line.split("=", 1)[1].strip().strip('"')
+                break
+    except OSError:
+        pass
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, machine or "unknown")
+    return f"({system}; {arch})"
+
+
+def codex_terminal() -> str:
+    current = clients.profile("codex")
+    return (os.environ.get("TERM") or str(current.get("terminal") or "") or "unknown").strip()
+
+
+def codex_installation_id(account: str = "") -> str:
+    """A stable installation UUID; ``KEYPROXY_CODEX_INSTALLATION_ID`` pins the CLI's own when it is known."""
+    pinned = os.environ.get("KEYPROXY_CODEX_INSTALLATION_ID", "").strip()
+    if pinned:
+        return pinned
+    value = uuid.uuid5(uuid.NAMESPACE_URL, f"daedalus-keyproxy:codex:{account or 'default'}")
+    raw = bytearray(value.bytes)
+    raw[6] = (raw[6] & 0x0F) | 0x40
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(raw)))
+
+
+def codex_turn_metadata(identity: CodexIdentity, *, model: str, effort: str, first_turn: bool) -> dict[str, Any]:
+    """The JSON the CLI puts in ``x-codex-turn-metadata`` and mirrors in ``client_metadata``."""
+    return {
+        "installation_id": identity.installation_id,
+        "session_id": identity.session_id,
+        "thread_id": identity.thread_id,
+        "agent_name": "/root",
+        "turn_id": identity.turn_id,
+        "window_id": identity.window_id,
+        "window_number": 0,
+        "context_window_id": identity.context_window_id,
+        "request_kind": "turn",
+        "history_initialization": "new" if first_turn else "continued",
+        "root_turn_id": identity.root_turn_id,
+        "thread_source": "user",
+        "turn_trigger": "exec",
+        "sandbox": "seccomp",
+        "sandbox_mode": "read-only",
+        "auto_review_enabled": False,
+        "node_repl_auto_review_required": True,
+        "node_repl_disabled": False,
+        "turn_started_at_unix_ms": identity.turn_started_ms,
+        "analytics_enabled": True,
+        "model": model,
+        "reasoning_effort": effort,
+    }
+
+
+def codex_client_metadata(identity: CodexIdentity, turn_metadata: dict[str, Any]) -> dict[str, str]:
+    return {
+        "x-codex-window-id": identity.window_id,
+        "x-codex-installation-id": identity.installation_id,
+        "session_id": identity.session_id,
+        "thread_id": identity.thread_id,
+        "turn_id": identity.turn_id,
+        "root_turn_id": identity.root_turn_id,
+        "x-codex-turn-metadata": json.dumps(turn_metadata, separators=(",", ":"), ensure_ascii=False),
+    }
+
+
+def codex_headers(identity: CodexIdentity | None = None, *, turn_metadata: dict[str, Any] | None = None, retry_count: int = 0) -> dict[str, str]:
+    """The Codex CLI's identity, from its profile in clients.py.
+
+    Against 0.167 the CLI names its entrypoint in the UA and sends a per-turn provenance envelope;
+    ``session_id``/``thread_id`` and the metadata together are the backend's cache and telemetry keys.
+    """
+    current = clients.profile("codex")
+    mode = str(current.get("mode") or current.get("originator") or "codex_exec")
+    version = str(current["version"])
+    user_agent = f"{mode}/{version} {codex_platform()} {codex_terminal()} ({mode}; {version})"
+    headers = {
+        "originator": mode,
+        "User-Agent": user_agent,
+        "x-codex-beta-features": "remote_compaction_v2",
+        "x-openai-internal-codex-responses-lite": "true",
+    }
+    if identity is not None:
+        headers.update(
+            {
+                "session-id": identity.session_id,
+                "thread-id": identity.thread_id,
+                "x-codex-window-id": identity.window_id,
+                "x-client-request-id": identity.request_id,
+            }
+        )
+        if turn_metadata is not None:
+            headers["x-codex-turn-metadata"] = json.dumps(turn_metadata, separators=(",", ":"), ensure_ascii=False)
+    return headers
 
 
 def grok_version() -> str:
@@ -140,7 +259,11 @@ class CodexAuth:
             exp = int(_jwt_claims(access).get("exp") or 0)
             if exp and exp - REFRESH_SKEW_SECONDS > time.time():
                 return access, str(tokens.get("account_id") or "")
-            response = await client.post(CODEX_TOKEN_URL, data={"grant_type": "refresh_token", "refresh_token": tokens.get("refresh_token") or "", "client_id": CODEX_CLIENT_ID}, headers={"accept": "application/json"})
+            response = await client.post(
+                CODEX_TOKEN_URL,
+                data={"grant_type": "refresh_token", "refresh_token": tokens.get("refresh_token") or "", "client_id": CODEX_CLIENT_ID},
+                headers={"accept": "application/json", "originator": "codex_exec", "User-Agent": f"codex_exec/{clients.version('codex')} {codex_platform()} {codex_terminal()} (codex_exec; {clients.version('codex')})"},
+            )
             if response.status_code != 200:
                 raise SubscriptionError(f"codex token refresh failed: HTTP {response.status_code} {response.text[:160]}")
             fresh = response.json()
@@ -155,9 +278,9 @@ class CodexAuth:
             logger.warning("codex token refreshed")
             return str(tokens["access_token"]), str(tokens.get("account_id") or "")
 
-    async def headers(self, client: httpx.AsyncClient) -> dict[str, str]:
+    async def headers(self, client: httpx.AsyncClient, identity: CodexIdentity | None = None, *, turn_metadata: dict[str, Any] | None = None, retry_count: int = 0) -> dict[str, str]:
         access, account = await self.credentials(client)
-        out = {"authorization": f"Bearer {access}", **codex_headers()}
+        out = {"authorization": f"Bearer {access}", **codex_headers(identity, turn_metadata=turn_metadata, retry_count=retry_count)}
         if account:
             out["chatgpt-account-id"] = account
         return out
@@ -335,7 +458,13 @@ def refused_reasoning(status: int, text: str) -> bool:
     return status == 400 and ("encrypted" in lowered or "reasoning" in lowered)
 
 
-def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
+def chat_to_responses(
+    body: dict[str, Any],
+    *,
+    identity: CodexIdentity | None = None,
+    turn_metadata: dict[str, Any] | None = None,
+    verbosity: bool = False,
+) -> dict[str, Any]:
     """An OpenAI chat-completions body → the Responses body the Codex backend takes.
 
     With ``store`` off the backend forgets a response as soon as it has streamed it, so the model's
@@ -349,14 +478,13 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
     top-level ``instructions`` field: the CLI stopped sending that field (0.162) and the backend is
     free to refuse it once the older CLIs are gone. The message gets the CLI's stable id, derived from
     the conversation and the text, so the same prompt names the same item on every request.
+
+    Against 0.167 the CLI also sends ``reasoning.context``, a model-dependent ``text.verbosity`` and a
+    ``client_metadata`` object that mirrors the ``x-codex-*`` headers. ``identity`` carries the ids;
+    the caller decides the per-model fields.
     """
     instructions: list[str] = []
     items: list[dict[str, Any]] = []
-    # Pictures a tool message carried as parts of its own (the native shape), held until its batch of
-    # outputs ends. The agent core's default is already a user message after the batch, opened by a line
-    # saying it is tool output, and that one passes through as the user message below: the Codex CLI shows
-    # the model a picture the same way, as an ``input_image`` in a user turn after the call's output,
-    # rather than inside ``function_call_output``, which is not known to take one on this backend.
     held_images: list[dict[str, Any]] = []
 
     def release_images() -> None:
@@ -393,16 +521,9 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
         items.insert(0, {"type": "message", "id": f"msg_{uuid.uuid5(thread, base)}", "role": "developer", "content": [{"type": "input_text", "text": base}]})
     out: dict[str, Any] = {
         "model": str(body.get("model") or ""),
-        "input": items,
-        "store": False,
         "stream": True,
-        "parallel_tool_calls": True,
-        "include": ["reasoning.encrypted_content"],
+        "input": items,
     }
-    if isinstance(cache_key, str) and cache_key:
-        # The backend routes requests that share a key to the same cache; the CLI sends its
-        # conversation id here, and without one most requests of a long session missed the cache.
-        out["prompt_cache_key"] = cache_key
     tools = []
     for tool in body.get("tools") or []:
         fn = tool.get("function") or {}
@@ -415,10 +536,25 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
         out["tool_choice"] = {"type": "function", "name": choice["function"]["name"]}
     elif isinstance(choice, str) and choice in ("auto", "none", "required"):
         out["tool_choice"] = choice
-    # The ChatGPT backend rejects max_output_tokens ("Unsupported parameter"); the plan's own limits apply.
+    else:
+        # 0.167 sends the default explicitly; a request of its shape without the member is a
+        # combination the CLI does not produce.
+        out["tool_choice"] = "auto"
+    out["parallel_tool_calls"] = True
     effort = body.get("reasoning_effort")
     if effort:
-        out["reasoning"] = {"effort": str(effort), "summary": "auto"}
+        out["reasoning"] = {"effort": str(effort), "context": "all_turns"}
+    out["store"] = False
+    out["include"] = ["reasoning.encrypted_content"]
+    if isinstance(cache_key, str) and cache_key:
+        # The backend routes requests that share a key to the same cache; the CLI sends its
+        # conversation id here, and without one most requests of a long session missed the cache.
+        out["prompt_cache_key"] = cache_key
+    if verbosity:
+        # 0.167 sends this for the models that take it; for others the CLI omits it entirely.
+        out["text"] = {"verbosity": "low"}
+    if identity is not None and turn_metadata is not None:
+        out["client_metadata"] = codex_client_metadata(identity, turn_metadata)
     return out
 
 

@@ -939,11 +939,10 @@ async def test_model_choices_are_the_ones_the_door_can_reach_cheapest_first(sett
         config=SimpleNamespace(providers=providers, presets={"a": preset("paid", "m"), "b": preset("plan", "m"), "c": preset("own", "m"), "d": preset("mystery", "m")}), manager=SimpleNamespace(providers=registry),
     )
     options = model_options(app)
-    assert [o["id"] for o in options] == ["a", "b"], "the plan goes last: the first is the form's default"
-    assert [o["billing"] for o in options] == ["metered", "plan"] and options[0]["path"] == "paid/v1" and options[0]["price_out"] == 2.0
-    assert (options[1]["price_in"], options[1]["free"]) == (0.0, False), "a plan is not free: its allowance is spent, only not in dollars"
+    assert [o["id"] for o in options] == ["a"], "the paid route is the only one a stand-in may use"
+    assert options[0]["billing"] == "metered" and options[0]["path"] == "paid/v1" and options[0]["price_out"] == 2.0
     _, left_out = model_choices(app)
-    assert {(o["id"], o["why"]) for o in left_out} == {("c", "outside_key_proxy"), ("d", "no_price")}
+    assert {(o["id"], o["why"]) for o in left_out} == {("b", "subscription_not_shared"), ("c", "outside_key_proxy"), ("d", "no_price")}
 
 
 def test_every_model_the_app_lists_is_offered_or_has_a_stated_reason(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -971,10 +970,11 @@ def test_every_model_the_app_lists_is_offered_or_has_a_stated_reason(monkeypatch
     )
     offered, left_out = model_choices(app)
     assert {o["id"] for o in offered} | {o["id"] for o in left_out} == set(presets), "every preset is accounted for"
-    assert {o["id"]: o["billing"] for o in offered} == {name: route[3] for name, route in routes.items() if route[3]}
+    assert {o["id"]: o["billing"] for o in offered} == {name: route[3] for name, route in routes.items() if route[3] and route[3] != "plan"}
+    assert {o["id"]: o["why"] for o in left_out}.items() >= {name: "subscription_not_shared" for name, route in routes.items() if route[3] == "plan"}.items()
     assert all(o["why"] in LEFT_OUT for o in left_out)
     app.settings.guest_model_upstreams = "deepseek"
-    assert {o["id"] for o in model_choices(app)[0]} == {"deepseek"} and {"id": "claude", "label": "claude", "why": "not_named"} in model_choices(app)[1]
+    assert {o["id"] for o in model_choices(app)[0]} == {"deepseek"} and {"id": "claude", "label": "claude", "why": "subscription_not_shared"} in model_choices(app)[1]
 
 
 async def test_a_call_past_the_bot_is_booked_at_the_bill_its_upstream_stated(settings: Settings, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:

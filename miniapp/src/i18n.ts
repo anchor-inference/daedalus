@@ -971,6 +971,9 @@ export const DICT: Record<string, Record<Lang, string>> = {
 
   "add.title": { en: "Add a model", ru: "Добавить модель" },
   "add.sub": { en: "Your agent has no model yet — one is all it takes to start.", ru: "У агента ещё нет модели. Одной достаточно, чтобы начать." },
+  "warn.oauth.title": { en: "Subscription logins: use at your own risk", ru: "Вход по подписке: на свой страх и риск" },
+  "warn.oauth.body": { en: "Claude and Codex OAuth subscriptions are intended for their official CLIs. Routing them through the key proxy may be treated as third-party use; the vendor can limit or block the account. We cannot guarantee safety. Use an API key for accounts you cannot lose.", ru: "OAuth-подписки Claude и Codex рассчитаны на официальные CLI. Использование их через key proxy может быть расценено как стороннее; провайдер вправе ограничить или заблокировать аккаунт. Мы не можем гарантировать безопасность. Для аккаунтов, которые нельзя потерять, используйте API-ключ." },
+  "warn.oauth.settings": { en: "This endpoint signs with a subscription login, not an API key.", ru: "Этот адрес подписывается входом по подписке, а не API-ключом." },
   "add.step1": { en: "Where it runs", ru: "Где она работает" },
   "add.step1.sub": { en: "An endpoint this installation can reach.", ru: "Адрес, до которого эта установка достаёт." },
   "add.tab.providers": { en: "Providers", ru: "Провайдеры" },
@@ -5410,6 +5413,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "keyproxy.clients.source.default": { en: "built into the key proxy", ru: "встроена в прокси ключей" },
   "keyproxy.clients.source.stored": { en: "updated from the app", ru: "обновлена из приложения" },
   "keyproxy.clients.source.installed": { en: "taken from the installed command-line tool", ru: "взята у установленной утилиты" },
+  "keyproxy.clients.source.feed": { en: "from the signed release feed", ru: "из подписанного фида релизов" },
   "keyproxy.clients.source.pinned": { en: "pinned by {name}", ru: "закреплена переменной {name}" },
   "keyproxy.clients.out": { en: "{version} is out", ru: "вышла {version}" },
   "keyproxy.clients.current": { en: "up to date", ru: "актуальна" },

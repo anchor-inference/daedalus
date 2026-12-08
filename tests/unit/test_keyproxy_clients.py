@@ -45,8 +45,12 @@ def _own_hooks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None
     monkeypatch.setattr(proxy, "KEYS_FILE", "")
     clients.configure(read=proxy.settings, write=proxy._write_client_setting, writable=lambda: bool(proxy.KEYS_FILE))
     clients._latest.clear()
+    clients._feed.clear()
+    clients._feed_state.update(checked_at=None, error="", due=0.0)
     yield
     clients._latest.clear()
+    clients._feed.clear()
+    clients._feed_state.update(checked_at=None, error="", due=0.0)
 
 
 def _keys_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str = "DEEPSEEK_API_KEY=ds\n") -> Path:
@@ -61,7 +65,7 @@ class Upstream:
     """The registries and Anthropic, faked: what each answers can be changed between calls."""
 
     def __init__(self) -> None:
-        self.versions = {"@anthropic-ai/claude-code": "2.9.1", "@openai/codex": "0.999.0"}
+        self.versions = {"@anthropic-ai/claude-code": "2.1.337", "@openai/codex": "0.167.0"}
         self.grok = "1.9.9"
         self.registry_down = False
         self.messages_status = 200
@@ -134,22 +138,23 @@ async def test_update_check_verify_and_revert_end_to_end(monkeypatch: pytest.Mon
         assert rows["codex"]["logged_in"] is False
 
         checked = {row["name"]: row for row in (await (await client.post("/clients/check", headers=TOKEN)).json())["clients"]}
-        assert checked["claude"]["latest"] == "2.9.1" and checked["claude"]["stale"] is True
-        assert checked["grok"]["latest"] == "1.9.9" and checked["codex"]["latest"] == "0.999.0"
-        assert checked["claude"]["kept_on_update"] == ["stainless_package_version", "stainless_runtime_version", "betas"]
+        assert checked["claude"]["latest"] == "2.1.337" and checked["claude"]["stale"] is False
+        assert checked["grok"]["latest"] == "1.9.9" and checked["codex"]["latest"] == "0.167.0"
+        # A measured profile moves the fields a version alone would leave impossible; nothing is kept.
+        assert checked["claude"]["kept_on_update"] == []
 
         done = await client.post("/clients/claude/update", headers=TOKEN)
         result = await done.json()
-        assert done.status == 200 and result["changed"] == {"version": {"from": CLAUDE_DEFAULT, "to": "2.9.1"}}
-        assert set(result["kept"]) == {"stainless_package_version", "stainless_runtime_version", "betas"}
-        assert result["client"]["version"] == "2.9.1" and result["client"]["pending"] is True and result["client"]["previous_version"] == CLAUDE_DEFAULT
+        assert done.status == 200 and result["changed"] == {}
+        assert result["kept"] == {}
+        assert result["client"]["version"] == "2.1.337" and result["client"]["pending"] is True and result["client"]["previous_version"] == CLAUDE_DEFAULT
         assert "KEYPROXY_CLIENT_CLAUDE=" in path.read_text(encoding="utf-8") and "DEEPSEEK_API_KEY=ds" in path.read_text(encoding="utf-8")
 
         # The next request carries the new identity, and its success confirms the update.
         await client.post("/claude/v1/chat/completions", json={"model": "claude-opus-5", "messages": [{"role": "user", "content": "hello there"}]})
         sent = [r for r in upstream.seen if "/v1/messages" in str(r.url)][-1]
-        assert sent.headers["user-agent"] == "claude-cli/2.9.1 (external, sdk-cli)"
-        assert "cc_version=2.9.1." in json.loads(sent.content)["system"][0]["text"]
+        assert sent.headers["user-agent"] == "claude-cli/2.1.337 (external, sdk-cli)"
+        assert "cc_version=2.1.337." in json.loads(sent.content)["system"][0]["text"]
         row = next(r for r in (await (await client.get("/clients", headers=TOKEN)).json())["clients"] if r["name"] == "claude")
         assert row["pending"] is False and row["verified_at"] and row["stale"] is False
 
@@ -158,6 +163,15 @@ async def test_update_check_verify_and_revert_end_to_end(monkeypatch: pytest.Mon
         assert reverted["client"]["version"] == CLAUDE_DEFAULT and reverted["reverted"]["automatic"] is False
         assert (await client.post("/clients/claude/revert", headers=TOKEN)).status == 409, "one step back, not two"
         assert (await client.post("/clients/nobody/update", headers=TOKEN)).status == 404
+
+
+async def test_an_unmeasured_release_is_refused_rather_than_presented(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _keys_file(monkeypatch, tmp_path)
+    app = await _app(monkeypatch, tmp_path, Upstream())
+    async with TestClient(TestServer(app)) as client:
+        refused = await client.post("/clients/claude/update", headers=TOKEN, json={"version": "2.9.1"})
+        assert refused.status == 409 and "no measured" in (await refused.json())["error"]
+        assert clients.version("claude") == CLAUDE_DEFAULT
 
 
 async def test_a_refusal_naming_the_version_reverts_on_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -169,7 +183,7 @@ async def test_a_refusal_naming_the_version_reverts_on_its_own(monkeypatch: pyte
         # A rate limit says nothing about the identity: the update stays on trial.
         upstream.messages_status, upstream.messages_body = 429, json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
         await client.post("/claude/v1/chat/completions", json={"model": "claude-opus-5", "messages": [{"role": "user", "content": "hi"}]})
-        assert clients.version("claude") == "2.9.1" and clients.stored("claude").get("pending") is True
+        assert clients.version("claude") == "2.1.337" and clients.stored("claude").get("pending") is True
         upstream.messages_status = 400
         upstream.messages_body = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "claude_code_version_too_old"}})
         await client.post("/claude/v1/chat/completions", json={"model": "claude-opus-5", "messages": [{"role": "user", "content": "hi"}]})
@@ -205,11 +219,64 @@ async def test_a_failed_check_is_remembered_and_retried_later(monkeypatch: pytes
         assert len(upstream.seen) == asked, "a failed check waits before asking again"
         upstream.registry_down = False
         await clients.check(http, force=True)
-        assert clients._latest["claude"]["latest"] == "2.9.1" and clients._latest["claude"]["error"] == ""
+        assert clients._latest["claude"]["latest"] == "2.1.337" and clients._latest["claude"]["error"] == ""
     view = clients.view("claude")
-    assert view["stale"] is True and view["check_error"] is None
+    assert view["stale"] is False and view["check_error"] is None
 
 
 def test_versions_order_by_number_not_by_text() -> None:
     assert clients.newer("2.1.310", "2.1.296") and clients.newer("1.0.70", "1.0.62") and not clients.newer("0.99.0", "0.164.0")
     assert not clients.newer("2.1.310-beta", "2.1.296"), "anything but a plain release is never offered"
+
+
+async def test_a_signed_profile_feed_moves_the_identity_without_a_release(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    payload = {
+        "schema": 1,
+        "clients": {
+            "claude": {
+                "2.1.339": {
+                    "stainless_package_version": "0.129.0",
+                    "stainless_runtime_version": "v26.13.0",
+                    "stainless_os": "Linux",
+                    "stainless_arch": "x64",
+                    "betas": "claude-code-20250219,oauth-2025-04-20",
+                }
+            }
+        },
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    envelope = {"payload": payload, "signature": key.sign(canonical).hex()}
+    monkeypatch.setenv("KEYPROXY_CLIENT_FEED", "https://feed.example.test/profiles.json")
+    monkeypatch.setenv("KEYPROXY_CLIENT_FEED_KEY", key.public_key().public_bytes_raw().hex())
+    clients._feed.clear()
+    clients._feed_state["due"] = 0.0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://feed.example.test/profiles.json"
+        return httpx.Response(200, json=envelope)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        await clients.check_feed(http)
+    current = clients.profile("claude")
+    assert current["version"] == "2.1.339" and current["source"] == "feed"
+    assert current["stainless_runtime_version"] == "v26.13.0" and current["betas"] == "claude-code-20250219,oauth-2025-04-20"
+
+
+async def test_a_feed_with_a_bad_signature_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    other = Ed25519PrivateKey.generate()
+    payload = {"schema": 1, "clients": {"claude": {"9.9.9": {"version": "9.9.9"}}}}
+    envelope = {"payload": payload, "signature": other.sign(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hex()}
+    monkeypatch.setenv("KEYPROXY_CLIENT_FEED", "https://feed.example.test/profiles.json")
+    monkeypatch.setenv("KEYPROXY_CLIENT_FEED_KEY", key.public_key().public_bytes_raw().hex())
+    clients._feed.clear()
+    clients._feed_state["due"] = 0.0
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=envelope))) as http:
+        await clients.check_feed(http)
+    assert clients._feed == {} and clients.profile("claude")["source"] == "default"

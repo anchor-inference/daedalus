@@ -52,7 +52,7 @@ def test_chat_body_becomes_a_responses_body() -> None:
     assert developer["role"] == "developer" and developer["content"] == [{"type": "input_text", "text": "Be terse."}]
     assert out["input"][1]["content"][1]["type"] == "input_image"
     assert out["input"][2] == {"type": "function_call", "call_id": "c1", "name": "Read", "arguments": "{\"path\": \"x\"}"}
-    assert out["tools"][0]["name"] == "Read" and out["tool_choice"] == {"type": "function", "name": "Read"} and out["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert out["tools"][0]["name"] == "Read" and out["tool_choice"] == {"type": "function", "name": "Read"} and out["reasoning"] == {"effort": "high", "context": "all_turns"}
 
 
 async def _lines(events: list[dict[str, Any]]) -> Any:
@@ -177,10 +177,10 @@ def test_claude_chat_body_becomes_messages() -> None:
     assert claude_mod.attribution_hash("hello world, this is long enough", "2.1.296") == "0e0"
     # The stamp Claude Code 2.1.309 itself wrote for this prompt, read off a request it sent to a loopback capture.
     assert claude_mod.attribution_hash("hello there my friend how are you", "2.1.309") == "607"
-    assert out["system"][2]["text"] == "You are Daedalus." and "cache_control" not in out["system"][2]
-    assert out["system"][1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
-    assert "cache_control" not in out["system"][0]
-    assert names["mcp_Read"] == "Read" and out["tools"][0]["name"] == "mcp_Read"
+    assert out["system"][2]["text"] == "You are Daedalus."
+    assert out["system"][2]["cache_control"] == {"type": "ephemeral", "ttl": "1h", "scope": "global"}
+    assert "cache_control" not in out["system"][1] and "cache_control" not in out["system"][0]
+    assert names["Read"] == "Read" and out["tools"][0]["name"] == "Read"
     # The identity breakpoint already covers the tools in front of it; a marker on them would be spent twice.
     assert all("cache_control" not in tool for tool in out["tools"])
     # Thinking is on, so the CLI's keep-everything thinking edit rides along; it clears nothing.
@@ -188,7 +188,7 @@ def test_claude_chat_body_becomes_messages() -> None:
     assert out["output_config"] == {"effort": "medium"} and "effort-2025-11-24" in claude_mod.request_betas(out)
     items = out["messages"]
     assert items[0]["role"] == "user" and items[0]["content"][0]["text"] == "open x"
-    assert items[1]["content"][0]["name"] == "mcp_Read"
+    assert items[1]["content"][0]["name"] == "Read"
     assert items[2]["content"][0]["type"] == "tool_result" and items[2]["content"][0]["tool_use_id"] == "c1"
     assert items[-1]["content"][-1]["cache_control"]["type"] == "ephemeral"
     assert items[-2]["content"][-1]["cache_control"]["type"] == "ephemeral"
@@ -199,11 +199,11 @@ def test_claude_chat_body_becomes_messages() -> None:
 def test_claude_betas_follow_the_cli_and_name_effort_only_when_sent() -> None:
     plain, _ = claude_mod.chat_to_messages({"model": "claude-opus-5", "messages": [{"role": "user", "content": "hi"}]})
     betas = claude_mod.request_betas(plain).split(",")
-    assert betas[:2] == ["claude-code-20250219", "oauth-2025-04-20"] and betas[-1] == "extended-cache-ttl-2025-04-11"
-    assert "effort-2025-11-24" not in betas and "context_management" not in plain and "thinking" not in plain
+    assert betas[:2] == ["claude-code-20250219", "oauth-2025-04-20"] and betas[-1] == "cache-diagnosis-2026-04-07"
+    assert "effort-2025-11-24" not in betas and "context_management" in plain and plain["thinking"] == {"type": "adaptive", "display": "omitted"}
     effortful, _ = claude_mod.chat_to_messages({"model": "claude-opus-5", "reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]})
     betas = claude_mod.request_betas(effortful).split(",")
-    assert betas[-2:] == ["effort-2025-11-24", "extended-cache-ttl-2025-04-11"]
+    assert "effort-2025-11-24" in betas and betas.index("effort-2025-11-24") < betas.index("thinking-binding-controls-2026-08-01")
 
 
 def _tool_loop(rounds: int) -> list[dict[str, Any]]:
@@ -221,22 +221,13 @@ def _marked(payload: dict[str, Any]) -> list[int]:
 def test_claude_prompt_cache_anchors_a_long_thread_mid_history() -> None:
     tools = [{"type": "function", "function": {"name": "Read", "parameters": {"type": "object", "properties": {}}}}]
     short, _ = claude_mod.chat_to_messages({"model": "claude-opus-5", "messages": _tool_loop(10), "tools": tools})
-    # Under two strides there is nothing deep enough to be worth an anchor: identity and the tail.
+    # The login shape marks the caller's system block and the tail; it has no mid-history anchor, because
+    # the CLI against 2.1.337 does not place one.
     assert _cache_control_count(short) == 3 and _marked(short) == [19, 20]
-    anchors = []
     for rounds in range(16, 40):
         out, _ = claude_mod.chat_to_messages({"model": "claude-opus-5", "messages": _tool_loop(rounds), "tools": tools})
         marked = _marked(out)
-        assert _cache_control_count(out) == 4 and len(marked) == 3
-        anchor = marked[0]
-        tail = len(out["messages"]) - 1
-        # The anchor is a user turn, so an earlier request wrote an entry ending exactly there, and it trails the tail by one to two strides.
-        assert out["messages"][anchor]["role"] == "user"
-        assert claude_mod.CACHE_ANCHOR_STRIDE <= tail - anchor <= 2 * claude_mod.CACHE_ANCHOR_STRIDE
-        anchors.append(anchor)
-    # It holds still between strides, so consecutive requests mark the same prefix instead of a new one each:
-    # twenty-four requests, 33 to 79 messages long, cross three stride boundaries and use three anchors.
-    assert anchors == sorted(anchors) and len(set(anchors)) == 3
+        assert _cache_control_count(out) == 3 and marked == [len(out["messages"]) - 2, len(out["messages"]) - 1]
 
 
 def test_claude_prompt_cache_stays_within_four_breakpoints_on_a_short_thread() -> None:
@@ -308,7 +299,7 @@ async def test_a_vision_request_reaches_claude_with_its_picture_its_budget_and_n
     out, _ = claude_mod.chat_to_messages(body)
     images = [block["source"] for message in out["messages"] for block in message["content"] if block.get("type") == "image"]
     assert images == [{"type": "base64", "media_type": "image/png", "data": "AAAA"}]
-    assert out["max_tokens"] == 16384 and "thinking" not in out and "output_config" not in out
+    assert out["max_tokens"] == 16384 and out["thinking"] == {"type": "adaptive", "display": "omitted"} and "output_config" not in out
     stopped = [
         {"type": "message_start", "message": {"usage": {"input_tokens": 1600}}},
         {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 800}},
@@ -350,12 +341,15 @@ async def test_proxy_routes_codex_and_grok(monkeypatch: pytest.MonkeyPatch, tmp_
     await app["client"].aclose()
     app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     async with TestClient(TestServer(app)) as client:
-        plain = await client.post("/codex/v1/chat/completions", json={"model": "gpt-5.6-terra", "messages": [{"role": "user", "content": "hi"}]})
+        plain = await client.post("/codex/v1/chat/completions", json={"model": "gpt-5.6-terra", "reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]})
         data = await plain.json()
         assert data["choices"][0]["message"]["content"] == "PONG" and data["usage"]["prompt_tokens"] == 5
         sent = [r for r in seen if str(r.url).endswith("/codex/responses")][0]
-        assert sent.headers["authorization"] == "Bearer eyJ.e30.x" and sent.headers["chatgpt-account-id"] == "acct" and sent.headers["originator"] == "codex_cli_rs"
-        assert sent.headers["user-agent"] == f"codex_cli_rs/{clients_mod.version('codex')} (Ubuntu 24.4.0; x86_64) xterm-256color" and "openai-beta" not in sent.headers
+        assert sent.headers["authorization"] == "Bearer eyJ.e30.x" and sent.headers["chatgpt-account-id"] == "acct" and sent.headers["originator"] == "codex_exec"
+        assert sent.headers["user-agent"] == f"codex_exec/{clients_mod.version('codex')} (Ubuntu 24.4.0; x86_64) xterm-256color (codex_exec; {clients_mod.version('codex')})" and "openai-beta" not in sent.headers
+        assert sent.headers["x-codex-beta-features"] == "remote_compaction_v2" and sent.headers["session-id"] == sent.headers["thread-id"]
+        body = json.loads(sent.content)
+        assert body["reasoning"]["context"] == "all_turns" and body["client_metadata"]["session_id"] == sent.headers["session-id"]
         assert json.loads(sent.content)["store"] is False
         streamed = await client.post("/codex/v1/chat/completions", json={"model": "gpt-5.6-terra", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
         text = await streamed.text()
@@ -412,12 +406,14 @@ async def test_proxy_routes_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         sent = [r for r in seen if "/v1/messages" in str(r.url)][0]
         payload = json.loads(sent.content)
         assert sent.headers["authorization"] == "Bearer sk-ant-oat-test" and sent.headers["x-app"] == "cli"
-        assert payload["system"][0]["text"].startswith("x-anthropic-billing-header:") and payload["tools"][0]["name"] == "mcp_Read"
+        assert payload["system"][0]["text"].startswith("x-anthropic-billing-header:") and payload["tools"][0]["name"] == "Read"
         assert payload["system"][2]["text"] == "Be terse."
-        assert "cache_control" not in payload["tools"][-1] and payload["system"][1]["cache_control"]["type"] == "ephemeral"
+        assert "cache_control" not in payload["tools"][-1] and payload["system"][1].get("cache_control") is None
+        assert payload["system"][2]["cache_control"]["scope"] == "global"
         assert payload["messages"][0]["content"][-1]["cache_control"]["type"] == "ephemeral"
-        assert sent.headers["anthropic-beta"] == claude_mod.claude_betas() and sent.headers["x-stainless-package-version"] == "0.128.0"
-        assert "prompt-caching-scope" not in sent.headers["anthropic-beta"] and "per-turn-control-2026-07-01" in sent.headers["anthropic-beta"]
+        assert sent.headers["anthropic-beta"] == claude_mod.request_betas(payload) and sent.headers["x-stainless-package-version"] == "0.128.0"
+        assert "prompt-caching-scope-2026-01-05" in sent.headers["anthropic-beta"] and "per-turn-control-2026-07-01" not in sent.headers["anthropic-beta"]
+        assert sent.headers["x-claude-code-session-id"] and sent.headers["metadata" if False else "x-client-request-id"]
         assert sent.headers["user-agent"] == f"claude-cli/{clients_mod.version('claude')} (external, sdk-cli)" and sent.headers["x-stainless-retry-count"] == "0"
         models = await (await client.get("/claude/v1/models")).json()
         assert "claude-opus-5" in {m["id"] for m in models["data"]}

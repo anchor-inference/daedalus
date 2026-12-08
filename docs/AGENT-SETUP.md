@@ -345,16 +345,33 @@ event at once. A proxy that buffers whole responses in some other way holds a ta
 When the agent itself is down and the door is not (a restart, an update), a guest is told after a minute and a half
 that the owner's side is offline and that what it sent is kept; it is answered once the agent is back.
 
-A stand-in can use any model the app lists that is behind the key proxy, CLI logins and prepaid plans included.
-`KEYPROXY_GUEST_UPSTREAMS` narrows that to named upstreams; the default `*` is all of them, search backends never. The
-door's socket takes one non-streaming chat completion with no tools and a small output bound on any of them. A plan
-counts no dollars, so its link is bounded by its message limits alone; the form hides the dollar field and says so.
+A stand-in can use any model the app lists that is behind the key proxy with an API key. CLI logins and prepaid plans
+are never served to a stand-in: a stranger's link must not spend the operator's personal subscription allowance, and
+the door's request shape is the least like a vendor's CLI of anything the proxy sends. `KEYPROXY_GUEST_UPSTREAMS`
+narrows the keyed upstreams further; the default `*` is all of them, search backends never. The door's socket takes
+one non-streaming chat completion with no tools and a small output bound. A keyed route is metered in dollars, so a
+link on it is bounded by the dollar field; a live link itself still opens its chat as before.
 The socket serves only the models the app lists and, for one limited to some OpenRouter providers, only those: the
 app writes `guest-models.json` into its state folder at start and at every save that moves a model, and the proxy
 reads it on each call, so no restart is needed and with no file it serves nothing. A link stops being answered when
 its preset is removed or its model changed.
-A model that is left out has a stated reason in `/api/guest/door` (`left_out`): outside the key proxy, not named, or
-metered with no known price.
+A model that is left out has a stated reason in `/api/guest/door` (`left_out`): outside the key proxy, not named,
+metered with no known price, or a subscription login/prepaid plan that is not shared.
+
+### Subscription logins and their client profile
+
+A Claude or Codex subscription login is used by presenting the vendor's own CLI identity. The operator does that at
+their own risk: Anthropic's terms allow its OAuth subscriptions only through the unmodified Claude Code CLI, and a
+vendor may limit or block an account it judges to be using one elsewhere. This installation cannot guarantee
+otherwise; an API key is the safe route for an account that must not be lost. The app says so on first run and on the
+provider's card.
+
+The proxy ships one measured profile per imitated client. A signed profile feed lets a maintainer publish a new
+release's fields without rebuilding Daedalus: set `KEYPROXY_CLIENT_FEED` and `KEYPROXY_CLIENT_FEED_KEY` (an Ed25519
+public key, hex) in `keyproxy.env`. The feed is JSON `{"payload": {...}, "signature": "..."}`; the signature covers the
+payload serialized with sorted keys, compact separators and no ASCII escaping. Unknown fields, partial profiles and
+bad signatures are ignored whole. A version is only presented when every field it needs is known; a version alone is
+never mixed with a previous release's headers.
 
 A direct link's turn reads the chat's messages and nothing the host added to them: memory, the folder's notes, the board,
 the project's facts and side questions are taken out of what its model is sent, in that turn only.

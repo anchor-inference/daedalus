@@ -48,7 +48,7 @@ def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 async def guest(monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "acme,grok,claude")
+    monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "acme")
     monkeypatch.setenv("KEYPROXY_UPSTREAM_ACME", "https://upstream.example.test/v1")
     monkeypatch.setenv("KEYPROXY_KEY_ACME", "the-key")
     monkeypatch.setenv("KEYPROXY_UPSTREAM_OTHER", "https://other.example.test/v1")
@@ -80,7 +80,6 @@ async def test_a_chat_completion_on_an_allowed_upstream_passes_with_the_key_inje
     answer = await client.post("/acme/v1/chat/completions", json=GOOD)
     assert answer.status == 200 and json.loads(await answer.read())["choices"]
     assert upstream[0].headers["authorization"] == "Bearer the-key" and json.loads(upstream[0].content) == GOOD
-    import asyncio
 
     await asyncio.sleep(0)
     assert reported == [{"provider": "acme", "model": "m"}]
@@ -89,7 +88,6 @@ async def test_a_chat_completion_on_an_allowed_upstream_passes_with_the_key_inje
 async def test_the_metered_header_cannot_hide_a_call_from_the_ledger(guest: Any) -> None:
     client, upstream, reported = guest
     await client.post("/acme/v1/chat/completions", json=GOOD, headers={"x-daedalus-metered": "1", "authorization": "Bearer x", "x-daedalus-token": "y"})
-    import asyncio
 
     await asyncio.sleep(0)
     assert reported, "the header was stripped, so the call is reported"
@@ -134,52 +132,46 @@ def test_the_star_is_every_model_upstream_the_logins_included_and_never_a_search
     monkeypatch.setenv("KEYPROXY_UPSTREAM_ACME", "https://upstream.example.test/v1")
     monkeypatch.setenv("KEYPROXY_KEY_ACME", "the-key")
     served = load().guest_upstreams()
-    assert {"codex", "grok", "claude", "opencode", "acme"} <= served and "perplexity" not in served
+    # Subscriptions never reach a stand-in; the pay-per-token endpoints still may.
+    assert "acme" in served and "perplexity" not in served
+    assert not ({"codex", "grok", "claude", "opencode"} & served)
     monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "acme,perplexity")
     assert load().guest_upstreams() == {"acme"}
 
 
-@pytest.mark.parametrize("field", [{"tools": [{"type": "function", "function": {"name": "x"}}]}, {"functions": [{"name": "x"}]}, {"tool_choice": "auto"}, {"stream": True}, {"n": 2}, {"reasoning_effort": "high"}, {"max_tokens": 5000}])
 @pytest.mark.parametrize("path", ["/claude/v1/chat/completions", "/codex/v1/chat/completions", "/grok/v1/chat/completions", "/opencode/chat/completions"])
-def test_a_plan_route_is_held_as_narrowly_as_any_other(monkeypatch: pytest.MonkeyPatch, path: str, field: dict[str, Any]) -> None:
+def test_a_subscription_route_is_never_served_to_a_stand_in(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "claude,codex,grok,opencode")
     proxy = load()
-    assert proxy.guest_refusal(path, "POST", json.dumps(GOOD).encode()) == ""
-    assert proxy.guest_refusal(path, "POST", json.dumps({**GOOD, **field}).encode())
-    assert proxy.guest_refusal(path.replace("/chat/completions", "/models"), "GET", b"")
-    assert proxy.guest_refusal(path.replace("chat/completions", "../chat/completions"), "POST", json.dumps(GOOD).encode())
+    assert proxy.guest_refusal(path, "POST", json.dumps(GOOD).encode()) == "subscription upstreams are not served to stand-ins"
+    assert not ({"claude", "codex", "grok", "opencode"} & proxy.guest_upstreams())
 
 
-@pytest.mark.parametrize("name", ["claude", "codex"])
-async def test_a_login_route_is_booked_though_it_answers_outside_the_generic_path(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", name)
+async def test_a_named_subscription_is_refused_without_reaching_a_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "claude")
     proxy = load()
-    reported: list[tuple[str, str, bytes]] = []
-    answer = {"model": "m", "choices": [{"message": {"content": "hi"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    called = False
 
     async def answered(_request: web.Request, _rest: str) -> web.Response:
-        return web.json_response(answer)
+        nonlocal called
+        called = True
+        return web.json_response({})
 
-    async def noted(_client: Any, provider: str, model: str, body: bytes, *_: Any) -> None:
-        reported.append((provider, model, body))
-
-    monkeypatch.setattr(proxy, f"handle_{name}", answered)
-    monkeypatch.setattr(proxy, "report_direct_usage", noted)
+    monkeypatch.setattr(proxy, "handle_claude", answered)
     app = web.Application()
     app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(500)))
     app.router.add_route("*", "/{upstream}/{rest:.*}", proxy.handle_guest)
     client = TestClient(TestServer(app))
     await client.start_server()
-    response = await client.post(f"/{name}/v1/chat/completions", json=GOOD, headers={"x-daedalus-metered": "1"})
-    assert (await response.json())["choices"][0]["message"]["content"] == "hi"
-    await asyncio.sleep(0)
+    response = await client.post("/claude/v1/chat/completions", json=GOOD)
+    body = await response.json()
     await client.close()
-    assert [(p, m) for p, m, _ in reported] == [(name, "m")] and json.loads(reported[0][2]) == answer
+    assert response.status == 403 and "subscription" in body["error"]["message"] and called is False
 
 
-async def test_opencode_is_given_the_session_header_it_insists_on_and_the_door_cannot_send(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_opencode_zen_is_given_the_session_header_it_insists_on_and_the_door_cannot_send(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without it the real route answers 400 MissingSessionID, and the listener passes no header of the door's."""
-    monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "opencode")
+    monkeypatch.setenv("KEYPROXY_GUEST_UPSTREAMS", "opencode_zen")
     monkeypatch.setenv("OPENCODE_API_KEY", "the-key")
     proxy = load()
     proxy.AGENT_API = ""
@@ -194,7 +186,7 @@ async def test_opencode_is_given_the_session_header_it_insists_on_and_the_door_c
     app.router.add_route("*", "/{upstream}/{rest:.*}", proxy.handle_guest)
     client = TestClient(TestServer(app))
     await client.start_server()
-    assert (await client.post("/opencode/chat/completions", json=GOOD)).status == 200
+    assert (await client.post("/opencode_zen/chat/completions", json=GOOD)).status == 200
     await client.close()
     assert seen[0].headers["x-opencode-session"].startswith("guest-")
 

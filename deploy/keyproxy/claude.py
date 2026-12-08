@@ -19,14 +19,17 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 import clients
+import hashing
 import httpx
 from subscriptions import (
     KEEPALIVE,
@@ -51,11 +54,40 @@ CLAUDE_ENTRYPOINT = os.environ.get("KEYPROXY_CLAUDE_ENTRYPOINT", "sdk-cli")
 # A fixed "9d8" belonged to 2.1.270. KEYPROXY_CLAUDE_VERSION_HASH still pins one stamp for every call.
 _ATTRIBUTION_SALT = "59cf53e54c78"
 _ATTRIBUTION_INDEXES = (4, 7, 20)
-# The betas in the order the CLI assembles them for a subscriber's main loop: its fixed list first (the
-# profile's ``betas``), then effort when the request carries one, then the long cache TTL. The effort beta
-# is per request, so it is added by request_betas; refresh and model listing never carry an effort.
+# The betas in the order Claude Code 2.1.337 assembles them for a subscriber's main loop. The list is
+# conditional: ``claude-code`` is not sent for Haiku, the effort beta only when an effort is on the wire,
+# ``advanced-tool-use`` only when tools are deferred behind tool search, and ``cache-diagnosis`` only
+# when the request carries a ``diagnostics`` object. ``request_betas`` filters the profile's list with
+# those rules, so a profile updated from the release feed cannot send a beta whose body is missing.
 _BETA_EFFORT = "effort-2025-11-24"
 _BETA_CACHE_TTL = "extended-cache-ttl-2025-04-11"
+_BETA_TOOL_SEARCH = "advanced-tool-use-2025-11-20"
+_BETA_CACHE_DIAGNOSIS = "cache-diagnosis-2026-04-07"
+_BETA_PROMPT_CACHE_SCOPE = "prompt-caching-scope-2026-01-05"
+_BETA_MID_SYSTEM = "mid-conversation-system-clear-at-2026-08-21"
+# The body attestation the CLI writes into its billing block. The CLI computes it with xxHash64 over a
+# normalized view of the final body; the JS bundle carries only the ``cch=00000`` placeholder, so the
+# value is produced here. The seed and the normalization are the ones CLIProxyAPI reverse-engineered and
+# this proxy verified against a real 2.1.337 request (``cch=49a94`` for that body).
+CCH_SEED = 0x4D659218E32A3268
+CCH_ZERO = "00000"
+_CCH_EXCLUDED_KEYS = frozenset({"max_tokens", "fallbacks", "fallback_credit_token"})
+
+
+def _no_device_id() -> str:
+    return ""
+
+
+_device_id_read: Any = _no_device_id
+"""Supplied by the proxy: reads KEYPROXY_CLAUDE_DEVICE_ID from the keys file, not only the environment."""
+
+
+def configure_device_id(read: Any) -> None:
+    """Let the proxy read a device id that was persisted in its keys file, the one file it may write."""
+    global _device_id_read
+    _device_id_read = read
+
+
 CLAUDE_IDENTITY = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 CLAUDE_FALLBACK_MODELS = (
     "claude-haiku-4-5-20251001",
@@ -67,7 +99,6 @@ CLAUDE_FALLBACK_MODELS = (
     "claude-fable-5-1",
 )
 REFRESH_SKEW_SECONDS = 300
-TOOL_PREFIX = "mcp_"
 EFFORT_BUDGET = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 31999, "max": 63999}
 """The thinking budget each level asks of a model that still takes one. Max used to be 31,999 like xhigh,
 which made the top two levels the same request."""
@@ -105,8 +136,8 @@ set: a preset raised to 64k still went out at 32k, and a large Write was cut at 
 nothing saved. The caller's number is passed on as asked, and only a number above the family's limit is
 lowered to it, since the API refuses one."""
 
-DEFAULT_OUTPUT = 32_000
-"""What a request that names no ``max_tokens`` gets."""
+DEFAULT_OUTPUT = 64_000
+"""What a request that names no ``max_tokens`` gets; the CLI's streaming default for the current models."""
 
 
 def output_limit(model: str) -> int:
@@ -123,6 +154,8 @@ for five minutes. Every request writes only what was added since the previous on
 on a few thousand tokens a step; an operator who answers after more than five minutes would otherwise have
 the whole transcript written again, which on a 100k-token Opus conversation is about $0.50 where the hour's
 read is $0.02."""
+CACHE_CONTROL_GLOBAL = {"type": "ephemeral", "ttl": "1h", "scope": "global"}
+"""The caller's system block in the login shape: the same bytes in every conversation, so the CLI scopes it globally."""
 CACHE_ANCHOR_STRIDE = 16
 """Messages between moves of the mid-history cache anchor; see ``_anchor_index``."""
 # Sent whenever thinking is on, as the CLI does. keep="all" clears nothing: it pins the server to keeping
@@ -157,33 +190,301 @@ _FORCED_CHOICE_REFUSAL = ("tool_choice", "are not supported for this model")
 _learned_unforceable: set[str] = set()
 
 
+@dataclass(frozen=True)
+class ClaudeIdentity:
+    """The identity the CLI binds to one Messages request, without which the request reads as a replay."""
+
+    device_id: str
+    account_uuid: str
+    session_id: str
+    prompt_id: str
+    request_id: str
+    prompt_index: int = 0
+    turn_index: int = 1
+    turn_origin: str = "sdk"
+
+
+def _hex64(value: str) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{64}", value or ""))
+
+
+def claude_device_id(account_uuid: str = "") -> str:
+    """The install id the CLI sends as ``device_id``: the CLI's own ``userID`` when it can be read.
+
+    ``~/.claude.json`` holds a random 32-byte ``userID``; the same value rides on ``metadata.user_id`` and
+    on every first-party telemetry event, so reusing it keeps an inference session attached to the device
+    the operator's CLI already is. The proxy does not mount that file by default (a bind of a missing file
+    would be a directory); ``KEYPROXY_CLAUDE_DEVICE_ID``, or a readable ``KEYPROXY_CLAUDE_CONFIG``, supplies
+    it where the file is mounted. Without one the proxy persists one random install id in its keys file;
+    a new device id for every call would be a louder signal than a device id the CLI never used.
+    """
+    override = os.environ.get("KEYPROXY_CLAUDE_DEVICE_ID", "").strip()
+    if _hex64(override):
+        return override
+    candidates = [os.environ.get("KEYPROXY_CLAUDE_CONFIG", "").strip(), str(Path.home() / ".claude.json")]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            config = json.loads(Path(candidate).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found = str(config.get("userID") or "") if isinstance(config, dict) else ""
+        if _hex64(found):
+            return found
+    try:
+        persisted = str(_device_id_read() or "").strip()
+    except Exception:  # noqa: BLE001 — a broken reader is a missing id, not a failed request
+        persisted = ""
+    if _hex64(persisted):
+        return persisted
+    # A stable per-account value, not a per-container one: a Docker hostname changes on every recreate,
+    # and a device id that changes with it is a new device every time the proxy is restarted.
+    seed = f"daedalus-keyproxy:claude:{account_uuid or 'default'}"
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+def first_user_text(body: dict[str, Any]) -> str:
+    """The first text a user message carries, as the attribution stamp and the session id read it."""
+    for message in body.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            return content
+        for block in content or []:
+            if isinstance(block, dict) and block.get("type") == "text" and str(block.get("text") or ""):
+                return str(block["text"])
+    return ""
+
+
+def claude_session_id(account: str, text: str) -> str:
+    """A stable per-conversation UUID in the shape the CLI's ``randomUUID`` produces.
+
+    A real CLI session is one UUID for the life of a conversation. The proxy serves many conversations
+    through one process and is given no conversation id by older hosts, so the first user text is the
+    stable part of the conversation that survives every later turn; a random id per request would not be
+    something the CLI ever sends.
+    """
+    digest = hashlib.sha256((text or "").encode()).hexdigest()
+    value = uuid.uuid5(uuid.NAMESPACE_URL, f"daedalus-keyproxy:claude:{account or 'default'}:{digest}")
+    # A v5 UUID is visibly not the v4 the CLI's randomUUID produces; keep the deterministic value but
+    # present the version and variant bits a v4 UUID carries.
+    raw = bytearray(value.bytes)
+    raw[6] = (raw[6] & 0x0F) | 0x40
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(raw)))
+
+
+def claude_metadata(identity: ClaudeIdentity) -> dict[str, str]:
+    """The ``metadata`` object the CLI sends: one JSON string, not an object."""
+    return {
+        "user_id": json.dumps(
+            {
+                "device_id": identity.device_id,
+                "account_uuid": identity.account_uuid,
+                "session_id": identity.session_id,
+            },
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+    }
+
+
+def _normalized_cch(value: Any) -> Any:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _CCH_EXCLUDED_KEYS:
+                continue
+            out[key] = "" if key == "model" and isinstance(item, str) else _normalized_cch(item)
+        return out
+    if isinstance(value, list):
+        return [_normalized_cch(item) for item in value]
+    return value
+
+
+def cch_digits(payload: dict[str, Any]) -> str:
+    """The five hex digits of the billing block's body attestation for ``payload``.
+
+    The hash is over the body as the CLI views it: the five cch digits are zeroes, every string value of a
+    key named ``model`` is empty, and dispatch-only members are left out. It is computed from the same
+    compact JSON the request is sent as, not from a second serialization with different whitespace.
+    """
+    unsigned = json.loads(json.dumps(payload, ensure_ascii=False))
+    system = unsigned.get("system")
+    if isinstance(system, list) and system and isinstance(system[0], dict):
+        text = str(system[0].get("text") or "")
+        system[0]["text"] = re.sub(r"cch=[0-9a-f]{5}", f"cch={CCH_ZERO}", text, count=1)
+    normalized = json.dumps(_normalized_cch(unsigned), separators=(",", ":"), ensure_ascii=False).encode()
+    return f"{hashing.xxh64(normalized, CCH_SEED) & 0xFFFFF:05x}"
+
+
+def sign_messages_payload(payload: dict[str, Any]) -> bytes:
+    """The exact bytes of a login Messages request, with the billing block's cch filled in.
+
+    The bytes returned are the bytes sent. The hash covers a normalized view of the same object, so no
+    field may be added or reserialized between this call and the request.
+    """
+    system = payload.get("system")
+    if isinstance(system, list) and system and isinstance(system[0], dict):
+        text = str(system[0].get("text") or "")
+        digits = cch_digits(payload)
+        system[0]["text"] = re.sub(r"cch=[0-9a-f]{5}", f"cch={digits}", text, count=1)
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _profile_betas() -> list[str]:
+    """The fixed beta list in force, in the order clients.py carries it."""
+    return [beta.strip() for beta in str(clients.profile("claude")["betas"]).split(",") if beta.strip()]
+
+
+def _filtered_betas(payload: dict[str, Any] | None = None) -> list[str]:
+    """The profile's betas with the ones whose body feature is absent left out.
+
+    A beta names a body shape. Sending ``advanced-tool-use`` without deferred tools, or
+    ``cache-diagnosis`` without ``diagnostics``, is a combination no CLI release produces; the profile
+    may add newly measured betas, and this filter keeps it from sending them with a body that cannot
+    carry their meaning.
+    """
+    payload = payload or {}
+    model = str(payload.get("model") or "")
+    tools = payload.get("tools") or []
+    tool_search = any(isinstance(tool, dict) and (tool.get("name") in ("ToolSearch", "DeferredToolPlaceholder") or tool.get("defer_loading")) for tool in tools)
+    mid_system = any(isinstance(message, dict) and message.get("role") == "system" for message in payload.get("messages") or [])
+    effort = isinstance(payload.get("output_config"), dict) and "effort" in payload["output_config"]
+    diagnostics = "diagnostics" in payload
+    out: list[str] = []
+    for beta in _profile_betas():
+        if beta == _BETA_TOOL_SEARCH and not tool_search:
+            continue
+        if beta == _BETA_MID_SYSTEM and not mid_system:
+            continue
+        if beta == _BETA_CACHE_DIAGNOSIS and not diagnostics:
+            continue
+        if beta == _BETA_EFFORT and not effort:
+            continue
+        if beta == "claude-code-20250219" and "haiku" in model:
+            continue
+        out.append(beta)
+    if effort and _BETA_EFFORT not in out:
+        before = next((index for index, beta in enumerate(out) if beta in ("thinking-binding-controls-2026-08-01", _BETA_CACHE_TTL)), len(out))
+        out.insert(before, _BETA_EFFORT)
+    if diagnostics and _BETA_CACHE_DIAGNOSIS not in out:
+        out.append(_BETA_CACHE_DIAGNOSIS)
+    return out
+
+
 def claude_betas() -> str:
-    """The betas a request without an effort carries: the profile's fixed list and the long cache TTL."""
-    return f"{clients.profile('claude')['betas']},{_BETA_CACHE_TTL}"
+    """The betas the login route sends for a request with no effort and no special body features."""
+    return ",".join(_filtered_betas())
 
 
 def _user_agent(version: str) -> str:
     return f"claude-cli/{version} (external, {CLAUDE_ENTRYPOINT})"
 
 
-def _cli_headers() -> dict[str, str]:
+def _cli_headers(identity: ClaudeIdentity | None = None, *, retry_count: int = 0) -> dict[str, str]:
+    """The CLI's inference headers; per-request identity headers only when an identity is passed."""
     current = clients.profile("claude")
-    return {
+    headers = {
         "User-Agent": _user_agent(current["version"]),
         "x-app": "cli",
         "anthropic-version": "2023-06-01",
-        "anthropic-beta": f"{current['betas']},{_BETA_CACHE_TTL}",
+        "anthropic-beta": claude_betas(),
         "anthropic-dangerous-direct-browser-access": "true",
         "X-Stainless-Lang": "js",
-        "X-Stainless-OS": "Linux",
-        "X-Stainless-Arch": "x64",
+        "X-Stainless-OS": str(current.get("stainless_os") or "Linux"),
+        "X-Stainless-Arch": str(current.get("stainless_arch") or "x64"),
         "X-Stainless-Package-Version": current["stainless_package_version"],
         "X-Stainless-Runtime": "node",
         "X-Stainless-Runtime-Version": current["stainless_runtime_version"],
-        # Sent by the CLI's SDK on every first attempt, and missing here until 2.1.310 was compared.
-        "X-Stainless-Retry-Count": "0",
+        "X-Stainless-Retry-Count": str(max(0, retry_count)),
         "X-Stainless-Timeout": "600",
     }
+    if identity is not None:
+        headers.update(
+            {
+                "X-Claude-Code-Session-Id": identity.session_id,
+                "x-claude-1p-request-class": "main",
+                "x-claude-code-prompt-id": identity.prompt_id,
+                "x-claude-code-request-class": "main",
+                "x-claude-code-sandy-plover": "[]",
+                "x-client-request-id": identity.request_id,
+            }
+        )
+    return headers
+
+
+_HEADER_CASE = {
+    "accept": "Accept",
+    "accept-encoding": "Accept-Encoding",
+    "authorization": "Authorization",
+    "connection": "Connection",
+    "content-type": "Content-Type",
+    "user-agent": "User-Agent",
+    "x-claude-code-session-id": "X-Claude-Code-Session-Id",
+    "x-stainless-arch": "X-Stainless-Arch",
+    "x-stainless-lang": "X-Stainless-Lang",
+    "x-stainless-os": "X-Stainless-OS",
+    "x-stainless-package-version": "X-Stainless-Package-Version",
+    "x-stainless-retry-count": "X-Stainless-Retry-Count",
+    "x-stainless-runtime": "X-Stainless-Runtime",
+    "x-stainless-runtime-version": "X-Stainless-Runtime-Version",
+    "x-stainless-timeout": "X-Stainless-Timeout",
+}
+_HEADER_ORDER = (
+    "Accept",
+    "Authorization",
+    "Content-Type",
+    "User-Agent",
+    "X-Claude-Code-Session-Id",
+    "X-Stainless-Arch",
+    "X-Stainless-Lang",
+    "X-Stainless-OS",
+    "X-Stainless-Package-Version",
+    "X-Stainless-Retry-Count",
+    "X-Stainless-Runtime",
+    "X-Stainless-Runtime-Version",
+    "X-Stainless-Timeout",
+    "anthropic-beta",
+    "anthropic-dangerous-direct-browser-access",
+    "anthropic-version",
+    "x-app",
+    "x-claude-1p-request-class",
+    "x-claude-code-prompt-id",
+    "x-claude-code-request-class",
+    "x-claude-code-sandy-plover",
+    "x-client-request-id",
+    "Accept-Encoding",
+    "Connection",
+)
+
+
+def order_headers(headers: dict[str, str]) -> dict[str, str]:
+    """The CLI's header case and order, as far as an HTTP/1.1 client can hold them.
+
+    ``httpx`` preserves a supplied name's case and insertion order, but its own default headers
+    (``host``, ``accept-encoding``, ``connection``) are prepended lower-cased. Setting the two we can
+    own explicitly keeps their canonical case and places them where the CLI puts them; the order of
+    the rest is the order real 2.1.337 requests carried.
+    """
+    canonical = {_HEADER_CASE.get(name.lower(), name): value for name, value in headers.items()}
+    canonical.setdefault("Accept-Encoding", "gzip, deflate, br, zstd")
+    canonical.setdefault("Connection", "keep-alive")
+    ordered = {name: canonical.pop(name) for name in _HEADER_ORDER if name in canonical}
+    ordered.update(canonical)
+    return ordered
+
+
+def _billing_header(user_text: str, identity: ClaudeIdentity) -> str:
+    version = clients.version("claude")
+    return (
+        f"x-anthropic-billing-header: cc_version={version}.{attribution_hash(user_text, version)}; "
+        f"cc_entrypoint={CLAUDE_ENTRYPOINT}; cch={CCH_ZERO}; cc_prompt_id={identity.prompt_id}; "
+        f"cc_turn_origin={identity.turn_origin}; cc_prompt_index={identity.prompt_index}; "
+        f"cc_turn_index={identity.turn_index};"
+    )
 
 
 def attribution_hash(text: str, version: str | None = None) -> str:
@@ -201,11 +502,6 @@ def attribution_hash(text: str, version: str | None = None) -> str:
     return hashlib.sha256(f"{_ATTRIBUTION_SALT}{chars}{version or clients.version('claude')}".encode()).hexdigest()[:3]
 
 
-def _billing_header(user_text: str) -> str:
-    version = clients.version("claude")
-    return f"x-anthropic-billing-header: cc_version={version}.{attribution_hash(user_text, version)}; cc_entrypoint={CLAUDE_ENTRYPOINT};"
-
-
 KEY_BETAS = "interleaved-thinking-2025-05-14,context-management-2025-06-27"
 """What the keyed route asks for beyond what every key has: thinking between tool calls on the models that
 still need it named, and the ``context_management`` edit sent whenever thinking is on (see
@@ -220,14 +516,24 @@ def key_betas(payload: dict[str, Any]) -> str:
 
 
 def request_betas(payload: dict[str, Any]) -> str:
-    """The ``anthropic-beta`` value for one ``/v1/messages`` body.
+    """The ``anthropic-beta`` value for one login ``/v1/messages`` body.
 
-    The CLI names the effort beta exactly when ``output_config.effort`` is on the wire, so a request
-    without an effort keeps the shorter list the CLI would send.
+    The profile holds the fixed list; this drops the entries whose body feature is absent and adds the
+    effort beta exactly when ``output_config.effort`` is on the wire. A beta and the field it describes
+    travel together or not at all.
     """
-    effort = isinstance(payload.get("output_config"), dict) and "effort" in payload["output_config"]
-    fixed = clients.profile("claude")["betas"]
-    return f"{fixed},{_BETA_EFFORT},{_BETA_CACHE_TTL}" if effort else f"{fixed},{_BETA_CACHE_TTL}"
+    return ",".join(_filtered_betas(payload))
+
+
+def _oauth_headers(version: str) -> dict[str, str]:
+    """What a plain OAuth call sends: no inference betas, no Stainless SDK headers, no ``x-app``."""
+    return {
+        "User-Agent": f"claude-code/{version}",
+        "accept": "application/json",
+        "content-type": "application/json",
+        "cache-control": "no-cache",
+        "anthropic-version": "2023-06-01",
+    }
 
 
 class ClaudeAuth:
@@ -279,7 +585,8 @@ class ClaudeAuth:
                 headers={
                     "content-type": "application/x-www-form-urlencoded",
                     "accept": "application/json",
-                    **_cli_headers(),
+                    "User-Agent": f"claude-code/{clients.version('claude')}",
+                    "anthropic-version": "2023-06-01",
                 },
             )
             if response.status_code != 200:
@@ -297,18 +604,27 @@ class ClaudeAuth:
             logger.warning("claude token refreshed")
             return str(oauth["accessToken"])
 
-    async def headers(self, client: httpx.AsyncClient) -> dict[str, str]:
-        return {"authorization": f"Bearer {await self.token(client)}", **_cli_headers()}
+    def account_uuid(self) -> str:
+        """The account id the CLI puts in ``metadata.user_id``; empty when the credential carries none."""
+        try:
+            oauth = self._load().get("claudeAiOauth") or {}
+        except (OSError, ValueError, SubscriptionError):
+            return ""
+        return str(oauth.get("accountUuid") or "")
+
+    async def headers(self, client: httpx.AsyncClient, identity: ClaudeIdentity | None = None, *, retry_count: int = 0) -> dict[str, str]:
+        return {"authorization": f"Bearer {await self.token(client)}", **_cli_headers(identity, retry_count=retry_count)}
+
+    async def catalog_headers(self, client: httpx.AsyncClient) -> dict[str, str]:
+        """The model list is a plain API read, not an Messages request: the CLI sends its app name, not its inference betas."""
+        return {"authorization": f"Bearer {await self.token(client)}", **_oauth_headers(clients.version("claude"))}
 
     async def usage_headers(self, client: httpx.AsyncClient) -> dict[str, str]:
         """Quota endpoints 429 when sent the full inference beta list; keep this to OAuth identity."""
         return {
             "authorization": f"Bearer {await self.token(client)}",
-            "User-Agent": _user_agent(clients.version("claude")),
-            "x-app": "cli",
-            "anthropic-version": "2023-06-01",
+            **_oauth_headers(clients.version("claude")),
             "anthropic-beta": "oauth-2025-04-20",
-            "accept": "application/json",
         }
 
 
@@ -400,16 +716,18 @@ def _fold_into_results(results: list[dict[str, Any]], carried: dict[str, list[di
 
 
 def _wire_tool_name(name: str, login: bool = True) -> str:
-    name = str(name or "")
-    if not login:
-        return name
-    if not name or name.startswith(TOOL_PREFIX) or name.startswith("mcp__"):
-        return name
-    return TOOL_PREFIX + name
+    """The name a tool goes out under.
+
+    The login route used to prefix every tool with ``mcp_``. That is not a namespace Claude Code
+    produces: its MCP tools are ``mcp__<server>__<tool>`` and its built-ins are unprefixed. A request
+    whose whole inventory is ``mcp_Read``, ``mcp_Exec`` is a synthetic namespace no release sends, so
+    the caller's name travels as it is. A caller that already uses the real MCP shape keeps it.
+    """
+    return str(name or "")
 
 
-def _with_cache(block: dict[str, Any]) -> dict[str, Any]:
-    return {**block, "cache_control": dict(CACHE_CONTROL)}
+def _with_cache(block: dict[str, Any], cache: dict[str, str] | None = None) -> dict[str, Any]:
+    return {**block, "cache_control": dict(cache or CACHE_CONTROL)}
 
 
 def _stampable(message: dict[str, Any]) -> bool:
@@ -454,21 +772,25 @@ def _anchor_index(messages: list[dict[str, Any]], taken: set[int]) -> int | None
 
 
 def _apply_prompt_cache(system: list[dict[str, Any]], messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, *, login: bool = True) -> None:
-    """Lock the stable prefix, a mid-history anchor and the conversation tail (≤4 breakpoints).
+    """Lock the prefix the CLI locks: the caller's system block and the conversation tail.
 
-    The identity block (system[1]) is byte-stable across turns, and its breakpoint already covers
-    every tool definition before it, so the tools carry no marker of their own; the CLI does not mark
-    them either. The billing block before it varies with the first user text and is no breakpoint.
-    The harness prompt (system[2]) carries a clock, so it is not one either. The last two stampable
-    messages let a tool-call loop reuse the growing transcript; ``_anchor_index`` explains the fourth.
-
-    The keyed route sends no identity block, so its stable prefix is the tools, and the last tool takes
-    that breakpoint; with no tools, the system prompt does.
+    Against 2.1.337 the identity block carries no marker; the caller's system prompt does, with
+    ``scope: global`` because it is the same bytes in every conversation, and the newest message carries
+    an hour-long marker. The proxy used to mark the identity block and an anchor of its own, a shape no
+    release sends. The keyed route keeps the older layout: no identity block, the tools (or the system
+    prompt) are the stable prefix, and the anchor protects a rewritten history.
     """
-    if not login and tools:
+    if login:
+        if len(system) >= 3:
+            system[-1] = _with_cache(system[-1], CACHE_CONTROL_GLOBAL)
+        elif system:
+            system[-1] = _with_cache(system[-1], CACHE_CONTROL_GLOBAL)
+        stampable = [index for index, message in enumerate(messages) if _stampable(message)]
+        for index in stampable[-2:]:
+            _stamp_last_block(messages[index])
+        return
+    if tools:
         tools[-1] = _with_cache(tools[-1])
-    elif len(system) >= 2:
-        system[1] = _with_cache(system[1])
     elif system:
         system[-1] = _with_cache(system[-1])
     stampable = [index for index, message in enumerate(messages) if _stampable(message)]
@@ -661,12 +983,31 @@ def _steer_to_tool(items: list[dict[str, Any]], wire_name: str) -> None:
         items.append({"role": "user", "content": [block]})
 
 
-def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[str, Any], dict[str, str]]:
+def _default_identity(first_user: str) -> ClaudeIdentity:
+    """An identity for direct callers of the translation that do not thread one in (tests, other tools)."""
+    session = claude_session_id("", first_user)
+    return ClaudeIdentity(
+        device_id=claude_device_id(""),
+        account_uuid="",
+        session_id=session,
+        prompt_id=str(uuid.uuid4()),
+        request_id=str(uuid.uuid4()),
+    )
+
+
+def chat_to_messages(
+    body: dict[str, Any],
+    *,
+    login: bool = True,
+    identity: ClaudeIdentity | None = None,
+    previous_message_id: str | None = None,
+) -> tuple[dict[str, Any], dict[str, str]]:
     """OpenAI chat-completions body → Anthropic ``/v1/messages`` plus wire-name → original-name.
 
-    ``login`` is the Claude Code route: the CLI's billing stamp and identity open the system prompt and
-    tool names carry its ``mcp_`` prefix. The keyed route sends the operator's own system prompt and tool
-    names as they are."""
+    ``login`` is the Claude Code route: its billing stamp, identity block, metadata, diagnostics and
+    request-shaped cache markers are the CLI's. The keyed route sends the operator's own system prompt
+    and tool names as they are, with no login identity at all.
+    """
     instructions: list[str] = []
     items: list[dict[str, Any]] = []
     names: dict[str, str] = {}
@@ -714,10 +1055,16 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
         if max_tokens <= budget:
             max_tokens = min(ceiling, budget + 1024)
     first_user = next((_text_of(item.get("content")) for item in items if item.get("role") == "user"), "")
-    system: list[dict[str, Any]] = [
-        {"type": "text", "text": _billing_header(first_user)},
-        {"type": "text", "text": CLAUDE_IDENTITY},
-    ] if login else []
+    if login and identity is None:
+        identity = _default_identity(first_user)
+    system: list[dict[str, Any]] = []
+    if login and identity is not None:
+        system.extend(
+            [
+                {"type": "text", "text": _billing_header(first_user, identity)},
+                {"type": "text", "text": CLAUDE_IDENTITY},
+            ]
+        )
     if instructions:
         system.append({"type": "text", "text": "\n\n".join(instructions)})
     tools: list[dict[str, Any]] = []
@@ -728,22 +1075,17 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
             continue
         wire = _wire_tool_name(original, login)
         names[wire] = original
-        # Eager input streaming: without it the API holds each argument back until the model has finished
-        # writing it, so a Write whose body ran into the reply cap arrived as its path alone, after minutes of
-        # silence, and the part already written was lost. Streamed eagerly, the cut body reaches the bot,
-        # which saves it and has the model carry on from there.
-        tools.append({"name": wire, "description": fn.get("description") or tool.get("description") or "", "input_schema": fn.get("parameters") or tool.get("input_schema") or {"type": "object", "properties": {}}, "eager_input_streaming": True})
+        tools.append({"name": wire, "description": fn.get("description") or tool.get("description") or "", "input_schema": fn.get("parameters") or tool.get("input_schema") or {"type": "object", "properties": {}}})
     _apply_prompt_cache(system, items, tools, login=login)
-    out: dict[str, Any] = {
-        "model": model,
-        "max_tokens": max(1, max_tokens),
-        "stream": True,
-        "messages": items,
-    }
+    out: dict[str, Any] = {"model": model, "messages": items}
     if system:
         out["system"] = system
     if tools:
         out["tools"] = tools
+    if login and identity is not None:
+        out["metadata"] = claude_metadata(identity)
+    out["max_tokens"] = max(1, max_tokens)
+
     choice = body.get("tool_choice")
     wanted = forced_tool(body) if tools else None
     forced = False
@@ -755,20 +1097,24 @@ def chat_to_messages(body: dict[str, Any], *, login: bool = True) -> tuple[dict[
     elif isinstance(choice, str) and choice in ("auto", "none", "any", "required"):
         forced = choice in ("any", "required")
         out["tool_choice"] = {"type": "any"} if forced else {"type": choice}
-    if effort and not forced:
-        # Omitted display keeps time-to-first-token low but makes the model think in silence for a
-        # minute or more; messages_events_to_chunks forwards upstream liveness so the caller's idle
-        # watchdog does not read that silence as a dead stream. A fixed budget on a model the CLI
-        # gives adaptive thinking made every step think toward the budget instead of the effort.
-        if adaptive:
-            out["thinking"] = {"type": "adaptive", "display": "omitted"}
-        else:
-            budget = max(1024, EFFORT_BUDGET.get(effort, 8192))
-            out["thinking"] = {"type": "enabled", "budget_tokens": min(budget, max_tokens - 1), "display": "omitted"}
+
+    # The CLI sends adaptive thinking on every request to a model that thinks, even when the caller named
+    # no effort; the effort parameter then keeps the model's default. Leaving thinking out made a helper
+    # call return empty or cut short on the models that think by default (Haiku 5.5).
+    if adaptive and effort != "none" and not forced:
+        out["thinking"] = {"type": "adaptive", "display": "omitted"}
         out["context_management"] = {"edits": [dict(_KEEP_THINKING_EDIT)]}
+    elif effort and not adaptive and not forced:
+        budget = max(1024, EFFORT_BUDGET.get(effort, 8192))
+        out["thinking"] = {"type": "enabled", "budget_tokens": min(budget, max_tokens - 1), "display": "omitted"}
+        out["context_management"] = {"edits": [dict(_KEEP_THINKING_EDIT)]}
+    if effort and not forced:
         levels = effort_levels(model)
         if levels and effort in EFFORT_BUDGET:
             out["output_config"] = {"effort": nearest_effort(effort, levels)}
+    if login:
+        out["diagnostics"] = {"previous_message_id": previous_message_id}
+    out["stream"] = True
     out.update(thinking_off)
     return out, names
 
@@ -830,7 +1176,7 @@ def _usage(input_tokens: int, output_tokens: int, cache_read: int = 0, cache_wri
     }
 
 
-async def messages_events_to_chunks(lines: AsyncIterator[str], *, model: str, names: dict[str, str] | None = None, keep_thinking: bool = True) -> AsyncIterator[str]:
+async def messages_events_to_chunks(lines: AsyncIterator[str], *, model: str, names: dict[str, str] | None = None, keep_thinking: bool = True, state: dict[str, Any] | None = None) -> AsyncIterator[str]:
     """Anthropic Messages SSE → chat-completion chunks.
 
     An upstream event that translates to no chunk (ping, the thinking block's start, its signature,
@@ -895,7 +1241,10 @@ async def messages_events_to_chunks(lines: AsyncIterator[str], *, model: str, na
                 spoke = True
                 yield _chunk(completion_id, model, {"reasoning_details": [detail]})
         elif kind == "message_start":
-            usage = (event.get("message") or {}).get("usage") or {}
+            message = event.get("message") or {}
+            if state is not None and isinstance(message, dict) and message.get("id"):
+                state["message_id"] = str(message["id"])
+            usage = message.get("usage") or {}
             input_tokens = int(usage.get("input_tokens") or 0)
             cache_read = int(usage.get("cache_read_input_tokens") or 0)
             cache_write = int(usage.get("cache_creation_input_tokens") or 0)

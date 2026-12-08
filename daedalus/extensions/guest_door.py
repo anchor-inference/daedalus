@@ -45,7 +45,7 @@ import httpcore
 import httpx
 
 from daedalus import public_address
-from daedalus.config import is_keyproxy_url, keyproxy_base
+from daedalus.config import LOGIN_UPSTREAMS, is_keyproxy_url, keyproxy_base
 from daedalus.extensions.link_flows import GUEST_ACTIONS, SUB_PREFIX, flows_of
 from daedalus.extensions.notifications import Action, ActionConflict, ActionOutcome, ActionRefused, ActionRequest, Draft
 from daedalus.host import guest_turns, link_flows, link_identity, link_protocol
@@ -83,6 +83,10 @@ starting an hour later for a guest who has long stopped reading."""
 NOTIFY_EVERY_SECONDS = 3600.0
 """At most one notice of each kind per link in this long: a guest must not be able to page the operator."""
 MODEL_TABLE_NAME = "guest-models.json"
+SUBSCRIPTION_UPSTREAMS = (*LOGIN_UPSTREAMS, "opencode", "zai_coding", "minimax_plan", "kimi_coding")
+"""Upstreams a stand-in may not use: a CLI login or a prepaid plan spends the operator's own allowance,
+and the door's request shape is the least like the vendor's CLI of anything the proxy sends. A shared
+link still works on an upstream paid by a key; it does not lend out a subscription."""
 """In the state folder, which the key proxy mounts read-only and the door does not mount at all."""
 SIDE = "door"
 """``link_files.side`` and ``link_tasks.side`` for a link of this installation's; ``talk`` is a conversation at
@@ -1339,6 +1343,7 @@ LEFT_OUT = {
     "no_provider": "the model's provider is missing or could not be set up",
     "not_named": "its upstream is not in KEYPROXY_GUEST_UPSTREAMS",
     "no_price": "a metered model with no known price, so no dollar limit could hold on it",
+    "subscription_not_shared": "a subscription login or prepaid plan is not lent to a stand-in",
 }
 """Every reason a model the app lists is not offered to a stand-in. Nothing else may keep one out."""
 
@@ -1374,6 +1379,9 @@ def model_choices(app: Application | Any) -> tuple[list[dict[str, Any]], list[di
             leave_out(preset_id, preset, "no_provider")
             continue
         path = provider.base_url.rstrip("/").removeprefix(base).strip("/")
+        if path.split("/", 1)[0] in SUBSCRIPTION_UPSTREAMS or getattr(endpoint, "subscription", False):
+            leave_out(preset_id, preset, "subscription_not_shared")
+            continue
         if "*" not in named and path.split("/", 1)[0] not in named:
             leave_out(preset_id, preset, "not_named")
             continue
@@ -1442,7 +1450,10 @@ def model_table(config: Any) -> list[dict[str, Any]]:
         provider = config.providers.get(preset.provider)
         if provider is None or not is_keyproxy_url(provider.base_url):
             continue
-        key = (provider.base_url.rstrip("/").removeprefix(base).strip("/"), preset.model)
+        path = provider.base_url.rstrip("/").removeprefix(base).strip("/")
+        if path.split("/", 1)[0] in SUBSCRIPTION_UPSTREAMS:
+            continue
+        key = (path, preset.model)
         if preset.openrouter_providers or key not in models:
             models[key] = list(preset.openrouter_providers)
     return [{"path": path, "model": model, "only": only} for (path, model), only in sorted(models.items())]

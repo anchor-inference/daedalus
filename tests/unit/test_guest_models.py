@@ -96,8 +96,10 @@ def test_the_table_is_every_model_behind_the_proxy_with_its_providers(settings: 
     config.presets["outside"] = ModelPresetConfig(provider="own", model="anything")
     table = {(row["path"], row["model"]): row["only"] for row in model_table(config)}
     assert table[("openrouter", LIMITED)] == ROUTE and table[("openrouter", "deepseek/deepseek-chat")] == []
-    assert table[("claude/v1", "claude-opus-4-5")] == [] and table[("opencode", "kimi-k3")] == []
-    assert not any(path.startswith("own") for path, _ in table) and len(table) == len(ROUTES)
+    assert ("claude/v1", "claude-opus-4-5") not in table and ("opencode", "kimi-k3") not in table
+    assert ("grok/v1", "grok-4") not in table and ("zai_coding", "glm-5") not in table
+    assert not any(path.startswith("own") for path, _ in table)
+    assert len(table) == len(ROUTES) - 5, "the subscription routes are not in the table"
 
 
 def test_a_model_is_limited_as_the_doors_table_has_it_whichever_preset_comes_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -110,7 +112,7 @@ def test_a_model_is_limited_as_the_doors_table_has_it_whichever_preset_comes_fir
         assert next(row["only"] for row in model_table(config) if row["model"] == "shared/model") == ROUTE
 
 
-@pytest.mark.parametrize("preset_id", list(ROUTES))
+@pytest.mark.parametrize("preset_id", ["limited", "roaming", "free", "metered", "zen"])
 async def test_a_stand_in_is_served_on_every_route_as_it_stands(settings: Settings, proxy: Any, tmp_path: Path, preset_id: str) -> None:
     app = host(settings, config_with())
     write_model_table(app)
@@ -221,4 +223,5 @@ async def test_installing_writes_the_table_whether_or_not_there_is_a_door(settin
     app = SimpleNamespace(**vars(host(settings, config_with())), notifications=None)
     app.manager = None
     assert await guest_door.install(app) == []
-    assert proxy.guest_models()[("claude/v1", "claude-opus-4-5")] == frozenset()
+    assert ("claude/v1", "claude-opus-4-5") not in proxy.guest_models()
+    assert proxy.guest_models()[("openrouter", LIMITED)] == frozenset(ROUTE)

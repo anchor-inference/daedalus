@@ -44,6 +44,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from datetime import UTC, datetime
@@ -60,15 +61,22 @@ from claude import (
     CLAUDE_API,
     CLAUDE_FALLBACK_MODELS,
     ClaudeAuth,
+    ClaudeIdentity,
     chat_to_messages,
+    claude_device_id,
     claude_header_windows,
+    claude_session_id,
     claude_usage_view,
+    configure_device_id,
+    first_user_text,
     forced_choice_refused,
     key_betas,
     learn_unforceable,
     messages_events_to_chunks,
+    order_headers,
     prefix_locked,
     request_betas,
+    sign_messages_payload,
     steers_tool_choice,
     without_thinking,
 )
@@ -83,10 +91,14 @@ from subscriptions import (
     OPENCODE_GO_BASE,
     ZAI_QUOTA_PATH,
     CodexAuth,
+    CodexIdentity,
     GrokAuth,
     PlanKeyAuth,
     SubscriptionError,
     chat_to_responses,
+    codex_client_metadata,
+    codex_installation_id,
+    codex_turn_metadata,
     codex_usage_view,
     collect_completion,
     fit_codex_effort,
@@ -105,6 +117,22 @@ from subscriptions import (
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s keyproxy %(levelname)s: %(message)s")
 logger = logging.getLogger("keyproxy")
 timing_logger = logging.getLogger("keyproxy.timing")
+
+# Per-conversation state for the identity a subscription request carries. The CLI keeps a session id
+# for the life of a conversation and a prompt id for one turn; remembering the newest response id lets
+# the next request carry the ``diagnostics.previous_message_id`` the cache-diagnostics beta expects.
+# Bounded: a long-running proxy must not grow a dictionary for every conversation it ever served.
+_IDENTITY_STATE_LIMIT = 4096
+_claude_last_message: dict[str, str] = {}
+_claude_turns: dict[str, int] = {}
+_codex_roots: dict[str, str] = {}
+_codex_contexts: dict[str, str] = {}
+
+
+def _remember(store: dict[str, Any], key: str, value: Any) -> None:
+    if len(store) >= _IDENTITY_STATE_LIMIT and key not in store:
+        store.pop(next(iter(store)))
+    store[key] = value
 # One line per upstream request at INFO, while the rest of the process stays at WARNING: the timings
 # are what an operator reads to tell a slow upstream from a slow host, and nothing else here is chatty
 # enough to drown them. httpx keeps its own per-request INFO lines off because the root stays at WARNING.
@@ -371,40 +399,56 @@ async def handle_keys(request: web.Request) -> web.Response:
     return web.json_response({"upstreams": key_status()})
 
 
+_keys_write_lock = threading.Lock()
+
+
 def write_env_value(path: str, var: str, value: str) -> None:
     """Set one variable in an env file, leaving every other line as it was.
 
     Replaced through a temporary file so a reader never sees half of it; where the file is a bind
     mount of its own (the compose stack mounts the one file, not its folder) a rename onto it fails,
-    and it is rewritten in place instead.
+    and it is rewritten in place instead. That fallback is the one that can lose every key in the file
+    if the process dies mid-write, so it keeps a backup and fsyncs; the lock serializes the proxy's own
+    writers (key saves, settings, client profiles), which previously could race line by line.
     """
     target = Path(path)
-    try:
-        lines = target.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        lines = []
-    for index, line in enumerate(lines):
-        stripped = line.lstrip(" \t")
-        if stripped.startswith(var + "=") or stripped.startswith("export " + var + "="):
-            lines[index] = f"{var}={value}"
-            break
-    else:
-        lines.append(f"{var}={value}")
-    text = "\n".join(lines) + "\n"
-    global _keys_file_cache
-    # Forgotten whatever the clock says: a key replaced by one of the same length within the
-    # file system's timestamp resolution would otherwise read as unchanged.
-    _keys_file_cache = (-1, -1, {})
-    temporary = target.with_name(target.name + ".tmp")
-    try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-        os.replace(temporary, target)
-    except OSError:
-        temporary.unlink(missing_ok=True)
-        with open(target, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+    with _keys_write_lock:
+        try:
+            lines = target.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            lines = []
+        for index, line in enumerate(lines):
+            stripped = line.lstrip(" \t")
+            if stripped.startswith(var + "=") or stripped.startswith("export " + var + "="):
+                lines[index] = f"{var}={value}"
+                break
+        else:
+            lines.append(f"{var}={value}")
+        text = "\n".join(lines) + "\n"
+        global _keys_file_cache
+        # Forgotten whatever the clock says: a key replaced by one of the same length within the
+        # file system's timestamp resolution would otherwise read as unchanged.
+        _keys_file_cache = (-1, -1, {})
+        temporary = target.with_name(target.name + ".tmp")
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            backup = target.with_name(target.name + ".bak")
+            try:
+                backup.write_bytes(target.read_bytes())
+                os.chmod(backup, 0o600)
+            except OSError:
+                pass
+            with open(target, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
 
 
 async def handle_set_key(request: web.Request) -> web.Response:
@@ -468,12 +512,24 @@ SECRET_VARS = {env_key for _base, env_key in DEFAULT_UPSTREAMS.values()}
 
 
 def setting_writable(var: str) -> bool:
-    """The variables the app may set: every key, every upstream's address and header, and the daily cap.
+    """The variables the app may set: keys, the addresses of upstreams it adds, and their headers.
 
-    Nothing else in the environment — the proxy's port, the paths it reads logins and the budget
-    from — is reachable this way, so a request through the bot cannot point the proxy elsewhere.
+    An address of a built-in upstream is not one of them. A bot that can rewrite it can point the
+    proxy at its own host and read the real key out of the next request; the same is true of a header
+    name that changes where a built-in key is sent. The operator can still edit the file itself, which
+    is outside the agent's reach. A custom upstream keeps its address editable, because that is how the
+    operator adds one.
     """
-    return var in SECRET_VARS or bool(SETTING_NAME.fullmatch(var))
+    if var in SECRET_VARS:
+        return True
+    match = SETTING_NAME.fullmatch(var)
+    if not match:
+        return False
+    name = var.removeprefix("KEYPROXY_UPSTREAM_").removeprefix("KEYPROXY_AUTH_").lower()
+    kind = "upstream" if var.startswith("KEYPROXY_UPSTREAM_") else "auth"
+    if name in DEFAULT_UPSTREAMS or name in CLI_LOGINS or name in PREPAID_UPSTREAMS:
+        return False
+    return kind in ("upstream", "auth")
 
 
 def setting_secret(var: str) -> bool:
@@ -575,6 +631,9 @@ def _write_client_setting(var: str, value: str) -> None:
 # The imitated clients' profiles live in the keys file too: the one file this process may write, read
 # again on every call, and kept across restarts in a container and in a native installation alike.
 clients.configure(read=settings, write=_write_client_setting, writable=lambda: bool(KEYS_FILE))
+# The Claude install id may be persisted in the same keys file (or supplied by an operator who mounted
+# ~/.claude.json); fall back to a stable per-account value rather than a per-container hostname.
+configure_device_id(lambda: settings().get("KEYPROXY_CLAUDE_DEVICE_ID", ""))
 
 
 def logged_in(name: str) -> bool | None:
@@ -583,8 +642,23 @@ def logged_in(name: str) -> bool | None:
     return credential_readable(auth) if auth is not None else None
 
 
+def ensure_claude_device_id() -> None:
+    """Persist one install id for ``metadata.user_id`` when the operator has not supplied the CLI's own.
+
+    A per-account fallback would change the device whenever the account changed; a per-container hostname
+    changes on every recreate. One random value in the keys file is stable for the installation and is
+    overridden by ``KEYPROXY_CLAUDE_DEVICE_ID`` or a readable ``~/.claude.json`` ``userID``.
+    """
+    if not KEYS_FILE or settings().get("KEYPROXY_CLAUDE_DEVICE_ID", "").strip():
+        return
+    try:
+        write_env_value(KEYS_FILE, "KEYPROXY_CLAUDE_DEVICE_ID", secrets.token_hex(32))
+    except OSError as exc:
+        logger.warning("could not persist the Claude install id: %s", type(exc).__name__)
+
+
 def clients_view() -> dict[str, Any]:
-    return {"writable": clients.writable(), "check_seconds": clients.CHECK_SECONDS, "clients": [clients.view(name, logged_in(name)) for name in clients.SPECS]}
+    return {"writable": clients.writable(), "check_seconds": clients.CHECK_SECONDS, "feed": clients.feed_status(), "clients": [clients.view(name, logged_in(name)) for name in clients.SPECS]}
 
 
 async def handle_clients(request: web.Request) -> web.Response:
@@ -910,8 +984,9 @@ async def handle_claude(request: web.Request, rest: str) -> web.StreamResponse:
         account = request_account(request)
     except AccountRefused as exc:
         return account_refusal(exc)
+    auth = login_auth("claude", account)
     try:
-        headers = await login_auth("claude", account).headers(client)
+        headers = await auth.catalog_headers(client)
     except SubscriptionError as exc:
         return web.json_response({"error": {"message": str(exc), "type": "subscription_error"}}, status=502)
     if tail == "models":
@@ -930,10 +1005,10 @@ async def handle_claude(request: web.Request, rest: str) -> web.StreamResponse:
         return web.json_response({"object": "list", "data": [{"id": m, "object": "model", "owned_by": "anthropic", **limits.get(m, {})} for m in models if m]})
     if tail != "chat/completions":
         return web.json_response({"error": {"message": f"claude serves chat/completions and models, not {tail!r}", "type": "invalid_request_error"}}, status=404)
-    return await serve_messages(request, "claude", headers, login=True, account=account)
+    return await serve_messages(request, "claude", {}, login=True, account=account, auth=auth)
 
 
-async def serve_messages(request: web.Request, name: str, headers: dict[str, str], *, login: bool, account: str = "") -> web.StreamResponse:
+async def serve_messages(request: web.Request, name: str, headers: dict[str, str], *, login: bool, account: str = "", auth: ClaudeAuth | None = None) -> web.StreamResponse:
     """One chat completion answered through Anthropic's Messages API, for the Claude login or the API key.
 
     ``login`` is the Claude Code route: its body carries the CLI's identity, its betas and URL are the
@@ -948,15 +1023,62 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
         return web.json_response({"error": {"message": "body must be JSON", "type": "invalid_request_error"}}, status=400)
     model = str(body.get("model") or "")
     stream = bool(body.get("stream", False))
-    payload, names = chat_to_messages(body, login=login)
+    session_key = ""
+    previous_message_id: str | None = None
+    turn_index = 1
+    account_uuid = ""
+    device_id = ""
+    prompt_id = str(uuid.uuid4())
+    if login:
+        if auth is None:
+            return web.json_response({"error": {"message": "the Claude login is not configured", "type": "subscription_error"}}, status=502)
+        account_uuid = auth.account_uuid()
+        device_id = claude_device_id(account_uuid)
+        session_key = claude_session_id(account, first_user_text(body))
+        previous_message_id = _claude_last_message.get(session_key)
+        turn_index = _claude_turns.get(session_key, 0) + 1
+
+    def identity(request_id: str) -> ClaudeIdentity:
+        return ClaudeIdentity(
+            device_id=device_id,
+            account_uuid=account_uuid,
+            session_id=session_key,
+            prompt_id=prompt_id,
+            request_id=request_id,
+            prompt_index=0,
+            turn_index=turn_index,
+        )
+
+    def translated(identity_value: ClaudeIdentity | None) -> tuple[dict[str, Any], dict[str, str]]:
+        return chat_to_messages(
+            body,
+            login=login,
+            identity=identity_value,
+            previous_message_id=previous_message_id,
+        )
+
+    payload, names = translated(identity(str(uuid.uuid4())) if login else None)
     steered = steers_tool_choice(body)
-    headers["anthropic-beta"] = request_betas(payload) if login else key_betas(payload)
     url = CLAUDE_API + ("/v1/messages?beta=true" if login else "/v1/messages")
     meter = not login and bool(AGENT_API) and METERED_HEADER not in request.headers
     started = time.monotonic()
     healed = False
+    attempt = 0
+    stream_state: dict[str, Any] = {}
     while True:
-        upstream = client.build_request("POST", url, json=payload, headers={**headers, "accept": "text/event-stream", "content-type": "application/json"})
+        if login:
+            current_identity = identity(str(uuid.uuid4()))
+            headers = await auth.headers(client, current_identity, retry_count=attempt)
+            headers["anthropic-beta"] = request_betas(payload)
+            headers["accept"] = "application/json"
+            headers["content-type"] = "application/json"
+            headers = order_headers(headers)
+            content = sign_messages_payload(payload)
+            upstream = client.build_request("POST", url, content=content, headers=headers)
+        else:
+            headers["anthropic-beta"] = key_betas(payload)
+            headers["accept"] = "application/json"
+            upstream = client.build_request("POST", url, json=payload, headers=headers)
         timing = UpstreamTiming(name, "POST", "v1/messages", str(payload.get("model") or model))
         try:
             response = await client.send(upstream, stream=True)
@@ -979,8 +1101,8 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
             steered = steers_tool_choice(body)
             if steered:
                 logger.warning("%s refused a forced tool_choice for %s; asking for the call in the prompt from now on", name, body.get("model"))
-                payload, names = chat_to_messages(body, login=login)
-                headers["anthropic-beta"] = request_betas(payload) if login else key_betas(payload)
+                payload, names = translated(identity(str(uuid.uuid4())) if login else None)
+                attempt += 1
                 continue
         locked, first = prefix_locked(response.status_code, raw, response.headers)
         if locked and not healed:
@@ -992,6 +1114,7 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
             if removed:
                 logger.warning("%s refused replayed thinking bound to another prefix (%s); retrying without %d block(s)", name, raw[:200], removed)
                 healed = True
+                attempt += 1
                 continue
         break
     if response.status_code >= 400:
@@ -1006,7 +1129,7 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
         await clients.verify("claude", response.status_code)
         if windows := claude_header_windows(response.headers):
             _claude_header_snapshots[account] = {"windows": windows, "at": time.monotonic()}
-    chunks = messages_events_to_chunks(_sse_lines(response, timing), model=model, names=names, keep_thinking=not steered)
+    chunks = messages_events_to_chunks(_sse_lines(response, timing), model=model, names=names, keep_thinking=not steered, state=stream_state)
     served = served_headers(name, str(payload.get("model") or model), account)
     captured = bytearray()
     try:
@@ -1033,10 +1156,18 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
         timing.report(f"upstream_dropped:{type(exc).__name__}")
         raise
     finally:
+        if login and stream_state.get("message_id"):
+            _remember(_claude_last_message, session_key, stream_state["message_id"])
+            _remember(_claude_turns, session_key, turn_index)
         if meter and not stream and captured:
             asyncio.create_task(report_direct_usage(client, name, model, bytes(captured), "application/json", started))
         timing.report()
         await response.aclose()
+
+
+def _codex_verbosity(model: str) -> bool:
+    """Whether 0.167 sends ``text.verbosity`` for this model; the CLI omits it where unsupported."""
+    return model.startswith("gpt-6")
 
 
 async def handle_codex(request: web.Request, rest: str) -> web.StreamResponse:
@@ -1072,16 +1203,48 @@ async def handle_codex(request: web.Request, rest: str) -> web.StreamResponse:
         return web.json_response({"error": {"message": "body must be JSON", "type": "invalid_request_error"}}, status=400)
     model = str(body.get("model") or "")
     stream = bool(body.get("stream", False))
-    sent = chat_to_responses(body)
+    sent = chat_to_responses(body, verbosity=_codex_verbosity(model))
     catalogue = {**CODEX_FALLBACK_CATALOGUE, **codex_cached_windows(CODEX_AUTH.path.parent / "models_cache.json"), **codex_cached_windows(auth.path.parent / "models_cache.json")}
     fit_codex_effort(sent, (catalogue.get(model) or {}).get("reasoning_efforts"))
-    request_headers = {**headers, "accept": "text/event-stream", "content-type": "application/json"}
-    if sent.get("prompt_cache_key"):
-        # The CLI names its conversation in these headers as well as in the body's cache key. It wrote
-        # ``session_id`` up to about 0.160; 0.163 writes ``session-id`` and ``thread-id``, both the thread.
-        request_headers["session-id"] = request_headers["thread-id"] = str(sent["prompt_cache_key"])
+
+    cache_key = str(body.get("prompt_cache_key") or uuid.uuid4())
+    turn_id = str(uuid.uuid4())
+    first_turn = cache_key not in _codex_roots
+    root_turn = _codex_roots.get(cache_key) or turn_id
+    _remember(_codex_roots, cache_key, root_turn)
+    context_window = _codex_contexts.get(cache_key) or str(uuid.uuid4())
+    _remember(_codex_contexts, cache_key, context_window)
+    effort = str((sent.get("reasoning") or {}).get("effort") or "")
+    identity = CodexIdentity(
+        session_id=cache_key,
+        thread_id=cache_key,
+        installation_id=codex_installation_id(account),
+        window_id=f"{cache_key}:0",
+        context_window_id=context_window,
+        turn_id=turn_id,
+        root_turn_id=root_turn,
+        turn_started_ms=int(time.time() * 1000),
+        request_id=str(uuid.uuid4()),
+    )
+    turn_metadata = codex_turn_metadata(identity, model=str(sent.get("model") or model), effort=effort, first_turn=first_turn)
+    if "input" in sent:
+        sent["client_metadata"] = codex_client_metadata(identity, turn_metadata)
     replayed = any(item.get("type") == "reasoning" for item in sent["input"])
+    attempt = 0
     while True:
+        attempt_identity = CodexIdentity(
+            session_id=identity.session_id,
+            thread_id=identity.thread_id,
+            installation_id=identity.installation_id,
+            window_id=identity.window_id,
+            context_window_id=identity.context_window_id,
+            turn_id=identity.turn_id,
+            root_turn_id=identity.root_turn_id,
+            turn_started_ms=identity.turn_started_ms,
+            request_id=str(uuid.uuid4()),
+        )
+        request_headers = await auth.headers(client, attempt_identity, turn_metadata=turn_metadata, retry_count=attempt)
+        request_headers.update({"accept": "text/event-stream", "content-type": "application/json"})
         upstream = client.build_request("POST", CODEX_BASE + "/codex/responses", json=sent, headers=request_headers)
         timing = UpstreamTiming("codex", "POST", "codex/responses", str(sent.get("model") or model))
         try:
@@ -1103,6 +1266,7 @@ async def handle_codex(request: web.Request, rest: str) -> web.StreamResponse:
             # the turn: ask once more without it, and say so, since it should not keep happening.
             logger.warning("codex refused the replayed reasoning (%s); retrying without it", raw[:200])
             sent, replayed = without_reasoning(sent), False
+            attempt += 1
             continue
         await clients.verify("codex", response.status_code, raw)
         try:
@@ -1472,7 +1636,9 @@ async def handle(request: web.Request) -> web.StreamResponse:
         return await handle_claude(request, rest)
     table = upstreams()
     client: httpx.AsyncClient = request.app["client"]
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS}
+    # Internal marks never travel to a vendor: the metered flag and the account name are ours, and a
+    # provider that sees ``x-daedalus-*`` knows a harness is in front of it.
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS and not k.lower().startswith(("x-daedalus-", "x-keyproxy-"))}
     try:
         account = request_account(request)
     except AccountRefused as exc:
@@ -1599,7 +1765,12 @@ def guest_upstreams() -> frozenset[str]:
     named = {name.strip().lower() for name in os.environ.get("KEYPROXY_GUEST_UPSTREAMS", "").split(",") if name.strip()}
     if "*" in named:
         named = set(upstreams()) | set(CLI_LOGINS)
-    return frozenset(named - set(SEARCH_UPSTREAMS))
+    # A stand-in is a stranger. A subscription login or a prepaid plan spends the operator's personal
+    # allowance, and its request shape (no tools, no thinking, a small max_tokens) is the least like
+    # the vendor's CLI of anything this proxy sends. Pay-as-you-go keys stay shareable; subscriptions
+    # do not. Share itself is untouched: a link still opens its chat, on an upstream that is a key.
+    excluded = set(CLI_LOGINS) | set(PREPAID_UPSTREAMS)
+    return frozenset((named - set(SEARCH_UPSTREAMS)) - excluded)
 
 
 def routes_between_providers(name: str) -> bool:
@@ -1686,6 +1857,8 @@ def one_of_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def guest_refusal(path: str, method: str, body: bytes) -> str:
     """Why this is not one stand-in's chat completion; empty when it is."""
     matched = GUEST_PATH.fullmatch(path)
+    if matched is not None and matched.group(1) in (set(CLI_LOGINS) | set(PREPAID_UPSTREAMS)):
+        return "subscription upstreams are not served to stand-ins"
     if method != "POST" or matched is None or matched.group(1) not in guest_upstreams():
         return "only POST <allowed path>/chat/completions is served here"
     if len(body) > GUEST_MAX_BYTES:
@@ -1790,6 +1963,7 @@ def make_app() -> web.Application:
     app.router.add_route("*", "/{upstream}/{rest:.*}", handle)
 
     async def start_watch(app: web.Application) -> None:
+        ensure_claude_device_id()
         app["client_watch"] = asyncio.create_task(clients.watch(lambda: app["client"]), name="client-releases")
 
     async def close(app: web.Application) -> None:

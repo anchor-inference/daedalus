@@ -107,6 +107,56 @@ def installed_grok_version() -> str:
     return found.group(1) if found else ""
 
 
+def installed_claude_version() -> str:
+    """The newest Claude Code release installed beside the operator's login, or "".
+
+    The CLI keeps its native builds under ``~/.local/share/claude/versions/<version>``. A server
+    container does not mount that folder by default; ``KEYPROXY_CLAUDE_VERSIONS_DIR`` points at it where
+    it is mounted, and a native installation can read it in place. The installed build is the most
+    truthful source: it is the version the operator's own CLI would send.
+    """
+    root = Path(os.environ.get("KEYPROXY_CLAUDE_VERSIONS_DIR", "")).expanduser() if os.environ.get("KEYPROXY_CLAUDE_VERSIONS_DIR") else Path.home() / ".local" / "share" / "claude" / "versions"
+    try:
+        found = [entry.name for entry in root.iterdir() if entry.is_dir() and version_key(entry.name)]
+    except OSError:
+        return ""
+    return max(found, key=version_key) if found else ""
+
+
+def installed_codex_version() -> str:
+    """The Codex CLI version the operator reports, or "".
+
+    The npm package has no single file naming it on every install path; an installation that keeps the
+    binary outside this container can pass ``KEYPROXY_CODEX_INSTALLED_VERSION`` instead.
+    """
+    return os.environ.get("KEYPROXY_CODEX_INSTALLED_VERSION", "").strip()
+
+
+def _claude_2_1_337(target: str) -> dict[str, str]:
+    if target != "2.1.337":
+        return {}
+    return {
+        "version": target,
+        "stainless_package_version": "0.128.0",
+        "stainless_runtime_version": "v26.12.1",
+        "stainless_os": "Linux",
+        "stainless_arch": "x64",
+        "betas": CLAUDE_BETAS,
+    }
+
+
+def _codex_0_167_0(target: str) -> dict[str, str]:
+    if target != "0.167.0":
+        return {}
+    return {
+        "version": target,
+        "originator": "codex_exec",
+        "mode": "codex_exec",
+        "platform": "(Ubuntu 24.4.0; x86_64)",
+        "terminal": "xterm-256color",
+    }
+
+
 @dataclass(frozen=True)
 class ClientSpec:
     """One imitated client. ``defaults`` holds every field its headers are built from, ``version`` among them.
@@ -135,14 +185,17 @@ class ClientSpec:
 
 
 CLAUDE_BETAS = (
-    "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,"
-    "context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01"
+    "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,"
+    "prompt-caching-scope-2026-01-05,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,"
+    "advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,"
+    "thinking-binding-controls-2026-08-01,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07"
 )
-"""The fixed betas Claude Code 2.1.309 and 2.1.310 send on a subscriber's main loop, in their order.
+"""The betas Claude Code 2.1.337 sends on a subscriber's main loop, in their order.
 
-Against 2.1.296 the list lost ``prompt-caching-scope-2026-01-05`` and gained per-turn control and
-mid-conversation tool changes. ``advanced-tool-use`` is sent only when tools are deferred behind tool
-search, which the proxy never does, and the effort and cache-TTL betas are added per request."""
+The list is conditional: ``claude-code`` is absent for Haiku, ``advanced-tool-use`` rides only with
+deferred tools, and the effort and cache-diagnosis entries only with their body fields. ``claude.py``
+filters the list against the request it builds; the profile stores the full measured set so an update
+can move it as one value."""
 
 SPECS: dict[str, ClientSpec] = {
     spec.name: spec
@@ -151,33 +204,41 @@ SPECS: dict[str, ClientSpec] = {
             name="claude",
             label="Claude Code",
             defaults={
-                "version": "2.1.310",
+                "version": "2.1.337",
                 # The Anthropic SDK and the runtime the CLI is built on. They move between releases
                 # less often than the version, and only a look inside the release can say to what.
                 "stainless_package_version": "0.128.0",
-                "stainless_runtime_version": "v26.3.0",
+                "stainless_runtime_version": "v26.12.1",
+                "stainless_os": "Linux",
+                "stainless_arch": "x64",
                 "betas": CLAUDE_BETAS,
             },
             pin_variable="KEYPROXY_CLAUDE_CLI_VERSION",
             latest=lambda client: npm_latest(client, "@anthropic-ai/claude-code"),
-            follows=("User-Agent", "cc_version attribution stamp"),
+            follows=("User-Agent", "cc_version attribution stamp", "metadata.user_id", "cch"),
+            installed=installed_claude_version,
+            derive=_claude_2_1_337,
             upstream="claude",
-            labels={"stainless_package_version": "X-Stainless-Package-Version", "stainless_runtime_version": "X-Stainless-Runtime-Version", "betas": "anthropic-beta"},
+            labels={"stainless_package_version": "X-Stainless-Package-Version", "stainless_runtime_version": "X-Stainless-Runtime-Version", "stainless_os": "X-Stainless-OS", "stainless_arch": "X-Stainless-Arch", "betas": "anthropic-beta"},
         ),
         ClientSpec(
             name="codex",
             label="Codex CLI",
             defaults={
-                "version": "0.164.0",
-                "originator": "codex_cli_rs",
-                # What the CLI appends to its name and version: the system, the machine, the terminal.
-                "platform": "(Ubuntu 24.4.0; x86_64) xterm-256color",
+                "version": "0.167.0",
+                "originator": "codex_exec",
+                "mode": "codex_exec",
+                # What the CLI appends to its name and version: the system and machine, then the terminal.
+                "platform": "(Ubuntu 24.4.0; x86_64)",
+                "terminal": "xterm-256color",
             },
             pin_variable="KEYPROXY_CODEX_CLI_VERSION",
             latest=lambda client: npm_latest(client, "@openai/codex"),
-            follows=("User-Agent",),
+            follows=("User-Agent", "x-codex-turn-metadata"),
+            installed=installed_codex_version,
+            derive=_codex_0_167_0,
             upstream="codex",
-            labels={"originator": "originator", "platform": "User-Agent platform"},
+            labels={"originator": "originator", "mode": "originator mode", "platform": "User-Agent platform", "terminal": "User-Agent terminal"},
         ),
         ClientSpec(
             name="grok",
@@ -205,6 +266,11 @@ class _Hooks:
 _hooks = _Hooks()
 _latest: dict[str, dict[str, Any]] = {}
 """Per client: ``latest``, ``checked_at`` (wall clock), ``error``, ``failures`` and ``due`` (monotonic)."""
+_feed: dict[str, dict[str, dict[str, str]]] = {}
+"""A signed release feed's profiles, by client then version; empty until one is verified."""
+_feed_state: dict[str, Any] = {"checked_at": None, "error": "", "due": 0.0}
+FEED_URL_VARIABLE = "KEYPROXY_CLIENT_FEED"
+FEED_KEY_VARIABLE = "KEYPROXY_CLIENT_FEED_KEY"
 _write_lock = asyncio.Lock()
 
 
@@ -238,6 +304,87 @@ def _fields(raw: Any, spec: ClientSpec) -> dict[str, str]:
     return {key: str(value) for key, value in raw.items() if key in spec.defaults and isinstance(value, str) and value.strip()}
 
 
+def _canonical_feed(payload: dict[str, Any]) -> bytes:
+    """The bytes an Ed25519 signature covers: sorted keys, compact separators, no ASCII escaping."""
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _feed_profile(name: str, version: str) -> dict[str, str]:
+    fields = _feed.get(name, {}).get(version)
+    if not fields:
+        return {}
+    spec = SPECS[name]
+    wanted = set(spec.defaults) - {"version"}
+    if not wanted.issubset(fields):
+        # A partial profile is the impossible combination this whole path exists to avoid.
+        return {}
+    return dict(fields)
+
+
+def _validate_feed(payload: Any) -> dict[str, dict[str, dict[str, str]]]:
+    if not isinstance(payload, dict) or payload.get("schema") != 1 or not isinstance(payload.get("clients"), dict):
+        raise ValueError("the feed is not schema 1")
+    out: dict[str, dict[str, dict[str, str]]] = {}
+    for name, versions in payload["clients"].items():
+        spec = SPECS.get(name)
+        if spec is None or not isinstance(versions, dict):
+            continue
+        out[name] = {}
+        for version, fields in versions.items():
+            if not version_key(version) or not isinstance(fields, dict):
+                continue
+            clean = {key: value for key, value in fields.items() if key in spec.defaults and isinstance(value, str) and value.strip()}
+            if clean:
+                clean["version"] = version
+                out[name][version] = clean
+    return out
+
+
+async def check_feed(client: httpx.AsyncClient, *, force: bool = False) -> None:
+    """Fetch and verify the signed release feed, if the operator configured one.
+
+    The feed is the only path that can move a version without a new Daedalus release. It carries only
+    fields the shipped code already knows, is signed with Ed25519, and is ignored whole when the
+    signature, schema or a profile is incomplete. Nothing in it is executable.
+    """
+    env = _hooks.read()
+    url = (env.get(FEED_URL_VARIABLE) or os.environ.get(FEED_URL_VARIABLE) or "").strip()
+    key_hex = (env.get(FEED_KEY_VARIABLE) or os.environ.get(FEED_KEY_VARIABLE) or "").strip()
+    if not url or not key_hex:
+        return
+    now = time.monotonic()
+    if not force and now < float(_feed_state.get("due") or 0.0):
+        return
+    try:
+        if not (url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost")):
+            raise ValueError("a profile feed must be https or loopback")
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(key_hex))
+        response = await client.get(url, headers={"accept": "application/json"}, timeout=20.0)
+        if response.status_code != 200:
+            raise RuntimeError(f"the profile feed answered {response.status_code}")
+        envelope = response.json()
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("payload"), dict) or not isinstance(envelope.get("signature"), str):
+            raise ValueError("the feed has no payload and signature")
+        public.verify(bytes.fromhex(envelope["signature"]), _canonical_feed(envelope["payload"]))
+        verified = _validate_feed(envelope["payload"])
+        if not verified:
+            raise ValueError("the feed names no known client profile")
+    except Exception as exc:  # noqa: BLE001 — an unusable feed is a logged miss, never a crash
+        _feed_state.update(checked_at=time.time(), error=str(exc)[:200] or type(exc).__name__, due=now + RETRY_SECONDS)
+        logger.warning("could not load the client profile feed: %s", _feed_state["error"])
+        return
+    _feed.clear()
+    _feed.update(verified)
+    _feed_state.update(checked_at=time.time(), error="", due=now + CHECK_SECONDS)
+    logger.warning("client profile feed loaded: %s", ", ".join(f"{name} {sorted(versions)}" for name, versions in verified.items()))
+
+
+def feed_status() -> dict[str, Any]:
+    return {"checked_at": _feed_state.get("checked_at"), "error": _feed_state.get("error") or None, "clients": {name: sorted(versions) for name, versions in _feed.items()}}
+
+
 def profile(name: str) -> dict[str, Any]:
     """The values in force for one client: every field, plus ``source`` saying where the version came from.
 
@@ -255,12 +402,20 @@ def profile(name: str) -> dict[str, Any]:
     if saved_fields.get("version"):
         candidates.append((saved_fields["version"], "stored"))
     installed = spec.installed() if spec.installed else ""
-    if installed:
+    if installed and (spec.derive is None or spec.derive(installed)):
+        # A version whose profile has not been measured cannot be presented: it would move the UA and
+        # leave the betas, runtime and headers of the previous release behind them. The installed CLI
+        # is a truth about what the operator runs, not a licence to claim its version without its shape.
         candidates.append((installed, "installed"))
+    for version in _feed.get(name, {}):
+        if _feed_profile(name, version):
+            candidates.append((version, "feed"))
     version, source = max(candidates, key=lambda pair: version_key(pair[0]))
     fields = dict(spec.defaults)
     if source == "stored":
         fields.update(saved_fields)
+    elif source == "feed":
+        fields.update(_feed_profile(name, version))
     pin = env.get(spec.pin_variable, "").strip()
     if pin:
         version, source = pin, "environment"
@@ -296,6 +451,10 @@ async def check(client: httpx.AsyncClient, names: list[str] | None = None, *, fo
             logger.warning("could not learn the newest %s release: %s", name, state["error"])
             continue
         state.update(latest=found, checked_at=time.time(), error="", failures=0, due=time.monotonic() + CHECK_SECONDS + random.uniform(0, CHECK_JITTER_SECONDS))
+    try:
+        await check_feed(client)
+    except Exception:  # noqa: BLE001 — a broken feed is reported by check_feed, not by ending the release check
+        logger.exception("the client profile feed check failed")
 
 
 async def watch(client: Callable[[], httpx.AsyncClient]) -> None:
@@ -380,7 +539,14 @@ async def update(name: str, client: httpx.AsyncClient, target: str = "") -> dict
         if before["source"] == "environment":
             raise ClientError(409, f"{spec.label} is pinned to {before['version']} by {spec.pin_variable}; remove it to update from here")
         saved = stored(name)
-        fields = {"version": target, **(spec.derive(target) if spec.derive else {})}
+        remote = _feed_profile(name, target)
+        derived = remote or (spec.derive(target) if spec.derive else {})
+        if spec.derive is not None and not derived:
+            # A version alone is an impossible identity: a new UA with the previous release's betas,
+            # runtime and attribution shape is more visible than an older coherent profile. Refuse
+            # until a measured profile for this release ships, rather than send a mix no client sends.
+            raise ClientError(409, f"no measured {spec.label} {target} profile; the key proxy will not claim a version it cannot present")
+        fields = {"version": target, **derived}
         _write(name, {
             "fields": fields,
             # The stored fields are what Revert restores; the version is only what the screen names.
@@ -455,7 +621,9 @@ __all__ = [
     "ClientError",
     "ClientSpec",
     "check",
+    "check_feed",
     "configure",
+    "feed_status",
     "installed_grok_version",
     "newer",
     "profile",

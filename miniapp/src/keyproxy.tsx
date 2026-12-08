@@ -188,7 +188,7 @@ export type KeyproxyClient = {
   label: string;
   logged_in: boolean | null;
   version: string;
-  source: "default" | "stored" | "installed" | "environment";
+  source: "default" | "stored" | "installed" | "environment" | "feed";
   pinned_by: string | null;
   latest: string | null;
   checked_at: number | null;
@@ -291,6 +291,11 @@ export function ClientVersions({ toast }: { toast: (text: string) => void }) {
         ? <SetBlock><span className="sub">{t(data.state === "outdated" ? "keyproxy.clients.outdated" : "keyproxy.unreachable")}</span></SetBlock>
         : (
           <>
+            <SetBlock>
+              <div className="result-warning" role="note" data-oauth-warning="">
+                <b>{t("warn.oauth.title")}</b> {t("warn.oauth.body")}
+              </div>
+            </SetBlock>
             {(data.clients ?? []).map((client) => <ClientRow key={client.name} client={client} writable={!!data.writable} onDone={replace} toast={toast} />)}
             <SetFoot>
               <Button size="sm" data-action="check" disabled={checking} onClick={() => void check()}>{t(checking ? "keyproxy.clients.checking" : "keyproxy.clients.check")}</Button>

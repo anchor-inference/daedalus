@@ -118,13 +118,16 @@ def test_a_forced_tool_becomes_a_closing_line_on_a_model_that_refuses_it(model: 
     out, _ = claude_mod.chat_to_messages(_body(model, _named("Read")), login=True)
     assert "tool_choice" not in out
     closing = out["messages"][-1]["content"][-1]
-    assert closing["type"] == "text" and "`mcp_Read`" in closing["text"] and "cache_control" not in closing
+    assert closing["type"] == "text" and "`Read`" in closing["text"] and "cache_control" not in closing
     # Everything before the closing line is the unforced step's request, breakpoints included, and the
     # thinking, effort and context edit an unforced step sends are all still there: none of it moves the cache.
     assert out["messages"][-1]["content"][:-1] == plain["messages"][-1]["content"]
     assert out["messages"][:-1] == plain["messages"][:-1]
-    assert {key: out[key] for key in ("system", "tools", "thinking", "output_config", "context_management")} == \
-        {key: plain[key] for key in ("system", "tools", "thinking", "output_config", "context_management")}
+    assert {key: out[key] for key in ("tools", "thinking", "output_config", "context_management")} == \
+        {key: plain[key] for key in ("tools", "thinking", "output_config", "context_management")}
+    # The billing block names this turn, so its prompt id differs between the two translations; the
+    # identity and the caller's prompt are the same bytes.
+    assert out["system"][1:] == plain["system"][1:]
 
 
 def test_a_required_tool_asks_for_some_call_and_the_keyed_route_names_tools_bare() -> None:
@@ -136,7 +139,7 @@ def test_a_required_tool_asks_for_some_call_and_the_keyed_route_names_tools_bare
 
 def test_a_model_that_takes_a_forced_choice_still_gets_it() -> None:
     out, _ = claude_mod.chat_to_messages(_body("claude-opus-5", _named("Read")), login=True)
-    assert out["tool_choice"] == {"type": "tool", "name": "mcp_Read"} and "thinking" not in out
+    assert out["tool_choice"] == {"type": "tool", "name": "Read"} and "thinking" not in out
     assert out["messages"][-1]["content"][-1]["type"] == "tool_result"
     some, _ = claude_mod.chat_to_messages(_body("claude-opus-5", "required"), login=True)
     # Forcing "some tool" is as incompatible with thinking as forcing one on the models that take it.
