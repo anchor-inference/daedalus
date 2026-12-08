@@ -269,7 +269,8 @@ _latest: dict[str, dict[str, Any]] = {}
 PROBE_DIR_VARIABLE = "KEYPROXY_PROBE_DIR"
 PROBE_DIR_DEFAULT = "/run/keyproxy-probe"
 _probe_bad_until: dict[str, float] = {}
-"""A locally measured profile the server refused is ignored for an hour; the sidecar keeps its file."""
+_probe_bad_version: dict[str, str] = {}
+"""A measured version the vendor refused is not presented again; a newer probe replaces it."""
 _feed: dict[str, dict[str, dict[str, str]]] = {}
 """A signed release feed's profiles, by client then version; empty until one is verified."""
 _feed_state: dict[str, Any] = {"checked_at": None, "error": "", "due": 0.0}
@@ -410,6 +411,11 @@ def probe_profile(name: str) -> dict[str, str]:
     version = fields.get("version", "")
     if not version_key(version):
         return {}
+    if _probe_bad_version.get(name) == version:
+        # This exact release was refused. Re-presenting it because the sidecar re-measured the same
+        # binary would only repeat the refusal; a newer version, or an operator clearing the marker,
+        # is what changes the answer.
+        return {}
     if not (set(spec.defaults) - {"version"}).issubset(fields):
         return {}
     return fields
@@ -424,8 +430,16 @@ def probe_status() -> dict[str, Any]:
     return out
 
 
+def clear_probe_bad(name: str) -> None:
+    _probe_bad_version.pop(name, None)
+    _probe_bad_until.pop(name, None)
+
+
 def mark_probe_bad(name: str) -> None:
-    """Ignore a measured profile the vendor just refused; the next sidecar write may try again."""
+    """Stop presenting the measured version the vendor just refused, without disabling local probing."""
+    current = probe_profile(name)
+    if current.get("version"):
+        _probe_bad_version[name] = str(current["version"])
     _probe_bad_until[name] = time.monotonic() + 3600.0
 
 
@@ -686,6 +700,7 @@ __all__ = [
     "installed_grok_version",
     "mark_probe_bad",
     "probe_profile",
+    "clear_probe_bad",
     "probe_status",
     "newer",
     "profile",
