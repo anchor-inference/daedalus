@@ -632,12 +632,15 @@ services:
       - |
         install -d -o 1000 -g 1000 -m 0755 /run/keyproxy-probe
         chown 1000:1000 /run/keyproxy-probe
-        exec setpriv --reuid=1000 --regid=1000 --clear-groups /srv/venv/bin/python /opt/keyproxy/probe.py           --versions /claude/versions --out /run/keyproxy-probe/claude.json --interval 21600
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups /srv/venv/bin/python /opt/keyproxy/probe.py \
+          --versions /claude/versions --out /run/keyproxy-probe/claude.json \
+          --codex-search /nvm --codex-out /run/keyproxy-probe/codex.json --interval 21600
     environment:
       HOME: /tmp
       KEYPROXY_CLAUDE_VERSIONS_DIR: /claude/versions
     volumes:
       - ${DAEDALUS_HARNESS_HOME:-~}/.local/share/claude:/claude:ro
+      - ${DAEDALUS_HARNESS_HOME:-~}/.nvm:/nvm:ro
       - keyproxy-probe:/run/keyproxy-probe
 
   # The only container that can talk to Docker. It rebuilds and replaces the agent container when

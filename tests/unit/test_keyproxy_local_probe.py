@@ -98,3 +98,26 @@ def test_newest_version_accepts_the_file_layout_the_cli_uses(tmp_path: Path) -> 
         (tmp_path / version).write_text("binary")
     (tmp_path / "notes").write_text("not a version")
     assert probe.newest_version(tmp_path) == "2.1.339"
+
+
+def test_the_codex_capture_yields_the_entrypoint_platform_and_terminal() -> None:
+    captured = {
+        "headers": [
+            "originator: codex_exec",
+            "user-agent: codex_exec/0.167.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex_exec; 0.167.0)",
+        ]
+    }
+    assert probe.profile_from_codex(captured) == {
+        "version": "0.167.0",
+        "originator": "codex_exec",
+        "mode": "codex_exec",
+        "platform": "(Ubuntu 24.4.0; x86_64)",
+        "terminal": "xterm-256color",
+    }
+
+
+def test_codex_binaries_are_found_under_an_nvm_layout(tmp_path: Path) -> None:
+    binary = tmp_path / "versions" / "node" / "v24" / "lib" / "node_modules" / "@openai" / "codex" / "node_modules" / "@openai" / "codex-linux-x64" / "vendor" / "x86_64-unknown-linux-musl" / "bin" / "codex"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("binary")
+    assert probe.codex_binaries(str(tmp_path)) == [binary.resolve()]
