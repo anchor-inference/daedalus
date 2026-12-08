@@ -83,8 +83,9 @@ class Verdict:
     question: str = ""
     reason: str = ""
     options: tuple[Option, ...] = field(default_factory=tuple)
-    """Only a choice has options, and only the host makes one (the fixed risk check's stop); the judge
-    is never asked for one, since a goal already says which way the work goes."""
+    """Only a choice has options. The judge is never asked for one, since a goal already says which way
+    the work goes; a choice is a question with a button per answer, and the turns its buttons started
+    keep their label in the transcript."""
 
     def detail(self) -> dict[str, Any]:
         """The verdict as the decision row keeps it, next steps included: this never goes to the app."""

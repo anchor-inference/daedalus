@@ -2489,6 +2489,18 @@ class SessionManager:
         """
         return sum(1 for job in self.jobs.get(session_id, {}).values() if job.running)
 
+    def running_job_names(self, session_id: str) -> list[str]:
+        """The ids of the session's own jobs that still run, services included."""
+        return [job.id for job in self.jobs.get(session_id, {}).values() if job.running]
+
+    def working_subagents(self, session_id: str) -> int:
+        """How many of the session's subagents are at work: a turn in flight, a question to the
+        operator outstanding, or a compaction. A helper kept for follow-ups and idle is not."""
+        return sum(
+            1 for state in self._states.values()
+            if state.metadata.get("subagent_of") == session_id and (state.running or state.pending is not None or state.compacting is not None)
+        )
+
     async def task_views(self, session_id: str) -> list[dict[str, Any]]:
         """Every background job of a session, as one operator-facing list.
 
@@ -4444,8 +4456,7 @@ class SessionManager:
         ``secrets`` names operator's secrets attached to the message: each becomes a line saying what the
         model may use and how, and the message carries the names for the app to draw.
         ``goal`` marks a message of the session's goal (the operator's message that set it, a step the
-        judge sent, an answer to its question), which the app labels and the risk check's allowances
-        read (:mod:`daedalus.extensions.session_goal`).
+        judge sent, an answer to its question), which the app labels (:mod:`daedalus.extensions.session_goal`).
         ``visitor`` marks words a live link's visitor wrote (its link and the name they gave), which the app
         labels so the operator can tell who wrote what (:mod:`daedalus.extensions.session_share`). It changes
         nothing else: a visitor drives the session as the operator does.

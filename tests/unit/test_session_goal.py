@@ -1,11 +1,10 @@
 """A chat's goal: set with /goal, worked toward across turns, judged after each one, and stopped where it
 must stop — reached, out of reach, at a cap, by the operator, by a question or an approval it may not
-answer for them, or by a risky turn. Each end-to-end case runs real turns on a scripted provider and a
-scripted judge."""
+answer for them — and held back while its helpers work. Each end-to-end case runs real turns on a
+scripted provider and a scripted judge."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +15,6 @@ from protocore.contracts.types import Message, MessageRole, TextBlock, ToolResul
 from daedalus.config import PolicyRuleConfig, Settings, _autopilot_to_goal
 from daedalus.extensions import commands as slash
 from daedalus.extensions import questions, session_goal, side_questions
-from daedalus.extensions.notifications import ActionConflict
 from daedalus.host import goal_judge as judge
 from daedalus.host.session_runner import SessionManager
 from daedalus.providers.wire import messages_to_wire
@@ -391,10 +389,10 @@ async def test_telegram_runs_the_same_command_and_the_palette_offers_it(rig: Any
     assert "goal" not in {c.name for c in slash.available(SimpleNamespace(extensions={}))}  # type: ignore[arg-type]
 
 
-# -- the fixed risk check ----------------------------------------------------------------------------
+# -- what the turn did, its helpers and its jobs -----------------------------------------------------
 
 
-async def risky_run(manager: SessionManager, sid: str, run_id: str, *calls: tuple[str, dict[str, Any]]) -> None:
+async def finished_run(manager: SessionManager, sid: str, run_id: str, *calls: tuple[str, dict[str, Any]]) -> None:
     """A finished run's rows as the session writes them: each call and its result, under the run's id."""
     rows: list[Message] = []
     for index, (name, arguments) in enumerate(calls):
@@ -420,75 +418,35 @@ async def active_goal(r: Any, objective: str = "deploy the fix") -> str:
     return sid
 
 
-async def test_a_risky_turn_stops_without_asking_the_judge_and_continue_sends_one_turn(rig: Any) -> None:
-    sid = await active_goal(rig)
-    judged = len(rig.asked)
-    await risky_run(rig.manager, sid, "r-risk", ("Write", {"path": "notes.md", "content": "x"}), RESTART)
-    assert await rig.service.judge(sid, "r-risk") == "risk"
-    assert len(rig.asked) == judged  # no model was asked whether the turn was fine
-    [waiting] = await questions.waiting(rig.app, session_id=sid)
-    assert waiting["options"] == ["Continue", "Continue, allow this for the goal"] and waiting["asker"] == "goal"
-    assert "docker compose -f deploy/compose.yaml up -d" in waiting["text"] and "Files changed: 1 — notes.md" in waiting["text"]
-    note = rig.app.notifications.posted[-1]
-    assert note.title.startswith("The goal of chat stopped") and [a.id for a in note.actions] == ["opt:0", "opt:1", "open"]
-    row = await rig.manager.db.fetchone("SELECT id FROM goal_decisions WHERE run_id = 'r-risk'")
-    decision = await rig.service.decision(str(row["id"]))
-    assert decision is not None and [f["kind"] for f in decision["detail"]["risk"]["findings"]] == ["containers"]
-    # While the stop waits, nothing goes on by itself.
-    await risky_run(rig.manager, sid, "r-while", ("Exec", {"command": "ls"}))
-    assert await rig.service.judge(sid, "r-while") == "skipped:question"
-    # Continue: one turn, marked as the operator's choice, allowing nothing — however often the tap arrives.
-    rig.provider.script.append({"text": "went on"})
-    results = await asyncio.gather(rig.service.choose(str(row["id"]), 0, via="telegram"), rig.service.choose(str(row["id"]), 0, via="notification"),
-                                   return_exceptions=True)
-    assert sorted(type(r).__name__ for r in results) == ["ActionConflict", "str"]
-    with pytest.raises(ActionConflict):
-        await rig.service.choose(str(row["id"]), 1, via="telegram")
-    await quiet(rig)
-    [sent] = marked(await user_rows(rig.manager, sid), "choice")
-    assert "Go on with the task" in text_of(sent) and "allow" not in sent.metadata[session_goal.MARK_KEY]
-    # So the same kind of action stops the goal again.
-    await rig.manager.db.execute("UPDATE session_goals SET status = 'active' WHERE session_id = ?", (sid,))
-    await risky_run(rig.manager, sid, "r-again", RESTART)
-    assert await rig.service.judge(sid, "r-again") == "risk"
-
-
-async def test_allowing_a_kind_lasts_for_the_rest_of_the_goal(rig: Any) -> None:
-    sid = await active_goal(rig)
-    await risky_run(rig.manager, sid, "r-1", RESTART)
-    assert await rig.service.judge(sid, "r-1") == "risk"
-    row = await rig.manager.db.fetchone("SELECT id FROM goal_decisions WHERE run_id = 'r-1'")
-    [ask] = await questions.waiting(rig.app, session_id=sid)
-    rig.provider.script.append({"text": "went on"})
-    done = await questions.answer(rig.app, [{"ask_id": ask["id"], "selected": ["Continue, allow this for the goal"]}], project_id=None, via="app", session_id=sid)
-    assert done["results"][0]["delivered"] is True
-    await quiet(rig)
-    [sent] = [m for m in await user_rows(rig.manager, sid) if (m.metadata.get(session_goal.MARK_KEY) or {}).get("decision") == row["id"]]
-    assert sent.metadata[session_goal.MARK_KEY]["allow"] == ["containers"]
-    # Containers are allowed for the rest of this goal; another kind still stops it.
-    await rig.manager.db.execute("UPDATE session_goals SET status = 'active' WHERE session_id = ?", (sid,))
-    await risky_run(rig.manager, sid, "r-2", RESTART)
-    assert await rig.service.judge(sid, "r-2") == "done"
-    await rig.manager.db.execute("UPDATE session_goals SET status = 'active' WHERE session_id = ?", (sid,))
-    await risky_run(rig.manager, sid, "r-3", RESTART, OUTSIDE)
-    assert await rig.service.judge(sid, "r-3") == "risk"
-    # A new goal starts with nothing allowed.
-    await rig.service.clear(sid, via="app")
-    rig.provider.script.append({"text": "ok"})
-    await rig.service.set(sid, "another goal", via="app")
-    await quiet(rig)
-    await rig.manager.db.execute("UPDATE session_goals SET status = 'active' WHERE session_id = ?", (sid,))
-    await risky_run(rig.manager, sid, "r-4", RESTART)
-    assert await rig.service.judge(sid, "r-4") == "risk"
-
-
-async def test_the_check_can_be_switched_off_and_the_judge_thinks_as_settings_say(rig: Any) -> None:
-    rig.manager.config.goal_risk.enabled = False
+async def test_what_the_turn_did_is_the_judges_alone_and_its_jobs_go_into_the_step(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Restarting containers and writing outside the folder used to stop the goal with a question
+    # before any judge; under Full access that is the ordinary work, and the judge decides.
     rig.manager.config.goal.effort = "medium"
     sid = await active_goal(rig)
-    await risky_run(rig.manager, sid, "r-off", RESTART)
-    assert await rig.service.judge(sid, "r-off") == "done"
+    await finished_run(rig.manager, sid, "r-1", RESTART, OUTSIDE)
+    monkeypatch.setattr(rig.manager, "running_job_names", lambda session_id: ["job-7"] if session_id == sid else [])
+    rig.verdicts.append(GO)
+    rig.provider.script.append({"text": "running them"})
+    assert await rig.service.judge(sid, "r-1") == "continue"
     assert rig.asked and all(call["effort"] == "medium" for call in rig.asked)
+    assert await questions.waiting(rig.app, session_id=sid) == []
+    await quiet(rig)
+    [step] = marked(await user_rows(rig.manager, sid), "continue")
+    assert text_of(step).startswith("now run the tests") and "job-7" in text_of(step) and "JobWait" in text_of(step)
+
+
+async def test_working_helpers_hold_the_goal_until_their_report_wakes_the_session(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    sid = await active_goal(rig)
+    await finished_run(rig.manager, sid, "r-1", ("SpawnAgent", {"name": "scout", "task": "look"}))
+    monkeypatch.setattr(rig.manager, "working_subagents", lambda session_id: 1 if session_id == sid else 0)
+    judged = len(rig.asked)
+    assert await rig.service.judge(sid, "r-1") == "skipped:helpers"
+    assert len(rig.asked) == judged and (await rig.service.view(sid))["status"] == "active"  # type: ignore[index]
+    # The helper's report starts the run whose end is judged.
+    assert session_goal._judged("subagent:scout") and session_goal._judged("events") and not session_goal._judged("schedule")
+    monkeypatch.setattr(rig.manager, "working_subagents", lambda session_id: 0)
+    await finished_run(rig.manager, sid, "r-2", ("Read", {"path": "report.md"}))
+    assert await rig.service.judge(sid, "r-2") == "done"
 
 
 # -- what autopilot left behind ------------------------------------------------------------------------

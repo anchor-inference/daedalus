@@ -26,9 +26,15 @@ finished), a call the policy held for approval (the turn ends with the request o
 Allow resumes the run, and that run's end is judged), a side question still open, a message queued for
 the next turn. Stop pauses it, as do a failed run, a turn that ended without an answer, a turn that
 read a stranger's reply (going on by itself would be an approval nobody gave), and a judge that could
-not answer. Before the judge, the fixed check of :mod:`daedalus.host.turn_risk` reads the turn's tool
-calls: a turn that did something risky is not judged at all, and the operator gets a choice — go on,
-or go on and allow that kind of action for the rest of this goal.
+not answer. There is no check of what the turn did beyond the judge's: a fixed list of risky actions
+used to stop the goal and ask, and under Full access it stopped on the ordinary work it was set to do
+(a file written in another project). The session's own checks already ran on every call.
+
+The session's helpers. While a subagent of the session still works, its turn's end is not judged:
+the agent ended its turn to wait for them, and a next step would only make it poll. The helper's
+report wakes the session, and the end of that run is judged. A background job does not hold the
+goal back — a server left running never ends — so the next step goes in and names the jobs still
+running, and an agent whose next step waits on one is told to say so with JobWait.
 
 Exactly once. A decision row is written before the judge is asked (one per run), and the key a
 continuation or an answered choice is admitted under is written into it before the turn is submitted;
@@ -56,7 +62,7 @@ from protocore.contracts.types import Message, MessageRole, TextBlock
 
 from daedalus.extensions.notifications import Action, ActionConflict, ActionOutcome, ActionRefused, ActionRequest, Draft
 from daedalus.host import goal_judge as judge
-from daedalus.host import predict, turn_risk, user_style
+from daedalus.host import predict, user_style
 from daedalus.host.notify_text import render
 from daedalus.host.session_runner import NOT_OPERATOR_FACING
 
@@ -87,8 +93,9 @@ EVENT_KEY = "daedalus.goal_event"
 JUDGED_ORIGINS = frozenset({"operator", ORIGIN, "side_questions", "core", "events"})
 """Runs whose end is judged: the operator's message, the goal's own turn, the operator's answers from
 the side panel, the host resuming work after an outage, and the run an Allow or a finished job wakes
-(origin ``events``). A schedule, a loop, a reminder or a page's report answers nobody waiting, and the
-goal does not ride on it."""
+(origin ``events``), and a subagent's report (origin ``subagent:<name>``), which is what a goal held
+back by its working helpers waits for. A schedule, a loop, a reminder or a page's report answers
+nobody waiting, and the goal does not ride on it."""
 
 STATUSES = ("active", "paused", "done", "impossible", "capped")
 CLEAR_WORDS = frozenset({"clear", "off", "stop", "cancel"})
@@ -113,9 +120,8 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _allowances(option: dict[str, Any]) -> list[str]:
-    """The kinds of risky action an option of a risk stop allows for the rest of the goal; none for any other option."""
-    return [str(kind) for kind in option.get("allow") or [] if str(kind) in turn_risk.KINDS]
+def _judged(origin: str | None) -> bool:
+    return origin in JUDGED_ORIGINS or str(origin or "").startswith("subagent:")
 
 
 def _minutes_since(at: str) -> float:
@@ -354,7 +360,7 @@ class SessionGoals:
         if status == "failed":
             await self.pause(session_id, render("goal.why.failed", self._lang(), error=f": {error[:200]}" if (error := state.last_error_message or state.last_error_kind) else ""), via="run")
             return
-        if status != "completed" or state.run_origin not in JUDGED_ORIGINS:
+        if status != "completed" or not _judged(state.run_origin):
             return
         if self.manager.touched(session_id) is not None:
             # A stranger's reply was read in this run. A judge that sends the next step by itself would be
@@ -403,41 +409,25 @@ class SessionGoals:
             # A side question or a question of the goal's still waits: the operator owes an answer, and
             # going on past it would decide for them what they were asked.
             return "question"
+        if self.manager.working_subagents(state.session.id):
+            # The turn ended to wait for its helpers. A step sent now would have the agent poll them;
+            # the last one's report wakes the session, and that run's end is judged.
+            return "helpers"
         return ""
 
     async def _last_seq(self, session_id: str) -> int:
         row = await self.manager.db.fetchone("SELECT coalesce(max(seq), 0) AS last FROM transcript WHERE session_id = ?", (session_id,))
         return int(row["last"]) if row is not None else 0
 
-    async def allowed(self, session_id: str, since: int) -> set[str]:
-        """The kinds of risky action the operator allowed for this goal: every continuation they sent
-        since it was set names the kinds its button allowed."""
-        rows = await self.manager.db.fetchall(
-            "SELECT json_extract(message, '$.metadata.\"daedalus.goal\".allow') AS allow FROM transcript WHERE session_id = ? AND seq > ? "
-            "AND json_extract(message, '$.role') = 'user' AND json_extract(message, '$.metadata.\"daedalus.goal\".allow') IS NOT NULL",
-            (session_id, since),
+    async def _tool_calls(self, session_id: str, run_id: str, since: int) -> int:
+        """How many tools the run called: a run of turns that called none is the stall cap's."""
+        row = await self.manager.db.fetchone(
+            "SELECT count(*) AS calls FROM transcript t, json_each(t.message, '$.content_blocks') b "
+            "WHERE t.session_id = ? AND t.seq >= ? AND json_extract(t.message, '$.metadata.\"daedalus.run_id\"') = ? "
+            "AND json_extract(b.value, '$.kind') = 'tool_use'",
+            (session_id, since, run_id),
         )
-        kinds: set[str] = set()
-        for row in rows:
-            with suppress(ValueError, TypeError):
-                kinds.update(str(kind) for kind in json.loads(row["allow"]))
-        return kinds
-
-    async def risk(self, state: SessionState, run_id: str, goal: dict[str, Any]) -> tuple[list[turn_risk.Finding], turn_risk.Digest, int]:
-        """What the fixed check finds in this run's tool calls, past what this goal already allowed, and how many calls the run made."""
-        session_id = state.session.id
-        since = int(goal["since_seq"])
-        calls = turn_risk.turn_calls(await turn_risk.run_messages(self.manager.db, session_id, run_id, since=since))
-        settings = self.app.config.goal_risk
-        if not settings.enabled:
-            return [], turn_risk.Digest([], 0, 0), len(calls)
-        try:
-            started: datetime | None = datetime.fromisoformat(str(goal["created_at"]))
-        except ValueError:
-            started = None
-        scope = turn_risk.Scope(work_dir=str(self.manager.work_dir(state)), started=started, config=settings)
-        findings = await turn_risk.check(calls, scope, allowed=await self.allowed(session_id, since))
-        return findings, turn_risk.digest(calls, scope), len(calls)
+        return int(row["calls"]) if row is not None else 0
 
     async def _open_decision(self, session_id: str, goal_id: str, run_id: str) -> tuple[str, int] | None:
         """Write the run's one decision row; ``None`` when the run was decided already (a callback delivered twice)."""
@@ -454,29 +444,9 @@ class SessionGoals:
             await cursor.close()
         return (decision_id, anchor) if created else None
 
-    async def _stop_for_risk(self, state: SessionState, goal: dict[str, Any], run_id: str, findings: list[turn_risk.Finding], digest: turn_risk.Digest) -> str:
-        """Ask the operator before the work goes on after a risky run: go on, or go on and allow its kinds."""
-        opened = await self._open_decision(state.session.id, goal["id"], run_id)
-        if opened is None:
-            return "skipped:judged"
-        decision_id, _anchor = opened
-        lang = self._lang()
-        kinds = list(dict.fromkeys(f.kind for f in findings))
-        text = turn_risk.stop_text(findings, digest, lang)
-        step = render("risk.go_on", lang)
-        verdict = judge.Verdict("choice", reason=text, options=(
-            judge.Option(render("goal.continue", lang), step), judge.Option(render("risk.allow", lang), step),
-        ))
-        detail = verdict.detail()
-        detail["options"][1]["allow"] = kinds
-        detail["risk"] = {"findings": [f.as_dict() for f in findings], "digest": digest.as_dict()}
-        await self._ask(state, decision_id, verdict, title=render("risk.title", lang, title=state.session.title), detail=detail)
-        return "risk"
-
     async def judge(self, session_id: str, run_id: str) -> str:
         """Ask the judge about a finished run and act on its verdict; returns what happened, for the log
-        and the tests: the verdict acted on, ``risk`` when the fixed check stopped the work before any
-        judge was asked, ``paused:<why>``, ``capped:<which>``, or ``skipped:<reason>``."""
+        and the tests: the verdict acted on, ``paused:<why>``, ``capped:<which>``, or ``skipped:<reason>``."""
         manager = self.manager
         state = await manager.get_state(session_id)
         if state is None:
@@ -492,16 +462,7 @@ class SessionGoals:
         if blocked:
             return f"skipped:{blocked}"
         lang = self._lang()
-        # Before the model: a risky turn stops the work whether or not a judge could be asked, and the
-        # stop must not depend on what a model makes of the turn.
-        try:
-            findings, digest, calls = await self.risk(state, run_id, goal)
-        except Exception:  # noqa: BLE001 — an unchecked turn is not continued
-            logger.exception("the risk check of %s's run %s failed", session_id, run_id)
-            await self.pause(session_id, render("goal.why.unchecked", lang), via="judge")
-            return "paused:unchecked"
-        if findings:
-            return await self._stop_for_risk(state, goal, run_id, findings, digest)
+        calls = await self._tool_calls(session_id, run_id, int(goal["since_seq"]))
         preset = predict.helper_preset(manager, self.config.preset)
         try:
             provider, _model = manager.providers.rungs_for(manager.config, preset or None)[0] if preset else (None, None)
@@ -596,7 +557,12 @@ class SessionGoals:
             (int(goal["quiet_turns"]) + 1 if quiet else 0, verdict.progress, _now(), session_id, goal["id"]),
         )
         await self._settle(decision_id, "admitting", verdict="continue", detail=verdict.detail())
-        outcome = await self._admit(decision_id, session_id, verdict.next_step, kind="continue", via=ORIGIN, goal_id=goal["id"], turn=int(goal["turns"]) + 1)
+        step = verdict.next_step
+        if jobs := self.manager.running_job_names(session_id):
+            # A job may be what the agent waits for, or a server meant to run for good; only the agent
+            # knows which, so the step goes in and lets it wait on the one it needs.
+            step = f"{step}\n\n{render('goal.jobs', self._lang(), jobs=', '.join(jobs))}"
+        outcome = await self._admit(decision_id, session_id, step, kind="continue", via=ORIGIN, goal_id=goal["id"], turn=int(goal["turns"]) + 1)
         await self._publish(session_id, "active", ORIGIN)
         return "continue" if not outcome else f"skipped:{outcome}"
 
@@ -667,7 +633,7 @@ class SessionGoals:
                    detail: dict[str, Any] | None = None) -> None:
         """A question in the session's list; for a choice, with its labels as options, a notification
         with a button each, and the same buttons in the session's Telegram topic. ``detail`` is what the
-        decision row keeps when it is more than the verdict (the risk stop's allowances)."""
+        decision row keeps when it is more than the verdict."""
         manager = self.manager
         session_id = state.session.id
         labels = [option.label for option in verdict.options]
@@ -718,7 +684,7 @@ class SessionGoals:
     # -- admitting a turn, exactly once ---------------------------------------------------------
 
     async def _admit(self, decision_id: str, session_id: str, text: str, *, kind: str, via: str, goal_id: str, label: str = "", question: str = "",
-                     origin: str = ORIGIN, allow: list[str] | None = None, turn: int = 0) -> str:
+                     origin: str = ORIGIN, turn: int = 0) -> str:
         """Send one turn for a decision; ``""`` when it went in (now or by an earlier call), or why not.
 
         The key is claimed in the decision row first, by the one caller whose update finds it empty;
@@ -743,8 +709,6 @@ class SessionGoals:
                 mark["label"] = label
             if question:
                 mark["question"] = question
-            if allow:
-                mark["allow"] = list(allow)
             try:
                 await self.manager.submit(
                     session_id, text, as_answer=False, follow_up=True, origin=origin, client_message_id=key, via=via, goal=mark,
@@ -772,7 +736,7 @@ class SessionGoals:
             raise ActionConflict(render("taken", self._lang()))
         await self._announce(found, "answered")
         outcome = await self._admit(decision_id, str(found["session_id"]), str(options[index].get("next_step") or ""), kind="choice", via=via,
-                                    goal_id=str(found["goal_id"]), label=label, allow=_allowances(options[index]))
+                                    goal_id=str(found["goal_id"]), label=label)
         await self._close_elsewhere(found, render("goal.chosen", self._lang(), label=label), via=via)
         if outcome == "failed":
             raise Refused("the turn could not be sent; see the session")
@@ -795,8 +759,7 @@ class SessionGoals:
         if chosen is not None:
             note = str(resolution.get("note") or "").strip()
             step = str(chosen.get("next_step") or "") + (f"\n\n{note}" if note else "")
-            outcome = await self._admit(decision_id, session_id, step, kind="choice", via=via, goal_id=goal_id, label=str(chosen.get("label") or ""),
-                                        allow=_allowances(chosen))
+            outcome = await self._admit(decision_id, session_id, step, kind="choice", via=via, goal_id=goal_id, label=str(chosen.get("label") or ""))
             words = render("goal.chosen", self._lang(), label=str(chosen.get("label") or ""))
         else:
             words = str(resolution.get("text") or "").strip()

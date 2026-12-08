@@ -2,6 +2,11 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **A goal no longer stops to ask about what a turn did.** A fixed list of "risky" actions (writes outside the folder, containers, services, migrations, history, dropped data) paused `/goal` and the companion's goals with a question before the judge; under Full access it stopped on the very work the goal was set for. It is gone, with its `[goal_risk]` settings: the session's own checks still run on every call, and the judge decides whether the work goes on.
+- **A goal waits for the chat's subagents.** While a helper still works, the end of the turn is not judged and no next step is sent; the helper's report wakes the chat and that turn's end is judged. Background jobs do not hold a goal back, since a server can run for good: the next step names the jobs still running and tells the agent to wait on the one it needs with JobWait.
+
 ## 2026-12-08 — desktop-v1.0.0-rc.3
 
 - **The Files tab is a file manager.** A file or a folder is renamed in its row (F2), deleted to a trash with an Undo (Shift+Delete deletes for good after asking), made new, moved by dragging it onto a folder (with Ctrl, copied), cut, copied, pasted and duplicated; files dragged in from the desktop land in the folder under the pointer, and a name already taken asks whether to replace it, keep both or skip. Ctrl+Z undoes any of it. The host keeps what was deleted for seven days. A folder the session may only read offers none of it, and a live link only where it already allowed an upload.
