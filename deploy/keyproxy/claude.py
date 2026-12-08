@@ -1058,7 +1058,8 @@ def chat_to_messages(
     effort = str(body.get("reasoning_effort") or "")
     adaptive = not model.startswith(("claude-3-", *_BUDGET_THINKING_MODELS))
     thinking_off: dict[str, Any] = {}
-    if effort == "none":
+    stopped = effort == "none"
+    if stopped:
         thinking_off = _without_thinking(model) if adaptive else {}
         effort = ""
     if effort and not adaptive:
@@ -1112,7 +1113,7 @@ def chat_to_messages(
     # The CLI sends adaptive thinking on every request to a model that thinks, even when the caller named
     # no effort; the effort parameter then keeps the model's default. Leaving thinking out made a helper
     # call return empty or cut short on the models that think by default (Haiku 5.5).
-    if adaptive and effort != "none" and not forced:
+    if adaptive and not stopped and not forced:
         out["thinking"] = {"type": "adaptive", "display": "omitted"}
         out["context_management"] = {"edits": [dict(_KEEP_THINKING_EDIT)]}
     elif effort and not adaptive and not forced:

@@ -27,6 +27,7 @@ sys.path.insert(0, str(KEYPROXY))
 _spec = importlib.util.spec_from_file_location("keyproxy_claude_off", KEYPROXY / "claude.py")
 assert _spec is not None and _spec.loader is not None
 claude_mod = importlib.util.module_from_spec(_spec)
+sys.modules["keyproxy_claude_off"] = claude_mod
 _spec.loader.exec_module(claude_mod)
 
 HI = [{"role": "user", "content": "hi"}]

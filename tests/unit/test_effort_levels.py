@@ -36,6 +36,9 @@ def _load(name: str, alias: str) -> Any:
     spec = importlib.util.spec_from_file_location(alias, KEYPROXY / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # A dataclass in the loaded module looks itself up in sys.modules while the decorator runs; a
+    # module that is executed but not registered makes that lookup fail before a single test runs.
+    sys.modules[alias] = module
     spec.loader.exec_module(module)
     return module
 
