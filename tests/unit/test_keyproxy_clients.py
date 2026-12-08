@@ -109,12 +109,17 @@ async def _app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, upstream: Upstre
 def test_the_newest_of_default_stored_and_installed_is_in_force(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _keys_file(monkeypatch, tmp_path)
     assert clients.profile("claude")["source"] == "default" and clients.version("claude") == CLAUDE_DEFAULT
-    # A newer stored update wins, with the fields it learned for that release.
-    proxy.write_env_value(proxy.KEYS_FILE, "KEYPROXY_CLIENT_CLAUDE", json.dumps({"fields": {"version": "9.0.0", "stainless_package_version": "0.200.0"}}))
+    # A newer stored update wins, but only when it carries every field the release needs.
+    complete = {**clients.SPECS["claude"].defaults, "version": "9.0.0", "stainless_package_version": "0.200.0"}
+    proxy.write_env_value(proxy.KEYS_FILE, "KEYPROXY_CLIENT_CLAUDE", json.dumps({"fields": complete}))
     current = clients.profile("claude")
     assert current["version"] == "9.0.0" and current["source"] == "stored" and current["stainless_package_version"] == "0.200.0"
-    # An older one, stored before an image that ships a newer default, holds nothing back — not even its other fields.
-    proxy.write_env_value(proxy.KEYS_FILE, "KEYPROXY_CLIENT_CLAUDE", json.dumps({"fields": {"version": "1.0.0", "stainless_package_version": "0.001.0"}}))
+    # A version-only profile from an older proxy is ignored: it names a release but not the shape the
+    # release sends, and that combination is what the built-in fallback exists to avoid.
+    proxy.write_env_value(proxy.KEYS_FILE, "KEYPROXY_CLIENT_CLAUDE", json.dumps({"fields": {"version": "9.1.0"}}))
+    assert clients.profile("claude")["version"] == CLAUDE_DEFAULT and clients.profile("claude")["source"] == "default"
+    # An older complete one, stored before an image that ships a newer default, holds nothing back.
+    proxy.write_env_value(proxy.KEYS_FILE, "KEYPROXY_CLIENT_CLAUDE", json.dumps({"fields": {**complete, "version": "1.0.0", "stainless_package_version": "0.001.0"}}))
     current = clients.profile("claude")
     assert current["version"] == CLAUDE_DEFAULT and current["stainless_package_version"] == clients.SPECS["claude"].defaults["stainless_package_version"]
     # Damage in the stored value is the built-in profile, not a proxy that cannot start.

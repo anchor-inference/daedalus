@@ -399,7 +399,11 @@ def profile(name: str) -> dict[str, Any]:
     saved = stored(name, env)
     saved_fields = _fields(saved.get("fields"), spec)
     candidates = [(spec.defaults["version"], "default")]
-    if saved_fields.get("version"):
+    complete_fields = set(spec.defaults) - {"version"}
+    if saved_fields.get("version") and complete_fields.issubset(saved_fields):
+        # A profile stored before this proxy knew all the fields of a release carries a version but not
+        # the shape that went with it. Presenting it would pair a newer UA with older betas and runtime;
+        # the built-in profile is the coherent fallback until a full measured update replaces it.
         candidates.append((saved_fields["version"], "stored"))
     installed = spec.installed() if spec.installed else ""
     if installed and (spec.derive is None or spec.derive(installed)):
