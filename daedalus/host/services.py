@@ -93,6 +93,15 @@ class SessionServices:
     read_only_everywhere: tuple[Path, ...] = ()
     """Folders every session reads beside its walls and none writes: the skills. Skill hands out the absolute
     paths of a skill's files and the skill says to Read them; refused, the agent read them with `cat` in Exec."""
+    unwalled: Callable[[], bool] | None = None
+    """Whether the operator has lifted this session's walls right now: "Full access" is on, and the turn
+    is the operator's own rather than a guest's held to a link's bounds. Asked at every path, because
+    the switch moves while the session is loaded.
+
+    The walls used to stand under Full access as well: every file tool refused a folder of another
+    project, the refusal told the agent not to reach it through Exec, and Exec reached it anyway.
+    What stays is what Full access promises to keep: the installation (``is_protected``, asked by the
+    tools apart from this), a folder the operator marked read-only, and a session that writes nothing."""
     remote_readonly: bool = False
     """A session driving the host whose folder (or staff isolation) is read-only. It has no walls of
     this process to say so, so ``resolve`` refuses its writes by this flag instead."""
@@ -171,11 +180,28 @@ class SessionServices:
         """Whether this session may read ``path`` (or write it, with ``write``): inside its walls, or inside a path the host opened for it."""
         if self.walls is None:
             return True
+        if self.lifted(path, write=write):
+            return True
         if self.walls.root_of(path, write=write) is not None:
             return True
         if not write and Walls(readable=self.read_only_everywhere, writable=()).root_of(path) is not None:
             return True
         return Walls(readable=tuple(self.writable), writable=tuple(self.writable)).root_of(path, write=write) is not None
+
+    def lifted(self, path: Path, *, write: bool = False) -> bool:
+        """Whether Full access lets this session past its walls at ``path``.
+
+        Reading is lifted everywhere. Writing is lifted outside the walls, never into a folder the
+        walls only let it read (a folder marked read-only, the folder a worktree was made from), and
+        never for a session whose walls write nothing at all: a reviewer or a chat's coach was made to
+        read, and the switch of the chat it serves is not a promise about it."""
+        if self.walls is None or self.unwalled is None or not self.unwalled():
+            return False
+        if not write:
+            return True
+        if not self.walls.writable:
+            return False
+        return self.walls.root_of(path) is None or self.walls.root_of(path, write=True) is not None
 
     def refusal(self, path: Path, *, write: bool = False) -> str:
         """Why ``path`` is refused, in words that name the folder and the way the session may use it."""
@@ -183,7 +209,8 @@ class SessionServices:
             return f"{path} is in {root}, a folder this session may read but not write: it is read-only here."
         return (
             f"{path} is outside this project. This session works in {self.where()} and everything it reads or writes stays there. "
-            "Do not reach it another way (cat or cp in Exec): if the task needs it, ask the operator to add its folder to the project."
+            "Do not reach it another way (cat or cp in Exec): if the task needs it, ask the operator to add its folder to the project, "
+            "or to switch on Full access for this chat."
         )
 
     def where(self) -> str:

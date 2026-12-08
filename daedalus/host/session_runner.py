@@ -3966,6 +3966,8 @@ class SessionManager:
             # every local folder of the project to read, the ones not marked read-only to write, or
             # the session's own directory alone when it has one.
             walls=self.walls_of(state),
+            # Full access lifts the walls of the operator's own turns, not of a guest's held to a link.
+            unwalled=lambda: state.bypass and guest_turns.restricted(state.guest_turn) is None,
             read_only_everywhere=(self.settings.skills_dir,),
             extra={"skill_store": self.skills_for(state), "manager": self, "vision": _LiveVision(self, state.session.id), "jobs": self.jobs.setdefault(state.session.id, {})},
         )

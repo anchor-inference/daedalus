@@ -21,6 +21,7 @@ from protocore.contracts.tools import ToolContext
 from daedalus.config import ExecToolsConfig, RuntimeConfig, Settings
 from daedalus.extensions.api import build_app
 from daedalus.host.containment import Walls, walls_for, worktree_writable_paths
+from daedalus.host.guest_turns import GuestTurn
 from daedalus.host.services import PathOutsideProject, SessionServices, locator
 from daedalus.host.session_runner import Attachment, SessionManager
 from daedalus.stores.database import Database
@@ -160,6 +161,30 @@ def test_resolve_reads_every_folder_and_writes_only_where_the_walls_allow(tree: 
     assert services.workspace_writable
 
 
+def test_full_access_lifts_the_walls_but_keeps_read_only_folders_read_only(tree: SimpleNamespace, tmp_path: Path) -> None:
+    other = tmp_path / "another-project"
+    other.mkdir()
+    services = _services(tree)
+    lifted = {"on": True}
+    services.unwalled = lambda: lifted["on"]
+    # Another project's folder, read and written: Full access is the operator saying the agent may.
+    assert services.resolve(str(other / "notes.md")) == other / "notes.md"
+    assert services.resolve(str(other / "notes.md"), write=True) == other / "notes.md"
+    # A folder the operator marked read-only stays read-only, switch or no switch.
+    with pytest.raises(PathOutsideProject, match="read-only"):
+        services.resolve(str(tree.docs / "guide.md"), write=True)
+    # The switch moves while the session is loaded, and the walls come back with it.
+    lifted["on"] = False
+    with pytest.raises(PathOutsideProject, match="Full access"):
+        services.resolve(str(other / "notes.md"))
+
+
+def test_full_access_does_not_let_a_session_that_writes_nothing_write(tree: SimpleNamespace, tmp_path: Path) -> None:
+    services = SessionServices(session_id="c-3", workspace_dir=tree.code, walls=walls_for(tree.project, folder_id=None, directory=None, local_env="container", isolation="readonly"), unwalled=lambda: True)
+    assert services.contains(tmp_path / "elsewhere.txt")
+    assert not services.contains(tmp_path / "elsewhere.txt", write=True)
+
+
 def test_a_symlink_out_of_a_folder_is_refused_and_one_into_a_read_only_folder_is_read_only(tree: SimpleNamespace, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -280,6 +305,29 @@ async def test_a_session_gets_the_walls_of_its_project_and_a_read_only_primary_g
         assert changed.readonly
         await manager.reload_project(await manager.projects.get(project.id), project.id)
         assert manager.live_state(state.session.id).services.walls.writable == ()  # type: ignore[union-attr]
+    finally:
+        await manager.close()
+
+
+async def test_full_access_lifts_a_loaded_sessions_walls_but_not_a_guests_turn(settings: Settings, config: RuntimeConfig, db: Database, tmp_path: Path) -> None:
+    code, other = tmp_path / "code", tmp_path / "another-project"
+    code.mkdir()
+    other.mkdir()
+    manager = SessionManager(settings, config, db=db)
+    await manager.start()
+    try:
+        project = await manager.projects.create("Atlas", [FolderSpec(str(code))])
+        state = await manager.create_session("Writer", project_id=project.id)
+        services = state.services
+        assert services is not None and not services.contains(other / "notes.md")
+        await manager.set_bypass(state.session.id, True)
+        assert services.contains(other / "notes.md") and services.contains(other / "notes.md", write=True)
+        # A guest's turn is held to the link's bounds, whatever the operator's switch says.
+        state.guest_turn = GuestTurn("l", "a", "all")
+        assert not services.contains(other / "notes.md")
+        state.guest_turn = None
+        await manager.set_bypass(state.session.id, False)
+        assert not services.contains(other / "notes.md")
     finally:
         await manager.close()
 
