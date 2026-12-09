@@ -570,3 +570,23 @@ func readEnvList(env []string) map[string]string {
 	}
 	return out
 }
+
+// A Stop right after Start, before the loop has started the child, used to find nothing to signal and
+// return, and the child started a moment later ran on unwatched. The script leaves a mark only if it
+// outlives the stop.
+func TestAStopRightAfterTheStartLeavesNoChildRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for the child")
+	}
+	for i := 0; i < 15; i++ {
+		dir := t.TempDir()
+		mark := filepath.Join(dir, "outlived")
+		pr := &Process{Name: "child", Argv: []string{"/bin/sh", "-c", "sleep 0.2; : > " + mark + "; exec sleep 30"}}
+		pr.Start(context.Background())
+		pr.Stop(context.Background())
+		time.Sleep(400 * time.Millisecond)
+		if exists(mark) {
+			t.Fatalf("attempt %d: the child outlived the stop", i)
+		}
+	}
+}

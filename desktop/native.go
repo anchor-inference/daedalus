@@ -207,13 +207,26 @@ func (pr *Process) runOnce(ctx context.Context) error {
 		cmd.Stdin, held = read, write
 		defer held.Close()
 	}
+	// Asking whether the child was stopped and starting it are one step under the lock. Start returns
+	// before this loop has started anything, so a Stop right after it found no child to signal and
+	// returned — and the child started a moment later ran on with nothing that would ever stop it: a
+	// tunnel turned off just after it was turned on stayed up. Now either the child is started and
+	// Stop sees it, or Stop came first and it is never started.
+	pr.mu.Lock()
+	if pr.stopping {
+		pr.mu.Unlock()
+		if logFile != nil {
+			logFile.Close()
+		}
+		return nil
+	}
 	if err := cmd.Start(); err != nil {
+		pr.mu.Unlock()
 		if logFile != nil {
 			logFile.Close()
 		}
 		return err
 	}
-	pr.mu.Lock()
 	pr.cmd = cmd
 	pr.starts++
 	pr.mu.Unlock()
