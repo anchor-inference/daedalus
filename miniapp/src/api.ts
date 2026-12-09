@@ -2182,8 +2182,15 @@ export type StaffChanges = { files: { path: string; added: number | null; remove
 export type SessionList = {
   sessions: SessionSummary[];
   projects: ProjectFolder[];
+  /** The sidebar's groups, in the operator's order (groups.ts). Absent from an older host. */
+  groups?: SidebarGroup[];
   next_cursor?: string | null;
 };
+
+/** A named, coloured place in the sidebar for projects and chats of one theme. `items` are project
+ *  ids, a chat's being its scratch project's, as a pin is keyed; an item is in one group at most. */
+export type SidebarGroup = { id: string; name: string; color: GroupColor; pinned_at: string; position: number; created_at: string; items: string[] };
+export type GroupColor = "violet" | "orange" | "cyan" | "green" | "rose";
 
 export type AsrStatus = { configured: boolean; reason: string; provider: string; model: string; max_seconds: number; autosend: boolean; transcriber?: string; fallback?: string };
 

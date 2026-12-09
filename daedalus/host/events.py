@@ -863,6 +863,13 @@ class CalendarChanged(TypedDict):
     type_id: NotRequired[str]
 
 
+class GroupsChanged(TypedDict):
+    change: str
+    """``created`` · ``updated`` · ``order`` · ``deleted`` · ``placed``."""
+    group_id: NotRequired[str]
+    project_id: NotRequired[str]
+
+
 class NotesChanged(TypedDict):
     scope: Literal["chat", "project"]
     scope_id: str
@@ -986,6 +993,9 @@ REGISTRY: dict[str, EventSpec] = {
     "pages.emit": EventSpec(PagesEmit, persist=False),
     # Live only: it tells an open calendar to read again, and a calendar opened later reads anyway.
     "calendar.changed": EventSpec(CalendarChanged, persist=False),
+    # Live only: it tells every open sidebar to read the listing again, which carries the groups, and a
+    # sidebar opened or reconnected later reads it anyway.
+    "groups.changed": EventSpec(GroupsChanged, persist=False),
     # Live only: an open panel reads its notes again, and one opened or reconnected later reads anyway.
     # Stored, an editor's autosave would write a row about every second of typing.
     "notes.changed": EventSpec(NotesChanged, persist=False),

@@ -397,6 +397,15 @@ describe("the cache", () => {
     unwire();
   });
 
+  it("reads the session lists again for a group changed on another screen, since they carry the groups", async () => {
+    const { invalidated, send, unwire } = wired();
+    const now = new Date().toISOString();
+    send({ ...event(1, now, "groups.changed"), payload: { change: "placed", group_id: "g1", project_id: "p1" } });
+    await vi.advanceTimersByTimeAsync(LIST_DEBOUNCE_MS);
+    expect(invalidated).toEqual(["/api/sessions"]);
+    unwire();
+  });
+
   it("reads the session and project lists when a session is made or deleted anywhere", async () => {
     const { invalidated, send, unwire } = wired();
     const now = new Date().toISOString();

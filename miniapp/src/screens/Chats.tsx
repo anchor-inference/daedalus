@@ -29,6 +29,7 @@ import { useSessionCommands } from "./Sessions";
 import { asChatCommand } from "../chatproject";
 import { KIND_TABS, type KindTab, byTab, kindIcon, kindPlate, tabCounts, tabLabel, useKindTab } from "../chatkind";
 import { remoteRowWords } from "../remote";
+import { useMoveToGroup } from "../groupui";
 
 type View = "all" | "attention" | "working" | "loops" | "archive";
 type SearchList = SessionList & { semantic: boolean; reason: string; partial: boolean; indexing: boolean };
@@ -162,6 +163,8 @@ function ProjectSection({ folder, rows, toast, onOpen, filtered }: { folder: Fol
   const shown = !closed || filtered;
   const toggle = () => { setClosed(!closed); rememberSection(folder.key, !closed); };
   const backToChat = asChatCommand(folder);
+  // The phone has no drag: a project joins a group, or leaves one, from this menu.
+  const moveToGroup = useMoveToGroup(folder.key);
   return (
     <section data-project={folder.key}>
       <SectionHeader count={folder.total} action={<>
@@ -173,9 +176,11 @@ function ProjectSection({ folder, rows, toast, onOpen, filtered }: { folder: Fol
         pinCommand(folder.key, false),
         ...(folder.system ? [{ label: t("agents.folder.tocompanion"), icon: "mic" as const, onSelect: () => navigate(pathFor("companion")) }] : [{ label: t("project.settings.for", { name: folder.name }), icon: "settings" as const, onSelect: () => setEditing(true) }]),
         ...(backToChat ? [backToChat] : []),
+        ...(moveToGroup.item ? [moveToGroup.item] : []),
         { label: t(shown ? "agents.folder.hide" : "agents.folder.show", { name: folder.name }), icon: shown ? "chevron" : "forward", onSelect: toggle },
       ]} label={t("dlg.menu")} />}
       {shown && <div className="ph-list">{lines(rows).map(({ row, fork }) => <ChatRow key={row.s.id} row={row} fork={fork} projectName={folder.name} toast={toast} onOpen={onOpen} onNewIn={() => navigate(newAgentPath(folder.key))} />)}</div>}
+      {moveToGroup.layer}
       {editing && <ProjectSettingsSheet project={{ ...folder.project, sessions: folder.rows.map((r) => ({ id: r.s.id, title: r.s.title })) }} onClose={() => setEditing(false)} onRemoved={() => setEditing(false)} toast={toast} />}
     </section>
   );

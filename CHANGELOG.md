@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **Groups of projects and chats in the sidebar.** A group is a named, coloured place for projects and loose chats of one theme (a company, the work, the personal), in its own section between Pinned and Projects; what it holds is drawn there and nowhere else. Drag a project or a chat onto a group's row to put it in, onto the Projects or Chats label to take it out, a group onto another to reorder or onto Pinned to pin it; on a phone the same is in the row menus (**Move to group ▸**). **Show only this group** (the eye on its row) puts the group's card at the top, lists its items, folds everything else at the bottom and starts new chats in the group; Esc or **Show all** brings the rest back. A group is only a place in the list: it changes no folder, permission or secret, and **Ungroup** returns its items to the plain lists. Groups live on the host, so every device sees the same ones.
+
 ## 2026-12-09 — desktop-v1.0.0-rc.4
 
 - **A child the launcher stops right after starting it stays stopped.** A Stop that came before the launcher had actually started the program found nothing to stop, and the program started a moment later ran on with nothing watching it: a tunnel turned off just after it was turned on stayed up.

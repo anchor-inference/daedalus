@@ -41,6 +41,7 @@ from api_stub import (  # noqa: E402
     FILE_TEXT,
     FOCUS_WORDS,
     GATES,
+    GROUPS,
     INBOX_PDF,
     INBOX_SHOT,
     PROPOSALS,
@@ -201,7 +202,7 @@ def listing(view: str = "all") -> dict:
     # Details panel from the one run state, so the row says the chat is idle as the panel does. Every
     # other picture keeps the bakery chat working in the list, as the browser and sidebar pictures need.
     rows = [s | {"status": "idle", "run_id": None} if s["id"] == S1 and getattr(stub, "settled", False) else s for s in SESSIONS]
-    return {"sessions": [s for s in rows if keeps(s)], "projects": folders}
+    return {"sessions": [s for s in rows if keeps(s)], "projects": folders, "groups": GROUPS.listed()}
 
 # The bakery chat is the README's first picture, in both languages: the Russian set reads the same
 # work in Russian, where an English conversation under Russian chrome read as a half-translated app.
@@ -1269,6 +1270,9 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         return None
     if rel.startswith("/api/keyproxy/clients/") and fulfil_shared(route):
         # The key proxy card's client versions: Check now, Update and Revert answer as api_stub has them.
+        return None
+    # The sidebar's groups (api_stub.GROUPS): making, moving into and pinning change what the next read returns.
+    if (rel == "/api/groups" or rel.startswith("/api/groups/") or (rel.startswith("/api/projects/") and rel.endswith("/group"))) and fulfil_shared(route):
         return None
     if request.method == "POST" and rel == "/api/sessions":
         # New chat: the id of a chat the pictures already have, so the app lands on a drawn page.
@@ -2879,6 +2883,62 @@ def run_pins() -> int:
     return UNHANDLED.report()
 
 
+def groups_shots(browser) -> None:  # type: ignore[no-untyped-def]
+    """The sidebar's groups: "Work" open with the bakery project and the digest chat in it, "Home" folded,
+    one group shown alone with the rest folded under it, a group's menu, and the phone's drawer. The
+    groups are dropped again after, so no other picture has them."""
+    GROUPS.seed([P1, P4], ["5a8d1c0b6e22", P2])
+
+    def open_work(page: Page) -> None:
+        page.locator("[data-group='gwork'] .sb-grow").click()
+        page.wait_for_timeout(300)
+
+    def focus_work(page: Page) -> None:
+        row = page.locator("[data-group='gwork'] .sb-grow")
+        row.hover()
+        row.locator(".sb-geye").click()
+        page.wait_for_selector("[data-group-card]")
+
+    def work_menu(page: Page) -> None:
+        open_work(page)
+        row = page.locator("[data-group='gwork'] .sb-grow")
+        row.hover()
+        row.locator(".sb-acts button[aria-haspopup='menu']").click()
+        page.wait_for_selector(".menu[role='menu']")
+
+    try:
+        desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
+        page = desk.new_page()
+        page.route("**/api/**", stub)
+        shot(page, "sidebar-groups", "agents", wait="[data-group] .sb-grow", before=open_work)
+        shot(page, "sidebar-group-menu", "agents", wait="[data-group] .sb-grow", before=work_menu)
+        shot(page, "sidebar-group-focus", "agents", wait="[data-group] .sb-grow", before=focus_work)
+        desk.close()
+        phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
+        page = phone.new_page()
+        page.route("**/api/**", stub)
+
+        def drawer_open_work(page: Page) -> None:
+            open_drawer(page)
+            page.locator(".ph-drawer-root.open [data-group='gwork'] .sb-grow").click()
+            page.wait_for_timeout(300)
+
+        shot(page, "phone-drawer-groups", "agents", wait=".ph-home", before=drawer_open_work)
+        phone.close()
+    finally:
+        GROUPS.reset()
+
+
+def run_groups() -> int:
+    """The sidebar's groups on a desktop and a phone (``ONLY=groups``)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROMIUM)
+        groups_shots(browser)
+        browser.close()
+    return UNHANDLED.report()
+
+
 def run_phone() -> int:
     """The phone's terminal and a project on the phone (``ONLY=phone``)."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -3629,4 +3689,4 @@ if __name__ == "__main__":
     # Before anything is driven: is the address the built app, or whatever else holds the port?
     expect_app(BASE)
     only = os.environ.get("ONLY")
-    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())
+    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_groups() if only == "groups" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())

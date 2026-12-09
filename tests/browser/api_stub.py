@@ -2348,6 +2348,90 @@ class VisitDoor:
 LIVE = LiveLinks()
 
 
+class GroupsStub:
+    """The sidebar's groups as the host keeps them (``stores/sidebar_groups.py``): every harness lists
+    the same ones, a write changes them for the next read, and ``reset`` puts back what a scene or a
+    check started from. Empty unless a scene seeds it, so the pictures of an installation that never
+    made a group read as they always did."""
+
+    COLORS = ("violet", "orange", "cyan", "green", "rose")
+
+    def __init__(self) -> None:
+        self.groups: list[dict] = []
+        self.made = 0
+
+    def reset(self, groups: list[dict] | None = None) -> None:
+        self.groups = [dict(g, items=list(g["items"])) for g in (groups or [])]
+
+    def seed(self, items_work: list[str], items_home: list[str], *, pinned: bool = False) -> None:
+        """Two groups of the invented installation: "Work", open in the pictures, and "Home"."""
+        now = datetime.now(UTC).isoformat()
+        self.reset([
+            {"id": "gwork", "name": "Work", "color": "orange", "pinned_at": now if pinned else "", "position": 0, "created_at": now, "items": items_work},
+            {"id": "ghome", "name": "Home", "color": "cyan", "pinned_at": "", "position": 1, "created_at": now, "items": items_home},
+        ])
+
+    def listed(self) -> list[dict]:
+        return sorted(self.groups, key=lambda g: g["position"])
+
+    def find(self, group_id: str) -> dict | None:
+        return next((g for g in self.groups if g["id"] == group_id), None)
+
+    def answer(self, method: str, path: str, body: object) -> tuple[int, object] | None:
+        """``(status, body)`` for a route of the groups, or None for anything else."""
+        sent = body if isinstance(body, dict) else {}
+        parts = path.strip("/").split("/")
+        if path == "/api/groups" and method == "GET":
+            return 200, {"groups": self.listed()}
+        if path == "/api/groups" and method == "POST":
+            self.made += 1
+            group = {"id": f"gnew{self.made}", "name": " ".join(str(sent.get("name", "")).split()), "color": sent.get("color") or "violet", "pinned_at": "",
+                     "position": len(self.groups), "created_at": datetime.now(UTC).isoformat(), "items": []}
+            for project_id in sent.get("project_ids") or []:
+                self.place(project_id, group)
+            self.groups.append(group)
+            return 200, group
+        if path == "/api/groups/order" and method == "PUT":
+            named = [i for i in sent.get("ids") or [] if self.find(i)]
+            order = named + [g["id"] for g in self.listed() if g["id"] not in named]
+            for position, group_id in enumerate(order):
+                self.find(group_id)["position"] = position  # type: ignore[index]
+            return 200, {"groups": self.listed()}
+        if len(parts) == 3 and parts[:2] == ["api", "groups"] and method in ("PATCH", "DELETE"):
+            group = self.find(parts[2])
+            if group is None:
+                return 404, {"detail": "no such group"}
+            if method == "DELETE":
+                self.groups.remove(group)
+                return 200, {"group_id": group["id"], "released": group["items"]}
+            if sent.get("name"):
+                group["name"] = " ".join(str(sent["name"]).split())
+            if sent.get("color") in self.COLORS:
+                group["color"] = sent["color"]
+            if "pinned" in sent:
+                group["pinned_at"] = (group["pinned_at"] or datetime.now(UTC).isoformat()) if sent["pinned"] else ""
+            return 200, group
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "group" and method == "PUT":
+            target = self.find(str(sent.get("group_id") or ""))
+            if sent.get("group_id") and target is None:
+                return 404, {"detail": "no such group"}
+            self.place(parts[2], target, sent.get("position"))
+            return 200, {"project_id": parts[2], "group_id": sent.get("group_id") or ""}
+        return None
+
+    def place(self, project_id: str, group: dict | None, position: object = None) -> None:
+        for held in self.groups:
+            if project_id in held["items"]:
+                held["items"].remove(project_id)
+        if group is not None:
+            at = position if isinstance(position, int) else len(group["items"])
+            group["items"].insert(max(0, min(at, len(group["items"]))), project_id)
+
+
+GROUPS = GroupsStub()
+"""The groups every harness lists and changes; a scene seeds them and resets them after."""
+
+
 def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str, str | bytes] | None:
     """The answer every harness gives the same way: ``(status, content type, body)``, or ``None``.
 
@@ -2360,6 +2444,9 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
     path = path[path.index("/api/"):] if "/api/" in path else path
     if method.upper() == "GET" and path == EVENTS:
         return 200, "text/event-stream", event_stream_hello()
+    grouped = GROUPS.answer(method.upper(), path, body)
+    if grouped is not None:
+        return grouped[0], "application/json", json.dumps(grouped[1])
     if method.upper() == "GET" and path == "/api/effort-levels":
         # Add a model asks what each level is sent as on the model being added; the host's own table answers.
         asked = dict(pair.split("=", 1) for pair in query.split("&") if "=" in pair)

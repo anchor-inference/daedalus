@@ -40,14 +40,14 @@
 
 import { CompanionFace } from "../companionavatar";
 import { useContextActions } from "../ui/context-menu";
-import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, Project, type ProjectRef, SessionList, SessionSummary } from "../api";
+import { type CSSProperties, Fragment, type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, Project, type ProjectRef, SessionList, SessionSummary, type SidebarGroup } from "../api";
 import { projectPath } from "../folders";
 import { Skeleton, fmtInterval, statusWord } from "../ui/components";
 import { type MenuItem, OverflowMenu, Sheet, confirmDialog, toast } from "../ui/dialogs";
 import { Menu, isAction } from "../ui/primitives";
 import { relTime, relTimeLong, untilShort } from "../format";
-import { type Folder, type Row as RowModel, type SidebarDay, agentName, arrange, folderOpen, kindOf, liveRow, rememberFolder, sidebarSections } from "../grouping";
+import { type Folder, type Row as RowModel, type SidebarDay, agentName, arrange, folderOpen, kindOf, liveRow, rememberFolder } from "../grouping";
 import { Icon, type IconName } from "../icons";
 import { MoveSessionSheet, ProjectSettingsSheet, useEnvironments } from "../projects";
 import { MakeProjectSheet, asChatCommand, dropChat, endChatDrag, makeProjectCommand, startChatDrag, takesDrop } from "../chatproject";
@@ -72,6 +72,8 @@ import { pinCommand, setPinned } from "../pins";
 import { PrivateMark, isPrivate } from "../privatechat";
 import { type ChatKind, KIND_TABS, byTab, kindIcon, kindPlate, tabCounts, useKindTab } from "../chatkind";
 import { remoteRowWords } from "../remote";
+import { type GroupDrag, type GroupView, createGroup, draggedNow, dropSide, endGroupDrag, groupColor, groupOf, patchGroup, placeInGroup, reorderGroups, reordered, setGroupFocus, sidebarModel, startGroupDrag, useGroupDrag, useGroupFocus } from "../groups";
+import { GroupBadge, GroupNameSheet, focusGroup, onNewGroup, useGroupCommands, useMoveToGroup } from "../groupui";
 
 type SearchList = SessionList & { semantic: boolean; reason: string; partial: boolean; indexing: boolean };
 type View = "all" | "attention" | "working" | "loops" | "archive";
@@ -174,14 +176,42 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
   // A chat's own project by its id, for "Make a project" on the chat's row: the day groups draw rows,
   // and a row has no other way to the project it would become.
   const chatProjects = useMemo(() => new Map(arranged.folders.filter((f) => f.chat).map((f) => [f.key, f.project])), [arranged]);
-  // The archive is a list of what was put away, where nothing is lifted out of its order.
-  const sections = useMemo(() => sidebarSections(arranged.folders, { filtered, pins: view !== "archive" }), [arranged, filtered, view]);
+  // The groups apply to the everyday list. A search looks past them, as it looks past the chips, and
+  // the archive is a list of what was put away, where nothing is lifted out of its order. A project lens
+  // and a group's focus narrow the column in two different ways, so the lens wins while it is on.
+  const allGroups = data?.groups ?? NO_GROUPS;
+  const grouping = !searching && view !== "archive";
+  const focusId = useGroupFocus();
+  const focus = grouping && !lens ? focusId : "";
+  const model = useMemo(
+    () => sidebarModel(arranged.folders, grouping ? allGroups : NO_GROUPS, { filtered, pins: view !== "archive", focus }),
+    [arranged, allGroups, grouping, filtered, view, focus],
+  );
+  const focused = model.focused;
+  // A group ungrouped on another device lifts the focus on this one, or the column would list nothing
+  // under a card naming a group that is gone; so does a project lens chosen meanwhile.
+  useEffect(() => {
+    if (focusId && data && Array.isArray(data.groups) && !data.groups.some((g) => g.id === focusId)) setGroupFocus("");
+  }, [focusId, data]);
+  useEffect(() => {
+    if (focusId && project) setGroupFocus("");
+  }, [focusId, project]);
+  const groupOrder = useMemo(() => allGroups.map((g) => g.id), [allGroups]);
+  const focusOn = useCallback((id: string) => focusGroup(id, project ? onClearProject : undefined), [project, onClearProject]);
+  // Everything outside the focused group sits folded at the bottom: the operator asked to see one
+  // group, not to lose sight of the rest, and decided it starts folded.
+  const [outsideOpen, setOutsideOpen] = useState(false);
+  useEffect(() => setOutsideOpen(false), [focus]);
+  // "New group" asked for from outside the list (New chat's menu) opens the same sheet as the label's.
+  const [naming, setNaming] = useState(false);
+  useEffect(() => onNewGroup(() => setNaming(true)), []);
+  const drag = useGroupDrag();
   // Where the chats outside projects run, said once on the Chats label; only on an installation in a
   // container, where a chat may run on either side.
   const docker = !!useEnvironments().data?.docker;
   const looseRule = useMemo(
-    () => (docker ? envRule([...sections.pinned.filter((f) => f.chat).flatMap((f) => f.rows), ...sections.days.flatMap((d) => d.rows)]) : undefined),
-    [docker, sections],
+    () => (docker ? envRule([...model.pinned.flatMap((e) => (e.folder?.chat ? e.folder.rows : [])), ...model.days.flatMap((d) => d.rows)]) : undefined),
+    [docker, model],
   );
   const counts = useMemo(() => {
     const top = (everything.data ? agentsListing(everything.data).sessions : []).filter((s) => !s.metadata?.subagent_of && (!project || s.project_id === project));
@@ -245,10 +275,11 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
   // its own Escape, and an open menu or dialog closes first: those are drawn in a portal, whose keys
   // still bubble through React to here.
   const onColumnKey = (e: React.KeyboardEvent) => {
-    if (e.key !== "Escape" || !lens || !onClearProject || e.defaultPrevented || typing(e.target)) return;
+    if (e.key !== "Escape" || !((lens && onClearProject) || focused) || e.defaultPrevented || typing(e.target)) return;
     if (document.querySelector("[role=dialog], [role=menu]")) return;
     e.preventDefault();
-    onClearProject();
+    if (focused) setGroupFocus("");
+    else onClearProject?.();
   };
 
   // The "Chats" label is the filters' menu: which kind of chat, which state, the loops, the archive.
@@ -271,16 +302,103 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
   // What the label says while a filter is on, so a short list is never read as "my chats are gone".
   const viewWord = view === "attention" ? t("side.filter.attention") : view === "working" ? t("side.filter.working") : view === "loops" ? t("ph.filter.loops") : view === "archive" ? t("agents.filter.archive") : "";
   const filterWords = [tab !== "all" ? t(`kind.tab.${tab}`) : "", viewWord].filter(Boolean).join(" · ");
-  const projectCount = sections.projects.length;
-  const pinnedCount = sections.pinned.length;
+  const projectCount = model.projects.length;
+  const pinnedCount = model.pinned.length;
+  // What a section's label takes while something is dragged: a grouped project or chat dropped on
+  // "Projects" or "Chats" leaves its group, a group dropped on "Pinned" is pinned and one dropped back
+  // on "Groups" unpinned.
+  const takeOut = (d: GroupDrag) => d.kind === "item" && !!groupOf(allGroups, d.projectId);
+  const out = (d: GroupDrag) => { if (d.kind === "item") void placeInGroup(d.projectId, "", { groups: allGroups }); };
+  const takePin = (d: GroupDrag) => d.kind === "group" && !d.pinned;
+  const takeUnpin = (d: GroupDrag) => d.kind === "group" && d.pinned;
+  const pinTo = (pinned: boolean) => (d: GroupDrag) => { if (d.kind === "group") void patchGroup(d.id, { pinned }); };
+  const groupProps = { onOpen, current, filtered, toast, docker, groups: allGroups, order: groupOrder, onFocus: focusOn, chatProjects, rule: looseRule?.env };
+  // No label on an installation without groups: the column of one that never made a group reads as it
+  // did, and the first group is made from a row's "Move to group" or from New chat's menu. It also
+  // stands while a pinned group is dragged, as the place that unpins it.
+  const hiddenWords = { projects: plural("group.count.projects", model.hidden.projects), chats: plural("group.count.chats", model.hidden.chats) };
+  const showGroups = grouping &&(model.groups.length > 0 || (!!drag && takeUnpin(drag)));
+
+  // Everything but a focused group: the whole column when none is focused, the folded rest when one is.
+  const outside = (
+    <>
+      {data && !searching && view === "all" && arranged.total === 0 && projectCount === 0 && pinnedCount === 0 && model.groups.length === 0 && !focused && (
+        <div className="empty">
+          <b>{lens ? t("agents.empty.project", { name: lens.name }) : t("agents.empty")}</b>
+          <div>{lens ? t("agents.empty.project.sub", { root: projectPath(lens) }) : t("agents.empty.sub")}</div>
+        </div>
+      )}
+      {(pinnedCount > 0 || (grouping && !!drag && takePin(drag))) && (
+        <>
+          <DropLabel className={pinnedCount > 0 ? "sb-pinsec" : "sb-pinsec float"} take={grouping ? takePin : null} hint={t("group.drop.pin")} onTake={pinTo(true)}><span>{t("side.pinned")}</span></DropLabel>
+          {pinnedCount > 0 && (
+            <div className="sb-pinned" data-pinned="">
+              {model.pinned.map((e) => e.view
+                ? <GroupSection key={e.key} view={e.view} inPinned {...groupProps} />
+                : e.folder!.chat
+                  ? <PinnedChat key={e.key} folder={e.folder!} onOpen={onOpen} current={current} rule={looseRule?.env} />
+                  : <ProjectGroup key={e.key} folder={e.folder!} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />)}
+            </div>
+          )}
+        </>
+      )}
+      {showGroups && (
+        <>
+          {/* Groups sit between the pinned block and the projects: a group is a place the operator made
+              for several projects, read before the projects that belong to no theme. */}
+          <DropLabel className="sb-sec-groups" take={takeUnpin} hint={t("group.drop.unpin")} onTake={pinTo(false)}>
+            <span>{t("side.groups")}</span>
+            <button type="button" className="sb-sec-new" data-action="new-group" onClick={() => setNaming(true)} title={t("group.new")}><Icon name="plus" size={14} /><span>{t("group.new.short")}</span></button>
+          </DropLabel>
+          {model.groups.map((v) => <GroupSection key={v.group.id} view={v} {...groupProps} />)}
+        </>
+      )}
+      {(!searching || projectCount > 0) && (
+        <>
+          {/* The label is the way to every project, archived ones included; "New project" beside it
+              makes one, in a new folder or in one already on the host or in the container. */}
+          <DropLabel className="sb-sec-projects" take={grouping ? takeOut : null} hint={t("group.drop.out.projects")} onTake={out}>
+            {onProjects ? <button type="button" className="sb-sec-link" data-action="all-projects" onClick={onProjects} title={t("side.allprojects.title")}>{t("side.projects")}</button> : <span>{t("side.projects")}</span>}
+            {!searching && <button type="button" className="sb-sec-new" data-action="new-project" onClick={() => openNewProject("agents")} title={t("side.newproject.title")}><Icon name="plus" size={14} /><span>{t("side.newproject")}</span></button>}
+          </DropLabel>
+          {model.projects.map((f) => (
+            <ProjectGroup key={f.key} folder={f} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />
+          ))}
+        </>
+      )}
+      {(!searching || model.chats > 0) && (
+        <DropLabel className="sb-sec-chats" take={grouping ? takeOut : null} hint={t("group.drop.out.chats")} onTake={out}>
+          {searching ? <span>{t("side.chats")}</span> : (
+            <Menu label={t("side.chats.menu")} side="bottom" align="start" items={chatsMenu} trigger={
+              <button type="button" className={`sb-sec-link sb-chats-menu ${filterWords ? "on" : ""}`} aria-label={filterWords ? `${t("side.chats.menu")}: ${filterWords}` : t("side.chats.menu")}>
+                <span>{t("side.chats")}</span>
+                {filterWords && <span className="sb-sec-filter truncate">{filterWords}</span>}
+                <Icon name="chevron" size={12} />
+              </button>
+            } />
+          )}
+          {model.chats > 0 && <EnvRuleMark rule={looseRule} />}
+        </DropLabel>
+      )}
+      {!searching && data && kindShown !== "all" && view === "all" && arranged.shown === 0 ? (
+        <div className="empty sb-kind-empty" data-kind-empty={kindShown}>
+          {kindIcon(kindShown) && <span className={`sb-kind-empty-icon kind-${kindShown}`}><Icon name={kindIcon(kindShown)!} size={16} /></span>}
+          <b>{t(`kind.empty.${kindShown}`)}</b>
+          {kindShown !== "chat" && <div>{t(`kind.empty.${kindShown}.sub`)}</div>}
+        </div>
+      ) : ((results && !pending && arranged.shown === 0) || (!searching && data && filtered && arranged.shown === 0)) && <div className="empty sb-empty">{t("common.nothing")}</div>}
+      {model.days.map((d) => <DayGroup key={d.day} day={d.day} rows={d.rows} onOpen={onOpen} current={current} chatProjects={chatProjects} rule={looseRule?.env} />)}
+    </>
+  );
 
   return (
     <>
-      {(lens || searchOpen) && (
+      {(lens || focused || searchOpen) && (
         <div className="sb-tools" onKeyDown={onColumnKey}>
           {/* The lens narrows every list in the column, and a quiet chip naming a project was all that
               said so: an operator who forgot it was on read a column of two chats as "my dialogs are
-              gone". So a lens is announced in words with its count and lifted in one click. */}
+              gone". So a lens is announced in words with its count and lifted in one click. A focused
+              group is the same promise kept with the group's own card. */}
           {lens && onClearProject && (
             <div className="sb-lens" role="status" title={t("side.lens.hint")}>
               <Icon name="folder" size={14} />
@@ -290,6 +408,7 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
               </button>
             </div>
           )}
+          {focused && <GroupCard view={focused} groups={allGroups} />}
           {searchOpen && (
             <label className={`sb-search ${query ? "filled" : ""}`}>
               <Icon name="search" size={16} />
@@ -316,60 +435,238 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
         </div>}
         {loading && !error && !data && <Skeleton rows={5} />}
         {error && !data && <div className="empty"><b>{t("agents.error")}</b><div>{error}</div></div>}
-        {data && !searching && view === "all" && arranged.total === 0 && projectCount === 0 && (
-          <div className="empty">
-            <b>{lens ? t("agents.empty.project", { name: lens.name }) : t("agents.empty")}</b>
-            <div>{lens ? t("agents.empty.project.sub", { root: projectPath(lens) }) : t("agents.empty.sub")}</div>
-          </div>
-        )}
-        {pinnedCount > 0 && (
+        {focused ? (
           <>
-            <div className="sb-sec sb-pinsec"><span>{t("side.pinned")}</span></div>
-            <div className="sb-pinned" data-pinned="">
-              {sections.pinned.map((f) => f.chat
-                ? <PinnedChat key={f.key} folder={f} onOpen={onOpen} current={current} rule={looseRule?.env} />
-                : <ProjectGroup key={f.key} folder={f} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />)}
+            <div className="sb-focus" data-focus={focused.group.id}>
+              <GroupItems view={focused} {...groupProps} />
             </div>
-          </>
-        )}
-        {(!searching || projectCount > 0) && (
-          <>
-            {/* The label is the way to every project, archived ones included; "New project" beside it
-                makes one, in a new folder or in one already on the host or in the container. */}
-            <div className="sb-sec sb-sec-projects">
-              {onProjects ? <button type="button" className="sb-sec-link" data-action="all-projects" onClick={onProjects} title={t("side.allprojects.title")}>{t("side.projects")}</button> : <span>{t("side.projects")}</span>}
-              {!searching && <button type="button" className="sb-sec-new" data-action="new-project" onClick={() => openNewProject("agents")} title={t("side.newproject.title")}><Icon name="plus" size={14} /><span>{t("side.newproject")}</span></button>}
+            <div className="sb-sec sb-sec-outside">
+              {/* The short words fit the 300 px column; the whole sentence is the name and the tooltip. */}
+              <button type="button" className="sb-sec-link" data-action="outside" aria-expanded={outsideOpen} onClick={() => setOutsideOpen((open) => !open)}
+                aria-label={t("group.hidden", hiddenWords)} title={t("group.hidden", hiddenWords)}>
+                <span className="truncate">{t("group.hidden.short", hiddenWords)}</span>
+                <Icon name="chevron" size={12} />
+              </button>
             </div>
-            {sections.projects.map((f) => (
-              <ProjectGroup key={f.key} folder={f} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />
-            ))}
+            {outsideOpen && outside}
           </>
-        )}
-        {(!searching || sections.chats > 0) && (
-          <div className="sb-sec sb-sec-chats">
-            {searching ? <span>{t("side.chats")}</span> : (
-              <Menu label={t("side.chats.menu")} side="bottom" align="start" items={chatsMenu} trigger={
-                <button type="button" className={`sb-sec-link sb-chats-menu ${filterWords ? "on" : ""}`} aria-label={filterWords ? `${t("side.chats.menu")}: ${filterWords}` : t("side.chats.menu")}>
-                  <span>{t("side.chats")}</span>
-                  {filterWords && <span className="sb-sec-filter truncate">{filterWords}</span>}
-                  <Icon name="chevron" size={12} />
-                </button>
-              } />
-            )}
-            {sections.chats > 0 && <EnvRuleMark rule={looseRule} />}
-          </div>
-        )}
-        {!searching && data && kindShown !== "all" && view === "all" && arranged.shown === 0 ? (
-          <div className="empty sb-kind-empty" data-kind-empty={kindShown}>
-            {kindIcon(kindShown) && <span className={`sb-kind-empty-icon kind-${kindShown}`}><Icon name={kindIcon(kindShown)!} size={16} /></span>}
-            <b>{t(`kind.empty.${kindShown}`)}</b>
-            {kindShown !== "chat" && <div>{t(`kind.empty.${kindShown}.sub`)}</div>}
-          </div>
-        ) : ((results && !pending && arranged.shown === 0) || (!searching && data && filtered && arranged.shown === 0)) && <div className="empty sb-empty">{t("common.nothing")}</div>}
-        {sections.days.map((d) => <DayGroup key={d.day} day={d.day} rows={d.rows} onOpen={onOpen} current={current} chatProjects={chatProjects} rule={looseRule?.env} />)}
+        ) : outside}
         {!searching && next && <button ref={more} className="btn ghost load-more" disabled={paging} onClick={() => void loadMore()}>{t(paging ? "agents.loading" : "agents.more")}</button>}
       </div>
+      {naming && <GroupNameSheet title={t("group.new")} action={t("group.create")} onDone={(name) => createGroup(name)} onClose={() => setNaming(false)} />}
     </>
+  );
+}
+
+const NO_GROUPS: SidebarGroup[] = [];
+
+/** A section's label that takes a drop while something it can take is dragged: drawn then as a dashed
+ *  zone saying what the drop does, as the row a chat would move into is ringed. `take` null takes
+ *  nothing (a search, the archive). */
+function DropLabel({ className, take, hint, onTake, children }: { className: string; take: ((d: GroupDrag) => boolean) | null; hint: string; onTake: (d: GroupDrag) => void; children: ReactNode }) {
+  const drag = useGroupDrag();
+  const [over, setOver] = useState(false);
+  const active = !!drag && !!take && take(drag);
+  useEffect(() => {
+    if (!active) setOver(false);
+  }, [active]);
+  return (
+    <div className={`sb-sec ${className} ${active ? "sb-dropzone" : ""} ${over ? "over" : ""}`}
+      onDragOver={(e) => { const d = draggedNow(e); if (!d || !take?.(d)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (!over) setOver(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); }}
+      onDrop={(e) => { const d = draggedNow(e); setOver(false); if (!d || !take?.(d)) return; e.preventDefault(); endGroupDrag(); onTake(d); }}>
+      {active ? <span className="sb-drophint">{hint}</span> : children}
+    </div>
+  );
+}
+
+/** "3 projects · 1 chat": what a folded group holds, or nothing for an empty one. */
+function groupWords(view: GroupView, chats = view.chats): string {
+  return [view.projects ? plural("group.count.projects", view.projects) : "", chats ? plural("group.count.chats", chats) : ""].filter(Boolean).join(" · ");
+}
+
+/** The card a focused group puts at the top of the column: its badge and name, its pin, how much it
+ *  holds, and "Show all". A project or a chat dropped on it joins the group, since the group's own row
+ *  is not drawn while it is focused. */
+function GroupCard({ view, groups }: { view: GroupView; groups: SidebarGroup[] }) {
+  const g = view.group;
+  const pinned = !!g.pinned_at;
+  const [over, setOver] = useState(false);
+  const takes = (e: React.DragEvent) => { const d = draggedNow(e); return d?.kind === "item" && !g.items.includes(d.projectId) ? d : null; };
+  return (
+    <div className={`sb-gcard ${over ? "drop" : ""}`} role="status" data-group-card={g.id} title={t("group.focus.hint")} style={{ "--g": groupColor(g.color) } as CSSProperties}
+      onDragOver={(e) => { if (!takes(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (!over) setOver(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); }}
+      onDrop={(e) => { const d = takes(e); setOver(false); if (!d || d.kind !== "item") return; e.preventDefault(); endGroupDrag(); void placeInGroup(d.projectId, g.id, { groups }); }}>
+      <div className="sb-gcard-head">
+        <GroupBadge group={g} />
+        <span className="sb-gcard-name truncate">{g.name}</span>
+        <button type="button" className={`iconbtn small quiet ${pinned ? "on" : ""}`} aria-pressed={pinned} onClick={() => void patchGroup(g.id, { pinned: !pinned })}
+          aria-label={t(pinned ? "group.unpin.named" : "group.pin.named", { name: g.name })} title={t(pinned ? "pin.off" : "pin.on")}><Icon name="pushpin" size={14} /></button>
+      </div>
+      <div className="sb-gcard-foot">
+        <span className="truncate">{groupWords(view, view.inside) || t("group.empty")}</span>
+        <button type="button" className="sb-gcard-all" data-action="show-all" onClick={() => setGroupFocus("")} aria-label={t("group.showall.named", { name: g.name })}>
+          {t("side.lens.showall")}<Icon name="close" size={12} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+type GroupSectionProps = {
+  view: GroupView;
+  onOpen: (id: string) => void;
+  current?: string;
+  filtered: boolean;
+  toast: (text: string) => void;
+  docker: boolean;
+  /** Every group, for the writes' undo and for a drop's position among a group's items. */
+  groups: SidebarGroup[];
+  /** Every group's id in the operator's order, for a group dropped before or after this one. */
+  order: string[];
+  onFocus: (id: string) => void;
+  chatProjects: Map<string, ProjectRef>;
+  rule?: EnvName;
+  /** Drawn in the pinned block: a group dropped on it is pinned, where in the Groups section one is
+   *  put before or after it. */
+  inPinned?: boolean;
+  /** Where the insertion line stands among the items while one is dragged over them. */
+  line?: number | null;
+};
+
+/** Where an item dragged over a group lands: before the item under the pointer in its top half, after
+ *  it in its bottom half, at the end over the group's own row. The index is among the items drawn. */
+function dropIndex(e: React.DragEvent, view: GroupView, open: boolean): number {
+  const item = open ? (e.target as HTMLElement).closest<HTMLElement>("[data-gitem]") : null;
+  const at = item ? view.items.findIndex((f) => f.key === item.dataset.gitem) : -1;
+  if (!item || at < 0) return view.items.length;
+  const box = item.getBoundingClientRect();
+  return e.clientY < box.top + box.height / 2 ? at : at + 1;
+}
+
+/** The position the server is told for a drop at `index` among the items drawn: the place among the
+ *  group's own items once the dragged one has left it, which counts the items a filter hides too. */
+function dropPosition(view: GroupView, index: number, dragged: string): number {
+  const rest = view.group.items.filter((id) => id !== dragged);
+  const before = view.items.slice(index).find((f) => f.key !== dragged)?.key;
+  return before ? rest.indexOf(before) : rest.length;
+}
+
+/** A group's projects and chats, as they are drawn under its row and at the top of a focused column:
+ *  a project exactly as under "Projects", a chat as a loose chat's row, with the insertion line where a
+ *  dragged item would land. */
+function GroupItems({ view, line, onOpen, current, filtered, toast, docker, rule }: GroupSectionProps) {
+  return (
+    <>
+      {view.items.map((f, i) => (
+        <Fragment key={f.key}>
+          {line === i && <div className="sb-gline" aria-hidden />}
+          <div className="sb-gitem" data-gitem={f.key}>
+            {f.chat
+              ? <PinnedChat folder={f} onOpen={onOpen} current={current} rule={rule} inGroup />
+              : <ProjectGroup folder={f} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} grouped />}
+          </div>
+        </Fragment>
+      ))}
+      {line === view.items.length && <div className="sb-gline" aria-hidden />}
+      {view.items.length === 0 && <div className="sb-empty sub">{t("group.empty")}</div>}
+    </>
+  );
+}
+
+/**
+ * A group: a row with its badge, its name and what it holds, and once open its projects and chats one
+ * step in on a line in its colour. Folded is the default and is remembered per group, as a project's
+ * fold is; the group holding the open chat opens itself, and a filter opens what it found. A project or
+ * a loose chat dragged onto it joins it where the line shows; a group dragged onto it goes before or
+ * after it, or, in the pinned block, is pinned.
+ */
+function GroupSection(props: GroupSectionProps) {
+  const { view, current, filtered, groups, order, inPinned, onFocus } = props;
+  const g = view.group;
+  const key = `group:${g.id}`;
+  const [open, setOpen] = useState(() => folderOpen(key));
+  const mine = view.items.some((f) => holds(f.rows, current));
+  const showing = open || mine || (filtered && view.items.length > 0);
+  const toggle = useCallback((to?: boolean) => {
+    const value = to ?? !showing;
+    setOpen(value);
+    rememberFolder(key, value);
+  }, [key, showing]);
+  const section = useRef<HTMLElement | null>(null);
+  const head = useRef<HTMLDivElement | null>(null);
+  const { items, layers, run } = useGroupCommands(g, { onFocus: () => onFocus(g.id) });
+  useContextActions(head, items);
+  const [drop, setDrop] = useState<{ into: number } | { side: "before" | "after" } | null>(null);
+  const pinned = !!g.pinned_at;
+  const state = folderState(view.items.flatMap((f) => f.rows));
+  const words = groupWords(view);
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    if ((e.key === "Enter" || e.key === " ") && plain) { e.preventDefault(); toggle(); }
+    else if (e.key === "F2" && plain) { e.preventDefault(); run.rename(); }
+    else if (latinKey(e) === "p" && plain) { e.preventDefault(); run.pin(); }
+    else if (e.key === "ArrowRight" && plain) {
+      e.preventDefault();
+      if (!showing) toggle(true);
+      else section.current?.querySelector<HTMLElement>(".sb-gkids [data-nav]")?.focus();
+    } else if (e.key === "ArrowLeft" && plain && showing) { e.preventDefault(); toggle(false); }
+  };
+  const onDragOver = (e: React.DragEvent<HTMLElement>) => {
+    const d = draggedNow(e);
+    if (!d || e.defaultPrevented) return;
+    if (d.kind === "group" && d.id === g.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const next = d.kind === "group" ? { side: inPinned ? "after" as const : dropSide(e) } : { into: dropIndex(e, view, showing) };
+    if (JSON.stringify(next) !== JSON.stringify(drop)) setDrop(next);
+  };
+  const onDrop = (e: React.DragEvent<HTMLElement>) => {
+    const d = draggedNow(e);
+    setDrop(null);
+    if (!d || e.defaultPrevented || (d.kind === "group" && d.id === g.id)) return;
+    e.preventDefault();
+    endGroupDrag();
+    if (d.kind === "group") {
+      if (inPinned) { if (!d.pinned) void patchGroup(d.id, { pinned: true }); return; }
+      if (d.pinned) void patchGroup(d.id, { pinned: false });
+      void reorderGroups(reordered(order, d.id, g.id, dropSide(e)));
+      return;
+    }
+    const index = dropIndex(e, view, showing);
+    toggle(true);
+    void placeInGroup(d.projectId, g.id, { position: dropPosition(view, index, d.projectId), groups });
+  };
+  const into = drop && "into" in drop ? drop.into : null;
+  const label = [t(showing ? "group.fold" : "group.unfold", { name: g.name }), words, state ? stateWord(state) : ""].filter(Boolean).join(", ");
+  return (
+    <section ref={section} data-group={g.id} className={`sb-group ${showing ? "open" : ""} ${drop && "side" in drop ? `drop-${drop.side}` : ""}`} style={{ "--g": groupColor(g.color) } as CSSProperties}
+      onDragOver={onDragOver} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null); }} onDrop={onDrop}>
+      <div ref={head} className={`sb-row sb-grow ${into !== null ? "drop" : ""}`} data-nav="group" data-group-head="" role="button" tabIndex={0} aria-expanded={showing} aria-label={label} title={g.name}
+        onClick={() => toggle()} onKeyDown={onKey}
+        draggable onDragStart={(e) => startGroupDrag(e, { kind: "group", id: g.id, name: g.name, pinned })} onDragEnd={endGroupDrag}>
+        <GroupBadge group={g} />
+        <span className="sb-t">{g.name}</span>
+        <span className="sb-ptrail">
+          {into !== null ? <span className="sb-gdrop">{t("group.drop", { name: g.name })}</span>
+            : showing ? <span className="sb-chev" aria-hidden><Icon name="chevron" size={14} /></span>
+            : state ? <span className={`sb-word ${state}`}>{stateWord(state)}</span>
+            : words && <span className="sb-pcount">{words}</span>}
+        </span>
+        <span className="sb-acts" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <button type="button" className="iconbtn small quiet sb-geye" onClick={() => onFocus(g.id)} aria-label={t("group.focus.named", { name: g.name })} title={t("group.focus")}><Icon name="eye" size={14} /></button>
+          <OverflowMenu small className="quiet" label={t("group.menu", { name: g.name })} items={items} />
+        </span>
+      </div>
+      {(showing || into !== null) && (
+        <div className="sb-gkids">
+          {showing ? <GroupItems {...props} line={into} /> : <div className="sb-gline" aria-hidden />}
+        </div>
+      )}
+      {layers}
+    </section>
   );
 }
 
@@ -503,24 +800,27 @@ function DayGroup({ day, rows, onOpen, current, chatProjects, rule }: { day: Sid
   );
 }
 
-/** A pinned chat in the pinned block: its row and the forks taken from it, as under its day. Not
- *  windowed: a pin is a handful of rows by intent. */
-function PinnedChat({ folder, onOpen, current, rule }: { folder: Folder; onOpen: (id: string) => void; current?: string; rule?: EnvName }) {
+/** A pinned chat in the pinned block, or a chat in a group: its row and the forks taken from it, as
+ *  under its day. Not windowed: a pin or a group is a handful of rows by intent. A chat in a group is
+ *  not pinned on its own (`inGroup`): its group is. */
+function PinnedChat({ folder, onOpen, current, rule, inGroup }: { folder: Folder; onOpen: (id: string) => void; current?: string; rule?: EnvName; inGroup?: boolean }) {
   const unfolded = useSubsShown();
   const shown = useMemo(() => withSubs(lines(folder.rows), unfolded), [folder.rows, unfolded]);
   return <>{shown.map((l) => l.sub
     ? <SubagentRow key={lineKey(l)} kid={l.sub} leader={l.row.s} last={!!l.last} />
-    : <ChatRow key={lineKey(l)} row={l.row} fork={l.fork} onOpen={onOpen} current={current} projectName={l.row.s.project} pin={l.fork ? undefined : "on"} subsOpen={unfolded(l.row)} chat={l.fork ? undefined : folder.project} envRule={rule} />)}</>;
+    : <ChatRow key={lineKey(l)} row={l.row} fork={l.fork} onOpen={onOpen} current={current} projectName={l.row.s.project} pin={l.fork || inGroup ? undefined : "on"} subsOpen={unfolded(l.row)} chat={l.fork ? undefined : folder.project} envRule={rule} />)}</>;
 }
 
-type GroupProps = { folder: Folder; onOpen: (id: string) => void; current?: string; filtered: boolean; toast: (text: string) => void; docker: boolean };
+type GroupProps = { folder: Folder; onOpen: (id: string) => void; current?: string; filtered: boolean; toast: (text: string) => void; docker: boolean;
+  /** Drawn inside a sidebar group, where its own pin waits: the group is what is pinned. */
+  grouped?: boolean };
 
 /** Whether a project's group would look the same. The listing is re-fetched whole and every object in
  *  it is new each time; `sig` is built once while the folders are arranged, so this costs a string
  *  comparison where a reconcile of every row would cost the frame. */
 function sameGroup(a: GroupProps, b: GroupProps): boolean {
   const l = a.folder, r = b.folder;
-  if (a.filtered !== b.filtered || a.current !== b.current || a.onOpen !== b.onOpen || a.toast !== b.toast || a.docker !== b.docker) return false;
+  if (a.filtered !== b.filtered || a.current !== b.current || a.onOpen !== b.onOpen || a.toast !== b.toast || a.docker !== b.docker || !!a.grouped !== !!b.grouped) return false;
   if (l.key !== r.key || l.name !== r.name || l.total !== r.total || l.system !== r.system || l.last_message_at !== r.last_message_at || l.pinned_at !== r.pinned_at) return false;
   if (projectPath(l.project) !== projectPath(r.project) || l.project.entity_revision !== r.project.entity_revision) return false;
   return l.sig === r.sig;
@@ -532,7 +832,7 @@ function sameGroup(a: GroupProps, b: GroupProps): boolean {
  * open chat opens itself without remembering it, and a search or a filter opens what it found.
  * Collapsed, it still lists its live chats (waiting, working, failed).
  */
-const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filtered, toast, docker }: GroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filtered, toast, docker, grouped }: GroupProps) {
   const [open, setOpen] = useState(() => folderOpen(folder.key));
   const [all, setAll] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -551,9 +851,11 @@ const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filte
   const pinned = !!folder.pinned_at;
   const backToChat = asChatCommand(folder);
   const [dropping, setDropping] = useState(false);
+  const moveToGroup = useMoveToGroup(folder.key);
   const items: MenuItem[] = [
     { label: t("side.project.newagent", { name: folder.name }), icon: "compose", onSelect: newIn },
-    pinCommand(folder.key, pinned, { key: true }),
+    ...(grouped ? [] : [pinCommand(folder.key, pinned, { key: true })]),
+    ...(moveToGroup.item ? [moveToGroup.item] : []),
     ...(folder.system ? [{ label: t("agents.folder.tocompanion"), icon: "mic" as const, onSelect: () => navigate(pathFor("companion")) }] : []),
     { label: t("project.settings.for", { name: folder.name }), icon: "settings", onSelect: editProject },
     ...(backToChat ? [backToChat] : []),
@@ -584,7 +886,7 @@ const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filte
     if (e.target !== e.currentTarget) return;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
-    else if (latinKey(e) === "p" && plain) { e.preventDefault(); void setPinned(folder.key, !pinned); }
+    else if (latinKey(e) === "p" && plain && !grouped) { e.preventDefault(); void setPinned(folder.key, !pinned); }
     else if (e.key === "ArrowRight") {
       e.preventDefault();
       if (!showing) toggle(true);
@@ -597,6 +899,7 @@ const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filte
       <div ref={head} className={`sb-row sb-prow ${dropping ? "drop" : ""}`} data-nav="project" data-project-head="" role="button" tabIndex={0} aria-expanded={showing}
         aria-label={[t(showing ? "agents.folder.hide" : "agents.folder.show", { name: folder.name }), ruleWords].filter(Boolean).join(", ")} title={[projectPath(folder.project), ruleWords].filter(Boolean).join("\n")}
         onClick={() => toggle()} onKeyDown={onKey}
+        draggable onDragStart={(e) => startGroupDrag(e, { kind: "item", projectId: folder.key, name: folder.name })} onDragEnd={endGroupDrag}
         onDragOver={(e) => { if (!takesDrop(e, folder)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (!dropping) setDropping(true); }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
         onDrop={(e) => { setDropping(false); if (!takesDrop(e, folder)) return; e.preventDefault(); toggle(true); void dropChat(folder); }}>
@@ -629,6 +932,7 @@ const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filte
         </div>
       )}
       {editing && <ProjectSettingsSheet project={{ ...folder.project, sessions: folder.rows.map((r) => ({ id: r.s.id, title: r.s.title })) }} onClose={() => setEditing(false)} onRemoved={() => setEditing(false)} toast={toast} />}
+      {moveToGroup.layer}
     </section>
   );
 }, sameGroup);
@@ -824,7 +1128,12 @@ const ChatRow = memo(function ChatRow({ row, onOpen, current, fork, nested, tail
   return (
     <div data-session={s.id} data-nav="chat" className={`sb-row sb-chat ${here ? "current" : ""} ${unread ? "unread" : ""} ${nested ? "nested" : ""} ${tail ? "tail" : ""} ${fork ? "fork" : ""} ${s.match ? "match" : ""}`}
       title={`${name}\n${facts.join(" · ")}`} aria-label={`${name}, ${facts.join(", ")}`} role="link" aria-current={here ? "page" : undefined} tabIndex={0} onClick={open} onKeyDown={onKey}
-      draggable onDragStart={(e) => { startChatDrag(e, s); startPaneDrag(e, { id: s.id, title: name }); }} onDragEnd={endChatDrag}>
+      draggable onDragStart={(e) => {
+        startChatDrag(e, s);
+        startPaneDrag(e, { id: s.id, title: name });
+        // A loose chat joins a group by its scratch project; a chat inside a project goes with its project.
+        if (!nested && !fork) startGroupDrag(e, { kind: "item", projectId: s.project_id, name });
+      }} onDragEnd={() => { endChatDrag(); endGroupDrag(); }}>
       {kids.length > 0 ? (
         // A leader's helpers fold out under it from its slot, the way a tree's node opens: the glyph
         // gives way to the chevron under the pointer, the keyboard's focus and while they are out.
@@ -911,6 +1220,9 @@ export function useSessionCommands(session: SessionSummary, opts: { onProject?: 
   // Offered beside Move, the other way out of being a lone chat: `chat` is the session's own project
   // while it is still a chat's, passed only for a chat's own row (a fork's row shares the project).
   const makeProject = makeProjectCommand(opts.chat, () => setPromoting(true));
+  // A loose chat joins a group by its scratch project, as it is pinned by it; a chat inside a project
+  // goes where its project goes, so it is offered only while the chat's project is still its own.
+  const moveToGroup = useMoveToGroup(opts.chat?.settings?.ephemeral ? opts.chat.id : null);
   const [title, setTitle] = useState(session.title);
   const [saving, setSaving] = useState(false);
   async function rename() {
@@ -944,12 +1256,14 @@ export function useSessionCommands(session: SessionSummary, opts: { onProject?: 
     { label: t("session.rename"), icon: "pen", onSelect: startRename },
     { label: t("session.project.move"), icon: "folder", onSelect: () => setMoving(true) },
     ...(makeProject ? [makeProject] : []),
+    ...(moveToGroup.item ? [moveToGroup.item] : []),
     ...(opts.onProject ? [{ label: t("project.settings.for", { name: opts.projectName ?? session.project }), icon: "settings" as const, onSelect: opts.onProject }] : []),
     { label: t(session.archived ? "agents.restore" : "agents.archive"), icon: "archive", onSelect: () => void archive() },
     { label: t("common.delete"), icon: "trash", danger: true, onSelect: () => void remove() },
   ];
   const layers = <>
     {moving && <MoveSessionSheet sessionId={session.id} current={session.project_id} currentOwn={!!session.workspace_own} onClose={() => setMoving(false)} onMoved={() => invalidate("/api/sessions")} toast={toast} />}
+    {moveToGroup.layer}
     {promoting && opts.chat && <MakeProjectSheet project={opts.chat} title={session.title} onClose={() => setPromoting(false)} onMade={opts.onMadeProject} />}
     {editing && <Sheet title={t("session.rename")} onClose={() => setEditing(false)} size="sm">
       <form onSubmit={(event) => { event.preventDefault(); void rename(); }}>
