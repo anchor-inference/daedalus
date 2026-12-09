@@ -11,8 +11,24 @@ import { t } from "./i18n";
 
 export type LauncherDownload = { state: "idle" | "running" | "done" | "failed"; done: number; total: number; error: string; ready: boolean };
 export type LauncherUpgrade = { from: string; to: string; url: string; command?: string; package: string };
+export type LauncherChannel = "stable" | "beta";
+export type LauncherCodeOffer = { commit: string; short: string; at: string; subject: string; url: string; commits: { commit: string; subject: string }[]; more: boolean };
+/** The update channel of a native installation (desktop/channel.go): on Beta the agent's code follows
+ *  main without a release; `update` is how the launcher's last update of the code ended. */
+export type LauncherCode = {
+  channel: LauncherChannel;
+  current: { commit: string; short: string; at: string } | null;
+  offer: LauncherCodeOffer | null;
+  checked_at: string;
+  error: string;
+  update: { state: "idle" | "running" | "done" | "failed"; error: string; at: string };
+};
 export type LauncherState = {
   connected: boolean;
+  /** The installation runs natively; a Docker stack updates with its images and has no channel. */
+  native?: boolean;
+  /** Absent from a launcher older than the channel, which then is not offered. */
+  code?: LauncherCode | null;
   version?: string;
   upgrade?: LauncherUpgrade | null;
   installable?: boolean;
@@ -45,6 +61,33 @@ export function updateStage(state: LauncherState | null): UpdateStage {
   if (download?.state === "running") return "downloading";
   if (download?.state === "failed") return "failed";
   return "download";
+}
+
+/** What the channel part of the card shows, from the launcher's answer alone:
+ *
+ *  - `none`: no launcher, or one older than the channel;
+ *  - `docker`: a Docker stack, which updates with its images: explained, no switch;
+ *  - `stable`: releases only, nothing more to say;
+ *  - `updating`: the launcher is moving the code, and the app is about to go away and come back;
+ *  - `offer`: main has a commit the code was never moved to;
+ *  - `error`: the last look at main failed, and why;
+ *  - `latest`: on Beta and level with main. */
+export type CodeStage = "none" | "docker" | "stable" | "updating" | "offer" | "error" | "latest";
+
+export function codeStage(state: LauncherState | null): CodeStage {
+  const code = state?.connected ? state.code : null;
+  if (!code) return "none";
+  if (!state?.native) return "docker";
+  if (code.update.state === "running") return "updating";
+  if (code.channel !== "beta") return "stable";
+  if (code.offer) return "offer";
+  if (code.error) return "error";
+  return "latest";
+}
+
+/** A commit of main as the card names it: "main @ 3f2a1bc". */
+export function codeVersion(short: string | undefined | null): string {
+  return t("update.code.version", { sha: (short ?? "").slice(0, 7) });
 }
 
 /** A release tag as a person reads it: "desktop-v0.15.2" is "0.15.2". */
@@ -89,10 +132,42 @@ function accept(next: LauncherState, fromWrite = false): void {
     if (fromWrite) void refreshLauncher();
     return;
   }
+  const wasUpdating = state?.code?.update.state === "running";
   state = next;
   window.clearTimeout(progressTimer);
   if (next.download?.state === "running") progressTimer = window.setTimeout(() => void refreshLauncher(), PROGRESS_MS);
+  const updating = next.code?.update.state === "running";
+  if (updating) watchCode();
   emit();
+  // The update this page watched has finished and the server is back on the new code — with a new
+  // app built from it. This page is still the old app: left in place it would talk to the new host
+  // in the old app's words, the very mismatch the build exists to prevent. After a failure the
+  // version from before is back and so is its app, so nothing needs loading.
+  if (wasUpdating && next.code?.update.state === "done") reloadApp();
+}
+
+let reloadApp = (): void => window.location.reload();
+
+/** For the tests: what a finished update does to the page instead of reloading it. */
+export function onCodeUpdated(handler: () => void): void {
+  reloadApp = handler;
+}
+
+const CODE_MS = 3000;
+let watchingCode = false;
+
+/** While the launcher updates the code, asks again every few seconds. The server goes away for
+ *  minutes in the middle of it and every read then fails; the last answer ("running") stands, and
+ *  the asking goes on until the server is back and the launcher says how the update ended. */
+function watchCode(): void {
+  if (watchingCode) return;
+  watchingCode = true;
+  const tick = async () => {
+    await refreshLauncher();
+    if (state?.code?.update.state === "running") window.setTimeout(() => void tick(), CODE_MS);
+    else watchingCode = false;
+  };
+  window.setTimeout(() => void tick(), CODE_MS);
 }
 
 export async function refreshLauncher(): Promise<void> {
@@ -119,6 +194,26 @@ export async function checkLauncher(): Promise<void> {
 /** Starts the background download and verification; the progress arrives through the state. */
 export async function startDownload(): Promise<void> {
   accept(await api.post<LauncherState>("/api/system/launcher/download"), true);
+}
+
+/** Switches the update channel; on Beta the answer already carries the launcher's first look at main. */
+export async function setChannel(channel: LauncherChannel): Promise<void> {
+  accept(await api.post<LauncherState>("/api/system/launcher/channel", { channel }), true);
+}
+
+/** Asks the launcher to move the code to main's newest commit. The answer only says it began: the
+ *  launcher stops this server for the update, so the outcome is read afterwards (watchCode). */
+export async function startCodeUpdate(): Promise<void> {
+  await api.post<{ started: boolean }>("/api/system/launcher/update-code");
+  // The launcher has claimed the update by the time it answers. Said here as well, because the next
+  // read may already find the server gone, and the watch must not take the last answer from before
+  // ("idle") for the end of an update it never saw begin.
+  if (state?.code) {
+    state = { ...state, code: { ...state.code, update: { state: "running", error: "", at: "" } } };
+    emit();
+  }
+  watchCode();
+  await refreshLauncher();
 }
 
 /** Hands the install to the launcher. The desktop window closes by itself within seconds after this. */

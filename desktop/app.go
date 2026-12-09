@@ -22,6 +22,9 @@ type App struct {
 	// release's own code a catch-up took from the installation (catchup.go).
 	fetched     map[string][]byte
 	fetchedWhat string
+	// fetchedApp is the app an update's prepare built from those archives (appbuild.go), for the
+	// move to put in the checkout: empty when the move is not to main, or there was nothing to build.
+	fetchedApp string
 	// moving is set while the checkout is being moved — an update, an upgrade's finish, a catch-up —
 	// so that the start at the end of that move does not begin a catch-up of its own.
 	moving bool
@@ -84,6 +87,15 @@ type App struct {
 	release    *Release
 	download   Download
 	downloaded atomic.Int64
+
+	// What the Beta channel's check last found (channel.go): main's newest commit when the checkout
+	// was never moved to it, where the checkout stands, when the check answered and what stopped it;
+	// and how the last update ended, for the app to read once the update has restarted it.
+	codeOffer   *CodeOffer
+	codeCurrent *CodeMark
+	codeChecked time.Time
+	codeErr     string
+	codeUpdate  CodeUpdate
 }
 
 // logLimit is how much of the running commentary the page keeps. It is a progress view, not a log
@@ -552,13 +564,67 @@ func (a *App) RunRestart(ctx context.Context, id string) error {
 // and it never changes the stack without a checked backup to go back to (update.go): the app's
 // migrations run on the start that follows, and they are not assumed to be reversible.
 func (a *App) Update(ctx context.Context) error {
-	id, err := a.begin("update")
+	id, err := a.StartUpdate()
 	if err != nil {
 		return err
 	}
-	err = a.safeUpdate(ctx)
+	return a.RunUpdate(ctx, id)
+}
+
+// StartUpdate claims the launcher for an update, on the same terms as StartRestart. The app asks for
+// one over the loopback bridge on the Beta channel (channel.go) and needs the claim's id: the update
+// stops the app itself, and when it is back it finds the outcome here rather than in an answer it
+// was no longer there to receive.
+func (a *App) StartUpdate() (string, error) {
+	id, err := a.begin("update")
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.codeUpdate = CodeUpdate{State: "running", Job: id, At: time.Now().UTC().Format(time.RFC3339)}
+	a.mu.Unlock()
+	return id, nil
+}
+
+// RunUpdate does the work a StartUpdate claim was made for and records how it ended.
+func (a *App) RunUpdate(ctx context.Context, id string) error {
+	wasRunning := a.Native() && a.native.supervisor != nil
+	err := a.safeUpdate(ctx)
+	if err == nil {
+		a.noteCodeMoved(ctx)
+	} else {
+		err = a.afterFailedUpdate(ctx, err, wasRunning)
+	}
+	outcome := CodeUpdate{State: "done", Job: id, At: time.Now().UTC().Format(time.RFC3339)}
+	if err != nil {
+		outcome.State, outcome.Error = "failed", err.Error()
+	}
+	a.mu.Lock()
+	a.codeUpdate = outcome
+	a.mu.Unlock()
 	a.end(id, err)
 	return err
+}
+
+// afterFailedUpdate starts the version from before again when an update this launcher ran had
+// stopped it. Every failure past the prepare leaves the stack stopped — the protection, the move or
+// the new version's start — and a rollback puts the data and the checkout back without starting
+// anything. From the launcher's page that was a Start button away; from the app, which is what asked
+// for the update on the Beta channel, it was a window that never came back to say why. A rollback
+// that could not finish leaves its journal unresolved, and then nothing is started: its own message,
+// already in cause, says what to do.
+func (a *App) afterFailedUpdate(ctx context.Context, cause error, wasRunning bool) error {
+	if a.lock == nil || !wasRunning || !a.Native() || a.native.supervisor != nil {
+		return cause
+	}
+	if interruptedUpgrade(a.paths, a.lock) != nil {
+		return cause
+	}
+	a.log("the update failed (%v); starting the version from before again", cause)
+	if err := a.start(ctx); err != nil {
+		return fmt.Errorf("%w; the version from before did not start again either: %v", cause, err)
+	}
+	return cause
 }
 
 // update is the move itself, with no backup around it. Only safeUpdate and an upgrade's --finish —
@@ -578,7 +644,12 @@ func (a *App) update(ctx context.Context) error {
 		a.mu.Lock()
 		archives, what := a.fetched, a.fetchedWhat
 		a.fetched, a.fetchedWhat = nil, ""
+		built := a.fetchedApp
+		a.fetchedApp = ""
 		a.mu.Unlock()
+		if built != "" {
+			defer os.RemoveAll(built)
+		}
 		if archives == nil {
 			var err error
 			if archives, err = FetchRepos(ctx, a.paths); err != nil {
@@ -587,6 +658,13 @@ func (a *App) update(ctx context.Context) error {
 		}
 		if err := ApplyRepos(ctx, a.paths, a.native.gitRunner(), a.log, archives, what); err != nil {
 			return err
+		}
+		// The app built from the same tree goes in with it, before the start: the start that follows
+		// must serve the new app over the new host, never the release's older one (appbuild.go).
+		if built != "" {
+			if err := installBuiltApp(a.paths.Bot, built); err != nil {
+				return fmt.Errorf("the app built for the new code could not be put in place: %w", err)
+			}
 		}
 		return a.start(ctx)
 	}
@@ -890,6 +968,8 @@ type Status struct {
 	Installable bool `json:"installable"`
 	// Download is the release being downloaded for the app's update button, or the last one.
 	Download Download `json:"download"`
+	// Code is the update channel and what it offers (channel.go).
+	Code CodeStatus `json:"code"`
 
 	// Switches is what the data folder's fenced switches kept, and anything about them that needs
 	// the operator: a possible late write or loss, a switch that did not finish.
@@ -922,6 +1002,7 @@ func (a *App) Status(ctx context.Context) Status {
 	}
 	status.UpgradeError = a.upgradeErr
 	status.Installable = shell != nil && a.mode != ModeDocker && a.offer != nil && a.offer.Package == ""
+	status.Code = a.codeStatus()
 	if a.activity != nil {
 		activity := *a.activity
 		status.Activity = &activity

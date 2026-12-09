@@ -110,6 +110,8 @@ const SAME_IN_BOTH = [
   "term.status.tok.m",
   // A tool named by its own id and a count: the id is the same in both languages.
   "turn.family.other",
+  // A commit of main as git names it: the branch and the short hash.
+  "update.code.version",
   // The update dialog's title is the product's name and the release's number.
   "update.title",
   "usage.col.usd",

@@ -36,6 +36,7 @@ import (
 //	<runtime>/bin/rg                      the one binary Search needs
 //	<runtime>/git/                        MinGit, on Windows only
 //	<runtime>/node/  <runtime>/browsers/  extras, on demand
+//	<runtime>/app-next/                   the app an update built from main, until its move
 //	<local>/logs/                         the supervisor's output, rotated by the launcher
 //	<local>/pids/                         the records of running children
 //	<local>/ptyd/  <local>/browserd/      the daemons' endpoints, tokens, terminal logs, profiles
@@ -55,6 +56,8 @@ type Paths struct {
 	Override    string
 	Mode        string
 	Lang        string
+	// Channel is the update channel the operator chose (channel.go).
+	Channel string
 
 	// HostTerminals is where a host terminal daemon keeps its socket on a server. The compose file
 	// mounts it whether or not one runs, and a missing source would be created by Docker as root.
@@ -119,6 +122,7 @@ func NewPaths(dataDir string) (Paths, error) {
 		Override:    filepath.Join(abs, "compose.desktop.yaml"),
 		Mode:        filepath.Join(abs, "mode"),
 		Lang:        filepath.Join(abs, "lang"),
+		Channel:     filepath.Join(abs, "channel"),
 
 		HostTerminals: filepath.Join(abs, "daedalus-host-terminals"),
 		HostProbe:     filepath.Join(abs, "daedalus-host-probe"),

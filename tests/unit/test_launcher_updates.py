@@ -145,7 +145,8 @@ async def test_the_about_page_reads_checks_downloads_and_installs_through_the_la
     app = _app(launcher.state)
     launcher.fake.status = {"version": "desktop-v0.15.1", "upgrade_checked": "2026-10-02T17:00:00Z", "download": {"state": "idle"}}
     about = await launcher_updates.describe(app)
-    assert about == {"connected": True, "version": "0.15.1", "upgrade": None, "installable": False, "checked_at": "2026-10-02T17:00:00Z", "error": "", "download": {"state": "idle", "done": 0, "total": 0, "error": "", "ready": False}}
+    # A launcher older than the update channel reports no code, and the app then offers no channel.
+    assert about == {"connected": True, "version": "0.15.1", "upgrade": None, "installable": False, "checked_at": "2026-10-02T17:00:00Z", "error": "", "download": {"state": "idle", "done": 0, "total": 0, "error": "", "ready": False}, "native": False, "code": None}
 
     offer = {"from": "desktop-v0.15.1", "to": "desktop-v0.15.2", "url": "https://example.invalid/notes", "command": "x", "asset": "a.zip"}
     launcher.fake.effects["check-upgrade"] = {"upgrade": offer, "installable": True}
@@ -171,6 +172,41 @@ async def test_a_launcher_from_before_the_button_installs_in_one_step(launcher: 
     assert about["direct"] is True and about["installable"] is True and about["version"] == "0.15.1"
     launcher.fake.status = {"upgrade": {"from": "desktop-v0.15.1", "to": "desktop-v0.15.2", "package": "appimage"}}
     assert (await launcher_updates.describe(_app(launcher.state)))["installable"] is False
+
+
+async def test_the_channel_switch_and_the_code_update_go_through_the_launcher(launcher: Any) -> None:
+    """Beta: the switch is the launcher's action, its first look at main is in the answer, and the
+    Update runs the launcher's own protected update, whose outcome the app reads once it is back."""
+    app = _app(launcher.state)
+    launcher.fake.status = {"version": "desktop-v1.0.0", "mode": "native", "download": {"state": "idle"},
+                            "code": {"channel": "stable", "update": {"state": "idle"}}}
+    about = await launcher_updates.describe(app)
+    assert about["native"] is True
+    assert about["code"] == {"channel": "stable", "current": None, "offer": None, "checked_at": "", "error": "", "update": {"state": "idle", "error": "", "at": ""}}
+
+    offer = {"commit": "3" * 40, "short": "3333333", "at": "2026-12-09T08:00:00Z", "subject": "Let the operator choose the update channel",
+             "commits": [{"commit": "3" * 40, "subject": "Let the operator choose the update channel"}], "url": "https://example.invalid/compare"}
+    launcher.fake.effects["channel/beta"] = {"code": {"channel": "beta", "current": {"commit": "2" * 40, "short": "2222222"}, "offer": offer,
+                                                      "checked": "2026-12-09T09:00:00Z", "update": {"state": "idle"}}}
+    about = await launcher_updates.set_channel(app, "beta")
+    assert launcher.fake.actions == ["channel/beta"]
+    assert about["code"]["channel"] == "beta" and about["code"]["offer"]["short"] == "3333333"
+    assert about["code"]["offer"]["commits"] == [{"commit": "3" * 40, "subject": "Let the operator choose the update channel"}]
+    assert about["code"]["offer"]["more"] is False and about["code"]["current"]["short"] == "2222222"
+    with pytest.raises(ValueError):
+        await launcher_updates.set_channel(app, "nightly")
+    assert launcher.fake.actions == ["channel/beta"]
+
+    await launcher_updates.update_code(app)
+    assert launcher.fake.actions[-1] == "update"
+    launcher.fake.refusals["update"] = (409, "update is already running")
+    with pytest.raises(launcher_bridge.LauncherBusy, match="already running"):
+        await launcher_updates.update_code(app)
+
+    # After a rollback the version from before is up again and says why.
+    launcher.fake.status["code"] = {"channel": "beta", "update": {"state": "failed", "error": "the update failed and was rolled back: npm run build failed", "at": "x"}}
+    failed = (await launcher_updates.describe(app))["code"]["update"]
+    assert failed == {"state": "failed", "error": "the update failed and was rolled back: npm run build failed", "at": "x"}
 
 
 async def test_without_a_launcher_the_about_page_has_nothing_to_check(tmp_path: Path) -> None:
@@ -206,6 +242,21 @@ async def test_the_boot_id_is_on_the_health_check_answers_only(api_app: Any) -> 
         # ...and nothing else: not the API, not the public shared pages.
         for path in ("/api/status", "/c/a-slug", "/c/a-slug/transcript", "/c/a-slug/media/x", "/s/a-slug", "/app/c/a-slug", "/nowhere"):
             assert "X-Daedalus-Boot" not in (await client.get(path)).headers, path
+
+
+async def test_the_channel_routes_answer_in_the_apps_terms(api_app: Any) -> None:
+    """A channel that does not exist is the app's mistake (400); without a launcher the switch has
+    nothing to switch and says so, and an update that cannot be asked for is a 503 with the reason."""
+    api_app.settings.boot_id = ""
+    api = build_app(api_app, "tok")  # type: ignore[arg-type]
+    head = {"X-Daedalus-Token": "tok"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:  # type: ignore[arg-type]
+        assert (await client.post("/api/system/launcher/channel", json={"channel": "nightly"}, headers=head)).status_code == 400
+        answer = await client.post("/api/system/launcher/channel", json={"channel": "beta"}, headers=head)
+        assert answer.status_code == 200 and answer.json() == {"connected": False}
+        refused = await client.post("/api/system/launcher/update-code", headers=head)
+        assert refused.status_code == 503 and "no launcher" in refused.json()["detail"]
+        assert (await client.post("/api/system/launcher/update-code")).status_code == 401
 
 
 async def test_without_a_launcher_there_is_no_boot_header(api_app: Any) -> None:

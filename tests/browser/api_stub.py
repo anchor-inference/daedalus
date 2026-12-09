@@ -257,13 +257,39 @@ def launcher_state(*, upgrade: bool = False, package: str = "", installable: boo
         "from": "desktop-v0.15.1", "to": "desktop-v0.15.2", "url": "https://example.invalid/releases/tag/desktop-v0.15.2",
         "command": LAUNCHER_COMMAND, "package": package,
     }
+    checked = (datetime.now(UTC) - timedelta(minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
     state: dict[str, object] = {
         "connected": True, "version": "0.15.1", "upgrade": offer if upgrade else None, "installable": installable,
-        "checked_at": (datetime.now(UTC) - timedelta(minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ"), "error": "",
+        "checked_at": checked, "error": "",
         "download": {"state": "idle", "done": 0, "total": 0, "error": "", "ready": False, **(download or {})},
+        # A native installation on the Stable channel: the card draws the switch and nothing more.
+        "native": True, "code": code_state(),
     }
     state.update(over)
     return state
+
+
+CODE_OFFER = {
+    "commit": "3f2a1bc9d0e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4", "short": "3f2a1bc", "subject": "Let the operator choose the update channel",
+    "url": "https://example.invalid/compare/2222222...3f2a1bc", "more": False,
+    "commits": [
+        {"commit": "3f2a1bc9d0e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4", "subject": "Let the operator choose the update channel"},
+        {"commit": "4444444444444444444444444444444444444444", "subject": "Keep the app built from main with its host"},
+    ],
+}
+
+
+def code_state(*, channel: str = "stable", offer: bool = False, update: str = "idle", error: str = "") -> dict[str, object]:
+    """The update channel's part of ``GET /api/system/launcher`` (``desktop/channel.go``)."""
+    now = datetime.now(UTC)
+    return {
+        "channel": channel,
+        "current": {"commit": "2" * 40, "short": "2222222", "at": (now - timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        "offer": {**CODE_OFFER, "at": (now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")} if offer and channel == "beta" else None,
+        "checked_at": (now - timedelta(minutes=12)).strftime("%Y-%m-%dT%H:%M:%SZ") if channel == "beta" else "",
+        "error": "",
+        "update": {"state": update, "error": error, "at": ""},
+    }
 
 
 class LauncherStub:
@@ -280,18 +306,22 @@ class LauncherStub:
         self.steps = steps
         self.reads = 0
         self.posts: list[str] = []
+        self.channel = "stable"
+        """The update channel the app switched to; on Beta main has a newer commit on offer."""
+        self.code_update = "idle"
 
     def view(self) -> dict[str, object]:
+        code = code_state(channel=self.channel, offer=True, update=self.code_update)
         if self.stage == "downloading":
             done = min(self.TOTAL, (self.reads + 1) * self.TOTAL // (self.steps + 1))
-            return launcher_state(upgrade=True, download={"state": "running", "done": done, "total": self.TOTAL})
+            return launcher_state(upgrade=True, download={"state": "running", "done": done, "total": self.TOTAL}, code=code)
         if self.stage == "ready":
-            return launcher_state(upgrade=True, download={"state": "done", "done": self.TOTAL, "total": self.TOTAL, "ready": True})
+            return launcher_state(upgrade=True, download={"state": "done", "done": self.TOTAL, "total": self.TOTAL, "ready": True}, code=code)
         if self.stage == "failed":
-            return launcher_state(upgrade=True, download={"state": "failed", "error": "the release's checksum did not match"})
-        return launcher_state(upgrade=True)
+            return launcher_state(upgrade=True, download={"state": "failed", "error": "the release's checksum did not match"}, code=code)
+        return launcher_state(upgrade=True, code=code)
 
-    def answer(self, method: str, path: str) -> tuple[int, object] | None:
+    def answer(self, method: str, path: str, body: object = None) -> tuple[int, object] | None:
         if not path.startswith("/api/system/launcher"):
             return None
         if method == "GET" and path == "/api/system/launcher":
@@ -310,6 +340,13 @@ class LauncherStub:
             self.stage, self.reads = "downloading", 0
             return 200, self.view()
         if action == "install":
+            return 200, {"started": True}
+        if action == "channel":
+            self.channel = str(body.get("channel") or "stable") if isinstance(body, dict) else "stable"
+            return 200, self.view()
+        if action == "update-code":
+            # The launcher has claimed the update; the server would go away now and come back later.
+            self.code_update = "running"
             return 200, {"started": True}
         return None
 
@@ -2473,7 +2510,10 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         return 404, "application/json", json.dumps({"detail": "no such settings change"})
     if method.upper() == "POST" and path in ("/api/system/launcher/check", "/api/system/launcher/download"):
         return 200, "application/json", json.dumps(launcher_state())
-    if method.upper() == "POST" and path == "/api/system/launcher/install":
+    if method.upper() == "POST" and path == "/api/system/launcher/channel":
+        channel = str(body.get("channel") or "stable") if isinstance(body, dict) else "stable"
+        return 200, "application/json", json.dumps(launcher_state(code=code_state(channel=channel, offer=True)))
+    if method.upper() == "POST" and path in ("/api/system/launcher/install", "/api/system/launcher/update-code"):
         return 200, "application/json", json.dumps({"started": True})
     if path.startswith(("/api/calendar", "/api/planner")):
         # The planner's week, the same for every harness that opens the calendar without inventing

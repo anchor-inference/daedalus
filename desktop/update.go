@@ -18,7 +18,13 @@ import (
 //
 // The command or the button is the operator's yes; there is no second question.
 func (a *App) safeUpdate(ctx context.Context) error {
-	u := &Upgrader{paths: a.paths, stack: chooseStack(a), mode: a.Mode(), out: &logWriter{log: a.log}, opts: upgradeOptions{yes: true}}
+	stack := chooseStack(a)
+	if real, ok := stack.(appStack); ok {
+		// The update's own move goes to main, so its prepare builds main's app too (appbuild.go).
+		real.withApp = true
+		stack = real
+	}
+	u := &Upgrader{paths: a.paths, stack: stack, mode: a.Mode(), out: &logWriter{log: a.log}, opts: upgradeOptions{yes: true}}
 	if a.lock != nil {
 		// The button on the page of the launcher that runs the stack: that launcher holds the lock.
 		u.lock, u.inLauncher = a.lock, true

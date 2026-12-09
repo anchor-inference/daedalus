@@ -70,6 +70,16 @@
 .update-closing { display: flex; align-items: center; gap: 10px; margin: 4px 0; font-size: var(--fs-14); }
 .update-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--fg); animation: harness-spin 900ms linear infinite; }
 .update-row-actions { display: inline-flex; gap: 6px; }
+/* The Beta channel's row: the head commit's subject under the status, and the failure of the last
+   update under both, each on its own line inside the row's description. */
+.update-code-subject, .update-code-failed { display: block; margin-top: 2px; }
+.update-code-subject { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-code-failed { color: var(--bad); }
+.update-commits { margin: 0 0 10px; padding: 0; list-style: none; max-height: 240px; overflow: auto; font-size: var(--fs-13); line-height: 1.45; }
+.update-commits li { padding: 3px 0; border-bottom: 1px solid var(--line); }
+.update-commits li:last-child { border-bottom: 0; }
+.update-commits .mono { color: var(--fg-3); margin-right: 6px; }
+.update-commits-more { color: var(--fg-3); }
 .result-flow { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); min-width: 0; }
 .result-flow h3 { margin: 0 0 10px; font-size: var(--fs-14); font-weight: 500; letter-spacing: -0.01em; }
 .result-summary { font-weight: 500; overflow-wrap: anywhere; }

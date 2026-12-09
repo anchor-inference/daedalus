@@ -387,6 +387,28 @@ back. A start that fails puts the data from before back; a crash
 half-way is found on the next start and undone with `upgrade --rollback`. The command or the button
 is the yes; there is no second question. The launcher's files are not touched.
 
+The move to `main` is the one move with no prebuilt app beside it: the app the release carries is
+the release's, and put over a newer host it is the mismatch the catch-up exists to prevent. So the
+prepare also builds the app from the fetched tree with the runtime's own Node (fetched on first
+need), before anything stops; a build that fails refuses the update with nothing changed. The move
+puts that build in `miniapp/dist` stamped with its commit (`.daedalus-built-from`, `appbuild.go`),
+and a start keeps it rather than handing the release's over it for as long as the checkout is
+ahead of the release at that commit. When an update started inside the launcher fails after the
+stack was stopped, the version from before is started again once the rollback has put it back, so
+the app that asked comes back to say why.
+
+### The update channel
+
+A native installation is on **Stable** unless the operator chooses otherwise in Settings → About
+(the file `channel` in the data folder): the code moves with signed releases only. On **Beta** the
+release check also lists `main`'s newest commits (`GET /repos/<owner>/<repo>/commits?sha=main`, one
+anonymous request on the same twelve-hour cadence, and on the app's Check) and compares the head
+with the commit the checkout was last moved to; a newer head is offered in the app with what it
+brings, and its Update runs exactly the `update` above. The launcher and the application window are
+binaries of a signed release and still change only with one, on either channel. Going back to
+Stable moves nothing: a checkout ahead of the release stays where it is (the catch-up never moves
+one back) until a release that contains its commit catches it up. Docker mode has no channel.
+
 The other path that restarts the stack onto new code — **Apply**, onto the agent's own committed
 change — is unchanged: the supervisor checks the commit on a detached copy first and keeps the
 running code when the checks fail. It takes no data backup.

@@ -63,6 +63,9 @@ BAKED_APP = Path(os.environ.get("DAEDALUS_BAKED_APP", "/opt/miniapp-dist"))
 The runtime image carries no Node, so a checkout that has never been built gets this copy instead of
 a build that cannot run. A native installation has no image: there the bundle is only what the
 launcher names (``bundled_app``)."""
+BUILT_FROM_STAMP = ".daedalus-built-from"
+"""The file in a built app naming the published commit the desktop launcher built it from
+(``desktop/appbuild.go``)."""
 REBUILD_TRIGGER_DIR = Path(os.environ.get("DAEDALUS_REBUILD_TRIGGER_DIR", "/run/daedalus-rebuild"))
 """Shared with the rebuilder sidecar (the only container that holds the docker socket)."""
 REBUILDER_HEARTBEAT = "alive"
@@ -615,10 +618,18 @@ def install_from_candidate(repo: Path) -> tuple[bool, str]:
     built = candidate_dir(repo) / "miniapp" / "dist"
     if built.is_dir():
         target = repo / "miniapp" / "dist"
+        # The desktop launcher stamps the app it built from main with the commit it moved the checkout
+        # to, and keeps its release's older app away from a build that carries it. This build is of the
+        # same checkout with the agent's work on top, so it inherits the stamp; dropped with the old
+        # folder, the next start took it for no build of the checkout's and put the release's app over it.
+        stamp = target / BUILT_FROM_STAMP
+        built_from = stamp.read_text(errors="ignore") if stamp.is_file() else ""
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(built, target)
         if digest := baked_app_digest():
             (target / ".daedalus-baked-index").write_text(digest)
+        elif built_from:
+            (target / BUILT_FROM_STAMP).write_text(built_from)
     restore_owner(repo)
     return True, out
 

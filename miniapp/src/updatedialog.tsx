@@ -10,8 +10,8 @@ import { Icon } from "./icons";
 import { Sheet } from "./ui/dialogs";
 import { relTimeLong } from "./format";
 import { Row, SetGroup } from "./settingsrow";
-import { Button } from "./ui/primitives";
-import { checkLauncher, closeUpdate, downloadFraction, downloadProgress, failureText, openUpdate, releaseVersion, startDownload, startInstall, updateStage, useUpdates } from "./updates";
+import { Button, Segmented } from "./ui/primitives";
+import { checkLauncher, closeUpdate, codeStage, codeVersion, downloadFraction, downloadProgress, failureText, openUpdate, releaseVersion, setChannel, startCodeUpdate, startDownload, startInstall, updateStage, useUpdates, type LauncherChannel, type LauncherCode, type LauncherCodeOffer } from "./updates";
 
 export function UpdateHost() {
   const { state, dialogOpen } = useUpdates();
@@ -140,6 +140,109 @@ export function DesktopAppCard({ toast }: { toast: (text: string) => void }) {
           </span>
         </Row>
       )}
+      <ChannelRows toast={toast} />
     </SetGroup>
+  );
+}
+
+/** The update channel and, on Beta, the agent's code against main. The launcher and the desktop shell
+ *  are not part of it — they are a signed release's and the description says so — and a Docker stack
+ *  has no channel at all, which is said rather than left as a missing row. */
+function ChannelRows({ toast }: { toast: (text: string) => void }) {
+  const { state } = useUpdates();
+  const [switching, setSwitching] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const stage = codeStage(state);
+  const code = state?.code;
+  if (stage === "none" || !code) return null;
+  if (stage === "docker") return <Row title={t("update.channel")} desc={t("update.channel.docker")} data-update-channel="docker" />;
+  const pick = async (channel: LauncherChannel) => {
+    setSwitching(true);
+    try {
+      await setChannel(channel);
+    } catch (e) {
+      toast(failureText(e));
+    } finally {
+      setSwitching(false);
+    }
+  };
+  const beta = code.channel === "beta";
+  const offer = code.offer;
+  let status = "";
+  if (stage === "updating") status = t("update.code.updating");
+  else if (offer) status = offer.at ? `${t("update.code.available", { version: codeVersion(offer.short) })} · ${relTimeLong(offer.at)}` : t("update.code.available", { version: codeVersion(offer.short) });
+  else if (stage === "error") status = t("update.status.error", { error: code.error });
+  else status = code.current ? `${t("update.code.latest")} · ${codeVersion(code.current.short)}` : t("update.code.latest");
+  if (stage !== "updating" && code.checked_at) status = `${status} · ${t("update.status.checked", { when: relTimeLong(code.checked_at) })}`;
+  return (
+    <>
+      <Row title={t("update.channel")} desc={t(beta ? "update.channel.beta.desc" : "update.channel.stable.desc")} data-update-channel={code.channel}>
+        <Segmented<LauncherChannel> value={code.channel} label={t("update.channel")} onChange={(next) => { if (!switching && stage !== "updating") void pick(next); }}
+          options={[{ id: "stable", label: t("update.channel.stable") }, { id: "beta", label: t("update.channel.beta") }]} />
+      </Row>
+      {(beta || stage === "updating") && (
+        <Row title={t("update.code.title")} desc={(
+          <>
+            <span data-code-status>{status}</span>
+            {offer && stage === "offer" && <span className="update-code-subject" data-code-subject>{offer.subject}</span>}
+            {code.update.state === "failed" && stage !== "updating" && <span className="update-code-failed" role="alert" data-code-failed>{t("update.code.failed", { error: code.update.error })}</span>}
+          </>
+        )}>
+          {stage === "updating" ? <span className="update-spinner" aria-hidden /> : offer && (
+            <Button size="sm" variant="primary" onClick={() => setConfirming(true)} data-code-open="">{t("update.open")}</Button>
+          )}
+        </Row>
+      )}
+      {confirming && offer && <CodeUpdateDialog code={code} offer={offer} onClose={() => setConfirming(false)} />}
+    </>
+  );
+}
+
+/** What the update brings and the one button that starts it. Once started the dialog stays, saying
+ *  the app is about to go away: the launcher stops this server to move the code. */
+function CodeUpdateDialog({ code, offer, onClose }: { code: LauncherCode; offer: LauncherCodeOffer; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const running = code.update.state === "running";
+  const go = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await startCodeUpdate();
+    } catch (e) {
+      setError(failureText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet title={t("update.code.dialog.title", { version: codeVersion(offer.short) })} size="sm" className="update-sheet" onClose={onClose}>
+      <div className="update-head">
+        <span className="update-current">{code.current?.short ? t("update.code.dialog.current", { version: codeVersion(code.current.short) }) : ""}</span>
+        {offer.url && (
+          <a className="update-notes" href={offer.url} target="_blank" rel="noreferrer">
+            {t("update.notes")}
+            <Icon name="external" size={14} />
+          </a>
+        )}
+      </div>
+      {running ? (
+        <div className="update-closing" role="status"><span className="update-spinner" aria-hidden />{t("update.code.updating")}</div>
+      ) : (
+        <ul className="update-commits" data-code-commits>
+          {(offer.commits.length ? offer.commits : [{ commit: offer.commit, subject: offer.subject }]).map((item) => (
+            <li key={item.commit}><span className="mono">{item.commit.slice(0, 7)}</span> {item.subject}</li>
+          ))}
+          {offer.more && <li className="update-commits-more">{t("update.code.dialog.more")}</li>}
+        </ul>
+      )}
+      {error && <p className="update-text update-error" role="alert">{error}</p>}
+      {!running && <p className="update-promise">{t("update.code.promise")}</p>}
+      {!running && (
+        <div className="sheet-foot">
+          <button className="btn primary" disabled={busy} onClick={() => void go()} data-code-action="update">{t(busy ? "update.code.dialog.starting" : "update.code.dialog.go")}</button>
+        </div>
+      )}
+    </Sheet>
   );
 }

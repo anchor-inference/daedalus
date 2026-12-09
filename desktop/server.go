@@ -480,7 +480,31 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	case "stop":
 		go func() { _ = s.app.Stop(ctx) }()
 	case "update":
-		go func() { _ = s.app.Update(ctx) }()
+		// The page's button and, on the Beta channel, the app's (channel.go). The claim is made here
+		// so the app gets its id and a refusal it can show: the update stops the app that asked, and
+		// what became of it is read from the job, or from the status's code.update, once it is back.
+		id, err := s.app.StartUpdate()
+		if err != nil {
+			refuseAction(w, err)
+			return
+		}
+		job = id
+		go func() { _ = s.app.RunUpdate(ctx, id) }()
+	case "channel/stable", "channel/beta":
+		// The app's channel switch. Answered once Beta's first look at main has, so the status read
+		// right after already carries the offer; its failure is in the status, not the answer.
+		if !s.app.Native() {
+			refuseAction(w, ErrNotNative)
+			return
+		}
+		channel, _ := ParseChannel(strings.TrimPrefix(action, "channel/"))
+		check, cancel := context.WithTimeout(ctx, 45*time.Second)
+		err := s.app.SetChannel(check, channel)
+		cancel()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	case "apply":
 		go func() { _ = s.app.Apply(ctx) }()
 	case "open":
@@ -490,6 +514,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		// after it already says what is out. Its failure is in the status, not the answer.
 		check, cancel := context.WithTimeout(ctx, 45*time.Second)
 		_, _ = s.app.CheckUpgrade(check)
+		if s.app.Native() && StoredChannel(s.app.paths) == ChannelBeta {
+			_, _ = s.app.CheckCode(check)
+		}
 		cancel()
 	case "download":
 		// The first half of an upgrade from the app: the release is fetched and checked while
