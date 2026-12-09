@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -419,6 +420,45 @@ async def test_proxy_routes_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         assert "claude-opus-5" in {m["id"] for m in models["data"]}
         usage = await (await client.get("/subscriptions/usage")).json()
         assert usage["claude"]["plan"] == "default_claude_max_20x" and usage["claude"]["windows"][0]["used_percent"] == 3.0
+
+
+async def test_an_expired_claude_login_is_refreshed_the_way_the_cli_refreshes_it(tmp_path: Path) -> None:
+    """The token endpoint answers a refresh under the ``claude-code/<version>`` agent with a 429 whatever the token."""
+    cred = tmp_path / ".credentials.json"
+    cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "old", "refreshToken": "r1", "expiresAt": 1000, "scopes": ["user:inference"]}}))
+    seen: list[httpx.Request] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"access_token": "new", "refresh_token": "r2", "expires_in": 28800})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        assert await claude_mod.ClaudeAuth(cred).token(client) == "new"
+
+    (request,) = seen
+    assert str(request.url) == "https://platform.claude.com/v1/oauth/token"
+    assert request.headers["user-agent"].startswith("axios/")
+    assert request.headers["content-type"] == "application/json"
+    body = json.loads(request.content)
+    assert body["grant_type"] == "refresh_token" and body["refresh_token"] == "r1"
+    assert body["client_id"] == claude_mod.CLAUDE_CLIENT_ID and "user:inference" in body["scope"].split()
+    stored = json.loads(cred.read_text())["claudeAiOauth"]
+    assert stored["accessToken"] == "new" and stored["refreshToken"] == "r2" and stored["expiresAt"] > time.time() * 1000
+
+
+async def test_a_refused_refresh_still_serves_a_token_inside_the_early_refresh_margin(tmp_path: Path) -> None:
+    import time
+
+    cred = tmp_path / ".credentials.json"
+    soon = int((time.time() + 60) * 1000)
+    cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "still-good", "refreshToken": "r1", "expiresAt": soon}}))
+    refused = httpx.MockTransport(lambda request: httpx.Response(429, json={"error": {"type": "rate_limit_error"}}))
+
+    async with httpx.AsyncClient(transport=refused) as client:
+        assert await claude_mod.ClaudeAuth(cred).token(client) == "still-good"
+        cred.write_text(json.dumps({"claudeAiOauth": {"accessToken": "gone", "refreshToken": "r1", "expiresAt": 1000}}))
+        with pytest.raises(subs.SubscriptionError, match="HTTP 429"):
+            await claude_mod.ClaudeAuth(cred).token(client)
 
 
 async def test_claude_usage_429_falls_back_to_profile_and_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
