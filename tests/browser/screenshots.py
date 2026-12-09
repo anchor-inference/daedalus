@@ -192,7 +192,7 @@ a check pins something (``PUT /api/projects/{id}/pin``)."""
 def listing(view: str = "all") -> dict:
     """What GET /api/sessions answers: the page of rows and their project folders, cut by the status
     chip's view as the host cuts it, so a check of a filtered list sees what the operator would."""
-    folders = [{k: v for k, v in p.items() if k != "sessions"} | FOLDER_COUNTS[p["id"]] | {"pinned_at": PINS.get(p["id"], "")} for p in PROJECTS]
+    folders = [{k: v for k, v in p.items() if k != "sessions"} | FOLDER_COUNTS[p["id"]] | {"pinned_at": PINS.get(p["id"], ""), "pin_position": GROUPS.pin_places.get(p["id"], 0)} for p in PROJECTS]
     keeps = {
         "attention": lambda s: s.get("needs_attention") or s["status"] == "waiting",
         "working": lambda s: s["status"] in ("running", "waiting", "compacting"),
@@ -1251,9 +1251,12 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if request.method == "PUT" and rel.startswith("/api/projects/") and rel.endswith("/pin"):
         pid = rel.split("/")[3]
         if json.loads(request.post_data or "{}").get("pinned"):
+            if pid not in PINS:
+                GROUPS.pin_places[pid] = GROUPS.top_pin()
             PINS.setdefault(pid, datetime.now(UTC).isoformat())
         else:
             PINS.pop(pid, None)
+            GROUPS.pin_places.pop(pid, None)
         return respond(route, {"project_id": pid, "pinned_at": PINS.get(pid, "")})
     if rel.startswith("/api/companion") and rel not in ("/api/companion/stream", "/api/companion/tts", "/api/companion/voice") and fulfil_shared(route):
         # The companion's writes answer with what they changed (the profile, a goal), so they go to
@@ -1274,7 +1277,7 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         # The key proxy card's client versions: Check now, Update and Revert answer as api_stub has them.
         return None
     # The sidebar's groups (api_stub.GROUPS): making, moving into and pinning change what the next read returns.
-    if (rel == "/api/groups" or rel.startswith("/api/groups/") or (rel.startswith("/api/projects/") and rel.endswith("/group"))) and fulfil_shared(route):
+    if (rel in ("/api/groups", "/api/pins/order") or rel.startswith("/api/groups/") or (rel.startswith("/api/projects/") and rel.endswith("/group"))) and fulfil_shared(route):
         return None
     if request.method == "POST" and rel == "/api/sessions":
         # New chat: the id of a chat the pictures already have, so the app lands on a drawn page.
@@ -2915,6 +2918,8 @@ def groups_shots(browser) -> None:  # type: ignore[no-untyped-def]
         shot(page, "sidebar-groups", "agents", wait="[data-group] .sb-grow", before=open_work)
         shot(page, "sidebar-group-menu", "agents", wait="[data-group] .sb-grow", before=work_menu)
         shot(page, "sidebar-group-focus", "agents", wait="[data-group] .sb-grow", before=focus_work)
+        # The new chat's group, named in the composer beside its project, from "New chat in group".
+        shot(page, "start-group-chip", "agents?group=gwork", wait=".start .composer-group")
         desk.close()
         phone = browser.new_context(viewport=PHONE, device_scale_factor=3, color_scheme="dark", is_mobile=True, has_touch=True)
         page = phone.new_page()
@@ -2926,6 +2931,7 @@ def groups_shots(browser) -> None:  # type: ignore[no-untyped-def]
             page.wait_for_timeout(300)
 
         shot(page, "phone-drawer-groups", "agents", wait=".ph-home", before=drawer_open_work)
+        shot(page, "phone-start-group-chip", "agents?group=gwork", wait=".ph-hero .ph-group")
         phone.close()
     finally:
         GROUPS.reset()

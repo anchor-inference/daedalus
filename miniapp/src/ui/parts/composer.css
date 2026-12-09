@@ -88,6 +88,12 @@
 .composer-mode { max-width:180px; }
 .composer-mode > .ic:last-child, .composer-project > .ic:last-child { opacity:.7; }
 .runon-select { flex:none; }
+/* The group the chat lands in, beside the project: chosen for a chat of its own, only said for a chat in a
+   project (it goes where its project is), so the said one takes no hover and no pointer. */
+.composer-group { max-width:180px; }
+.composer-group > .sb-gbadge { flex:none; }
+.composer-group.fixed { cursor:default; }
+.composer-group.fixed:hover { background:transparent; color:var(--fg); }
 .runon-menu, .kind-menu, .project-menu { width:min(340px, 92vw); max-width:min(340px, 92vw); }
 .kind-menu { max-height:70vh; overflow-y:auto; }
 .menu .kind-row .menu-row-sub, .menu .runon-option .menu-row-sub { white-space:normal; }

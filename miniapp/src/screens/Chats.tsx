@@ -30,6 +30,7 @@ import { asChatCommand } from "../chatproject";
 import { KIND_TABS, type KindTab, byTab, kindIcon, kindPlate, tabCounts, tabLabel, useKindTab } from "../chatkind";
 import { remoteRowWords } from "../remote";
 import { useMoveToGroup } from "../groupui";
+import { usePinMoves } from "../groups";
 
 type View = "all" | "attention" | "working" | "loops" | "archive";
 type SearchList = SessionList & { semantic: boolean; reason: string; partial: boolean; indexing: boolean };
@@ -115,11 +116,14 @@ function ChatRow({ row, fork, projectName, toast, onOpen, onNewIn, pin }: { row:
   const projects = useProjects();
   const project = (projects.data ?? []).find((p) => p.id === s.project_id) ?? null;
   const { items, layers } = useSessionCommands(s, { onProject: project ? () => setProjectOpen(true) : undefined, projectName, chat: fork ? null : project });
+  // The phone has no drag: a pinned chat moves up and down the pinned block from its sheet.
+  const pinMoves = usePinMoves(pin === "on" ? s.project_id : null);
   // No entry per subagent: with many helpers the sheet ran off the screen, and the chat itself
   // shows them, counted on this row's meta line and as the Subagents tile of its menu.
   const actions: MenuItem[] = [
     { label: t("side.project.newagent", { name: projectName }), icon: "compose", onSelect: onNewIn },
     ...(pin ? [pinCommand(s.project_id, pin === "on")] : []),
+    ...pinMoves,
     ...items,
   ];
   const find = (icon: string) => items.find((item): item is MenuAction => isAction(item) && item.icon === icon);
@@ -212,9 +216,11 @@ function PinnedProject({ folder, toast, onOpen, filtered }: { folder: Folder; to
   const all = lines(folder.rows);
   const visible = shown ? all : all.filter(({ row }) => liveRow(row));
   const backToChat = asChatCommand(folder);
+  const pinMoves = usePinMoves(folder.key);
   const actions: MenuItem[] = [
     { label: t("side.project.newagent", { name: folder.name }), icon: "compose", onSelect: () => navigate(newAgentPath(folder.key)) },
     pinCommand(folder.key, true),
+    ...pinMoves,
     ...(folder.system ? [{ label: t("agents.folder.tocompanion"), icon: "mic" as const, onSelect: () => navigate(pathFor("companion")) }] : [{ label: t("project.settings.for", { name: folder.name }), icon: "settings" as const, onSelect: () => setEditing(true) }]),
     ...(backToChat ? [backToChat] : []),
     { label: t(shown ? "agents.folder.hide" : "agents.folder.show", { name: folder.name }), icon: shown ? "chevron" : "forward", onSelect: toggle },

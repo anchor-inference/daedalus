@@ -25,6 +25,8 @@ export type Folder = {
   /** When it was pinned to the top of the sidebar; empty when it is not. A chat's pin is its
    *  scratch project's, so a chat that becomes a project is still pinned. */
   pinned_at: string;
+  /** Its place in the pinned block, the operator's order; pins at one place fall back to newest first. */
+  pin_position: number;
   rows: Row[];
   /** What the rows of this folder would look different for, built once while they are arranged.
    *  The listing is re-fetched whole every few seconds and every object in it is new, so a folder
@@ -96,7 +98,8 @@ export function liveRow(r: Row): boolean {
 }
 
 /**
- * The pinned projects and chats, newest pin first, and every other folder in its order.
+ * The pinned projects and chats in the operator's order (newest pin first where none was given), and
+ * every other folder in its order.
  *
  * A pinned folder is listed in the pinned block alone, never again below it. It obeys the same
  * filter as the rest: a pinned chat is there while its row is (an archived or deleted chat has none),
@@ -107,7 +110,7 @@ export function splitPinned(folders: Folder[], opts: { filtered?: boolean; pins?
   if (opts.pins === false) return { pinned: [], rest: folders };
   const pinned = folders.filter((f) => f.pinned_at)
     .filter((f) => (f.chat || opts.filtered ? f.rows.length > 0 : true))
-    .sort((a, b) => b.pinned_at.localeCompare(a.pinned_at) || a.key.localeCompare(b.key));
+    .sort((a, b) => a.pin_position - b.pin_position || b.pinned_at.localeCompare(a.pinned_at) || a.key.localeCompare(b.key));
   return { pinned, rest: folders.filter((f) => !f.pinned_at) };
 }
 
@@ -232,6 +235,7 @@ export function arrange(
       system: !!p.system,
       chat: !isProject(p),
       pinned_at: p.pinned_at ?? "",
+      pin_position: p.pin_position ?? 0,
       rows: byProject.get(p.id) ?? [],
       sig: rowSig(byProject.get(p.id) ?? []),
       total: p.total,

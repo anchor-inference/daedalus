@@ -47,7 +47,7 @@ import { USER_STATUS } from "../browser/yourchrome";
 import { confirmAsync } from "../ui";
 import { CodeField, type CodeFieldHandle } from "../codefield";
 import { Mascot } from "../ui/mascot";
-import { useGroupFocus, useGroups } from "../groups";
+import { GroupChip, type StartGroup, useStartGroup } from "../groupui";
 
 /** Every project a chat could start in, the most recently used first and the installation's own last;
  *  a scratch folder of a single chat is not one. */
@@ -109,6 +109,7 @@ function DesktopStart({ onOpen, toast, project, projects, model }: { onOpen: (id
   const startable = useMemo(() => choosable.filter(projectReachable), [choosable]);
   const known = !target || startable.some((p) => p.id === target);
   const run = useRunOn(known ? target : "");
+  const startGroup = useStartGroup(known ? target : "");
   const offers = useKindOffers();
   const [kind, setKind] = useNewChatKind(offers);
   const [agent, setAgent] = useAgentMode();
@@ -117,7 +118,7 @@ function DesktopStart({ onOpen, toast, project, projects, model }: { onOpen: (id
       <div className="start-hero">
         <h1 className="start-greeting">{t(agent ? "start.greeting.agent" : "start.greeting")}</h1>
         <StartComposer phone={false} project={known ? target : ""} toast={toast} model={model} run={run} kind={kind} onKind={setKind} offers={offers} agent={agent} onAgent={setAgent}
-          where={{ projects: choosable, onPick: setTarget }} />
+          where={{ projects: choosable, onPick: setTarget }} startGroup={startGroup} />
         <ResumeList listing={listing} project={project} onOpen={onOpen} />
         <StartImportCard />
       </div>
@@ -232,6 +233,7 @@ function PhoneHome({ onOpen, toast, project, projects, model }: { onOpen: (id: s
   const [settingsOf, setSettingsOf] = useState<Project | null>(null);
   const picked = choosable.find((p) => p.id === target && projectReachable(p));
   const run = useRunOn(picked ? target : "");
+  const startGroup = useStartGroup(picked ? target : "");
   const offers = useKindOffers();
   const [kind, setKind] = useNewChatKind(offers);
   const [agent, setAgent] = useAgentMode();
@@ -267,6 +269,7 @@ function PhoneHome({ onOpen, toast, project, projects, model }: { onOpen: (id: s
             </button>
             {/* The new chat's mode stands beside where it starts: at rest the phone's composer is one
                 row with no room for it, and a computer chat begun unawares as a plain one is a wasted turn. */}
+            <GroupChip start={startGroup} phone />
             <KindSelect kind={kind} offers={offers} onChoose={setKind} className="ph-btn sm ph-kind" agent={agent} onAgent={setAgent} />
             <RunOnChip run={run} project={picked} onSettings={() => setSettingsOf(picked ?? null)} />
           </div>
@@ -287,7 +290,7 @@ function PhoneHome({ onOpen, toast, project, projects, model }: { onOpen: (id: s
         )}
         <PhoneImportCard />
       </div>
-      <StartComposer phone project={picked ? target : ""} toast={toast} model={model} run={run} kind={kind} onKind={setKind} offers={offers} agent={agent} onAgent={setAgent} />
+      <StartComposer phone project={picked ? target : ""} toast={toast} model={model} run={run} kind={kind} onKind={setKind} offers={offers} agent={agent} onAgent={setAgent} startGroup={startGroup} />
       {picking && (
         <Sheet title={t("start.pick")} onClose={() => setPicking(false)} size="sm">
           <ProjectPickList projects={choosable} target={picked ? target : ""} onPick={(id) => { setTarget(id); setPicking(false); }}
@@ -361,7 +364,7 @@ type AgentDraft = {
 
 const NO_AGENT: AgentDraft = { name: "", ownDirectory: false, folder: "", loop: { on: false, text: "", mode: "interval", minutes: "10", max: "" }, toolsOff: [] };
 
-function StartComposer({ phone, project, toast, model, run, kind, onKind, offers, agent, onAgent, where }: { phone: boolean; project: string; toast: (t: string) => void; model: StartModel; run: RunOn; kind: ChatKind; onKind: (kind: ChatKind) => void; offers: KindOffers; agent: boolean; onAgent: (on: boolean) => void; where?: { projects: Project[]; onPick: (id: string) => void } }) {
+function StartComposer({ phone, project, toast, model, run, kind, onKind, offers, agent, onAgent, where, startGroup }: { phone: boolean; project: string; toast: (t: string) => void; model: StartModel; run: RunOn; kind: ChatKind; onKind: (kind: ChatKind) => void; offers: KindOffers; agent: boolean; onAgent: (on: boolean) => void; where?: { projects: Project[]; onPick: (id: string) => void }; startGroup: StartGroup }) {
   const { chosen, effort, setEffort, shownEffort, choose } = model;
   const account = model.account;
   const setAccount = model.setAccount;
@@ -376,12 +379,6 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
   const focused = focus.focused;
   const offline = useOffline();
   const { data: asr } = useQuery<AsrStatus>("/api/asr", { staleMs: 60000 });
-  // The sidebar group a chat started outside a project joins: the one "New chat in group" named, else the
-  // one shown alone. A group that has gone since is not sent, so the chat is not refused over it.
-  const askedGroup = useRoute().query.get("group") ?? "";
-  const focusedGroup = useGroupFocus();
-  const groups = useGroups();
-  const group = [askedGroup, focusedGroup].find((id) => id && groups.some((g) => g.id === id)) ?? "";
   const field = useRef<CodeFieldHandle>(null);
   const nameField = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -444,7 +441,9 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
         kind: kind === "chat" ? undefined : kind,
         preset: chosen && "preset" in chosen ? chosen.preset : undefined,
         project_id: project || undefined,
-        group_id: !project && group ? group : undefined,
+        // Exactly what the group chip says: a chat of its own joins the chosen group; a chat in a project
+        // is in its project's group already, so nothing is sent for it.
+        group_id: !project && startGroup.group ? startGroup.group.id : undefined,
         ...(agent ? { folder_id: chosenFolder?.id, own_directory: !!project && extra.ownDirectory, tools_off: extra.toolsOff, loop } : {}),
         ...run.body,
         ...privateBody(secret),
@@ -661,6 +660,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
           <div className="start-controls" hidden={voiceBar}>
             <div className="composer-where" role="group" aria-label={t("start.where.group")}>
               {where && <ProjectChip projects={where.projects} target={project} onPick={where.onPick} />}
+              {where && <GroupChip start={startGroup} />}
               <KindSelect kind={kind} offers={offers} onChoose={onKind} agent={agent} onAgent={onAgent} />
               <RunOnSelect run={run} />
               <AccessSelect bypass={bypass} onBypass={setBypass} />

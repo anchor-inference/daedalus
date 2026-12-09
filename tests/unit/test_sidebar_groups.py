@@ -161,3 +161,42 @@ async def test_the_store_moves_and_reads_by_project(running: Any, db: Database) 
     assert (await store.get(made["id"]))["items"] == [project.id] and await store.group_of(project.id) == made["id"]
     await store.place(project.id, None)
     assert await store.group_of(project.id) == ""
+
+
+async def test_the_pinned_block_keeps_the_order_it_was_dragged_into(running: Any, db: Database) -> None:  # noqa: F811
+    _, client = running
+    ids = [(await client.post("/api/projects", headers=HEADERS, json={"name": name})).json()["id"] for name in ("A", "B")]
+    group = await _group(client, "G")
+    key = f"group:{group['id']}"
+    for project_id in ids:
+        await client.put(f"/api/projects/{project_id}/pin", headers=HEADERS, json={"pinned": True})
+    await client.patch(f"/api/groups/{group['id']}", headers=HEADERS, json={"pinned": True})
+    store = SidebarGroups(db)
+    # A new pin heads the block: the group above the projects pinned before it, the later project first.
+    assert await store.pin_order() == [key, ids[1], ids[0]]
+    answer = await client.put("/api/pins/order", headers=HEADERS, json={"keys": [ids[0], key]})
+    assert answer.status_code == 200, answer.text
+    # What was not named keeps its place after what was.
+    assert answer.json()["keys"] == [ids[0], key, ids[1]]
+    listed = await _listed(client)
+    assert {p["id"]: p["pin_position"] for p in listed["projects"] if p["id"] in ids} == {ids[0]: 0, ids[1]: 2}
+    assert listed["groups"][0]["pin_position"] == 1
+    # Pinned again from another screen it keeps its place; a new pin still heads the block.
+    await client.patch(f"/api/groups/{group['id']}", headers=HEADERS, json={"pinned": True})
+    third = (await client.post("/api/projects", headers=HEADERS, json={"name": "C"})).json()["id"]
+    await client.put(f"/api/projects/{third}/pin", headers=HEADERS, json={"pinned": True})
+    assert await store.pin_order() == [third, ids[0], key, ids[1]]
+    # An unpinned group leaves the block, and one pinned anew heads it.
+    await client.patch(f"/api/groups/{group['id']}", headers=HEADERS, json={"pinned": False})
+    assert key not in await store.pin_order()
+    await client.patch(f"/api/groups/{group['id']}", headers=HEADERS, json={"pinned": True})
+    assert (await store.pin_order())[0] == key
+
+
+async def test_an_item_reorders_within_its_own_group(running: Any) -> None:  # noqa: F811
+    _, client = running
+    ids = [(await client.post("/api/projects", headers=HEADERS, json={"name": name})).json()["id"] for name in ("A", "B", "C")]
+    group = await _group(client, "G", project_ids=ids)
+    # The last dropped where the insertion line stood before the first, as the drag sends it.
+    assert (await _place(client, ids[2], group["id"], position=0)).status_code == 200
+    assert (await _listed(client))["groups"][0]["items"] == [ids[2], ids[0], ids[1]]

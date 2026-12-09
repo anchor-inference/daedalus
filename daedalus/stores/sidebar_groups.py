@@ -24,6 +24,11 @@ COLORS = ("violet", "orange", "cyan", "green", "rose")
 """Names, not colours: the app draws each from the theme's own tokens."""
 
 NAME_MAX = 80
+TOP_PIN = "(SELECT COALESCE(MIN(p), 0) - 1 FROM (SELECT position AS p FROM project_pins UNION ALL SELECT pin_position FROM sidebar_groups WHERE pinned_at != ''))"
+"""The place a new pin takes in the pinned block: above the topmost, whether that is a project's, a
+chat's or a group's, so a new pin heads the block however the operator has ordered the rest. One
+expression for both tables, because the block is one list drawn from the two."""
+
 GROUPS_MAX = 200
 """A sidebar with more groups than this is a list nobody reads; the cap keeps a runaway client from
 filling the table."""
@@ -66,7 +71,7 @@ class SidebarGroups:
 
     async def list(self) -> list[dict[str, Any]]:
         """Every group in the operator's order, each with its projects in theirs."""
-        groups = await self._db.fetchall("SELECT id, name, color, pinned_at, position, created_at FROM sidebar_groups ORDER BY position, created_at, id")
+        groups = await self._db.fetchall("SELECT id, name, color, pinned_at, pin_position, position, created_at FROM sidebar_groups ORDER BY position, created_at, id")
         items = await self._db.fetchall("SELECT project_id, group_id FROM sidebar_group_items ORDER BY position, project_id")
         held: dict[str, list[str]] = {}
         for row in items:
@@ -107,9 +112,12 @@ class SidebarGroups:
         if color is not None:
             await self._db.execute("UPDATE sidebar_groups SET color = ? WHERE id = ?", (_color(color), group_id))
         if pinned is not None:
+            # Both sides read the row as it was: a group pinned only now takes the top of the block, one
+            # pinned already keeps the place the operator gave it.
             await self._db.execute(
-                "UPDATE sidebar_groups SET pinned_at = CASE WHEN ? THEN CASE pinned_at WHEN '' THEN ? ELSE pinned_at END ELSE '' END WHERE id = ?",
-                (1 if pinned else 0, _now(), group_id),
+                f"UPDATE sidebar_groups SET pin_position = CASE WHEN ? AND pinned_at = '' THEN {TOP_PIN} ELSE pin_position END, "
+                "pinned_at = CASE WHEN ? THEN CASE pinned_at WHEN '' THEN ? ELSE pinned_at END ELSE '' END WHERE id = ?",
+                (1 if pinned else 0, 1 if pinned else 0, _now(), group_id),
             )
         return await self.get(group_id)
 
@@ -123,6 +131,33 @@ class SidebarGroups:
             for position, group_id in enumerate(order):
                 await conn.execute("UPDATE sidebar_groups SET position = ? WHERE id = ?", (position, group_id))
         return await self.list()
+
+    async def pin_order(self) -> list[str]:
+        """The pinned block's keys in its order: a project's (a chat's by its scratch project) is its id,
+        a group's is ``group:<id>``. Sorted by place, then newest pin first, as the app draws it."""
+        rows = await self._db.fetchall(
+            "SELECT project_id AS key, position, pinned_at FROM project_pins "
+            "UNION ALL SELECT 'group:' || id, pin_position, pinned_at FROM sidebar_groups WHERE pinned_at != ''"
+        )
+        ordered = sorted(rows, key=lambda row: str(row["key"]))
+        ordered.sort(key=lambda row: str(row["pinned_at"]), reverse=True)
+        ordered.sort(key=lambda row: int(row["position"]))
+        return [str(row["key"]) for row in ordered]
+
+    async def order_pins(self, keys: list[str]) -> list[str]:
+        """Put the pinned items named first, in that order, and every other pin after them in the order it
+        had: a block read on another device a moment ago may lack a pin made since, and it must keep its
+        place rather than jump. Pins are numbered from 0 again, so a later new pin's ``TOP_PIN`` is -1."""
+        known = await self.pin_order()
+        named = [key for key in dict.fromkeys(keys) if key in known]
+        order = named + [key for key in known if key not in named]
+        async with self._db.transaction() as conn:
+            for position, key in enumerate(order):
+                if key.startswith("group:"):
+                    await conn.execute("UPDATE sidebar_groups SET pin_position = ? WHERE id = ?", (position, key.removeprefix("group:")))
+                else:
+                    await conn.execute("UPDATE project_pins SET position = ? WHERE project_id = ?", (position, key))
+        return order
 
     async def delete(self, group_id: str) -> list[str]:
         """Ungroup: the group goes, and what it held returns to the plain lists. The projects it held."""

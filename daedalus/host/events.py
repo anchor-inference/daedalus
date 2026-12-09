@@ -865,7 +865,7 @@ class CalendarChanged(TypedDict):
 
 class GroupsChanged(TypedDict):
     change: str
-    """``created`` · ``updated`` · ``order`` · ``deleted`` · ``placed``."""
+    """``created`` · ``updated`` · ``order`` · ``deleted`` · ``placed`` · ``pins`` (the pinned block reordered)."""
     group_id: NotRequired[str]
     project_id: NotRequired[str]
 

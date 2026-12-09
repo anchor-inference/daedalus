@@ -95,6 +95,8 @@ const SAME_IN_BOTH = [
   "side.key.delete",
   "side.key.open",
   "side.key.pin",
+  "side.key.pin.down",
+  "side.key.pin.up",
   "side.key.rename",
   // Lines changed and the files they are in.
   "staff.changes.summary",

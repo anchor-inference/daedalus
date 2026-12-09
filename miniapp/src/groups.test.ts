@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type ProjectFolder, type SessionSummary, type SidebarGroup } from "./api";
 import { arrange } from "./grouping";
-import { groupColor, initials, placeInGroup, reordered, sidebarModel } from "./groups";
+import { groupColor, initials, movedPin, pinKeys, placeInGroup, reordered, sidebarModel } from "./groups";
 
 vi.mock("./store", () => ({ useQuery: () => ({ data: null }), invalidate: () => undefined }));
 const toasts = vi.hoisted(() => ({ calls: [] as unknown[][] }));
@@ -93,5 +93,28 @@ describe("the parts", () => {
     expect(words).toBe("Moved into Home");
     opts.undo();
     expect(put).toHaveBeenLastCalledWith("/api/projects/b/group", { group_id: "g", position: 1 });
+  });
+});
+
+describe("the pinned block's order", () => {
+  const pinned = [
+    project("a", { pinned_at: "2026-10-01T00:00:00Z" }), project("b", { pinned_at: "2026-10-02T00:00:00Z" }),
+    project("c", { pinned_at: "2026-10-03T00:00:00Z", pin_position: 1 }), project("d", { pinned_at: "2026-10-04T00:00:00Z" }),
+  ];
+  const pinnedSessions = ["a", "b", "c", "d"].map((id) => chat(`${id}1`, id));
+  const groups = [group("g", ["d"], { pinned_at: "2026-10-05T00:00:00Z", pin_position: -1 })];
+
+  it("sorts by the operator's places, then newest pin first, a group among the projects", () => {
+    // The grouped project is in its group, not in the block; the listing and the column agree.
+    expect(pinKeys({ projects: pinned, groups })).toEqual(["group:g", "b", "a", "c"]);
+    const model = sidebarModel(arrange(pinnedSessions, pinned).folders, groups, { now: NOW });
+    expect(model.pinned.map((e) => e.key)).toEqual(["group:g", "b", "a", "c"]);
+  });
+
+  it("moves a key up or down, and nowhere past either end", () => {
+    expect(movedPin(["a", "b", "c"], "c", -1)).toEqual(["a", "c", "b"]);
+    expect(movedPin(["a", "b", "c"], "a", 1)).toEqual(["b", "a", "c"]);
+    expect(movedPin(["a", "b", "c"], "a", -1)).toBeNull();
+    expect(movedPin(["a", "b", "c"], "x", 1)).toBeNull();
   });
 });

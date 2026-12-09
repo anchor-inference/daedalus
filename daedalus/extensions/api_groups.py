@@ -45,6 +45,13 @@ class OrderBody(BaseModel):
     ids: list[str] = Field(max_length=500)
 
 
+class PinOrderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keys: list[str] = Field(max_length=1000)
+    """The pinned block top to bottom: a project's or a chat's project id, or ``group:<id>``."""
+
+
 class PlaceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -104,6 +111,14 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         listed = await groups().reorder(body.ids)
         await announce("order")
         return {"groups": listed}
+
+    @api.put("/api/pins/order")
+    async def order_pins(body: PinOrderBody, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The pinned block in the order the operator dragged it into. A view preference like the pins
+        themselves; told to the other screens as a change of the groups' listing, which they read again."""
+        order = await groups().order_pins(body.keys)
+        await announce("pins")
+        return {"keys": order}
 
     @api.delete("/api/groups/{group_id}")
     async def delete_group(group_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

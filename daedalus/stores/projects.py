@@ -17,6 +17,7 @@ from daedalus.config import TASK_EFFORTS
 from daedalus.stores.control import ControlStore
 from daedalus.stores.database import Database
 from daedalus.stores.purge import Purge
+from daedalus.stores.sidebar_groups import TOP_PIN
 
 ENVIRONMENTS = ("container", "host")
 """Where a folder lives: inside the container the agent runs in, or on the machine around it. In
@@ -1137,8 +1138,9 @@ class ProjectStore:
         make an open settings form on another screen stale.
         """
         if pinned:
+            # A new pin heads the block, above whatever the operator ordered there (``TOP_PIN``).
             await self._db.execute(
-                "INSERT INTO project_pins(project_id, pinned_at) SELECT id, ? FROM projects WHERE id = ? ON CONFLICT(project_id) DO NOTHING",
+                f"INSERT INTO project_pins(project_id, pinned_at, position) SELECT id, ?, {TOP_PIN} FROM projects WHERE id = ? ON CONFLICT(project_id) DO NOTHING",
                 (datetime.now(UTC).isoformat(), project_id),
             )
         else:
@@ -1148,6 +1150,10 @@ class ProjectStore:
     async def pins(self) -> dict[str, str]:
         """Every pinned project with the time it was pinned."""
         return {str(row["project_id"]): str(row["pinned_at"]) for row in await self._db.fetchall("SELECT project_id, pinned_at FROM project_pins")}
+
+    async def pin_positions(self) -> dict[str, int]:
+        """Every pinned project's place in the block, which sorts by it before the pin's time."""
+        return {str(row["project_id"]): int(row["position"]) for row in await self._db.fetchall("SELECT project_id, position FROM project_pins")}
 
     async def settle(self, project_id: str) -> bool:
         """Make a chat's scratch project an ordinary project once it holds two top-level sessions;
