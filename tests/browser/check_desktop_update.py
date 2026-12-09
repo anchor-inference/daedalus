@@ -188,6 +188,9 @@ def channel(browser, lang: str, problems: list[str]) -> None:  # type: ignore[no
     if launcher.posts[-1:] != ["channel"] or launcher.channel != "beta":
         problems.append(f"{lang}: Beta posted {launcher.posts}, channel {launcher.channel}")
     expect(card.locator("[data-update-channel='beta']")).to_contain_text(words["launcher"])
+    # The switch itself says Beta: the row's words alone changed once while the segment stayed on Stable.
+    expect(card.locator("[role='radio'][data-value='beta']")).to_have_attribute("aria-checked", "true")
+    expect(stable).to_have_attribute("aria-checked", "false")
     shoot(page, f"update-channel-{lang}")
     card.locator("[data-code-open]").click()
     sheet = page.locator(".update-sheet")
