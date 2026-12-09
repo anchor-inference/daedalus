@@ -179,27 +179,41 @@ async def announce(app: Application | Any, view: dict[str, Any]) -> list[str]:
         if offered and (not client.get("stale") or latest != offered) and not mine.get("closed"):
             # Updated, or overtaken by a newer release: the old offer has nothing left to do.
             resolution = render("keyproxy.client.updated", lang, version=current) if not client.get("stale") else render("keyproxy.client.superseded", lang, version=latest)
-            await notifications.resolve(f"{REF}:{name}:{offered}", resolution, via="keyproxy")
+            await notifications.resolve(str(mine.get("ref") or f"{REF}:{name}:{offered}"), resolution, via="keyproxy")
             mine["closed"] = True
-        if client.get("stale") and client.get("logged_in") is True and latest and latest != offered:
-            kept = [str(field) for field in client.get("kept_on_update") or []]
-            lines = [render("keyproxy.client.stale.body", lang, label=label, version=current, latest=latest)]
-            if kept:
-                lines.append(render("keyproxy.client.stale.kept", lang, fields=_field_names(client, kept)))
-            lines.append(render("keyproxy.client.stale.revert", lang))
-            ref = f"{REF}:{name}:{latest}"
+        updatable = client.get("updatable") is not False
+        if client.get("stale") and client.get("logged_in") is True and latest and (latest != offered or bool(mine.get("measure")) == updatable):
+            if latest == offered and not mine.get("closed"):
+                # The same release, offered the other way now: a profile for it arrived, or the offer went
+                # out before the key proxy said whether Update could reach it.
+                await notifications.resolve(str(mine.get("ref") or f"{REF}:{name}:{offered}"), render("keyproxy.client.superseded", lang, version=latest), via="keyproxy")
+            ref = f"{REF}:{name}:{latest}" + ("" if updatable else ":measure")
+            if updatable:
+                kept = [str(field) for field in client.get("kept_on_update") or []]
+                lines = [render("keyproxy.client.stale.body", lang, label=label, version=current, latest=latest)]
+                if kept:
+                    lines.append(render("keyproxy.client.stale.kept", lang, fields=_field_names(client, kept)))
+                lines.append(render("keyproxy.client.stale.revert", lang))
+                actions = (Action("update", render("keyproxy.client.update", lang), "primary"), Action("open", render("open", lang), "ghost"))
+            else:
+                # Update would only be refused: nothing has measured this release, and the key proxy does not
+                # present a version it cannot reproduce whole. The CLI on this machine is the way there.
+                lines = [render("keyproxy.client.measure.body", lang, label=label, version=current, latest=latest)]
+                if client.get("upgrade"):
+                    lines.append(render("keyproxy.client.measure.command", lang, label=label, command=str(client["upgrade"])))
+                actions = (Action("open", render("open", lang), "ghost"),)
             await notifications.post(Draft(
                 "system",
                 render("keyproxy.client.stale", lang, label=label, version=current, latest=latest),
                 "\n\n".join(lines),
                 kind="keyproxy_client",
                 link=LINK,
-                actions=(Action("update", render("keyproxy.client.update", lang), "primary"), Action("open", render("open", lang), "ghost")),
+                actions=actions,
                 request_ref=ref,
                 dedupe_key=ref,
                 source="keyproxy",
             ))
-            mine.update(offered=latest, closed=False)
+            mine.update(offered=latest, closed=False, measure=not updatable, ref=ref)
             posted.append(ref)
         reverted = client.get("reverted") if isinstance(client.get("reverted"), dict) else None
         if reverted and reverted.get("automatic") and float(reverted.get("at") or 0) > float(mine.get("reverted_at") or 0):

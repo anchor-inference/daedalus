@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **The key proxy offers Update only for a release it can present.** A Codex CLI or Claude Code release nothing has measured yet was offered with an Update button whose only outcome was "no measured profile". Such a release is now announced without the button, with the command that updates the CLI on this computer; Daedalus measures the installed CLI at start and every six hours, and the offer turns into an Update once a profile for the release exists. Settings → Key proxy says the same.
+
 ## 2026-12-09 — desktop-v1.0.0-rc.4
 
 - **A child the launcher stops right after starting it stays stopped.** A Stop that came before the launcher had actually started the program found nothing to stop, and the program started a moment later ran on with nothing watching it: a tunnel turned off just after it was turned on stayed up.
