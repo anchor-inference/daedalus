@@ -565,7 +565,7 @@ function Conversation({ session, shell, current, toast, onChanged, answered }: {
   // A message sent while the agent works steers it at its next step (see `midRun` on the composer).
   // It was a follow-up as in the app, and the operator's "only China" waited forty seconds, six model
   // calls, until they pressed Steer on its card by hand. Its card still offers to withdraw it.
-  async function send(text: string, files: File[], running: boolean, clientMessageId?: string, onProgress?: (fraction: number) => void): Promise<"sent" | "queued" | "steered"> {
+  async function send(text: string, files: File[], running: boolean, clientMessageId?: string, onProgress?: (fraction: number) => void, _secrets?: string[], interrupt = false): Promise<"sent" | "queued" | "steered"> {
     const messageId = clientMessageId ?? crypto.randomUUID();
     let result: { receipt?: { status: string } };
     if (files.length) {
@@ -573,11 +573,12 @@ function Conversation({ session, shell, current, toast, onChanged, answered }: {
       form.append("text", text);
       form.append("client_message_id", messageId);
       if (running) form.append("steer", "true");
+      if (running && interrupt) form.append("interrupt", "true");
       form.append("expected_running", running ? "true" : "false");
       for (const file of files) form.append("files", file, file.name);
       result = await api.upload<{ receipt?: { status: string } }>(`/api/sessions/${id}/upload`, form, onProgress);
     } else {
-      result = await api.post<{ receipt?: { status: string } }>(`/api/sessions/${id}/messages`, messageBody(text, { steer: running, clientMessageId: messageId }));
+      result = await api.post<{ receipt?: { status: string } }>(`/api/sessions/${id}/messages`, messageBody(text, { steer: running, interrupt: running && interrupt, clientMessageId: messageId }));
     }
     void load();
     void loadQueued();
@@ -694,6 +695,7 @@ function Conversation({ session, shell, current, toast, onChanged, answered }: {
           sessionId={id}
           status={status}
           onSend={send}
+          interrupts
           midRun="steer"
           onStop={() => void stop()}
           commands={[]}

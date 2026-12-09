@@ -92,7 +92,10 @@ export type ComposerProps = {
   sessionId: string;
   status: ComposerStatus;
   /** Send the text and the files; `queue` says a run is on, and `midRun` what the message becomes then. Rejects on failure. */
-  onSend: (text: string, files: File[], queue: boolean, clientMessageId?: string, onProgress?: (fraction: number) => void, secrets?: string[]) => Promise<"sent" | "queued" | "steered">;
+  onSend: (text: string, files: File[], queue: boolean, clientMessageId?: string, onProgress?: (fraction: number) => void, secrets?: string[], interrupt?: boolean) => Promise<"sent" | "queued" | "steered">;
+  /** Offer, while a run is on, to send the message past the queue: the tool call under way is broken
+   *  off and the agent reads the message at once. Only where ``onSend`` honours ``interrupt``. */
+  interrupts?: boolean;
   /** What a message sent during a run becomes, which the button and the field say: held for the end
    *  of the turn (the app, where the card above offers to steer it instead), or read at the run's next
    *  step (the side panel, where a correction typed mid-run is what the operator means, and one that
@@ -404,7 +407,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   // ── send / stop / queue ──
   const { action, enabled } = primaryAction({ status, hasDraft: !!draft.trim() || replies.length > 0, hasFiles: files.length > 0 || secrets.length > 0, asking, sending });
-  async function send(override?: string) {
+  async function send(override?: string, interrupt = false) {
     const text = (override ?? draft).trim();
     const going = files;
     const handed = secrets.map((secret) => secret.name);
@@ -419,13 +422,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     }
     setSending(true);
     const body = serialiseReplies(quoted, text);
-    const fingerprint = JSON.stringify({ text: body, files: going.map((file) => [file.name, file.size, file.lastModified, file.type]), secrets: handed, target: currentTarget, queue });
+    const fingerprint = JSON.stringify({ text: body, files: going.map((file) => [file.name, file.size, file.lastModified, file.type]), secrets: handed, target: currentTarget, queue, interrupt });
     const clientMessageId = sendIntent(sessionId, fingerprint);
     // Keep the complete draft until the server confirms it. A dropped reply may be an unknown
     // outcome; the same client message id is used if the operator explicitly retries.
     if (going.length) setProgress(0);
     try {
-      await onSend(body, going, queue, clientMessageId, going.length ? setProgress : undefined, handed.length ? handed : undefined);
+      await onSend(body, going, queue, clientMessageId, going.length ? setProgress : undefined, handed.length ? handed : undefined, queue && interrupt);
       clearSendIntent(sessionId);
       setDraftState("");
       clearDraft(sessionId);
@@ -464,6 +467,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     }
   }
   const keepFirst = !!props.save && status !== "running" && savesFirst(draft, files.length);
+  // The message past the queue: the call under way is broken off and the agent reads it at once, where the
+  // round button holds it for the end of the turn (or the next step, in the panel).
+  const interruptButton = (
+    <button type="button" className="btn small composer-interrupt" onClick={() => void send(undefined, true)}
+      disabled={!enabled || fileReadySession !== sessionId || (phone && offline)} title={t("composer.interrupt.title")} aria-label={t("composer.interrupt")}>
+      <Icon name="bolt" size={14} />{t("composer.interrupt")}
+    </button>
+  );
   function primary() {
     if (sideQuestion(draft)) return;
     if (keepFirst) {
@@ -660,6 +671,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </Banner>
       )}
       {phone && fileStorageError && files.length > 0 && <Banner tone="bad" icon="alert">{t("composer.attachments.unsaved")}</Banner>}
+      {/* On a phone the row has no room left beside Stop and the circle: the button stands above the field. */}
+      {action === "queue" && props.interrupts && phone && <div className="composer-interrupt-bar">{interruptButton}</div>}
       {props.queued.length > 0 && (
         <div className="steers" aria-label={t("composer.steers")}>
           {phone && <div className="ph-tray-head"><Icon name="clock" size={14} /><span>{t("composer.tray.queued", { n: props.queued.length })}</span></div>}
@@ -826,6 +839,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             {/* A written pill turns the circle into Queue, and Stop must not go with it: the run is
                 still on, and the shortcut alone is not a way to stop it on a phone. */}
             {action === "queue" && <button type="button" className="iconbtn flat stop-aside" onClick={onStop} aria-label={t("session.stop")} title={t("session.stop")}><Icon name="stop" size={16} /></button>}
+            {action === "queue" && props.interrupts && !phone && interruptButton}
             {props.save && action !== "stop" && action !== "reply" && (
               // On a phone the word shows only while there is something to save: an empty field's Save is its
               // icon, so the model's name beside it keeps its room.

@@ -205,11 +205,12 @@ export function excerptOf(text: string, max = EXCERPT_MAX): string {
 /** The body a message is posted with, with what it answers when the operator chose something. A
  *  follow-up waits for the end of the turn and a steer is read at the run's next step; either is
  *  composed against a running agent, which the host checks still holds. */
-export function messageBody(text: string, opts: { followUp?: boolean; steer?: boolean; clientMessageId?: string; reply?: ReplyRef | null; secrets?: string[] }): Record<string, unknown> {
+export function messageBody(text: string, opts: { followUp?: boolean; steer?: boolean; interrupt?: boolean; clientMessageId?: string; reply?: ReplyRef | null; secrets?: string[] }): Record<string, unknown> {
   return {
     text,
     ...(opts.followUp ? { follow_up: true } : {}),
     ...(opts.steer ? { steer: true } : {}),
+    ...(opts.steer && opts.interrupt ? { interrupt: true } : {}),
     expected_running: !!(opts.followUp || opts.steer),
     client_message_id: opts.clientMessageId,
     ...(opts.reply ? { reply_to: { seq: opts.reply.seq, excerpt: opts.reply.excerpt } } : {}),

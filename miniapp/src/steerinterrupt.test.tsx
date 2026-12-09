@@ -61,4 +61,34 @@ describe("a queued message sent past the queue", () => {
     draw("idle");
     expect(host.querySelector(".steer-interrupt")).toBeNull();
   });
+
+  it("sends from the field past the queue with a button beside Send, only while the agent works", async () => {
+    const onSend = vi.fn(async () => "queued" as const);
+    const draw = (status: "running" | "idle", interrupts = true) => act(() => root.render(
+      <Composer sessionId="chat-1" status={status} onSend={onSend} onStop={() => undefined} commands={[]}
+        onCommand={async () => undefined} model="m" fallback={null} onChooseModel={() => undefined}
+        queued={[]} phone={false} toast={() => undefined} interrupts={interrupts} />,
+    ));
+    draw("running");
+    expect(host.querySelector(".composer-interrupt")).toBeNull(); // nothing written yet: the circle is Stop
+    const field = host.querySelector<HTMLElement>(".composer-field")!;
+    await act(async () => {
+      field.textContent = "not that file";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const button = host.querySelector<HTMLButtonElement>(".composer-interrupt")!;
+    expect(button.textContent).toBe(t("composer.interrupt"));
+    await act(async () => { button.click(); });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const call = onSend.mock.calls[0] as unknown[];
+    expect(call[0]).toBe("not that file");
+    expect(call[2]).toBe(true); // a run is on
+    expect(call[6]).toBe(true); // past the queue
+    // Where the sender cannot honour it, it is not offered.
+    draw("running", false);
+    expect(host.querySelector(".composer-interrupt")).toBeNull();
+    draw("idle");
+    expect(host.querySelector(".composer-interrupt")).toBeNull();
+  });
 });

@@ -712,3 +712,37 @@ async def test_a_steer_already_queued_can_still_break_off_the_call(settings: Set
     assert sum("use the other branch" in t for t in texts) == 1
     assert await manager.steer_past_queue(sid, "s-1") is None  # the run is over
     await manager.close()
+
+
+async def test_a_message_sent_from_the_field_past_the_queue_breaks_off_the_call(settings: Settings, db: Database) -> None:
+    """Interrupt and send: no card first — the message goes in as a steer and the call under way is broken off."""
+    provider = ScriptedProvider([_held_tool(settings), {"text": "done"}])
+    manager = await _manager(settings, db, provider)
+    state = await manager.create_session("interrupt from the field")
+    sid = state.session.id
+    async with _client(settings, db, manager) as client:
+        await _start_in_tool(manager, sid)
+        body = {"text": "not that file", "steer": True, "interrupt": True, "expected_running": True, "client_message_id": "now-2"}
+        assert (await client.post(f"/api/sessions/{sid}/messages", json=body, headers=H)).status_code == 200
+        await asyncio.wait_for(state.task, timeout=20)  # type: ignore[arg-type]
+    texts = [b.text for m in provider.requests[-1].messages for b in m.content_blocks if isinstance(b, TextBlock)]
+    assert len(provider.requests) == 2 and sum("not that file" in t for t in texts) == 1
+    results = [b for m in provider.requests[-1].messages for b in m.content_blocks if getattr(b, "kind", "") == "tool_result"]
+    assert results and "Interrupted: the operator sent a message" in str(results[-1].content)
+    await manager.close()
+
+
+async def test_interrupt_without_steer_breaks_nothing_off(settings: Settings, db: Database) -> None:
+    """A follow-up waits for the end of the turn; asking it to interrupt as well is not honoured."""
+    provider = ScriptedProvider([_held_tool(settings), {"text": "done"}])
+    manager = await _manager(settings, db, provider)
+    state = await manager.create_session("follow-up stays")
+    sid = state.session.id
+    async with _client(settings, db, manager) as client:
+        await _start_in_tool(manager, sid)
+        body = {"text": "later", "follow_up": True, "interrupt": True, "expected_running": True, "client_message_id": "later-9"}
+        assert (await client.post(f"/api/sessions/{sid}/messages", json=body, headers=H)).status_code == 200
+        await asyncio.sleep(0.3)
+        assert state.running and len(provider.requests) == 1  # still inside the held call
+        await _await_run(manager)
+    await manager.close()

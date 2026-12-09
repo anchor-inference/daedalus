@@ -1536,7 +1536,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
   // The message goes out; while a run is on the host holds it until the turn ends, and the queue is
   // re-read so its card — the one that offers to steer instead — is there before the stream says so.
-  async function send(text: string, files: File[], followUp: boolean, clientMessageId?: string, onProgress?: (fraction: number) => void, secrets?: string[]): Promise<"sent" | "queued"> {
+  async function send(text: string, files: File[], running: boolean, clientMessageId?: string, onProgress?: (fraction: number) => void, secrets?: string[], interrupt = false): Promise<"sent" | "queued"> {
+    // A message sent while the run is on waits for the end of the turn; one sent past the queue is a
+    // steer that breaks off the call under way, so the agent reads it at its very next step.
+    const followUp = running && !interrupt;
     const reply = orchestrating ? currentReply(id) : null;
     let result: { receipt?: { status: string }; translating?: TranslatingMessage };
     const pendingId = clientMessageId ?? crypto.randomUUID();
@@ -1553,12 +1556,16 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
         form.append("text", uploadText(text, reply));
         form.append("client_message_id", pendingId);
         if (followUp) form.append("follow_up", "true");
-        form.append("expected_running", followUp ? "true" : "false");
+        if (interrupt) {
+          form.append("steer", "true");
+          form.append("interrupt", "true");
+        }
+        form.append("expected_running", running ? "true" : "false");
         for (const f of files) form.append("files", f, f.name);
         if (secrets?.length) form.append("secrets", secrets.join(","));
         result = await api.upload<typeof result>(`/api/sessions/${id}/upload`, form, onProgress);
       } else {
-        result = await api.post<typeof result>(`/api/sessions/${id}/messages`, messageBody(text, { followUp, clientMessageId: pendingId, reply, secrets }));
+        result = await api.post<typeof result>(`/api/sessions/${id}/messages`, messageBody(text, { followUp, steer: interrupt, interrupt, clientMessageId: pendingId, reply, secrets }));
       }
       // A translated session's send is answered as soon as the host has the words, before the translator
       // is: the bubble stays "translating" until the host's change event says where the message went.
@@ -1577,7 +1584,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
       // the re-read, or the change event that may already be on its way, puts the host's list in its place.
       setQueuedInput((q) => withQueued(q, { id: pendingId, kind: followUp ? "follow_up" : "steer", text: pendingText, queued_at: null, files: files.map((file) => file.name) }));
     }
-    if (followUp) void loadQueued();
+    if (running) void loadQueued();
     load();
     return result.receipt?.status === "queued" ? "queued" : "sent";
   }
@@ -2415,6 +2422,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             // the turn, so the field says that instead.
             status={remotePaused && status === "waiting" ? "idle" : status}
             onSend={send}
+            interrupts
             onStop={stop}
             commands={commands}
             skills={skills}
