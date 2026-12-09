@@ -22,7 +22,7 @@ import { inShare } from "./visit";
 import { loadDraftFiles, saveDraftFiles } from "./project/draftfiles";
 import { MarkupButton, markable } from "./annotate/markup";
 import { useReply } from "./project/chat";
-import { AttachedSecret, SecretChip, SecretSheet } from "./secrets";
+import { AttachedSecret, SecretChip, SecretSheet, takeBack } from "./secrets";
 import {
   Approval,
   ComposerStatus,
@@ -267,13 +267,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [sessionId, files, savedTarget, currentTarget],
   );
 
-  // A secret this draft made goes when its chip does: nothing else asked for it. One attached again from
-  // the chat's list stays where it was.
+  // Taking a chip off undoes what this draft did to put it there and nothing more (see `takeBack`).
   async function unattachSecret(secret: AttachedSecret) {
     setSecrets((list) => list.filter((other) => other.id !== secret.id));
-    if (!secret.fresh) return;
     try {
-      await api.delete(`/api/secrets/${secret.id}`);
+      await takeBack(secret);
     } catch (e) {
       toast(errorText(e));
     }
@@ -815,7 +813,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {openReply && <ReplyDialog key={openReply.id} sessionId={sessionId} reply={openReply} phone={phone} onClose={() => setReplyOpen(null)} />}
           {secretOpen && <SecretSheet sessionId={sessionId} phone={phone} attached={secrets.map((secret) => secret.name)} onClose={() => setSecretOpen(false)}
             onAttach={(secret) => setSecrets((list) => [...list.filter((other) => other.name !== secret.name), secret])}
-            onDetach={(id) => setSecrets((list) => list.filter((other) => other.id !== id))}
+            onDetach={(id) => { const held = secrets.find((other) => other.id === id); return held ? unattachSecret(held) : undefined; }}
             onChanged={(id, name) => setSecrets((list) => (name === null ? list.filter((other) => other.id !== id) : list.map((other) => (other.id === id ? { ...other, name } : other))))} />}
           <AccessSelect yagni={!!props.yagni} onYagni={props.onYagni} bypass={props.bypass} onBypass={props.onBypass}
             translation={props.translation} translationDefault={props.translationDefault} onAgentLang={props.onAgentLang} compact={phone} />

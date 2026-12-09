@@ -177,6 +177,12 @@ async def test_an_unmeasured_release_is_refused_rather_than_presented(monkeypatc
         refused = await client.post("/clients/claude/update", headers=TOKEN, json={"version": "2.9.1"})
         assert refused.status == 409 and "no measured" in (await refused.json())["error"]
         assert clients.version("claude") == CLAUDE_DEFAULT
+    # The listing says so before anyone presses: Update is offered only for a release it can reach.
+    assert clients.presentable("claude", "2.1.337") and not clients.presentable("claude", "2.9.1")
+    assert clients.presentable("grok", "9.9.9"), "a client whose identity is its version alone moves to any release"
+    monkeypatch.setitem(clients._latest, "claude", {"latest": "2.9.1"})
+    row = clients.view("claude")
+    assert row["stale"] and row["updatable"] is False and row["upgrade"] == "claude update"
 
 
 async def test_a_refusal_naming_the_version_reverts_on_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

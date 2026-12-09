@@ -6,7 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang, t } from "./i18n";
-import { KeyproxyCard, type KeyproxySettings } from "./keyproxy";
+import { ClientVersions, KeyproxyCard, type KeyproxySettings } from "./keyproxy";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -41,5 +41,38 @@ describe("the key proxy's card", () => {
       expect(box.querySelector("[data-keys-readable]")).toBeNull();
       done();
     }
+  });
+});
+
+describe("a client one release behind", () => {
+  beforeEach(() => setLang("en"));
+  afterEach(() => vi.unstubAllGlobals());
+
+  const row = { name: "codex", label: "Codex CLI", logged_in: true, version: "0.169.0", source: "probe", pinned_by: null, latest: "0.175.0", checked_at: null, check_error: null, stale: true, kept_on_update: [], previous_version: null, pending: false, reverted: null };
+
+  async function clientsCard(client: Record<string, unknown>) {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ reachable: true, state: "ok", writable: true, clients: [client] }), { status: 200, headers: { "content-type": "application/json" } })));
+    const box = document.createElement("div");
+    document.body.appendChild(box);
+    const root = createRoot(box);
+    act(() => root.render(<ClientVersions toast={() => undefined} />));
+    await act(async () => undefined);
+    await act(async () => undefined);
+    return { box, done: () => (act(() => root.unmount()), box.remove()) };
+  }
+
+  it("offers Update only for a release the key proxy can present, and otherwise says how to get there", async () => {
+    let { box, done } = await clientsCard({ ...row, updatable: false, upgrade: "npm install -g @openai/codex@latest" });
+    expect(box.querySelector("[data-action='update']")).toBeNull();
+    expect(box.querySelector("[data-measure='codex']")?.textContent).toContain("npm install -g @openai/codex@latest");
+    done();
+    ({ box, done } = await clientsCard({ ...row, updatable: true }));
+    expect(box.querySelector("[data-action='update']")).not.toBeNull();
+    expect(box.querySelector("[data-measure]")).toBeNull();
+    done();
+    // An older key proxy does not say: the button stays, as it always was.
+    ({ box, done } = await clientsCard(row));
+    expect(box.querySelector("[data-action='update']")).not.toBeNull();
+    done();
   });
 });

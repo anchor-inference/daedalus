@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// The secrets manager: a list that never holds a value, one value fetched at a time for the secret that
-// is open and dropped again on every way out, a new value sent on its own request and never kept in the
-// page's markup, and the draft handed only a name. The values here are invented and plainly so.
+// The secrets manager over the bank: a list that never holds a value, one value fetched at a time for the
+// secret that is open and dropped again on every way out, a new value sent on its own request and never
+// kept in the page's markup, a bank secret granted to the chat with the press that attaches it, and the
+// draft handed only a name. The values here are invented and plainly so.
 
 import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
@@ -18,45 +19,61 @@ const calls = vi.hoisted(() => ({
   patched: [] as [string, Record<string, unknown>][],
   deleted: [] as string[],
   got: [] as string[],
+  /** What a revoke, or the access route, says is left of a secret's grants. */
+  left: [] as unknown[],
+  /** A grant the host refuses, with its words. */
+  refuse: "",
 }));
-vi.mock("./api", () => ({
-  ApiError: class ApiError extends Error {},
-  api: {
-    get: async (path: string) => {
-      calls.got.push(path);
-      if (path === "/api/sessions") return calls.sessions;
-      return path.endsWith("/usage") ? calls.usage : calls.list;
+vi.mock("./api", () => {
+  class ApiError extends Error {}
+  return {
+    ApiError,
+    api: {
+      get: async (path: string) => {
+        calls.got.push(path);
+        if (path === "/api/sessions") return calls.sessions;
+        if (path.endsWith("/access")) return { access: calls.left };
+        return path.endsWith("/usage") ? calls.usage : calls.list;
+      },
+      post: async (path: string, body: Record<string, unknown>) => {
+        calls.posted.push([path, body]);
+        if (path.endsWith("/reveal")) return { value: SHOWN };
+        if (path.endsWith("/access")) {
+          if (calls.refuse) throw new ApiError(calls.refuse);
+          return { ...KNOWN, id: path.split("/")[3], access: [{ kind: body.kind, id: body.target_id, title: String(body.target_id), granted_at: "2026-12-01T10:00:00Z" }] };
+        }
+        return { ...KNOWN, id: "s1", name: body.name, note: body.note, placeholder: `«secret:${String(body.name)}»`, replaced: false };
+      },
+      patch: async (path: string, body: Record<string, unknown>) => {
+        calls.patched.push([path, body]);
+        return { ...KNOWN, ...body };
+      },
+      delete: async (path: string) => {
+        calls.deleted.push(path);
+        return path.includes("/access/") ? { ...KNOWN, access: calls.left } : { ok: true };
+      },
     },
-    post: async (path: string, body: Record<string, unknown>) => {
-      calls.posted.push([path, body]);
-      if (path.endsWith("/reveal")) return { value: SHOWN };
-      return { ...KNOWN, id: "s1", name: body.name, scope: body.scope, note: body.note, placeholder: `«secret:${String(body.name)}»` };
-    },
-    patch: async (path: string, body: Record<string, unknown>) => {
-      calls.patched.push([path, body]);
-      return { ...KNOWN, ...body };
-    },
-    delete: async (path: string) => {
-      calls.deleted.push(path);
-      return { ok: true };
-    },
-  },
-}));
+  };
+});
 
-import { AttachedSecret, REVEAL_MS, SecretChip, SecretSheet, SecretsManager, UNDO_MS } from "./secrets";
-import { groupByProject, matchesSecret, secretName, sortSecrets, usedBy, validSecretName, type SecretView } from "./secretsmodel";
+import { AttachedSecret, REVEAL_MS, SecretChip, SecretSheet, SecretsManager, UNDO_MS, takeBack } from "./secrets";
+import { inTab, matchesSecret, orderAccess, secretName, sortSecrets, usedBy, validSecretName, type SecretAccess, type SecretView } from "./secretsmodel";
 import { ConfirmHost, ToastHost } from "./ui/dialogs";
 
 /** The one value the host "reveals" here, and the one typed into the form: both invented. */
 const SHOWN = "fake-value-for-tests";
 const TYPED = "typed-fake-value-1";
 const PROJECT = "Home network";
-const KNOWN = { id: "s0", name: "wifi", scope: "session", scope_id: "sess-1", scope_title: "Router", note: "home wifi", placeholder: "«secret:wifi»", env: "DAEDALUS_SECRET_WIFI",
+const AT = "2026-11-01T10:00:00Z";
+const ROUTER: SecretAccess = { kind: "session", id: "sess-1", title: "Router", granted_at: AT };
+const HOME: SecretAccess = { kind: "project", id: "p1", title: PROJECT, granted_at: AT };
+const KNOWN = { id: "s0", name: "wifi", note: "home wifi", placeholder: "«secret:wifi»", env: "DAEDALUS_SECRET_WIFI", access: [ROUTER], via: "session" as const,
   created_at: "2026-11-01T10:00:00Z", updated_at: "2026-11-02T10:00:00Z", last_used_at: "2026-11-20T10:00:00Z", last_used_by: "Exec in sess-1", uses: 7, readable: true };
 const PRINTER = { ...KNOWN, id: "s2", name: "printer", note: "office printer", updated_at: "2026-11-10T10:00:00Z", last_used_at: null, last_used_by: "", uses: 0 };
-const NAS = { ...KNOWN, id: "s3", name: "nas", scope: "project", scope_id: "p1", scope_title: PROJECT, note: "NAS over SSH", last_used_at: "2026-11-24T10:00:00Z" };
-const ELSEWHERE = { ...KNOWN, id: "s9", name: "deploy_key", scope: "project", scope_id: "p2", scope_title: "Storage", note: "" };
-const OTHER_CHAT = { ...KNOWN, id: "s8", name: "github_token", scope: "session", scope_id: "sess-9", scope_title: "Release notes", note: "" };
+const NAS = { ...KNOWN, id: "s3", name: "nas", access: [HOME], via: "project" as const, note: "NAS over SSH", last_used_at: "2026-11-24T10:00:00Z" };
+const ELSEWHERE = { ...KNOWN, id: "s9", name: "deploy_key", access: [{ kind: "project" as const, id: "p2", title: "Storage", granted_at: AT }], via: undefined, note: "" };
+const OTHER_CHAT = { ...KNOWN, id: "s8", name: "github_token", access: [{ kind: "session" as const, id: "sess-9", title: "Release notes", granted_at: AT }], via: undefined, note: "" };
+const LOOSE = { ...KNOWN, id: "s7", name: "spare_key", access: [], via: undefined, note: "", last_used_at: null, uses: 0 };
 
 let host: HTMLDivElement;
 let root: Root;
@@ -69,6 +86,8 @@ beforeEach(() => {
   calls.patched = [];
   calls.deleted = [];
   calls.got = [];
+  calls.left = [];
+  calls.refuse = "";
   calls.usage = { conversations: 0, titles: [], audit: [] };
   calls.list = { secrets: [], others: [], project_id: null, project_name: null };
   host = document.createElement("div");
@@ -111,6 +130,13 @@ function answer(yes: boolean) {
   if (buttons.length !== 2) throw new Error("no question");
   buttons[yes ? 1 : 0].click();
 }
+/** One of the choices of a question that offers several, by its words. */
+function choose(words: string) {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>(".dialog .dialog-actions button")).find((b) => b.textContent === words);
+  if (!found) throw new Error(`no choice ${words}`);
+  found.click();
+}
+const tabs = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".secrets-tabs [role=radio]"));
 /** Every place a value could hide in the page: the markup, and the attributes a tooltip or a reader reads. */
 function inPage(value: string): boolean {
   return document.documentElement.outerHTML.includes(value);
@@ -149,8 +175,9 @@ describe("a new secret", () => {
     // A typed value lives in the field alone: not in its markup, where a controlled field would put it.
     expect(inPage(TYPED)).toBe(false);
     await act(async () => button(t("secret.attach")).click());
-    expect(calls.posted).toEqual([["/api/secrets", { session_id: "sess-1", scope: "session", name: "router_admin", value: TYPED, note: "ISP router" }]]);
-    expect(sheet.attached).toEqual([{ id: "s1", name: "router_admin", scope: "session", fresh: true }]);
+    expect(calls.posted).toEqual([["/api/secrets", { session_id: "sess-1", grant: "session", name: "router_admin", value: TYPED, note: "ISP router" }]]);
+    // The draft knows it made the secret and the grant, so the chip taken off undoes both.
+    expect(sheet.attached).toEqual([{ id: "s1", name: "router_admin", scope: "session", fresh: true, granted: { kind: "session", target_id: "sess-1" } }]);
     expect(JSON.stringify(sheet.attached)).not.toContain(TYPED);
     expect(sheet.closed()).toBe(true);
   });
@@ -167,6 +194,19 @@ describe("a new secret", () => {
     expect(document.querySelector("input[type=password]")).toBeNull();
     await act(async () => press(document, ".secret-eye"));
     expect(document.querySelector<HTMLTextAreaElement>("#secret-value")!.className).toContain("shown");
+  });
+
+  it("grants a new one to the project when asked, and the draft records the project's grant", async () => {
+    calls.list = { secrets: [], others: [], project_id: "p1", project_name: PROJECT };
+    const sheet = await open();
+    await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>(".secret-add [role=radio]")).find((b) => b.textContent === t("secret.scope.project"))!.click());
+    await act(async () => {
+      type("#secret-name", "nas");
+      type("#secret-value", TYPED);
+    });
+    await act(async () => button(t("secret.attach")).click());
+    expect(calls.posted).toEqual([["/api/secrets", { session_id: "sess-1", grant: "project", name: "nas", value: TYPED, note: "" }]]);
+    expect(sheet.attached).toEqual([{ id: "s1", name: "nas", scope: "project", fresh: true, granted: { kind: "project", target_id: "p1" } }]);
   });
 
   it("offers the project only where the chat has one", async () => {
@@ -205,19 +245,30 @@ describe("a new secret", () => {
 });
 
 describe("the list", () => {
-  it("opens on the chat's own secrets, with the project's and everything else one press away, the last grouped by project", async () => {
-    calls.list = { secrets: [KNOWN, PRINTER, NAS], others: [ELSEWHERE, OTHER_CHAT], project_id: "p1", project_name: PROJECT };
+  it("opens on what the chat was granted, with the project's and the whole bank one press away", async () => {
+    calls.list = { secrets: [KNOWN, PRINTER, NAS], others: [ELSEWHERE, OTHER_CHAT, LOOSE], project_id: "p1", project_name: PROJECT };
     await open();
-    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".secrets-tabs [role=radio]"));
-    expect(tabs.map((b) => b.textContent)).toEqual([`${t("secret.tab.chat")}2`, `${t("secret.tab.project")}1`, `${t("secret.tab.all")}5`]);
+    expect(tabs().map((b) => b.textContent)).toEqual([`${t("secret.tab.chat")}2`, `${t("secret.tab.project")}1`, `${t("secret.tab.bank")}6`]);
     expect(names()).toEqual(["wifi", "printer"]);
-    await act(async () => tabs[1].click());
+    await act(async () => tabs()[1].click());
     expect(names()).toEqual(["nas"]);
-    await act(async () => tabs[2].click());
-    const heads = Array.from(document.querySelectorAll(".secrets-group")) as HTMLElement[];
-    const groups = heads.map((g) => [g.dataset.group, (Array.from(g.querySelectorAll(".secret-row")) as HTMLElement[]).map((r) => r.dataset.secret)]);
-    // The open chat's project first; the other chat's secret goes under the project that chat is in.
-    expect(groups).toEqual([["p1", ["nas", "wifi", "printer"]], ["p2", ["deploy_key", "github_token"]]]);
+    await act(async () => tabs()[2].click());
+    expect(names()).toEqual(["nas", "deploy_key", "github_token", "wifi", "printer", "spare_key"]);
+    // Each row says where it is granted; one in the bank alone says it has no access.
+    expect(row("deploy_key").querySelector(".secret-where")!.textContent).toBe("Storage");
+    expect(row("spare_key").querySelector(".secret-where")!.textContent).toBe(t("secret.access.none"));
+  });
+
+  it("tells the tabs apart by how the chat reaches a secret, and names the open chat's place first", () => {
+    expect(inTab(KNOWN as SecretView, "chat")).toBe(true);
+    expect(inTab({ ...KNOWN, via: "staff" } as SecretView, "chat")).toBe(true);
+    expect(inTab(NAS as SecretView, "project")).toBe(true);
+    expect(inTab(NAS as SecretView, "chat")).toBe(false);
+    expect(inTab(ELSEWHERE as SecretView, "chat") || inTab(ELSEWHERE as SecretView, "project")).toBe(false);
+    expect(inTab(ELSEWHERE as SecretView, "bank")).toBe(true);
+    const other: SecretAccess = { kind: "session", id: "sess-9", title: "Another", granted_at: AT };
+    const storage: SecretAccess = { kind: "project", id: "p2", title: "Storage", granted_at: AT };
+    expect(orderAccess([other, storage, HOME, ROUTER], { session: "sess-1", project: "p1" }).map((a) => a.id)).toEqual(["sess-1", "p1", "p2", "sess-9"]);
   });
 
   it("narrows to a search across the views, counts what it found, and says when nothing is", async () => {
@@ -225,7 +276,7 @@ describe("the list", () => {
     await open();
     await act(async () => type(".secrets-search input", "office"));
     expect(names()).toEqual(["printer"]);
-    expect(document.querySelector(".secrets-tabs")!.textContent).toContain(`${t("secret.tab.all")}1`);
+    expect(document.querySelector(".secrets-tabs")!.textContent).toContain(`${t("secret.tab.bank")}1`);
     await act(async () => type(".secrets-search input", "nothing-like-it"));
     expect(document.querySelector(".secrets-empty[data-empty='search']")!.textContent).toContain(t("secret.search.none", { q: "nothing-like-it" }));
     await act(async () => button(t("secret.search.clear")).click());
@@ -237,7 +288,7 @@ describe("the list", () => {
     await open();
     // The project's is where the list opens; the chat's own view says it is empty.
     expect(names()).toEqual(["nas"]);
-    await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>(".secrets-tabs [role=radio]"))[0].click());
+    await act(async () => tabs()[0].click());
     expect(document.querySelector(".secrets-empty[data-empty='chat']")!.textContent).toContain(t("secret.empty.chat"));
   });
 
@@ -259,8 +310,8 @@ describe("the list", () => {
     expect(names()).toEqual(["printer", "wifi"]);
   });
 
-  it("attaches and takes off with one press on a row, leaves the sheet open, and offers nothing it cannot attach", async () => {
-    calls.list = { secrets: [KNOWN, PRINTER], others: [ELSEWHERE], project_id: "p1", project_name: PROJECT };
+  it("attaches and takes off with one press on a row, leaves the sheet open, and grants nothing it already may use", async () => {
+    calls.list = { secrets: [KNOWN, PRINTER, NAS], others: [ELSEWHERE], project_id: "p1", project_name: PROJECT };
     const sheet = await open({ attached: ["wifi"] });
     const wifi = row("wifi").querySelector<HTMLButtonElement>(".secret-row-attach")!;
     expect(wifi.getAttribute("aria-pressed")).toBe("true");
@@ -268,10 +319,58 @@ describe("the list", () => {
     expect(sheet.detached).toEqual(["s0"]);
     await act(async () => press(row("printer"), ".secret-row-attach"));
     expect(sheet.attached).toEqual([{ id: "s2", name: "printer", scope: "session", fresh: false }]);
+    await act(async () => tabs()[1].click());
+    await act(async () => press(row("nas"), ".secret-row-attach"));
+    expect(sheet.attached.at(-1)).toEqual({ id: "s3", name: "nas", scope: "project", fresh: false });
     expect(sheet.closed()).toBe(false);
-    await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>(".secrets-tabs [role=radio]")).at(-1)!.click());
-    expect(row("deploy_key").querySelector(".secret-row-attach")).toBeNull();
     expect(calls.posted).toEqual([]);
+  });
+
+  it("grants a bank secret to the chat or its project, as the operator chooses, and attaches it", async () => {
+    calls.list = { secrets: [KNOWN], others: [ELSEWHERE, OTHER_CHAT], project_id: "p1", project_name: PROJECT };
+    const sheet = await open();
+    await act(async () => tabs()[2].click());
+    const grant = row("deploy_key").querySelector<HTMLButtonElement>(".secret-row-attach.grant")!;
+    expect(grant.getAttribute("aria-label")).toBe(t("secret.grant.row", { name: "deploy_key" }));
+    await act(async () => grant.click());
+    expect(document.querySelector(".dialog")!.textContent).toContain(t("secret.grant.body", { project: PROJECT }));
+    // Cancelled: nothing is granted and nothing attached.
+    await act(async () => choose(t("common.cancel")));
+    expect(calls.posted).toEqual([]);
+    await act(async () => grant.click());
+    await act(async () => choose(t("secret.grant.tochat")));
+    expect(calls.posted).toEqual([["/api/secrets/s9/access", { kind: "session", target_id: "sess-1" }]]);
+    expect(sheet.attached).toEqual([{ id: "s9", name: "deploy_key", scope: "session", fresh: false, granted: { kind: "session", target_id: "sess-1" } }]);
+    // The list is read again: what the chat may use is the host's to work out.
+    expect(calls.got.filter((p) => p === "/api/secrets?session_id=sess-1")).toHaveLength(2);
+    await act(async () => press(row("github_token"), ".secret-row-attach.grant"));
+    await act(async () => choose(t("secret.grant.toproject")));
+    expect(calls.posted.at(-1)).toEqual(["/api/secrets/s8/access", { kind: "project", target_id: "p1" }]);
+    expect(sheet.attached.at(-1)).toEqual({ id: "s8", name: "github_token", scope: "project", fresh: false, granted: { kind: "project", target_id: "p1" } });
+  });
+
+  it("grants to the chat at once where the chat is in no project, from the row or the open secret's foot", async () => {
+    calls.list = { secrets: [], others: [ELSEWHERE, LOOSE], project_id: null, project_name: null };
+    const sheet = await open();
+    expect(tabs().map((b) => b.textContent)).toEqual([`${t("secret.tab.chat")}0`, `${t("secret.tab.bank")}2`]);
+    await act(async () => press(row("deploy_key"), ".secret-row-attach.grant"));
+    expect(document.querySelector(".dialog")).toBeNull();
+    expect(calls.posted).toEqual([["/api/secrets/s9/access", { kind: "session", target_id: "sess-1" }]]);
+    await act(async () => press(row("spare_key"), ".secret-row-open"));
+    expect(pane()!.textContent).toContain(t("secret.access.none.long"));
+    await act(async () => press(pane()!, ".secret-foot-attach.grant"));
+    expect(calls.posted.at(-1)).toEqual(["/api/secrets/s7/access", { kind: "session", target_id: "sess-1" }]);
+    expect(sheet.attached.map((s) => s.id)).toEqual(["s9", "s7"]);
+  });
+
+  it("says a refused grant in the host's words and attaches nothing", async () => {
+    calls.list = { secrets: [KNOWN], others: [ELSEWHERE], project_id: null, project_name: null };
+    calls.refuse = "this chat already sees a secret named deploy_key";
+    const sheet = await open();
+    await act(async () => tabs()[1].click());
+    await act(async () => press(row("deploy_key"), ".secret-row-attach.grant"));
+    expect(document.body.textContent).toContain("already sees a secret named deploy_key");
+    expect(sheet.attached).toEqual([]);
   });
 
   it("moves with the arrows, searches on /, and starts a new secret on N", async () => {
@@ -290,18 +389,12 @@ describe("the list", () => {
     expect(document.querySelector(".secret-add #secret-name")).not.toBeNull();
   });
 
-  it("matches a search on the name, the note or where it belongs", () => {
+  it("matches a search on the name, the note or where it is granted", () => {
     const secret = KNOWN as unknown as SecretView;
     expect(matchesSecret(secret, "WIFI")).toBe(true);
     expect(matchesSecret(secret, "home")).toBe(true);
     expect(matchesSecret(secret, "router")).toBe(true);
     expect(matchesSecret(secret, "nas")).toBe(false);
-  });
-
-  it("groups a chat's secret under its project only when the project is a real one", () => {
-    const sessions = { sessions: [{ id: "sess-1", project_id: "scratch" }, { id: "sess-2", project_id: "p1" }], projects: [{ id: "scratch", name: "Router", settings: { ephemeral: true } }, { id: "p1", name: PROJECT, settings: {} }] };
-    const list = [KNOWN, { ...PRINTER, scope_id: "sess-2" }, NAS] as SecretView[];
-    expect(groupByProject(list, sessions as never).map((g) => [g.id, g.secrets.map((s) => s.name)])).toEqual([["p1", ["printer", "nas"]], ["", ["wifi"]]]);
   });
 
   it("reads who used a secret last: a tool in a chat, or on a site", () => {
@@ -448,7 +541,7 @@ describe("the open secret", () => {
     await act(async () => press(pane()!, ".secret-remove"));
     const question = document.querySelector(".dialog")!.textContent!;
     expect(question).toContain(t("secret.remove.used", { n: "2", titles: "Router, Firmware" }));
-    expect(question).toContain(t("secret.remove.where.session", { title: "Router" }));
+    expect(question).toContain(t("secret.remove.where", { places: t("secret.list.session", { title: "Router" }) }));
     expect(question).toContain(t("secret.remove.draft"));
     await act(async () => answer(true));
     expect(document.querySelector('.secret-row[data-secret="wifi"]')).toBeNull();
@@ -492,8 +585,8 @@ describe("on a phone", () => {
 });
 
 describe("in Settings", () => {
-  it("lists every secret, attaches nothing, opens one over the list in a narrow column, and files a new one under a project", async () => {
-    calls.list = { secrets: [KNOWN, ELSEWHERE], projects: [{ id: "p2", name: "Storage" }] };
+  it("lists the bank, attaches nothing, opens one over the list in a narrow column, and keeps a new one with no access", async () => {
+    calls.list = { secrets: [{ ...KNOWN, via: undefined }, ELSEWHERE], projects: [{ id: "p2", name: "Storage" }] };
     let ask = 0;
     const draw = () => root.render(<><ToastHost /><ConfirmHost /><SecretsManager phone={false} requestNew={ask} /></>);
     await act(async () => draw());
@@ -517,8 +610,69 @@ describe("in Settings", () => {
       type("#secret-value", TYPED);
     });
     await act(async () => button(t("secret.save")).click());
-    expect(calls.posted).toEqual([["/api/secrets", { project_id: "p2", scope: "project", name: "backup_key", value: TYPED, note: "" }]]);
+    expect(calls.posted).toEqual([["/api/secrets", { grant: "none", name: "backup_key", value: TYPED, note: "" }]]);
     expect(inPage(TYPED)).toBe(false);
+  });
+
+  it("grants a new one at once to the project or chat picked for it", async () => {
+    calls.list = { secrets: [], projects: [{ id: "p2", name: "Storage" }] };
+    await act(async () => root.render(<><ToastHost /><ConfirmHost /><SecretsManager phone={false} requestNew={1} /></>));
+    await act(async () => {});
+    await act(async () => {
+      type("#secret-name", "backup key");
+      type("#secret-value", TYPED);
+    });
+    await act(async () => press(document, ".secret-add .dropdown-btn"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => document.querySelector<HTMLElement>("[role='option'][data-value='project:p2']")!.click());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => button(t("secret.save")).click());
+    expect(calls.posted).toEqual([["/api/secrets", { grant: "project", project_id: "p2", name: "backup_key", value: TYPED, note: "" }]]);
+  });
+
+  it("grants an open secret to one more place and takes a grant back", async () => {
+    calls.list = { secrets: [{ ...KNOWN, via: undefined, access: [ROUTER, HOME] }], projects: [{ id: "p2", name: "Storage" }] };
+    await act(async () => root.render(<><ToastHost /><ConfirmHost /><SecretsManager phone={false} /></>));
+    await act(async () => {});
+    await act(async () => press(row("wifi"), ".secret-row-open"));
+    expect(row("wifi").querySelector(".secret-where")!.textContent).toBe(`${PROJECT}+1`);
+    const chips = () => Array.from(document.querySelectorAll<HTMLElement>(".secret-access-chip")).map((c) => `${c.dataset.kind}:${c.dataset.target}`);
+    expect(chips()).toEqual(["project:p1", "session:sess-1"]);
+    calls.left = [HOME];
+    await act(async () => press(document.querySelector<HTMLElement>(".secret-access-chip[data-target='sess-1']")!, ".secret-access-x"));
+    expect(calls.deleted).toEqual(["/api/secrets/s0/access/session/sess-1"]);
+    expect(chips()).toEqual(["project:p1"]);
+    // The picker offers what it is not granted to yet: Storage, and the chats the sidebar knows.
+    await act(async () => press(document, ".secret-access-grant .dropdown-btn"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const offered = Array.from(document.querySelectorAll<HTMLElement>("[role='option']")).map((o) => o.dataset.value);
+    expect(offered).toEqual(["", "project:p2", "session:sess-1", "session:sess-9"]);
+    await act(async () => document.querySelector<HTMLElement>("[role='option'][data-value='project:p2']")!.click());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(calls.posted).toEqual([["/api/secrets/s0/access", { kind: "project", target_id: "p2" }]]);
+    expect(chips()).toEqual(["project:p2"]);
+  });
+});
+
+describe("a chip taken off the draft", () => {
+  it("takes back the grant the draft made and removes a secret it made only when nothing else has access", async () => {
+    calls.left = [];
+    await takeBack({ id: "s1", name: "router_admin", scope: "session", fresh: true, granted: { kind: "session", target_id: "sess-1" } });
+    expect(calls.deleted).toEqual(["/api/secrets/s1/access/session/sess-1", "/api/secrets/s1"]);
+    // Granted to a project meanwhile: the draft's grant goes, the secret stays in the bank.
+    calls.deleted = [];
+    calls.left = [HOME];
+    await takeBack({ id: "s1", name: "router_admin", scope: "session", fresh: true, granted: { kind: "session", target_id: "sess-1" } });
+    expect(calls.deleted).toEqual(["/api/secrets/s1/access/session/sess-1"]);
+  });
+
+  it("leaves a bank secret the draft only granted in the bank, and one the chat already had alone", async () => {
+    await takeBack({ id: "s9", name: "deploy_key", scope: "project", fresh: false, granted: { kind: "project", target_id: "p1" } });
+    expect(calls.deleted).toEqual(["/api/secrets/s9/access/project/p1"]);
+    calls.deleted = [];
+    await takeBack({ id: "s0", name: "wifi", scope: "session", fresh: false });
+    expect(calls.deleted).toEqual([]);
+    expect(calls.posted).toEqual([]);
   });
 });
 
@@ -528,7 +682,7 @@ describe("a message with a secret", () => {
     expect(messageBody("hi", { clientMessageId: "c2" })).not.toHaveProperty("secrets");
   });
 
-  it("is drawn as a chip with the name", async () => {
+  it("is drawn as a chip with the name and where its access comes from", async () => {
     await act(async () => root.render(<SecretChip name="router_admin" scope="project" />));
     const chip = host.querySelector(".secret-chip")!;
     expect(chip.textContent).toBe("router_admin");

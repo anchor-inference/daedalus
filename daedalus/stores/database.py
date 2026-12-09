@@ -5235,6 +5235,75 @@ UPDATE projects SET settings = json_set(settings, '$.orchestrator.effort', 'max'
     WHERE json_valid(settings) AND json_extract(settings, '$.orchestrator.effort') = 'xhigh';
 """)
 
+# The operator's secrets become one bank: a secret is stored once and reaches a chat or a project only
+# through a row of ``operator_secret_access``, so the same token is no longer typed again in every chat.
+# Each secret keeps its id and gets one access row to the chat or project it belonged to; a target already
+# gone gets none, and the secret stays in the bank with no access rather than being lost.
+#
+# The value cannot be re-sealed here: its associated data named the scope, the new sealing names only the
+# id and the name, and the key lives in the secrets directory, which the database layer never reads. So
+# ``sealed_for`` keeps the old scope (``kind:id``) of every value still sealed the old way, and
+# ``OperatorSecrets.load`` opens it under that, seals it again under the bank's associated data and
+# clears the column. Nothing else may read or write it.
+#
+# The table is rebuilt to drop the scope and its unique key, and only while it still has the scope: the
+# migration tests of other tables open a database at an older version and run every later migration again,
+# and a second rebuild would copy columns the rebuilt table no longer has. Foreign keys are off for the
+# step, because dropping the old table with them on would cascade into the staff grants, which reference it
+# by name and point at the rebuilt table once it takes that name. The triggers take a deleted chat's or
+# project's access rows away, whichever code path deletes it.
+OPERATOR_SECRETS_BANK_SQL = """
+CREATE TABLE operator_secrets_bank (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    sealed BLOB NOT NULL,
+    sealed_for TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT,
+    last_used_by TEXT NOT NULL DEFAULT '',
+    uses INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO operator_secrets_bank(id, name, note, sealed, sealed_for, created_at, updated_at, last_used_at, last_used_by, uses)
+    SELECT id, name, note, sealed, scope_kind || ':' || scope_id, created_at, updated_at, last_used_at, last_used_by, uses FROM operator_secrets;
+CREATE TABLE operator_secret_access (
+    secret_id TEXT NOT NULL REFERENCES operator_secrets(id) ON DELETE CASCADE,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('session', 'project')),
+    target_id TEXT NOT NULL,
+    granted_at TEXT NOT NULL,
+    granted_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (secret_id, target_kind, target_id)
+);
+INSERT INTO operator_secret_access(secret_id, target_kind, target_id, granted_at, granted_by)
+    SELECT id, scope_kind, scope_id, created_at, 'bank migration' FROM operator_secrets
+    WHERE (scope_kind = 'session' AND scope_id IN (SELECT id FROM sessions))
+       OR (scope_kind = 'project' AND scope_id IN (SELECT id FROM projects));
+DROP TABLE operator_secrets;
+ALTER TABLE operator_secrets_bank RENAME TO operator_secrets;
+"""
+OPERATOR_SECRET_ACCESS_SQL = """
+CREATE INDEX IF NOT EXISTS operator_secret_access_by_target ON operator_secret_access(target_kind, target_id);
+CREATE TRIGGER IF NOT EXISTS operator_secret_access_session_gone AFTER DELETE ON sessions BEGIN
+    DELETE FROM operator_secret_access WHERE target_kind = 'session' AND target_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS operator_secret_access_project_gone AFTER DELETE ON projects BEGIN
+    DELETE FROM operator_secret_access WHERE target_kind = 'project' AND target_id = OLD.id;
+END;
+"""
+
+
+async def _operator_secrets_bank(conn: aiosqlite.Connection) -> None:
+    columns = {row[1] for row in await (await conn.execute("PRAGMA table_info(operator_secrets)")).fetchall()}
+    if "scope_kind" in columns:
+        for statement in _statements(OPERATOR_SECRETS_BANK_SQL):
+            await conn.execute(statement)
+    for statement in _statements(OPERATOR_SECRET_ACCESS_SQL):
+        await conn.execute(statement)
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _operator_secrets_bank, foreign_keys_off=True))
+
 # Groups in the sidebar (stores/sidebar_groups.py): a named, coloured place for projects and chats of one
 # theme. What a group holds is keyed by project, a chat by its scratch project, as a pin is: the primary
 # key keeps an item in one group at most, and the foreign key takes it out when the project goes. A

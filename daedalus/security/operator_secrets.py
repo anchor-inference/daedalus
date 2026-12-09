@@ -1,9 +1,11 @@
 """Secrets the operator hands the agent to use without reading: a router's password, an API key for one job.
 
 The operator types a value once in the app (or sends ``/secret`` in Telegram) under a name such as
-``router_admin``, for one chat or for a whole project. From then on the agent knows the name, the
-operator's note and a placeholder, ``«secret:router_admin»`` — never the value. The value reaches only
-the places that act on it:
+``router_admin``. Secrets are one bank: each is stored once and reaches a chat or a project only where
+the operator granted it (a project's grant reaches every chat of the project), so the same token is not
+typed again for every chat. A chat that may use one knows the name, the operator's note and a
+placeholder, ``«secret:router_admin»`` — never the value. The value reaches only the places that act on
+it:
 
 * a tool argument: the host puts the value in place of the placeholder on the way out, in the browser's
   typing and in MCP calls (:meth:`OperatorSecrets.substitute`);
@@ -46,7 +48,8 @@ PLACEHOLDER_RE = re.compile(r"«secret:([a-z][a-z0-9_]{0,47})»")
 LOOSE_PLACEHOLDER_RE = re.compile(r"\s*[\"'`]?\s*«secret:([a-z][a-z0-9_]{0,47})»\s*[\"'`]?\s*")
 """An argument that is the placeholder and nothing else, however the model quoted it."""
 ENV_PREFIX = "DAEDALUS_SECRET_"
-SCOPES = ("session", "project")
+TARGETS = ("session", "project")
+"""What a secret can be granted to: a chat, or a project and with it every chat of the project."""
 MAX_VALUE = 16_384
 """A password, a key, a short certificate. Anything larger is a file, and files go through the workspace."""
 MAX_NOTE = 500
@@ -105,11 +108,22 @@ def normalise_name(raw: str) -> str:
 
 
 @dataclass(slots=True)
+class Access:
+    """One grant of a bank secret: to a chat (``session``) or to a project."""
+
+    kind: str
+    id: str
+    granted_at: str
+    granted_by: str = ""
+
+    def public(self) -> dict[str, str]:
+        return {"kind": self.kind, "id": self.id, "granted_at": self.granted_at}
+
+
+@dataclass(slots=True)
 class Secret:
     id: str
     name: str
-    scope_kind: str
-    scope_id: str
     note: str
     created_at: str
     updated_at: str
@@ -118,6 +132,8 @@ class Secret:
     uses: int = 0
     value: str | None = field(default=None, repr=False)
     """None when the value could not be opened: the key file was replaced or the row was damaged."""
+    access: dict[tuple[str, str], Access] = field(default_factory=dict)
+    """Where it is granted, by ``(kind, id)``. Empty is a secret in the bank that nothing may use yet."""
 
     @property
     def placeholder(self) -> str:
@@ -130,9 +146,10 @@ class Secret:
     def public(self) -> dict[str, Any]:
         """What the app is shown: everything but the value."""
         return {
-            "id": self.id, "name": self.name, "scope": self.scope_kind, "scope_id": self.scope_id, "note": self.note,
-            "placeholder": self.placeholder, "env": self.env, "created_at": self.created_at, "updated_at": self.updated_at,
-            "last_used_at": self.last_used_at, "last_used_by": self.last_used_by, "uses": self.uses, "readable": self.value is not None,
+            "id": self.id, "name": self.name, "note": self.note, "placeholder": self.placeholder, "env": self.env,
+            "created_at": self.created_at, "updated_at": self.updated_at, "last_used_at": self.last_used_at, "last_used_by": self.last_used_by,
+            "uses": self.uses, "readable": self.value is not None,
+            "access": [grant.public() for grant in sorted(self.access.values(), key=lambda grant: (grant.granted_at, grant.kind, grant.id))],
         }
 
 
@@ -188,8 +205,14 @@ def load_key(path: Path) -> bytes:
     return key
 
 
-def _aad(secret_id: str, scope_kind: str, scope_id: str, name: str) -> bytes:
-    return "\0".join((secret_id, scope_kind, scope_id, name)).encode("utf-8")
+def _aad(*parts: str) -> bytes:
+    return "\0".join(parts).encode("utf-8")
+
+
+def _secret_aad(secret_id: str, name: str) -> bytes:
+    """A bank secret's associated data: its id and its name, never where it is granted, so a grant or a
+    revoke leaves the sealing alone while a value copied onto another row still does not open."""
+    return _aad(secret_id, "bank", name)
 
 
 def _now() -> str:
@@ -243,31 +266,52 @@ class OperatorSecrets:
             self._aead = AESGCM(load_key(self.key_path))
         return self._aead
 
-    def seal(self, secret_id: str, scope_kind: str, scope_id: str, name: str, value: str) -> bytes:
+    def _seal(self, aad: bytes, value: str) -> bytes:
         nonce = secrets.token_bytes(12)
-        return nonce + self._cipher().encrypt(nonce, value.encode("utf-8"), _aad(secret_id, scope_kind, scope_id, name))
+        return nonce + self._cipher().encrypt(nonce, value.encode("utf-8"), aad)
 
-    def open_sealed(self, secret_id: str, scope_kind: str, scope_id: str, name: str, sealed: bytes) -> str | None:
+    def _open(self, aad: bytes, sealed: bytes, name: str) -> str | None:
         try:
-            return self._cipher().decrypt(sealed[:12], sealed[12:], _aad(secret_id, scope_kind, scope_id, name)).decode("utf-8")
+            return self._cipher().decrypt(sealed[:12], sealed[12:], aad).decode("utf-8")
         except Exception:  # noqa: BLE001 — a value that does not open is shown as unreadable, never as a crash
             logger.warning("operator secret %s could not be opened", name)
             return None
 
+    def seal(self, secret_id: str, name: str, value: str) -> bytes:
+        return self._seal(_secret_aad(secret_id, name), value)
+
+    def open_sealed(self, secret_id: str, name: str, sealed: bytes) -> str | None:
+        return self._open(_secret_aad(secret_id, name), sealed, name)
+
     async def load(self) -> None:
-        """Open every stored value. A secret whose chat or project is gone goes with it."""
-        await self.db.execute("DELETE FROM operator_secrets WHERE scope_kind = 'session' AND scope_id NOT IN (SELECT id FROM sessions)")
-        await self.db.execute("DELETE FROM operator_secrets WHERE scope_kind = 'project' AND scope_id NOT IN (SELECT id FROM projects)")
+        """Open every stored value, and read where each is granted.
+
+        A value still sealed for the chat or project it belonged to before the bank (``sealed_for``, which
+        the migration filled because it cannot reach the key) is opened under that, sealed again under the
+        bank's associated data and the column cleared, one row at a time: a start cut short leaves the rest
+        for the next one. A value that does not open under it either stays marked and unreadable until the
+        operator gives it a new value."""
         rows = await self.db.fetchall("SELECT * FROM operator_secrets")
         self._by_id = {}
         for row in rows:
             secret = Secret(
-                id=row["id"], name=row["name"], scope_kind=row["scope_kind"], scope_id=row["scope_id"], note=row["note"],
-                created_at=row["created_at"], updated_at=row["updated_at"], last_used_at=row["last_used_at"],
-                last_used_by=row["last_used_by"], uses=int(row["uses"] or 0),
+                id=row["id"], name=row["name"], note=row["note"], created_at=row["created_at"], updated_at=row["updated_at"],
+                last_used_at=row["last_used_at"], last_used_by=row["last_used_by"], uses=int(row["uses"] or 0),
             )
-            secret.value = self.open_sealed(secret.id, secret.scope_kind, secret.scope_id, secret.name, bytes(row["sealed"]))
+            sealed = bytes(row["sealed"])
+            if row["sealed_for"]:
+                kind, _, scope_id = str(row["sealed_for"]).partition(":")
+                secret.value = self._open(_aad(secret.id, kind, scope_id, secret.name), sealed, secret.name)
+                if secret.value is not None:
+                    await self.db.execute(
+                        "UPDATE operator_secrets SET sealed = ?, sealed_for = NULL WHERE id = ?", (self.seal(secret.id, secret.name, secret.value), secret.id),
+                    )
+            else:
+                secret.value = self.open_sealed(secret.id, secret.name, sealed)
             self._by_id[secret.id] = secret
+        for row in await self.db.fetchall("SELECT * FROM operator_secret_access"):
+            if (owner := self._by_id.get(row["secret_id"])) is not None:
+                owner.access[(row["target_kind"], row["target_id"])] = Access(row["target_kind"], row["target_id"], row["granted_at"], row["granted_by"])
         self._grants = {}
         for row in await self.db.fetchall("SELECT secret_id, staff_id FROM operator_secret_grants"):
             self._grants.setdefault(row["staff_id"], set()).add(row["secret_id"])
@@ -317,47 +361,127 @@ class OperatorSecrets:
             logger.warning("could not write the operator secrets' files", exc_info=True)
 
     def _file_of(self, secret: Secret) -> Path:
+        """A folder per secret rather than per chat or project: the sandbox binds exactly the folders of
+        the secrets a session may use, and a secret granted to several places is one file, not several."""
         assert self.files_dir is not None
-        return self.files_dir / f"{secret.scope_kind}-{secret.scope_id}" / secret.name
+        return self.files_dir / secret.id / secret.name
 
-    async def put(self, scope_kind: str, scope_id: str, name: str, value: str, note: str = "") -> Secret:
-        """Store a value under a name in a scope. The same name in the same scope is replaced: that is how a
-        changed password is handed over again."""
-        if scope_kind not in SCOPES or not scope_id:
-            raise SecretError("a secret belongs to a chat or to a project")
-        name = normalise_name(name)
+    @staticmethod
+    def _checked_value(value: str) -> None:
         if not isinstance(value, str) or not value.strip():
             raise SecretError("the value is empty")
         if len(value) > MAX_VALUE:
             raise SecretError(f"a value is at most {MAX_VALUE} characters; put larger material in a file")
-        note = str(note or "").strip()[:MAX_NOTE]
+
+    def granted_to(self, kind: str, target_id: str) -> list[Secret]:
+        """The secrets granted to this chat or project itself (not those it reaches through its project)."""
+        return sorted((s for s in self._by_id.values() if (kind, target_id) in s.access), key=lambda s: s.name)
+
+    def _clash(self, secret_id: str, name: str, kind: str, target_id: str) -> None:
+        """Refuse a grant (or a rename) that would put two secrets under one name in one chat or project.
+
+        Only the same target is a clash: a chat's own secret and its project's of the same name are allowed,
+        because the chat's wins there (:meth:`_choose`), so no session ever sees two values under one name."""
+        if any(other.id != secret_id and other.name == name for other in self.granted_to(kind, target_id)):
+            where = "this chat" if kind == "session" else "this project"
+            raise SecretError(f"{where} already has a secret named {name}; rename one of them or take the other one's access away first")
+
+    async def create(self, name: str, value: str, note: str = "", *, grant: tuple[str, str] | None = None, by: str = "") -> Secret:
+        """Put a new secret in the bank, granted to ``grant`` (``(kind, id)``) or to nothing yet."""
+        name = normalise_name(name)
+        self._checked_value(value)
+        if grant is not None:
+            if grant[0] not in TARGETS or not grant[1]:
+                raise SecretError("a secret is granted to a chat or to a project")
+            self._clash("", name, *grant)
         now = _now()
-        existing = next((s for s in self._by_id.values() if (s.scope_kind, s.scope_id, s.name) == (scope_kind, scope_id, name)), None)
-        secret_id = existing.id if existing is not None else secrets.token_hex(8)
-        sealed = self.seal(secret_id, scope_kind, scope_id, name, value)
-        if existing is not None:
-            if existing.value and existing.value != value:
-                self._retired[existing.value] = existing.placeholder
-            await self.db.execute(
-                "UPDATE operator_secrets SET sealed = ?, note = ?, updated_at = ? WHERE id = ?", (sealed, note, now, secret_id),
+        secret = Secret(id=secrets.token_hex(8), name=name, note=str(note or "").strip()[:MAX_NOTE], created_at=now, updated_at=now, value=value)
+        async with self.db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO operator_secrets(id, name, note, sealed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (secret.id, name, secret.note, self.seal(secret.id, name, value), now, now),
             )
-            existing.value, existing.note, existing.updated_at = value, note, now
-            secret = existing
-        else:
-            await self.db.execute(
-                "INSERT INTO operator_secrets(id, name, scope_kind, scope_id, note, sealed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (secret_id, name, scope_kind, scope_id, note, sealed, now, now),
-            )
-            secret = Secret(id=secret_id, name=name, scope_kind=scope_kind, scope_id=scope_id, note=note, created_at=now, updated_at=now, value=value)
-            self._by_id[secret_id] = secret
+            if grant is not None:
+                await conn.execute(
+                    "INSERT INTO operator_secret_access(secret_id, target_kind, target_id, granted_at, granted_by) VALUES (?, ?, ?, ?, ?)",
+                    (secret.id, grant[0], grant[1], now, by[:64]),
+                )
+        if grant is not None:
+            secret.access[grant] = Access(grant[0], grant[1], now, by[:64])
+        self._by_id[secret.id] = secret
         self._refresh()
         return secret
+
+    async def put(self, kind: str, target_id: str, name: str, value: str, note: str = "", *, by: str = "") -> Secret:
+        """Hand a value to a chat or a project under a name. When a secret of that name is already granted
+        to it, its value is replaced: that is how a changed password is handed over again. Otherwise a new
+        bank secret is made and granted there."""
+        if kind not in TARGETS or not target_id:
+            raise SecretError("a secret is granted to a chat or to a project")
+        name = normalise_name(name)
+        self._checked_value(value)
+        existing = next((s for s in self.granted_to(kind, target_id) if s.name == name), None)
+        if existing is None:
+            return await self.create(name, value, note, grant=(kind, target_id), by=by)
+        note = str(note or "").strip()[:MAX_NOTE]
+        now = _now()
+        if existing.value and existing.value != value:
+            self._retired[existing.value] = existing.placeholder
+        await self.db.execute(
+            "UPDATE operator_secrets SET sealed = ?, sealed_for = NULL, note = ?, updated_at = ? WHERE id = ?",
+            (self.seal(existing.id, name, value), note, now, existing.id),
+        )
+        existing.value, existing.note, existing.updated_at = value, note, now
+        self._refresh()
+        return existing
+
+    async def grant_access(self, secret_id: str, kind: str, target_id: str, *, by: str = "") -> Secret | None:
+        """Let a chat or a project use a bank secret. Granting it again where it already is changes nothing;
+        None when there is no such secret."""
+        secret = self._by_id.get(secret_id)
+        if secret is None:
+            return None
+        if kind not in TARGETS or not target_id:
+            raise SecretError("a secret is granted to a chat or to a project")
+        if (kind, target_id) in secret.access:
+            return secret
+        self._clash(secret.id, secret.name, kind, target_id)
+        now = _now()
+        await self.db.execute(
+            "INSERT OR IGNORE INTO operator_secret_access(secret_id, target_kind, target_id, granted_at, granted_by) VALUES (?, ?, ?, ?, ?)",
+            (secret_id, kind, target_id, now, by[:64]),
+        )
+        secret.access[(kind, target_id)] = Access(kind, target_id, now, by[:64])
+        self._refresh()
+        return secret
+
+    async def revoke_access(self, secret_id: str, kind: str, target_id: str) -> Secret | None:
+        """Take a grant back. The secret stays in the bank, with whatever access is left."""
+        secret = self._by_id.get(secret_id)
+        if secret is None:
+            return None
+        await self.db.execute(
+            "DELETE FROM operator_secret_access WHERE secret_id = ? AND target_kind = ? AND target_id = ?", (secret_id, kind, target_id),
+        )
+        if secret.access.pop((kind, target_id), None) is not None:
+            self._refresh()
+        return secret
+
+    def forget_target(self, kind: str, target_id: str) -> None:
+        """A chat or a project is gone: its grants go from memory as the database's triggers took its rows.
+        The secrets stay in the bank."""
+        changed = False
+        for secret in self._by_id.values():
+            changed = secret.access.pop((kind, target_id), None) is not None or changed
+        if changed:
+            self._refresh()
 
     async def delete(self, secret_id: str) -> bool:
         secret = self._by_id.pop(secret_id, None)
         if secret is None:
             return False
         await self.db.execute("DELETE FROM operator_secret_grants WHERE secret_id = ?", (secret_id,))
+        await self.db.execute("DELETE FROM operator_secret_access WHERE secret_id = ?", (secret_id,))
         await self.db.execute("DELETE FROM operator_secrets WHERE id = ?", (secret_id,))
         for granted in self._grants.values():
             granted.discard(secret_id)
@@ -380,15 +504,11 @@ class OperatorSecrets:
         if secret is None:
             return None
         new_name = normalise_name(name) if name is not None else secret.name
-        if new_name != secret.name and any(
-            other.id != secret.id and (other.scope_kind, other.scope_id, other.name) == (secret.scope_kind, secret.scope_id, new_name) for other in self._by_id.values()
-        ):
-            raise SecretError(f"there is already a secret named {new_name} here")
+        if new_name != secret.name:
+            for kind, target_id in secret.access:
+                self._clash(secret.id, new_name, kind, target_id)
         if value is not None:
-            if not isinstance(value, str) or not value.strip():
-                raise SecretError("the value is empty")
-            if len(value) > MAX_VALUE:
-                raise SecretError(f"a value is at most {MAX_VALUE} characters; put larger material in a file")
+            self._checked_value(value)
         new_value = value if value is not None else secret.value
         new_note = str(note).strip()[:MAX_NOTE] if note is not None else secret.note
         changed = [field for field, differs in (("name", new_name != secret.name), ("value", new_value != secret.value), ("note", new_note != secret.note)) if differs]
@@ -398,9 +518,9 @@ class OperatorSecrets:
             # Re-sealing needs the value, and a value that does not open cannot be carried to a new name.
             raise SecretError("this secret's value cannot be opened; give it a new value first")
         now = _now()
-        sealed = self.seal(secret.id, secret.scope_kind, secret.scope_id, new_name, new_value)
+        sealed = self.seal(secret.id, new_name, new_value)
         await self.db.execute(
-            "UPDATE operator_secrets SET name = ?, sealed = ?, note = ?, updated_at = ? WHERE id = ?", (new_name, sealed, new_note, now, secret.id),
+            "UPDATE operator_secrets SET name = ?, sealed = ?, sealed_for = NULL, note = ?, updated_at = ? WHERE id = ?", (new_name, sealed, new_note, now, secret.id),
         )
         if "value" in changed and secret.value:
             self._retired[secret.value] = placeholder(new_name)
@@ -434,29 +554,34 @@ class OperatorSecrets:
         return [dict(row) for row in rows]
 
     async def references(self, secret: Secret, limit: int = 5) -> tuple[int, list[dict[str, str]]]:
-        """The conversations in the secret's scope whose history names its placeholder: where removing it
-        would leave a message pointing at nothing. ``(how many, the first few as id and title)``.
+        """The conversations the secret is granted to (directly or through their project) whose history
+        names its placeholder: where removing it would leave a message pointing at nothing. ``(how many,
+        the first few as id and title)``. Only where it is granted, because another secret may go by the
+        same name elsewhere.
 
         Read from the stored messages on demand — the operator is about to remove it — rather than kept as a
         count on every list: a chat's history is the one record that already says it, and a counter beside
         it would drift the moment a conversation was cleared or forked."""
-        if secret.scope_kind == "session":
-            where, argument = "s.id = ?", secret.scope_id
-        else:
-            where, argument = "s.project_id = ?", secret.scope_id
+        chats = [target_id for kind, target_id in secret.access if kind == "session"]
+        projects = [target_id for kind, target_id in secret.access if kind == "project"]
+        if not chats and not projects:
+            return 0, []
+        where = " OR ".join(
+            [f"s.id IN ({', '.join('?' * len(chats))})"] * bool(chats) + [f"s.project_id IN ({', '.join('?' * len(projects))})"] * bool(projects),
+        )
         rows = await self.db.fetchall(
-            f"SELECT s.id, s.title FROM sessions AS s WHERE {where} AND EXISTS "  # noqa: S608 — the two clauses are fixed text
+            f"SELECT s.id, s.title FROM sessions AS s WHERE ({where}) AND EXISTS "  # noqa: S608 — the clauses are fixed text and placeholders
             "(SELECT 1 FROM session_messages AS m WHERE m.session_id = s.id AND instr(m.message, ?) > 0) ORDER BY s.last_message_at DESC",
-            (argument, secret.placeholder),
+            (*chats, *projects, secret.placeholder),
         )
         return len(rows), [{"id": row["id"], "title": row["title"] or ""} for row in rows[:limit]]
 
     def get(self, secret_id: str) -> Secret | None:
         return self._by_id.get(secret_id)
 
-    def listed(self, *, scope_kind: str | None = None, scope_id: str | None = None) -> list[Secret]:
-        items = [s for s in self._by_id.values() if (scope_kind is None or s.scope_kind == scope_kind) and (scope_id is None or s.scope_id == scope_id)]
-        return sorted(items, key=lambda s: (s.scope_kind, s.scope_id, s.name))
+    def listed(self) -> list[Secret]:
+        """The whole bank."""
+        return sorted(self._by_id.values(), key=lambda s: (s.name, s.created_at, s.id))
 
     def hold_back(self, session_id: str, held: bool) -> None:
         """Keep a session from its secrets for the length of a turn (a guest's: :mod:`daedalus.host.guest_turns`).
@@ -474,9 +599,13 @@ class OperatorSecrets:
         return session_id in self._held_back
 
     def available(self, session_id: str, project_id: str | None = None) -> list[Secret]:
-        """The secrets a session may use: its own, its project's, and — for a staff member's session — what its
-        coordinator handed it. A chat's own secret wins over a project's of the same name: the operator said
-        it closer to the work."""
+        """The secrets a session may use: those granted to it, those granted to its project, and — for a staff
+        member's session — what its coordinator handed it. One name is one secret: a secret granted to the chat
+        wins over its project's of the same name, as the operator said it closer to the work."""
+        return [secret for secret, _via in self.reach(session_id, project_id)]
+
+    def reach(self, session_id: str, project_id: str | None = None) -> list[tuple[Secret, str]]:
+        """:meth:`available` with how each is reached: ``session`` (granted to the chat), ``project`` or ``staff``."""
         if session_id in self._held_back:
             return []
         project = project_id if project_id is not None else self.project_of(session_id)
@@ -486,18 +615,28 @@ class OperatorSecrets:
     def for_staff(self, staff_id: str, project_id: str) -> list[Secret]:
         """What a staff member that is a coding CLI rather than a session may use: the project's secrets and
         the ones handed to it."""
-        return self._choose(None, project_id, self._grants.get(staff_id, set()))
+        return [secret for secret, _via in self._choose(None, project_id, self._grants.get(staff_id, set()))]
 
-    def _choose(self, session_id: str | None, project_id: str | None, granted: set[str]) -> list[Secret]:
-        chosen: dict[str, Secret] = {}
+    _CLOSENESS = {"session": 0, "staff": 1, "project": 2}
+    """Which grant wins a name: the chat's own, then a coordinator's hand-over, then the project's."""
+
+    def _choose(self, session_id: str | None, project_id: str | None, granted: set[str]) -> list[tuple[Secret, str]]:
+        chosen: dict[str, tuple[Secret, str]] = {}
         for secret in self._by_id.values():
             if secret.value is None:
                 continue
-            if (secret.scope_kind == "session" and secret.scope_id == session_id) or secret.id in granted:
-                chosen[secret.name] = secret
-            elif secret.scope_kind == "project" and project_id and secret.scope_id == project_id:
-                chosen.setdefault(secret.name, secret)
-        return sorted(chosen.values(), key=lambda s: s.name)
+            if session_id and ("session", session_id) in secret.access:
+                via = "session"
+            elif secret.id in granted:
+                via = "staff"
+            elif project_id and ("project", project_id) in secret.access:
+                via = "project"
+            else:
+                continue
+            held = chosen.get(secret.name)
+            if held is None or self._CLOSENESS[via] < self._CLOSENESS[held[1]]:
+                chosen[secret.name] = (secret, via)
+        return sorted(chosen.values(), key=lambda item: item[0].name)
 
     async def grant(self, names: Iterable[str], *, from_session: str, staff_id: str, project_id: str | None = None) -> tuple[list[Secret], list[str]]:
         """A coordinator hands secrets it may use to a staff member, by name. ``(handed, unknown names)``; with
@@ -593,7 +732,7 @@ class OperatorSecrets:
         return env
 
     def scope_dirs(self, session_id: str) -> list[Path]:
-        """The file folders a session's sandbox may see: the folder of each scope it draws a secret from."""
+        """The file folders a session's sandbox may see: the folder of each secret it may use."""
         if self.files_dir is None:
             return []
         return sorted({self._file_of(s).parent for s in self.available(session_id)})
@@ -640,7 +779,7 @@ class OperatorSecrets:
     # -- saved sign-ins ------------------------------------------------------------------------
 
     def _open_login(self, login_id: str, site: str, sealed: bytes) -> tuple[str | None, str | None]:
-        opened = self.open_sealed(login_id, "login", site, "login", sealed)
+        opened = self._open(_aad(login_id, "login", site, "login"), sealed, f"login:{site}")
         if opened is None:
             return None, None
         try:
@@ -664,7 +803,7 @@ class OperatorSecrets:
         now = _now()
         existing = self._logins.get(site)
         login_id = existing.id if existing is not None else secrets.token_hex(8)
-        sealed = self.seal(login_id, "login", site, "login", json.dumps({"username": username, "password": password}, ensure_ascii=False))
+        sealed = self._seal(_aad(login_id, "login", site, "login"), json.dumps({"username": username, "password": password}, ensure_ascii=False))
         if existing is not None:
             if existing.password and existing.password != password:
                 self._retired[existing.password] = login_placeholder(site)
@@ -797,15 +936,20 @@ def staff_section(handed: list[Secret], *, mid_launch: bool = False, live_variab
     return "\n".join(lines)
 
 
-ATTACHMENT_PREFIX = "[The operator attached a secret for "
+ATTACHMENT_PREFIX = "[The operator attached a secret "
+"""Short enough to also match the lines written before the bank (``… a secret for this chat: …``), which
+stay in the stored history and must still be left out of what the app draws."""
+
+_VIA_WORDS = {"session": "granted to this chat", "project": "granted to this project", "staff": "handed to you"}
 
 
-def attachment_text(secret: Secret) -> str:
-    """The line a message carries in place of a secret the operator attached to it. The app draws a chip
-    from the message's names instead and leaves these lines out."""
+def attachment_text(secret: Secret, via: str) -> str:
+    """The line a message carries in place of a secret the operator attached to it, saying where the chat's
+    access to it comes from (``via`` as :meth:`OperatorSecrets.reach` gives it). The app draws a chip from
+    the message's names instead and leaves these lines out."""
     note = f" Note: {secret.note.rstrip('.')}." if secret.note else ""
-    scope = "this chat" if secret.scope_kind == "session" else "this project"
-    return f"{ATTACHMENT_PREFIX}{scope}: {secret.placeholder} (shell: ${secret.env}).{note} The value is not shown to you; use it by its placeholder.]"
+    where = _VIA_WORDS.get(via, "granted to this chat")
+    return f"{ATTACHMENT_PREFIX}{where}: {secret.placeholder} (shell: ${secret.env}).{note} The value is not shown to you; use it by its placeholder.]"
 
 
 def without_attachment_lines(text: str) -> str:
@@ -826,6 +970,6 @@ def shared() -> OperatorSecrets | None:
 
 
 __all__ = [
-    "ATTACHMENT_PREFIX", "ENV_PREFIX", "ENV_SCRIPT", "ENV_SCRIPT_FILE", "LAUNCH_FILE_PREFIX", "NAME_RE", "PLACEHOLDER_RE", "OperatorSecrets", "SavedLogin", "Secret", "SecretError", "attachment_text",
+    "ATTACHMENT_PREFIX", "ENV_PREFIX", "ENV_SCRIPT", "ENV_SCRIPT_FILE", "LAUNCH_FILE_PREFIX", "NAME_RE", "PLACEHOLDER_RE", "TARGETS", "Access", "OperatorSecrets", "SavedLogin", "Secret", "SecretError", "attachment_text",
     "env_name", "install", "load_key", "login_placeholder", "normalise_name", "placeholder", "prompt_section", "shared", "staff_section", "without_attachment_lines",
 ]

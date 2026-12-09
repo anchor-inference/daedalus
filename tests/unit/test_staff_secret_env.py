@@ -20,7 +20,7 @@ from tests.unit.test_harness_claude import spec
 
 
 def _secret(name: str = "router_admin", value: str = "v-1", note: str = "") -> Secret:
-    return Secret(id="s1", name=name, scope_kind="project", scope_id="p1", note=note, created_at="", updated_at="", value=value)
+    return Secret(id="s1", name=name, note=note, created_at="", updated_at="", value=value)
 
 
 def test_a_member_told_mid_launch_is_told_only_what_its_environment_has() -> None:

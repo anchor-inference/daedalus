@@ -1489,11 +1489,15 @@ shows nothing, and a check can search for it to prove the list never carried it.
 
 
 class FakeSecrets:
-    """The host's secrets routes over a list held here, values included, as the host keeps them.
+    """The host's bank of secrets over a list held here, values included, as the host keeps them.
 
     Settings → Security and the composer's Secret sheet read the list; the reveal answers the stored
-    value, a list never does; the usage answers the conversations and the trail a check seeds. Empty unless a check seeds it (``check_secrets_manage.py``), so every
-    other run draws the screens with no secret at all. ``revealed`` records who asked for a value.
+    value, a list never does; the usage answers the conversations and the trail a check seeds. A secret
+    is granted to chats and projects (``access``); a chat's list says how the chat reaches each one it may
+    use (``via``), a grant to the chat winning over its project's secret of the same name, as the host's
+    does, and a grant that would show one place two secrets under one name is refused with 409. Empty
+    unless a check seeds it (``check_secrets_manage.py``), so every other run draws the screens with no
+    secret at all. ``revealed`` records who asked for a value.
     """
 
     def __init__(self) -> None:
@@ -1508,18 +1512,41 @@ class FakeSecrets:
         self.project: dict | None = None
         self.projects: list[dict] = []
         self.logins: list[dict] = []
+        self.titles: dict[tuple[str, str], str] = {}
 
-    def seed(self, name: str, *, scope: str = "session", scope_id: str = "", scope_title: str = "", note: str = "",
+    def seed(self, name: str, *, access: list[tuple[str, str, str]] | None = None, note: str = "",
              value: str = FAKE_SECRET_VALUE, used: str | None = None, uses: int = 0, by: str = "") -> dict:
-        row = {"id": f"s{len(self.values) + 1}", "name": name, "scope": scope, "scope_id": scope_id or self.chat, "scope_title": scope_title, "note": note,
+        """A secret of the bank. ``access`` is its grants as ``(kind, id, title)``; left out, it is
+        granted to the open chat alone; ``[]`` is a secret in the bank that nothing may use yet."""
+        granted = [("session", self.chat, "")] if access is None else access
+        row = {"id": f"s{len(self.values) + 1}", "name": name, "note": note, "access": [],
                "placeholder": f"«secret:{name}»", "env": "DAEDALUS_SECRET_" + name.upper(), "created_at": "2026-10-28T09:00:00Z",
                "updated_at": "2026-11-03T18:20:00Z", "last_used_at": used, "last_used_by": by, "uses": uses, "readable": True}
+        for kind, target, title in granted:
+            if title:
+                self.titles[(kind, target)] = title
+            row["access"].append(self._grant(kind, target))
         self.items.append(row)
         self.values[row["id"]] = value
         return row
 
-    def _here(self, row: dict) -> bool:
-        return (row["scope"] == "session" and row["scope_id"] == self.chat) or (row["scope"] == "project" and self.project is not None and row["scope_id"] == self.project["id"])
+    def _grant(self, kind: str, target: str) -> dict:
+        projects = {p["id"]: p["name"] for p in [*self.projects, *([self.project] if self.project else [])]}
+        title = self.titles.get((kind, target)) or (projects.get(target) if kind == "project" else None) or target
+        return {"kind": kind, "id": target, "title": title, "granted_at": "2026-11-03T18:20:00Z"}
+
+    def _granted(self, row: dict, kind: str, target: str | None) -> bool:
+        return target is not None and any(a["kind"] == kind and a["id"] == target for a in row["access"])
+
+    def _via(self, row: dict) -> str | None:
+        """How the open chat reaches a secret: its own grant, or its project's when no grant to the chat
+        of the same name shadows it."""
+        if self._granted(row, "session", self.chat):
+            return "session"
+        project = self.project["id"] if self.project else None
+        if self._granted(row, "project", project) and not any(other is not row and other["name"] == row["name"] and self._granted(other, "session", self.chat) for other in self.items):
+            return "project"
+        return None
 
     def answer(self, method: str, path: str, body: object, session_id: str) -> tuple[int, object] | None:
         method = method.upper()
@@ -1527,19 +1554,43 @@ class FakeSecrets:
         data = body if isinstance(body, dict) else {}
         if path == "/api/secrets" and method == "GET":
             if session_id:
-                return 200, {"secrets": [r for r in self.items if self._here(r)], "others": [r for r in self.items if not self._here(r)],
+                mine = [{**r, "via": via} for r in self.items if (via := self._via(r))]
+                ids = {r["id"] for r in mine}
+                return 200, {"secrets": mine, "others": [r for r in self.items if r["id"] not in ids],
                              "project_id": self.project["id"] if self.project else None, "project_name": self.project["name"] if self.project else None}
             return 200, {"secrets": self.items, "logins": self.logins, "projects": self.projects}
         if path == "/api/secrets" and method == "POST":
-            scope = str(data.get("scope") or "session")
-            scope_id = str(data.get("project_id") or (self.project["id"] if scope == "project" and self.project else data.get("session_id") or self.chat))
-            row = self.seed(str(data.get("name")), scope=scope, scope_id=scope_id, note=str(data.get("note") or ""), value=str(data.get("value") or ""))
-            return 200, row
+            grant, name = str(data.get("grant") or "none"), str(data.get("name"))
+            target = None
+            if grant == "session":
+                target = str(data.get("session_id") or self.chat)
+            elif grant == "project":
+                target = str(data.get("project_id") or (self.project["id"] if self.project else ""))
+            same = next((r for r in self.items if target and r["name"] == name and self._granted(r, grant, target)), None)
+            if same is not None:
+                # The place already has a secret of this name: its value is replaced, as the host does.
+                self.values[same["id"]] = str(data.get("value") or "")
+                same["note"] = str(data.get("note") or "")
+                return 200, {**same, "replaced": True}
+            row = self.seed(name, access=[(grant, target, "")] if target else [], note=str(data.get("note") or ""), value=str(data.get("value") or ""))
+            return 200, {**row, "replaced": False}
         row = next((r for r in self.items if len(parts) >= 4 and r["id"] == parts[3]), None)
         if len(parts) == 5 and parts[2:4] == ["secrets", "logins"]:
             return None
         if row is None:
             return (404, {"detail": "no such secret"}) if len(parts) >= 4 else None
+        if len(parts) == 5 and parts[4] == "access" and method == "GET":
+            return 200, {"access": row["access"]}
+        if len(parts) == 5 and parts[4] == "access" and method == "POST":
+            kind, target = str(data.get("kind") or ""), str(data.get("target_id") or "")
+            if any(other is not row and other["name"] == row["name"] and self._granted(other, kind, target) for other in self.items):
+                return 409, {"detail": f"{'this chat' if kind == 'session' else 'that project'} already has a secret named {row['name']}"}
+            if not self._granted(row, kind, target):
+                row["access"].append(self._grant(kind, target))
+            return 200, row
+        if len(parts) == 7 and parts[4] == "access" and method == "DELETE":
+            row["access"] = [a for a in row["access"] if (a["kind"], a["id"]) != (parts[5], parts[6])]
+            return 200, row
         if len(parts) == 4 and method == "PATCH":
             self.patched.append((row["id"], dict(data)))
             if data.get("name"):

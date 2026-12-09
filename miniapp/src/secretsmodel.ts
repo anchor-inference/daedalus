@@ -1,18 +1,20 @@
 // What the secrets manager knows about a secret without its value, and the orderings it draws them in.
-// A list from the host never carries a value (api_secrets.py): everything here works on names, scopes
+// A list from the host never carries a value (api_secrets.py): everything here works on names, grants
 // and times, so nothing in this file can leak one.
 
-import type { SessionList } from "./api";
+export type SecretTarget = "session" | "project";
 
-export type SecretScope = "session" | "project";
+/** One place a secret is granted: a chat, or a project and every chat of it. */
+export type SecretAccess = { kind: SecretTarget; id: string; title: string; granted_at: string };
 
-/** A secret as the host shows it: everything but the value. */
+/** How the open chat may use a secret: granted to the chat itself, to its project, or handed to the
+ *  staff member whose session this is. */
+export type SecretVia = SecretTarget | "staff";
+
+/** A secret of the bank as the host shows it: everything but the value, and where it is granted. */
 export type SecretView = {
   id: string;
   name: string;
-  scope: SecretScope;
-  scope_id: string;
-  scope_title?: string;
   note: string;
   placeholder: string;
   env: string;
@@ -22,21 +24,27 @@ export type SecretView = {
   last_used_by: string;
   uses: number;
   readable: boolean;
+  /** Every chat and project it is granted to; empty is a secret in the bank that nothing may use yet. */
+  access: SecretAccess[];
+  /** Listed for a chat: how that chat reaches it. Absent on a secret the chat cannot use. */
+  via?: SecretVia;
 };
 
-/** What a draft carries: the name it goes by, and whether this composer made it (removing the chip
- *  then takes it back, as nothing else asked for it). */
-export type AttachedSecret = { id: string; name: string; scope: SecretScope; fresh: boolean };
+/** What a draft carries: the name it goes by, how the chat reaches it, and what this draft did to put
+ *  it there, so that taking the chip off undoes exactly that. `fresh`: the draft made the secret.
+ *  `granted`: the draft granted it to the chat or its project. A grant someone else made, or a secret
+ *  that has access elsewhere, stays as it is. */
+export type AttachedSecret = { id: string; name: string; scope: SecretVia; fresh: boolean; granted?: { kind: SecretTarget; target_id: string } };
 
 /** A sign-in saved from the browser's private form: the site and when, never the username or password. */
 export type SavedLoginView = { id: string; site: string; name: string; created_at: string; updated_at: string; last_used_at: string | null; uses: number; readable: boolean };
 
 export type SecretsList = {
   secrets: SecretView[];
-  /** With a chat: every secret it cannot attach (another chat's, another project's), to manage from here. */
+  /** With a chat: the rest of the bank, which the chat may be granted from here. */
   others?: SecretView[];
   logins?: SavedLoginView[];
-  /** Without a chat: the projects a new secret can be filed under. */
+  /** Without a chat: the projects a secret can be granted to. */
   projects?: { id: string; name: string }[];
   project_id?: string | null;
   project_name?: string | null;
@@ -59,11 +67,11 @@ export function validSecretName(raw: string): boolean {
 
 export const placeholderOf = (name: string) => `«secret:${name}»`;
 
-/** Whether a secret answers a search: its name, its note, or the chat or project it belongs to. */
+/** Whether a secret answers a search: its name, its note, or a chat or project it is granted to. */
 export function matchesSecret(secret: SecretView, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [secret.name, secret.note, secret.scope_title ?? ""].some((part) => part.toLowerCase().includes(q));
+  return [secret.name, secret.note, ...(secret.access ?? []).map((a) => a.title)].some((part) => part.toLowerCase().includes(q));
 }
 
 export type SecretSort = "used" | "name" | "changed";
@@ -73,63 +81,30 @@ const when = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0
 /** The list in the order asked for. "Recently used" puts the never-used last, newest change first
  *  among them, so a secret just handed over is not buried under thirty that ran last night. */
 export function sortSecrets(list: SecretView[], sort: SecretSort): SecretView[] {
-  const byName = (a: SecretView, b: SecretView) => a.name.localeCompare(b.name) || (a.scope_title ?? "").localeCompare(b.scope_title ?? "");
+  // Two secrets may share a name in the bank (each project its own github_token): the first place each
+  // is granted keeps them apart in a steady order.
+  const byName = (a: SecretView, b: SecretView) => a.name.localeCompare(b.name) || (a.access?.[0]?.title ?? "").localeCompare(b.access?.[0]?.title ?? "");
   const out = [...list];
   if (sort === "name") return out.sort(byName);
   if (sort === "changed") return out.sort((a, b) => when(b.updated_at) - when(a.updated_at) || byName(a, b));
   return out.sort((a, b) => when(b.last_used_at) - when(a.last_used_at) || when(b.updated_at) - when(a.updated_at) || byName(a, b));
 }
 
-export type SecretTab = "chat" | "project" | "all";
+export type SecretTab = "chat" | "project" | "bank";
 
-/** Which of a chat's three views a secret is listed in: the chat's own, the chat's project's, or all. */
-export function inTab(secret: SecretView, tab: SecretTab, sessionId: string | undefined, projectId: string | null | undefined): boolean {
-  if (tab === "chat") return secret.scope === "session" && secret.scope_id === sessionId;
-  if (tab === "project") return !!projectId && secret.scope === "project" && secret.scope_id === projectId;
+/** Which of a chat's three views a secret is listed in: what the chat itself was granted (or, in a
+ *  staff member's session, handed), what it reaches through its project, or the whole bank. */
+export function inTab(secret: SecretView, tab: SecretTab): boolean {
+  if (tab === "chat") return secret.via === "session" || secret.via === "staff";
+  if (tab === "project") return secret.via === "project";
   return true;
 }
 
-/** A heading of the list in its "all" form: one project with its own secrets and its chats', or the
- *  chats that belong to no project the operator made. */
-export type SecretGroup = { id: string; title: string; secrets: SecretView[] };
-
-/** The list grouped by project. A project's secret goes under its project; a chat's goes under the
- *  project the chat is in, read from the chats list the sidebar already holds. A chat's throwaway
- *  project is the chat itself and makes no heading of its own, and a chat the list does not know (an
- *  old one past its first page) is put with the chats that have no project rather than guessed at.
- *  `first` is the open chat and its project, which is listed before the others. */
-export function groupByProject(list: SecretView[], sessions: SessionList | null | undefined, first?: { session?: string; project?: string | null; name?: string | null }): SecretGroup[] {
-  const real = new Map((sessions?.projects ?? []).filter((p) => !p.settings?.ephemeral).map((p) => [p.id, p.name]));
-  const chats = new Map((sessions?.sessions ?? []).map((s) => [s.id, s.project_id]));
-  // The open chat's project is known from the secrets list itself, whatever the chats list holds.
-  if (first?.session && first.project) {
-    chats.set(first.session, first.project);
-    if (!real.has(first.project)) real.set(first.project, first.name || first.project);
-  }
-  const groups = new Map<string, SecretGroup>();
-  for (const secret of list) {
-    let id = "";
-    let title = "";
-    if (secret.scope === "project") {
-      id = secret.scope_id;
-      title = secret.scope_title || real.get(id) || id;
-    } else {
-      const project = chats.get(secret.scope_id);
-      if (project && real.has(project)) {
-        id = project;
-        title = real.get(project)!;
-      }
-    }
-    const group = groups.get(id) ?? { id, title, secrets: [] };
-    group.secrets.push(secret);
-    groups.set(id, group);
-  }
-  return [...groups.values()].sort((a, b) => {
-    if (!a.id !== !b.id) return a.id ? -1 : 1;
-    const top = first?.project;
-    if (top && (a.id === top) !== (b.id === top)) return a.id === top ? -1 : 1;
-    return a.title.localeCompare(b.title);
-  });
+/** The access with the open chat and its project first, then projects before chats, each by title: the
+ *  place the reader is in is the one a row names when it has room for one. */
+export function orderAccess(access: SecretAccess[], here?: { session?: string; project?: string | null }): SecretAccess[] {
+  const rank = (a: SecretAccess) => (a.kind === "session" && a.id === here?.session ? 0 : a.kind === "project" && a.id === here?.project ? 1 : a.kind === "project" ? 2 : 3);
+  return [...access].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
 }
 
 /** What the host wrote as the last user of a secret, taken apart: the tool, and the chat it ran in

@@ -52,7 +52,7 @@ async def test_a_new_value_replaces_the_old_and_the_old_stays_masked(db: Databas
 async def test_a_rename_reseals_under_the_new_name_and_moves_the_placeholder(db: Database, store: OperatorSecrets, tmp_path: Path) -> None:
     secret = await store.put("session", "chat", "router_admin", VALUE)
     await store.put("session", "chat", "wifi", "wifi-password-1")
-    with pytest.raises(SecretError, match="already a secret named wifi"):
+    with pytest.raises(SecretError, match="this chat already has a secret named wifi"):
         await store.update(secret.id, name="WiFi")
     outcome = await store.update(secret.id, name="Router root", note="the root account")
     assert outcome is not None and outcome[1] == ["name", "note"]
@@ -115,8 +115,8 @@ async def test_the_routes_list_without_values_reveal_change_and_remove(settings:
         async with _client(manager, settings, db) as client:
             chat = (await manager.create_session("router")).session.id
             other = (await manager.create_session("elsewhere")).session.id
-            kept = (await client.post("/api/secrets", headers=headers, json={"session_id": chat, "scope": "session", "name": "router_admin", "value": VALUE})).json()
-            await client.post("/api/secrets", headers=headers, json={"session_id": other, "scope": "session", "name": "nas", "value": "nas-password-77"})
+            kept = (await client.post("/api/secrets", headers=headers, json={"session_id": chat, "grant": "session", "name": "router_admin", "value": VALUE})).json()
+            await client.post("/api/secrets", headers=headers, json={"session_id": other, "grant": "session", "name": "nas", "value": "nas-password-77"})
 
             listed = await client.get(f"/api/secrets?session_id={chat}", headers=headers)
             assert [s["name"] for s in listed.json()["secrets"]] == ["router_admin"]
@@ -135,15 +135,15 @@ async def test_the_routes_list_without_values_reveal_change_and_remove(settings:
             assert VALUE not in renamed.text and NEW_VALUE not in renamed.text
             clash = await client.patch(f"/api/secrets/{kept['id']}", headers=headers, json={"name": "x"})
             assert clash.status_code == 200
-            await client.post("/api/secrets", headers=headers, json={"session_id": chat, "scope": "session", "name": "y", "value": "y-value-12"})
+            await client.post("/api/secrets", headers=headers, json={"session_id": chat, "grant": "session", "name": "y", "value": "y-value-12"})
             assert (await client.patch(f"/api/secrets/{kept['id']}", headers=headers, json={"name": "y"})).status_code == 400
             assert (await client.patch(f"/api/secrets/{kept['id']}", headers=headers, json={"value": ""})).status_code == 422
             assert (await client.post(f"/api/secrets/{kept['id']}/reveal", headers=headers, json={"purpose": "copy"})).json() == {"value": NEW_VALUE}
 
             usage = (await client.get(f"/api/secrets/{kept['id']}/usage", headers=headers)).json()
             assert usage["conversations"] == 0
-            assert [row["action"] for row in usage["audit"]] == ["copy", "rename", "note", "change", "rename", "reveal", "create"][: len(usage["audit"])]
-            assert {"reveal", "copy", "change", "rename", "create"} <= {row["action"] for row in usage["audit"]}
+            assert [row["action"] for row in usage["audit"]] == ["copy", "rename", "note", "change", "rename", "reveal", "grant", "create"][: len(usage["audit"])]
+            assert {"reveal", "copy", "change", "rename", "create", "grant"} <= {row["action"] for row in usage["audit"]}
 
             assert (await client.delete(f"/api/secrets/{kept['id']}", headers=headers)).json() == {"ok": True}
             trail = await db.fetchall("SELECT action FROM operator_secret_audit WHERE secret_id = ? ORDER BY seq", (kept["id"],))
@@ -160,10 +160,10 @@ async def test_removing_a_secret_a_conversation_names_is_warned_about(settings: 
     try:
         async with _client(manager, settings, db) as client:
             chat = (await manager.create_session("router")).session.id
-            kept = (await client.post("/api/secrets", headers=headers, json={"session_id": chat, "scope": "session", "name": "router_admin", "value": VALUE})).json()
+            kept = (await client.post("/api/secrets", headers=headers, json={"session_id": chat, "grant": "session", "name": "router_admin", "value": VALUE})).json()
             await db.execute(
                 "INSERT INTO session_messages(session_id, tenant_id, message) VALUES (?, 'operator', ?)",
-                (chat, json.dumps({"content": operator_secrets.attachment_text(manager.secrets.get(kept["id"]))}, ensure_ascii=False)),  # type: ignore[arg-type]
+                (chat, json.dumps({"content": operator_secrets.attachment_text(manager.secrets.get(kept["id"]), "session")}, ensure_ascii=False)),  # type: ignore[arg-type]
             )
             usage = (await client.get(f"/api/secrets/{kept['id']}/usage", headers=headers)).json()
             assert usage["conversations"] == 1 and usage["titles"] == [{"id": chat, "title": "router"}]
@@ -182,12 +182,12 @@ async def test_a_project_secret_can_be_filed_from_settings(settings: Settings, d
         async with _client(manager, settings, db) as client:
             projects = (await client.get("/api/secrets", headers=headers)).json()["projects"]
             assert {"id": "p1", "name": "Home network"} in projects and all(p["id"] != "p2" for p in projects)
-            filed = await client.post("/api/secrets", headers=headers, json={"project_id": "p1", "scope": "project", "name": "nas", "value": VALUE})
-            assert filed.status_code == 200 and filed.json()["scope_id"] == "p1" and VALUE not in filed.text
-            refused = await client.post("/api/secrets", headers=headers, json={"project_id": "p2", "scope": "project", "name": "nas", "value": VALUE})
+            filed = await client.post("/api/secrets", headers=headers, json={"project_id": "p1", "grant": "project", "name": "nas", "value": VALUE})
+            assert filed.status_code == 200 and [grant["id"] for grant in filed.json()["access"]] == ["p1"] and VALUE not in filed.text
+            refused = await client.post("/api/secrets", headers=headers, json={"project_id": "p2", "grant": "project", "name": "nas", "value": VALUE})
             assert refused.status_code == 400
-            assert (await client.post("/api/secrets", headers=headers, json={"scope": "session", "name": "nas", "value": VALUE})).status_code == 400
-            assert (await client.post("/api/secrets", headers=headers, json={"project_id": "zz", "scope": "project", "name": "nas", "value": VALUE})).status_code == 404
+            assert (await client.post("/api/secrets", headers=headers, json={"grant": "session", "name": "nas", "value": VALUE})).status_code == 400
+            assert (await client.post("/api/secrets", headers=headers, json={"project_id": "zz", "grant": "project", "name": "nas", "value": VALUE})).status_code == 404
     finally:
         await manager.close()
 

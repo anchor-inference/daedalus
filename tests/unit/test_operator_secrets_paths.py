@@ -84,7 +84,7 @@ async def test_the_environment_and_the_sandbox_show_a_session_only_its_own(setti
         other = (await manager.create_session("other")).session.id
         await manager.get_state(mine)
         await manager.get_state(other)
-        await manager.secrets.put("session", mine, "router_admin", VALUE)
+        secret = await manager.secrets.put("session", mine, "router_admin", VALUE)
         await manager.secrets.put("session", other, "elsewhere", "another-value-1")
         env = shell.shell_environment(mine)
         assert env["DAEDALUS_SECRET_ROUTER_ADMIN"] == VALUE and "DAEDALUS_SECRET_ELSEWHERE" not in env
@@ -93,14 +93,14 @@ async def test_the_environment_and_the_sandbox_show_a_session_only_its_own(setti
         rewritten, named = manager.secrets.rewrite_command(f"curl -u admin:{PLACEHOLDER} http://router", mine)
         assert rewritten == "curl -u admin:${DAEDALUS_SECRET_ROUTER_ADMIN} http://router" and [s.name for s in named] == ["router_admin"]
         assert manager.secrets.rewrite_command(f"echo {PLACEHOLDER}", other)[0] == f"echo {PLACEHOLDER}"
-        # Inside the sandbox the secrets' folder is an empty one with only this session's scope bound back.
+        # Inside the sandbox the secrets' folder is an empty one with only the folders of this session's secrets bound back.
         monkeypatch.setattr(shell, "bwrap_status", lambda: "ok")
         argv, sandboxed = await shell.sandbox_argv("true", SimpleNamespace(sandbox="workspace", sandbox_extra_writable=[]), writable=[], sealed=[], session_id=mine)
         assert sandboxed
         root = manager.secrets.files_dir
         assert root is not None and argv[argv.index("--tmpfs", argv.index("/tmp") + 1) + 1] == str(root)
         bound = [argv[i + 1] for i, part in enumerate(argv) if part == "--ro-bind" and argv[i + 1].startswith(str(root))]
-        assert bound == [str(root / f"session-{mine}")]
+        assert bound == [str(root / secret.id)]
     finally:
         await manager.close()
 
@@ -195,14 +195,14 @@ async def test_the_app_hands_one_over_lists_it_without_its_value_and_takes_it_ba
         headers = {"X-Daedalus-Token": "tok"}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(app, "tok")), base_url="http://test") as client:  # type: ignore[arg-type]
             chat = (await manager.create_session("router")).session.id
-            refused = await client.post("/api/secrets", headers=headers, json={"session_id": chat, "scope": "project", "name": "x1", "value": VALUE})
+            refused = await client.post("/api/secrets", headers=headers, json={"session_id": chat, "grant": "project", "name": "x1", "value": VALUE})
             assert refused.status_code == 400 and "not in a project" in refused.text
-            kept = await client.post("/api/secrets", headers=headers, json={"session_id": chat, "scope": "session", "name": "Router admin", "value": VALUE, "note": "user admin"})
+            kept = await client.post("/api/secrets", headers=headers, json={"session_id": chat, "grant": "session", "name": "Router admin", "value": VALUE, "note": "user admin"})
             assert kept.status_code == 200 and kept.json()["placeholder"] == PLACEHOLDER and VALUE not in kept.text
             listed = await client.get(f"/api/secrets?session_id={chat}", headers=headers)
-            assert [s["name"] for s in listed.json()["secrets"]] == ["router_admin"] and listed.json()["project_id"] is None and VALUE not in listed.text
+            assert [(s["name"], s["via"]) for s in listed.json()["secrets"]] == [("router_admin", "session")] and listed.json()["project_id"] is None and VALUE not in listed.text
             everything = await client.get("/api/secrets", headers=headers)
-            assert everything.json()["secrets"][0]["scope_title"] == "router"
+            assert [(a["kind"], a["id"], a["title"]) for a in everything.json()["secrets"][0]["access"]] == [("session", chat, "router")]
             waiter = asyncio.create_task(_wait_finished(manager))
             sent = await client.post(f"/api/sessions/{chat}/messages", headers=headers, json={"text": "", "secrets": ["router_admin"], "client_message_id": "m1"})
             assert sent.status_code == 200, sent.text
