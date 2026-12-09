@@ -5515,6 +5515,8 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "keyproxy.clients.current": { en: "up to date", ru: "актуальна" },
   "keyproxy.clients.pending": { en: "awaiting its first request", ru: "ждёт первого запроса" },
   "keyproxy.clients.update": { en: "Update", ru: "Обновить" },
+  "keyproxy.clients.measure": { en: "{version} has not been measured yet: update the CLI on this computer, and the key proxy moves once it is measured", ru: "{version} ещё не замерена: обновите CLI на этом компьютере, и прокси перейдёт на неё после замера" },
+  "keyproxy.clients.measure.command": { en: "{version} has not been measured yet: update the CLI on this computer ({command}), and the key proxy moves once it is measured (at start and every six hours)", ru: "{version} ещё не замерена: обновите CLI на этом компьютере ({command}), и прокси перейдёт на неё после замера (при запуске и каждые шесть часов)" },
   "keyproxy.clients.updating": { en: "Updating…", ru: "Обновляю…" },
   "keyproxy.clients.revert": { en: "Revert", ru: "Откатить" },
   "keyproxy.clients.revert.to": { en: "Go back to {version}", ru: "Вернуть {version}" },

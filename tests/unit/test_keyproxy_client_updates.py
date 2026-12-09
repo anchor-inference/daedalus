@@ -44,6 +44,7 @@ class FakeProxy:
         self.version, self.latest, self.logged_in = "2.1.296", "2.1.310", True
         self.previous: str | None = None
         self.reverted: dict[str, Any] | None = None
+        self.updatable: bool | None = None
         self.seen: list[httpx.Request] = []
 
     def row(self) -> dict[str, Any]:
@@ -52,6 +53,7 @@ class FakeProxy:
             "latest": self.latest, "stale": self.latest > self.version, "kept_on_update": ["stainless_package_version", "betas"],
             "field_labels": {"version": "version", "stainless_package_version": "X-Stainless-Package-Version", "betas": "anthropic-beta"},
             "previous_version": self.previous, "reverted": self.reverted, "pending": False,
+            **({} if self.updatable is None else {"updatable": self.updatable, "upgrade": "claude update"}),
         }
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -116,6 +118,26 @@ async def test_a_new_release_is_offered_once_with_an_update_button(proxy: FakePr
     proxy.latest = "2.1.312"
     assert await kc.check_once(app) == ["keyproxy:claude:2.1.312"]
     assert app.notifications.resolved == [("keyproxy:claude:2.1.311", "Replaced by 2.1.312", "keyproxy")]
+
+
+async def test_a_release_nothing_has_measured_is_announced_without_an_update_that_would_be_refused(proxy: FakeProxy, tmp_path: Path) -> None:
+    """Update to a release with no measured profile only ever met "no measured profile"; the offer says what works."""
+    app = _app(tmp_path)
+    # An offer posted the old way, with a button, before the key proxy said whether it could reach the release.
+    assert await kc.check_once(app) == ["keyproxy:claude:2.1.310"]
+    proxy.updatable = False
+    assert await kc.check_once(app) == ["keyproxy:claude:2.1.310:measure"]
+    assert app.notifications.resolved == [("keyproxy:claude:2.1.310", "Replaced by 2.1.310", "keyproxy")]
+    draft = app.notifications.drafts[-1]
+    assert [a.id for a in draft.actions] == ["open"], "no button whose only outcome is the refusal"
+    assert "`claude update`" in draft.body and "every six hours" in draft.body
+    assert await kc.check_once(app) == [], "said once"
+
+    # The CLI was updated and measured: Update can reach the release now, and the offer becomes one.
+    proxy.updatable = True
+    assert await kc.check_once(app) == ["keyproxy:claude:2.1.310"]
+    assert app.notifications.resolved[-1][0] == "keyproxy:claude:2.1.310:measure"
+    assert [a.id for a in app.notifications.drafts[-1].actions] == ["update", "open"]
 
 
 async def test_a_client_without_a_login_is_not_announced_and_an_automatic_revert_is(proxy: FakeProxy, tmp_path: Path) -> None:

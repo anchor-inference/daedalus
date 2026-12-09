@@ -178,6 +178,9 @@ class ClientSpec:
     upstream: str = ""
     labels: dict[str, str] = field(default_factory=dict)
     """What the operator knows a field as: the header it fills. A field without one is shown by its key."""
+    upgrade: str = ""
+    """The command that updates the CLI itself on the operator's machine, for a release only a measurement
+    of that CLI can make presentable (``presentable``)."""
 
     @property
     def variable(self) -> str:
@@ -218,6 +221,7 @@ SPECS: dict[str, ClientSpec] = {
             follows=("User-Agent", "cc_version attribution stamp", "metadata.user_id", "cch"),
             installed=installed_claude_version,
             derive=_claude_2_1_337,
+            upgrade="claude update",
             upstream="claude",
             labels={"stainless_package_version": "X-Stainless-Package-Version", "stainless_runtime_version": "X-Stainless-Runtime-Version", "stainless_os": "X-Stainless-OS", "stainless_arch": "X-Stainless-Arch", "betas": "anthropic-beta"},
         ),
@@ -238,6 +242,7 @@ SPECS: dict[str, ClientSpec] = {
             installed=installed_codex_version,
             derive=_codex_0_167_0,
             upstream="codex",
+            upgrade="npm install -g @openai/codex@latest",
             labels={"originator": "originator", "mode": "originator mode", "platform": "User-Agent platform", "terminal": "User-Agent terminal"},
         ),
         ClientSpec(
@@ -568,6 +573,10 @@ def view(name: str, logged_in: bool | None = None) -> dict[str, Any]:
         "checked_at": state.get("checked_at"),
         "check_error": state.get("error") or None,
         "stale": bool(latest) and newer(latest, str(current["version"])) and not pinned,
+        # Whether Update can move to ``latest``; when it cannot, the CLI on this machine has to be updated
+        # with ``upgrade`` and the key proxy moves once it has measured it.
+        "updatable": bool(latest) and presentable(name, latest),
+        "upgrade": spec.upgrade or None,
         "fields": {key: current[key] for key in spec.defaults},
         "field_labels": {key: spec.labels.get(key, key) for key in spec.defaults},
         "follows": list(spec.follows),
@@ -578,6 +587,19 @@ def view(name: str, logged_in: bool | None = None) -> dict[str, Any]:
         "verified_at": saved.get("verified_at"),
         "reverted": saved.get("reverted") if isinstance(saved.get("reverted"), dict) else None,
     }
+
+
+def presentable(name: str, version: str) -> bool:
+    """Whether an update to ``version`` could be stored: a client whose identity is more than its version
+    needs a whole profile of that release — from the signed feed or derived here — and refuses without one.
+
+    Asked before an update is offered. The offer used to go out for every newer release, and the
+    operator's press on Update met "no measured profile" every time a release was newer than anything
+    measured: an offer whose only outcome was the refusal."""
+    spec = _spec(name)
+    if spec.derive is None:
+        return True
+    return bool(_feed_profile(name, version) or spec.derive(version))
 
 
 class ClientError(Exception):

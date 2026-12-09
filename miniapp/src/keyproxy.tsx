@@ -194,6 +194,10 @@ export type KeyproxyClient = {
   checked_at: number | null;
   check_error: string | null;
   stale: boolean;
+  /** Whether Update can reach `latest`: a release nothing has measured cannot be presented, and the CLI
+   *  on the machine has to be updated with `upgrade` first. Absent from an older key proxy: offered. */
+  updatable?: boolean;
+  upgrade?: string | null;
   kept_on_update: string[];
   field_labels?: Record<string, string>;
   previous_version: string | null;
@@ -244,7 +248,13 @@ function ClientRow({ client, writable, onDone, toast }: { client: KeyproxyClient
             <br />
             {client.checked_at ? t("keyproxy.clients.checked", { when: relTimeLong(client.checked_at) }) : t("keyproxy.clients.unchecked")}
             {client.check_error ? ` · ${t("keyproxy.clients.checkfailed", { error: client.check_error })}` : ""}
-            {client.stale && client.kept_on_update.length ? ` · ${t("keyproxy.clients.willkeep", { fields: keptLabels(client, client.kept_on_update) })}` : ""}
+            {client.stale && client.updatable !== false && client.kept_on_update.length ? ` · ${t("keyproxy.clients.willkeep", { fields: keptLabels(client, client.kept_on_update) })}` : ""}
+            {client.stale && client.updatable === false && (
+              <span className="clients-measure" data-measure={client.name}>
+                <br />
+                {client.upgrade ? t("keyproxy.clients.measure.command", { version: client.latest ?? "", command: client.upgrade }) : t("keyproxy.clients.measure", { version: client.latest ?? "" })}
+              </span>
+            )}
             {client.reverted ? ` · ${t(client.reverted.automatic ? "keyproxy.clients.reverted.auto" : "keyproxy.clients.reverted.manual", { version: client.reverted.from, reason: client.reverted.reason })}` : ""}
             {said && <span className="clients-said" data-said={client.name}> · {said}</span>}
           </>
@@ -254,7 +264,7 @@ function ClientRow({ client, writable, onDone, toast }: { client: KeyproxyClient
         {client.stale
           ? <Badge tone="attention">{t("keyproxy.clients.out", { version: client.latest ?? "" })}</Badge>
           : client.latest ? <Badge>{t("keyproxy.clients.current")}</Badge> : null}
-        {client.stale && (
+        {client.stale && client.updatable !== false && (
           <Button size="sm" variant="primary" data-action="update" disabled={!writable || !!busy} onClick={() => void act("update")}>{t(busy === "update" ? "keyproxy.clients.updating" : "keyproxy.clients.update")}</Button>
         )}
         {client.previous_version && (
