@@ -4272,6 +4272,17 @@ class SessionManager:
             return None
         if kind != "steer" and not await self.steer_queued(session_id, item_id):
             return None
+        return self.interrupt_calls(session_id)
+
+    def interrupt_calls(self, session_id: str) -> int:
+        """Break off the tool calls the session has under way, for a steer already queued; how many.
+
+        The run goes on: each call answers that the operator interrupted it, and the step that follows
+        reads the queued steer. Nothing to break off is no error — the model may still be writing, and
+        the steer is read as soon as it ends."""
+        state = self._states.get(session_id)
+        if state is None or not state.running:
+            return 0
         stopped = call_scope.interrupt(session_id)
         if stopped:
             logger.info("session %s: %d tool call(s) broken off by a message sent past the queue", session_id, stopped)
@@ -4478,6 +4489,7 @@ class SessionManager:
         attachments: Sequence[Attachment] = (),
         *,
         steer: bool = False,
+        interrupt: bool = False,
         follow_up: bool = False,
         expected_running: bool | None = None,
         as_answer: bool = True,
@@ -4506,6 +4518,10 @@ class SessionManager:
         the front can put the words back in front of the operator where they typed them.
         While a run is active the text is a steer unless ``follow_up`` asks for it to wait for the end
         of the turn (or the session's ``queue_mode`` says so); ``steer`` wins over both.
+        ``interrupt`` sends a steer past the queue: once it is queued, the tool calls under way are
+        broken off (``interrupt_calls``) so the next step reads it. It acts where the steer is actually
+        queued — after the translator, in a translated session — so a step cannot run past the break
+        before the message is there to read.
         ``operator_words`` are the operator's passages a runtime note relays verbatim (an answer
         among a wake-up's events): compaction quotes them, and nothing else of the note.
         ``secrets`` names operator's secrets attached to the message: each becomes a line saying what the
@@ -4556,7 +4572,7 @@ class SessionManager:
                 # with the words already translated.
                 held = await self._translate_then_submit(
                     state, text, attachments, client_message_id=client_message_id, expected_running=expected_running, reply_to=reply_to,
-                    kwargs={"steer": steer, "follow_up": follow_up, "as_answer": as_answer, "via": via, "address": address, "reply_to": reply_to,
+                    kwargs={"steer": steer, "interrupt": interrupt, "follow_up": follow_up, "as_answer": as_answer, "via": via, "address": address, "reply_to": reply_to,
                             "secrets": list(secrets), "goal": goal, "visitor": visitor,
                             "operator_words": None if operator_words is None else list(operator_words)},
                 )
@@ -4789,6 +4805,8 @@ class SessionManager:
                     await self.live.enqueue(session_id, kind, queued)  # type: ignore[arg-type]
                 await self.sessions.append_transcript(session_id, [waiting_row])
                 await self.steer_changed(session_id, reason="queued")
+                if interrupt and kind == "steer":
+                    self.interrupt_calls(session_id)
                 return state.run_id or ""
             # A new run starts. The one before it may still be tidying up behind the answer, and most
             # of that is none of this run's business — but the files are: a revert of the turn that

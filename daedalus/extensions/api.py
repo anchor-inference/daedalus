@@ -429,6 +429,8 @@ class ReplyTo(BaseModel):
 class SendMessageBody(BaseModel):
     text: str
     steer: bool = False
+    interrupt: bool = False
+    """With ``steer``: break off the tool calls under way so the message is read at once."""
     follow_up: bool = False
     expected_running: bool | None = None
     client_message_id: str = Field(default="", max_length=64)
@@ -3518,6 +3520,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                     session_id,
                     text,
                     steer=body.steer,
+                    interrupt=body.interrupt and body.steer,
                     follow_up=body.follow_up,
                     expected_running=body.expected_running,
                     client_message_id=body.client_message_id or None,
@@ -3550,6 +3553,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         text: str = Form(""),
         client_message_id: str = Form("", max_length=64),
         steer: bool = Form(False),
+        interrupt: bool = Form(False),
         follow_up: bool = Form(False),
         expected_running: bool | None = Form(None),
         files: list[UploadFile] = File(default=[]),
@@ -3595,6 +3599,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                     body,
                     attachments,
                     steer=steer,
+                    interrupt=interrupt and steer,
                     follow_up=follow_up,
                     expected_running=expected_running,
                     client_message_id=client_message_id or None,
