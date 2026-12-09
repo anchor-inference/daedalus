@@ -442,9 +442,9 @@ function Conversation({ session, shell, current, toast, onChanged, answered }: {
     [id, loadQueued],
   );
   const steerNow = useCallback(
-    async (message: QueuedMessage) => {
+    async (message: QueuedMessage, interrupt = false) => {
       try {
-        await api.post(`/api/sessions/${id}/steer/${encodeURIComponent(message.id)}`, {});
+        await api.post(`/api/sessions/${id}/steer/${encodeURIComponent(message.id)}${interrupt ? "?interrupt=true" : ""}`, {});
         setQueued((q) => q.map((x) => (x.id === message.id ? { ...x, kind: "steer" } : x)));
       } catch (e) {
         toast(errorText(e));
@@ -708,7 +708,7 @@ function Conversation({ session, shell, current, toast, onChanged, answered }: {
           queued={queued}
           onWithdraw={(message) => void takeBack(message, false)}
           onEdit={(message) => void takeBack(message, true)}
-          onSteer={(message) => void steerNow(message)}
+          onSteer={(message, interrupt) => void steerNow(message, interrupt)}
           questions={detail.pending?.questions ?? null}
           answered={detail.pending?.answered ?? null}
           onAnswer={async (answers) => {

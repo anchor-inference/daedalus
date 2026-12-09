@@ -639,3 +639,76 @@ async def test_a_queued_message_with_words_and_a_file_shows_the_words_and_names_
         assert card["text"] == "look at this window" and card["files"] == [PASTED]
         assert [path.name for path in (state.workspace / "inbox").iterdir()] == [PASTED]
     await manager.close()
+
+
+async def test_a_message_sent_past_the_queue_breaks_off_the_call_under_way(settings: Settings, db: Database) -> None:
+    """The held command never ends by itself here: only the interruption lets the run read the message."""
+    provider = ScriptedProvider([_held_tool(settings), {"text": "done"}])
+    manager = await _manager(settings, db, provider)
+    finished = asyncio.Event()
+
+    async def on_finished(session_id: str, run_id: str, status: str) -> None:
+        finished.set()
+
+    manager.on_finished(on_finished)
+    state = await manager.create_session("interrupt")
+    sid = state.session.id
+    async with _client(settings, db, manager) as client:
+        await _start_in_tool(manager, sid)
+        gate = str(settings.state_dir / "release-the-tool")
+        for _ in range(100):
+            if _processes_mentioning(gate):
+                break
+            await asyncio.sleep(0.05)
+        assert _processes_mentioning(gate)  # the command is running, and is what the check below watches
+        body = {"text": "stop, wrong folder", "follow_up": True, "expected_running": True, "client_message_id": "now-1"}
+        assert (await client.post(f"/api/sessions/{sid}/messages", json=body, headers=H)).status_code == 200
+
+        answer = await client.post(f"/api/sessions/{sid}/steer/now-1", params={"interrupt": "true"}, headers=H)
+        assert answer.status_code == 200 and answer.json() == {"steered": True, "interrupted": 1}
+        await asyncio.wait_for(finished.wait(), timeout=20)
+
+        assert len(provider.requests) == 2
+        texts = [b.text for m in provider.requests[-1].messages for b in m.content_blocks if isinstance(b, TextBlock)]
+        assert sum("stop, wrong folder" in t for t in texts) == 1
+        results = [b for m in provider.requests[-1].messages for b in m.content_blocks if getattr(b, "kind", "") == "tool_result"]
+        assert results and "Interrupted: the operator sent a message" in str(results[-1].content) and results[-1].is_error
+        # Too late now: the message is in the history.
+        assert (await client.post(f"/api/sessions/{sid}/steer/now-1", params={"interrupt": "true"}, headers=H)).status_code == 409
+    # The command it started was ended, not left polling for a gate nobody opens.
+    for _ in range(40):
+        if not _processes_mentioning(gate):
+            break
+        await asyncio.sleep(0.05)
+    assert not _processes_mentioning(gate)
+    await manager.close()
+
+
+def _processes_mentioning(text: str) -> list[int]:
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                if text.encode() in handle.read():
+                    found.append(int(entry))
+        except OSError:
+            continue
+    return found
+
+
+async def test_a_steer_already_queued_can_still_break_off_the_call(settings: Settings, db: Database) -> None:
+    provider = ScriptedProvider([_held_tool(settings), {"text": "done"}])
+    manager = await _manager(settings, db, provider)
+    state = await manager.create_session("interrupt a steer")
+    sid = state.session.id
+    await _start_in_tool(manager, sid)
+    await manager.submit(sid, "use the other branch", steer=True, client_message_id="s-1")
+    assert [(item["id"], item["kind"]) for item in await manager.queued_input(sid)] == [("s-1", "steer")]
+    assert await manager.steer_past_queue(sid, "s-1") == 1
+    await asyncio.wait_for(state.task, timeout=20)  # type: ignore[arg-type]
+    texts = [b.text for m in provider.requests[-1].messages for b in m.content_blocks if isinstance(b, TextBlock)]
+    assert sum("use the other branch" in t for t in texts) == 1
+    assert await manager.steer_past_queue(sid, "s-1") is None  # the run is over
+    await manager.close()

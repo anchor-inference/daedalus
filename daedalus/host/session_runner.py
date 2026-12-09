@@ -4251,6 +4251,32 @@ class SessionManager:
         await self.steer_changed(session_id, reason="steered")
         return True
 
+    async def steer_past_queue(self, session_id: str, item_id: str) -> int | None:
+        """Hand a waiting message to the run now and break off the tool calls it has under way.
+
+        A steer is read before the run's next model call, which waits for the calls of the current
+        step to end: a long command or a wait on a job could keep the operator's correction from the
+        model for many minutes. This is the operator deciding it cannot wait: a follow-up is made a
+        steer first, then every call under way is cancelled as Stop would cancel it, each answering
+        that it was interrupted, and the run goes straight to the step that reads the message. The
+        number of calls broken off, or ``None`` when the message has already reached the agent or
+        the run is over. A step with no call under way (the model still writing) loses nothing: the
+        message is read as soon as it ends.
+        """
+        state = self._states.get(session_id)
+        if state is None or not state.running:
+            return None
+        waiting = {str(item.get("id") or ""): str(item.get("kind") or "") for item in await self.queued_input(session_id)}
+        kind = waiting.get(item_id)
+        if kind is None:
+            return None
+        if kind != "steer" and not await self.steer_queued(session_id, item_id):
+            return None
+        stopped = call_scope.interrupt(session_id)
+        if stopped:
+            logger.info("session %s: %d tool call(s) broken off by a message sent past the queue", session_id, stopped)
+        return stopped
+
     async def steer_changed(
         self, session_id: str, *, reason: str, withdrawn: Sequence[str] = (), returned: Sequence[dict[str, Any]] = (), cause: str = "",
     ) -> None:

@@ -7138,6 +7138,8 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "composer.steers": { en: "waiting for the agent", ru: "ждут агента" },
   "composer.steer.now": { en: "Steer", ru: "Уточнить" },
   "composer.steer.now.title": { en: "Give it to the agent at its next step instead of after the turn", ru: "Передать агенту на следующем шаге, а не после хода" },
+  "composer.steer.interrupt": { en: "Interrupt", ru: "Прервать" },
+  "composer.steer.interrupt.title": { en: "Stop the tool call under way and give this to the agent now", ru: "Прервать выполняющийся инструмент и сразу передать это агенту" },
   "composer.steer.withdraw": { en: "Withdraw", ru: "Отозвать" },
   "composer.steer.gone": { en: "that message has already reached the agent", ru: "это сообщение уже дошло до агента" },
   "composer.steer.missing": { en: "that message is no longer waiting", ru: "это сообщение уже не ждёт отправки" },

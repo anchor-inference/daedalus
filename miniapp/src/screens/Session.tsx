@@ -891,9 +891,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   // A follow-up the operator decides should not wait for the turn to end: the host moves it to the
   // steer queue, and the card stays, saying it is now read at the next step.
   const steerNow = useCallback(
-    async (message: QueuedMessage) => {
+    async (message: QueuedMessage, interrupt = false) => {
       try {
-        await api.post(`/api/sessions/${id}/steer/${encodeURIComponent(message.id)}`, {});
+        await api.post(`/api/sessions/${id}/steer/${encodeURIComponent(message.id)}${interrupt ? "?interrupt=true" : ""}`, {});
         setQueuedInput((q) => q.map((x) => (x.id === message.id ? { ...x, kind: "steer" } : x)));
       } catch (e) {
         toast(e instanceof ApiError && e.status === 409 ? t("composer.steer.gone") : errorText(e));
