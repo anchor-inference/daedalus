@@ -5304,6 +5304,27 @@ async def _operator_secrets_bank(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _operator_secrets_bank, foreign_keys_off=True))
 
+# Groups in the sidebar (stores/sidebar_groups.py): a named, coloured place for projects and chats of one
+# theme. What a group holds is keyed by project, a chat by its scratch project, as a pin is: the primary
+# key keeps an item in one group at most, and the foreign key takes it out when the project goes. A
+# group's pin is a time like a project's, so pinned groups and projects share one order in the block.
+MIGRATIONS.append("""
+CREATE TABLE IF NOT EXISTS sidebar_groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    pinned_at TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sidebar_group_items (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL REFERENCES sidebar_groups(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS sidebar_group_items_by_group ON sidebar_group_items(group_id, position);
+""")
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

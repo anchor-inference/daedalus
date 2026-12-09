@@ -431,6 +431,9 @@ export function wireCache(to: { on: typeof onEvent; prime: typeof prime; invalid
     // A pin made on another screen moves a row into or out of the pinned block. Only the pin: the
     // other project changes are the project screens' to read, and most of them come in bursts.
     to.on(["project.changed"], (event) => { if (event.payload.change === "pinned") sessionsSoon(); }),
+    // A group made, renamed, pinned, reordered or ungrouped, or a project moved into one, on another
+    // screen: the listing carries the groups, so it is the one read again.
+    to.on(["groups.changed"], sessionsSoon),
     // A page published, rolled back or removed anywhere: the navigation's list of pages is read again.
     to.on(["pages.changed"], () => to.invalidate("/api/pages")),
     // An event, a block, a type or a plan changed anywhere (a tick on another device, an agent's

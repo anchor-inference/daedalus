@@ -27,6 +27,8 @@ import { openImport } from "./imports/ImportExplorer";
 import { openNewProject } from "./project/NewProject";
 import { Mascot } from "./ui/mascot";
 import { AlphaTag } from "./alphatag";
+import { useGroupFocus, useGroups } from "./groups";
+import { groupChatPath, openNewGroup } from "./groupui";
 
 const SessionsScreen = lazy(retried(() => import("./screens/Sessions"), (m) => ({ default: m.SessionsScreen })));
 
@@ -163,7 +165,13 @@ export function SidebarPinned() {
   const here = currentId(f.screen, f.detail);
   const inMore = f.nav.more.some((g) => g.items.some((it) => it.id === here));
   const route = useRoute();
-  const newChat = pathFor("agents");
+  // While one group is shown alone a new chat starts in it, and the row says so: the start screen sends
+  // the focused group along with the chat (Start.tsx), and the address names it for a link opened anew.
+  const agents = f.mode === "agents";
+  const groups = useGroups(agents);
+  const focusId = useGroupFocus();
+  const inGroup = agents ? groups.find((g) => g.id === focusId) : undefined;
+  const newChat = inGroup ? groupChatPath(inGroup.id) : pathFor("agents");
   // Lit on the start canvas only: a chat open under /app/agents is the chat's row's to light.
   const newChatOn = f.screen === "agents" && !route.session && !route.query.get("view") && !f.menuOpen;
   // The ways a chat begins, on the chevron at the end of the row and on its right click.
@@ -173,14 +181,16 @@ export function SidebarPinned() {
     { label: t("shell.search.newagent"), icon: "user", onSelect: () => navigate(newAgentPath()) },
     { label: t("side.import"), icon: "import", hint: t("imp.entry.hint"), onSelect: () => openImport() },
     { label: t("side.newproject"), icon: "folder", onSelect: () => openNewProject("agents") },
-  ], [newChat]);
+    // A group is the Agents list's own: offered where that list is drawn, which opens its sheet.
+    ...(agents ? [{ label: t("group.new"), icon: "grid" as const, onSelect: openNewGroup }] : []),
+  ], [newChat, agents]);
   useContextActions(newSplit, newChatItems);
   return (
     <div className="sb-pinned-nav" role="group" aria-label={t("side.places")}>
       <div ref={newSplit} className={`sb-nav sb-newchat ${newChatOn ? "on" : ""}`}>
         <a className="sb-nav-main" href={newChat} onClick={(e) => go(e, newChat)} data-nav="new" title={t("side.newchat.title")}>
           <Icon name="compose" size={16} />
-          <span className="sb-nav-t">{t("ph.newchat")}</span>
+          <span className="sb-nav-t">{inGroup ? t("group.newchat.in", { name: inGroup.name }) : t("ph.newchat")}</span>
           {!f.drawer && <kbd className="sb-nav-kbd">{KEYS.newChat}</kbd>}
         </a>
         <OverflowMenu className="sb-new-more" icon="chevron" label={t("side.newchat.more")} items={newChatItems} />

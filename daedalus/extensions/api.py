@@ -100,6 +100,7 @@ from daedalus.extensions import (
     api_folder_browser,
     api_folder_move,
     api_goal_budget,
+    api_groups,
     api_guest,
     api_harnesses,
     api_integrations,
@@ -262,6 +263,7 @@ from daedalus.stores.media import MEDIA_TENANT, intact
 from daedalus.stores.projects import Project, ProjectError
 from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, RATE_SQL, provider_speed, run_speeds
 from daedalus.stores.quota import quota_forecast
+from daedalus.stores.sidebar_groups import GroupError, SidebarGroups
 from daedalus.stores.sqlite import ReceiptConflict, message_text
 from daedalus.stores.staff import ACTIVE_STATUSES, HARNESSES, Staff, StaffBusy, StaffError
 from daedalus.terminals.gateway import Gateway, SocketGone, ticket_who
@@ -679,6 +681,9 @@ class NewSessionBody(BaseModel):
     private: bool = False
     """A private chat: kept, but never learned from, indexed, handed memory or found from another chat.
     Only here, at creation: no route changes it later (:mod:`daedalus.memory.privacy` says why)."""
+    group_id: str = Field(default="", max_length=64)
+    """The sidebar group a chat started outside any project joins: one begun while the group is shown
+    alone, or from "New chat in group". A chat started in a project is the project's and joins nothing."""
 
 
 class MoveSessionBody(BaseModel):
@@ -1852,6 +1857,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     api_control.register(api, app, auth)
     api_coordinator_authority.register(api, app, auth)
     api_projects.register(api, app, auth)
+    # The sidebar's groups of projects and chats.
+    api_groups.register(api, app, auth)
     api_project_start.register(api, app, auth)
     api_project_approvals.register(api, app, auth)
     api_folder_browser.register(api, app, auth)
@@ -2414,7 +2421,10 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         folders = [{**p.view(), **counts.get(p.id, empty), "orchestrator": orchestration(p, teams, waiting), "pinned_at": pins.get(p.id, "")}
                    for p in projects if not (p.settings.ephemeral and p.id not in counts)]
         folders.sort(key=lambda p: (p["last_message_at"] or p["created_at"], p["id"]), reverse=True)
-        return {"sessions": rows, "projects": folders, "next_cursor": next_cursor}
+        # The groups ride with the listing: the sidebar draws a project inside its group from the first
+        # paint, where a second request answering later moved rows from "Projects" into groups under the
+        # reader's eyes.
+        return {"sessions": rows, "projects": folders, "groups": await SidebarGroups(manager.db).list(), "next_cursor": next_cursor}
 
     def orchestration(project: Project, teams: dict[str, dict[str, int]], waiting: dict[str, int]) -> dict[str, Any] | None:
         orchestrator = project.settings.orchestrator
@@ -2481,6 +2491,13 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         except ProjectError as exc:
             # A host chat's folder the store would not take: one nested in another project's.
             raise HTTPException(400, str(exc)) from exc
+        if body.group_id and not body.project_id and state.project is not None and state.project.settings.ephemeral:
+            # Before the first message, so the list read when its run starts already draws it in the group.
+            # A group ungrouped on another device a moment ago is not a reason to refuse the chat: it is
+            # made outside any group, which is where it would be had the group been gone a minute sooner.
+            with suppress(GroupError):
+                await SidebarGroups(manager.db).place(state.project.id, body.group_id)
+                await manager.bus.publish("groups.changed", {"change": "placed", "group_id": body.group_id, "project_id": state.project.id})
         if body.preset:
             # Before the first run, so the session's opening task already goes to the chosen model.
             try:

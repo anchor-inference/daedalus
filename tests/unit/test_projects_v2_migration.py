@@ -185,6 +185,7 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
         "atlas_revisions", "atlas_lint_issues", "atlas_reminders", "atlas_tg_sessions", "atlas_import_jobs",
         "atlas_vocabulary", "atlas_episode_items", "atlas_keys", "atlas_dates", "atlas_runs", "atlas_journal", "atlas_nudges",
         "atlas_nudge_mutes", "atlas_dismissals", "atlas_tombstones", "atlas_removals", "atlas_strikes",
+        "sidebar_groups", "sidebar_group_items",
     })
     assert new - later == {"project_folders", "project_briefs", "project_journal", "staff", "staff_sessions", "staff_messages", "asks", "watches"}
     assert after["project_folders"] == counts["projects"]

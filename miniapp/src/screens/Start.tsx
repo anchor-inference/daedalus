@@ -47,6 +47,7 @@ import { USER_STATUS } from "../browser/yourchrome";
 import { confirmAsync } from "../ui";
 import { CodeField, type CodeFieldHandle } from "../codefield";
 import { Mascot } from "../ui/mascot";
+import { useGroupFocus, useGroups } from "../groups";
 
 /** Every project a chat could start in, the most recently used first and the installation's own last;
  *  a scratch folder of a single chat is not one. */
@@ -375,6 +376,12 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
   const focused = focus.focused;
   const offline = useOffline();
   const { data: asr } = useQuery<AsrStatus>("/api/asr", { staleMs: 60000 });
+  // The sidebar group a chat started outside a project joins: the one "New chat in group" named, else the
+  // one shown alone. A group that has gone since is not sent, so the chat is not refused over it.
+  const askedGroup = useRoute().query.get("group") ?? "";
+  const focusedGroup = useGroupFocus();
+  const groups = useGroups();
+  const group = [askedGroup, focusedGroup].find((id) => id && groups.some((g) => g.id === id)) ?? "";
   const field = useRef<CodeFieldHandle>(null);
   const nameField = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -437,6 +444,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
         kind: kind === "chat" ? undefined : kind,
         preset: chosen && "preset" in chosen ? chosen.preset : undefined,
         project_id: project || undefined,
+        group_id: !project && group ? group : undefined,
         ...(agent ? { folder_id: chosenFolder?.id, own_directory: !!project && extra.ownDirectory, tools_off: extra.toolsOff, loop } : {}),
         ...run.body,
         ...privateBody(secret),
