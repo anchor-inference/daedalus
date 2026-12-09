@@ -512,8 +512,12 @@ func UpgradeNotification(lang Lang, offer Offer) Notification {
 // every releaseCheckInterval, records what it found for the status page, and hands a notification
 // for a release it has not announced before to show. A failed check is a line in the log and
 // nothing else — a laptop offline is not a problem worth a notification.
+//
+// The Beta channel's look at main (channel.go) rides on the same cadence, so choosing Beta adds one
+// request twice a day and nothing else. It runs for a build without a release version too: main is
+// compared with the checkout, not with the launcher.
 func (a *App) CheckReleases(ctx context.Context, show func(Notification) error) {
-	if updateCheckOff() || !parseVersion(version).ok {
+	if updateCheckOff() {
 		return
 	}
 	wait := releaseCheckDelay
@@ -524,6 +528,12 @@ func (a *App) CheckReleases(ctx context.Context, show func(Notification) error) 
 		case <-time.After(wait):
 		}
 		wait = releaseCheckInterval
+		if a.Native() && StoredChannel(a.paths) == ChannelBeta {
+			_, _ = a.CheckCode(ctx)
+		}
+		if !parseVersion(version).ok {
+			continue
+		}
 		offer, err := a.CheckUpgrade(ctx)
 		if err != nil || offer == nil {
 			continue

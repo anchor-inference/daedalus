@@ -200,3 +200,27 @@ def test_an_npm_that_cannot_be_started_does_not_stop_the_supervisor(tmp_path: Pa
     monkeypatch.setattr(sup, "BAKED_APP", tmp_path / "no-copy-here")
     sup.restore_owner = lambda repo: None
     sup.build_app_if_missing(repo)  # logged, not raised
+
+
+def test_the_agents_own_build_keeps_the_launchers_stamp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the desktop's Beta channel the launcher builds the app of main and stamps it with the commit,
+    which keeps its release's older app away from it. The agent's own build of its work on top is of
+    the same checkout: dropped with the folder it replaced, the next start put the release's app over it."""
+    sup = _load(tmp_path)
+    repo = tmp_path / "bot"
+    dist = repo / "miniapp" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("the launcher's build of main")
+    (dist / sup.BUILT_FROM_STAMP).write_text("3333333333333333333333333333333333333333\n")
+    built = sup.candidate_dir(repo) / "miniapp" / "dist"
+    built.mkdir(parents=True)
+    (built / "index.html").write_text("the agent's build")
+    sup.run = lambda step, cwd, timeout=0: (0, "")
+    monkeypatch.setenv("DAEDALUS_NATIVE", "1")
+    monkeypatch.delenv("DAEDALUS_BAKED_APP", raising=False)
+    sup.restore_owner = lambda repo: None
+    ok, _ = sup.install_from_candidate(repo)
+    assert ok
+    assert (dist / "index.html").read_text() == "the agent's build"
+    assert (dist / sup.BUILT_FROM_STAMP).read_text() == "3333333333333333333333333333333333333333\n"
+    assert not (dist / ".daedalus-baked-index").exists()

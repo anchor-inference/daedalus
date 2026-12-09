@@ -1370,19 +1370,23 @@ func newBootID() string {
 
 // prepareUpdate fetches the published checkouts and builds the environment they declare beside the
 // one in use, in a staging folder inside the runtime: the data folder is not touched, and the
-// running agent keeps its interpreter. The move applies the same archives afterwards.
-func (a *App) prepareUpdate(ctx context.Context) error {
+// running agent keeps its interpreter. The move applies the same archives afterwards. withApp builds
+// the app of the fetched main as well (appbuild.go): update asks for it, because its move is made by
+// this same process. An upgrade's prepare does not — the move at its end is made by the next
+// launcher, which fetches again and never sees what this one built, so a build here would be
+// minutes of work thrown away and one more way for the upgrade to be refused.
+func (a *App) prepareUpdate(ctx context.Context, withApp bool) error {
 	archives, err := FetchRepos(ctx, a.paths)
 	if err != nil {
 		return err
 	}
-	return a.prepareFrom(ctx, archives, "")
+	return a.prepareFrom(ctx, archives, "", withApp)
 }
 
 // prepareFrom is prepareUpdate for archives already in hand: what was fetched, or the release's own
 // code the installation carries. what is how the move's commit names the tree ("" for the published
 // main).
-func (a *App) prepareFrom(ctx context.Context, archives map[string][]byte, what string) error {
+func (a *App) prepareFrom(ctx context.Context, archives map[string][]byte, what string, withApp bool) error {
 	staging, err := os.MkdirTemp(a.paths.Runtime, "staging-")
 	if err != nil {
 		if err := os.MkdirAll(a.paths.Runtime, 0o755); err != nil {
@@ -1408,8 +1412,18 @@ func (a *App) prepareFrom(ctx context.Context, archives map[string][]byte, what 
 		}
 		a.log("the next version's environment is ready: %s", env)
 	}
+	// A move to main has no prebuilt app to go with it, so its app is built here, from the same tree
+	// and before anything is stopped (appbuild.go). A release's own code has its build in the
+	// release, and a catch-up moves to that.
+	built := ""
+	if archive, ok := archives["daedalus"]; ok && withApp && what == "" {
+		commit, _ := archiveMark(archive)
+		if built, err = a.native.buildApp(ctx, filepath.Join(staging, "daedalus"), commit); err != nil {
+			return fmt.Errorf("the app of the next version could not be built: %w", err)
+		}
+	}
 	a.mu.Lock()
-	a.fetched, a.fetchedWhat = archives, what
+	a.fetched, a.fetchedWhat, a.fetchedApp = archives, what, built
 	a.mu.Unlock()
 	return nil
 }

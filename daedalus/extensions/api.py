@@ -6748,6 +6748,30 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             raise HTTPException(503, str(exc)) from None
         return {"started": True}
 
+    @api.post("/api/system/launcher/channel")
+    async def launcher_channel(body: dict[str, Any], _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Switch the native installation between Stable (releases only) and Beta (the code follows main)."""
+        try:
+            return await launcher_updates.set_channel(app, str(body.get("channel") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except launcher_bridge.LauncherBusy as exc:
+            raise HTTPException(409, str(exc)) from None
+        except launcher_bridge.LauncherUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+
+    @api.post("/api/system/launcher/update-code")
+    async def launcher_update_code(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Move the agent's code to main's newest commit with the launcher's protected update. This
+        process is stopped by it; the outcome is in the launcher's description once the app is back."""
+        try:
+            await launcher_updates.update_code(app)
+        except launcher_bridge.LauncherBusy as exc:
+            raise HTTPException(409, str(exc)) from None
+        except launcher_bridge.LauncherUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+        return {"started": True}
+
     def selfdev_on() -> None:
         """The proposals API answers only where changes are proposed at all.
 

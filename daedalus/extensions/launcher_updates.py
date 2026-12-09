@@ -10,7 +10,10 @@ on this machine.
 
 Settings → About reads the same status (:func:`describe`), asks the launcher to look again
 (:func:`check_now`) and, in the desktop window, asks it to install (:func:`install_now`). Nothing is
-installed unasked. The upgrade asks for a yes, stops the stack, keeps the data from
+installed unasked. The same card switches a native installation's update channel
+(:func:`set_channel`): on Beta the agent's code follows main without a release, and the card's Update
+runs the launcher's protected update of the code (:func:`update_code`); the launcher and the desktop
+shell themselves still change only with a release. The upgrade asks for a yes, stops the stack, keeps the data from
 before it (a whole copy of the data folder on Linux with ext4, a verified backup elsewhere), and puts
 the data and the launcher back on failure — it runs in a terminal, with the launcher closed, because
 it replaces the launcher's own files and restarts this very process.
@@ -140,10 +143,78 @@ async def describe(app: Application | Any) -> dict[str, Any]:
         "checked_at": str(body.get("upgrade_checked") or ""),
         "error": str(body.get("upgrade_error") or ""),
         "download": _download(body),
+        # The channel is the native installation's: a Docker stack runs the published images and is
+        # updated with them, so the app explains that instead of offering a switch that cannot work.
+        "native": body.get("mode") == "native",
+        "code": _code(body),
     }
     if legacy:
         about["direct"] = True
     return about
+
+
+CHANNELS = ("stable", "beta")
+UPDATE_STATES = ("idle", "running", "done", "failed")
+
+
+def _code(body: dict[str, Any]) -> dict[str, Any] | None:
+    """The update channel and what Beta offers (``desktop/channel.go``), or ``None`` from a launcher
+    older than the channel, which the app then does not offer at all."""
+    code = body.get("code")
+    if not isinstance(code, dict):
+        return None
+    channel = str(code.get("channel") or "stable")
+    update = code.get("update") if isinstance(code.get("update"), dict) else {}
+    state = str(update.get("state") or "idle")
+    current = code.get("current") if isinstance(code.get("current"), dict) else None
+    offer = code.get("offer") if isinstance(code.get("offer"), dict) else None
+    return {
+        "channel": channel if channel in CHANNELS else "stable",
+        "current": {key: str(current.get(key) or "") for key in ("commit", "short", "at")} if current else None,
+        "offer": _code_offer(offer) if offer else None,
+        "checked_at": str(code.get("checked") or ""),
+        "error": str(code.get("error") or ""),
+        "update": {
+            "state": state if state in UPDATE_STATES else "idle",
+            "error": str(update.get("error") or ""),
+            "at": str(update.get("at") or ""),
+        },
+    }
+
+
+def _code_offer(offer: dict[str, Any]) -> dict[str, Any]:
+    commits = offer.get("commits") if isinstance(offer.get("commits"), list) else []
+    return {
+        **{key: str(offer.get(key) or "") for key in ("commit", "short", "at", "subject", "url")},
+        "commits": [
+            {"commit": str(item.get("commit") or ""), "subject": str(item.get("subject") or "")}
+            for item in commits if isinstance(item, dict)
+        ],
+        "more": offer.get("more") is True,
+    }
+
+
+async def set_channel(app: Application | Any, channel: str) -> dict[str, Any]:
+    """Switch the installation's update channel, then describe it: on Beta the launcher has already
+    looked at main by the time it answers, so the description carries the offer."""
+    if channel not in CHANNELS:
+        raise ValueError(f"no such update channel: {channel!r}")
+    launcher = await asyncio.to_thread(launcher_bridge.read, Path(app.settings.state_dir))
+    if launcher is None:
+        return {"connected": False}
+    await launcher_bridge.act(launcher, f"channel/{channel}")
+    return await describe(app)
+
+
+async def update_code(app: Application | Any) -> None:
+    """Ask the launcher to move the code to main's newest commit: the same protected update as the
+    Update button on its own page. It stops this very process, so the answer is the last thing it
+    says before the restart; the outcome is in the description once the new process is up — or, after
+    a rollback, once the version from before is up again."""
+    launcher = await asyncio.to_thread(launcher_bridge.read, Path(app.settings.state_dir))
+    if launcher is None:
+        raise launcher_bridge.LauncherUnavailable("no launcher is running beside this installation")
+    await launcher_bridge.act(launcher, "update")
 
 
 def _download(body: dict[str, Any]) -> dict[str, Any]:
@@ -202,4 +273,4 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     return [asyncio.create_task(_watch(app), name="launcher-updates")]
 
 
-__all__ = ["check_now", "check_once", "describe", "download_now", "install", "install_now"]
+__all__ = ["check_now", "check_once", "describe", "download_now", "install", "install_now", "set_channel", "update_code"]

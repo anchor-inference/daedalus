@@ -1259,8 +1259,8 @@
     {
       "section": "about", "anchor": "desktop.updates", "config": null,
       "title": { "en": "Desktop app updates", "ru": "Обновления приложения" },
-      "about": { "en": "The desktop app's version on this computer, whether a newer one exists, and updating to it.", "ru": "Версия настольного приложения на этом компьютере, есть ли новее, и обновление до неё." },
-      "synonyms": ["update", "update the desktop app", "launcher", "new version", "check for updates", "обновление", "обновить приложение", "лаунчер", "новая версия"]
+      "about": { "en": "The desktop app's version on this computer, whether a newer one exists, and updating to it; the update channel, where Beta lets the agent's code follow main ahead of releases.", "ru": "Версия настольного приложения на этом компьютере, есть ли новее, и обновление до неё; канал обновлений, где Бета ведёт код агента за main раньше выпусков." },
+      "synonyms": ["update", "update the desktop app", "launcher", "new version", "check for updates", "update channel", "beta", "stable", "main", "обновление", "обновить приложение", "лаунчер", "новая версия", "канал обновлений", "бета", "стабильный"]
     },
     {
       "section": "security", "anchor": "two_factor", "config": null,

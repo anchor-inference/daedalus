@@ -1569,6 +1569,8 @@ type appStack struct {
 	app  *App
 	code map[string][]byte
 	what string
+	// withApp builds the app of the fetched main in the prepare (prepareUpdate): update's stack only.
+	withApp bool
 }
 
 func (s appStack) Configured() bool { return s.app.paths.Configured() }
@@ -1604,9 +1606,9 @@ func (s appStack) Prepare(ctx context.Context) error {
 		return nil
 	}
 	if s.code != nil {
-		return s.app.prepareFrom(ctx, s.code, s.what)
+		return s.app.prepareFrom(ctx, s.code, s.what, false)
 	}
-	return s.app.prepareUpdate(ctx)
+	return s.app.prepareUpdate(ctx, s.withApp)
 }
 
 // UpdateAndCheck is the move without a backup around it: the caller holds one.

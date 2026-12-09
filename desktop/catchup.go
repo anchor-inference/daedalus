@@ -235,6 +235,13 @@ func (n *Native) appBundleEnv(ctx context.Context) []string {
 		return nil
 	}
 	position, release, checkout := n.position(ctx)
+	// A checkout moved past the release to main has the app an update built from that main
+	// (appbuild.go). The release's build is older than both, and handing it over would put the old
+	// app over the newer host — the mismatch this whole decision exists to prevent, from the other side.
+	if position == positionAhead && ownAppBuild(n.paths.Bot, checkout) {
+		n.log("the checkout is at %s, past this installation's release %s, and keeps the app built from it", checkout.describe(), release.describe())
+		return nil
+	}
 	if !handBundle(position, exists(filepath.Join(n.paths.Bot, "miniapp", "dist", "index.html"))) {
 		n.log("the app this installation carries is not put in place: it is %s's, and the checkout is at %s, older than that; the checkout keeps its own app until its code is moved too", release.describe(), checkout.describe())
 		return nil

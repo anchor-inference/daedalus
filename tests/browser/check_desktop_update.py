@@ -5,7 +5,8 @@ button in the foot of the desktop sidebar, beside Settings; it opens a dialog th
 the release, shows how far it got, and then installs it and lets the window close. Settings → About
 shows the application's version and checks for a release on demand. The launcher still reports the
 command it would have run, and the app must not draw it anywhere: the check looks for it in the whole
-document, attributes included.
+document, attributes included. The same card switches the update channel: Beta offers main's newer
+commit, lists what it brings and hands the update to the launcher.
 
 On a 390 px phone there is no sidebar, so no button. And one thing beside the update: on the empty start
 screen a toast stack sits in the bottom-right corner, not lifted to the middle of the window by the
@@ -46,7 +47,8 @@ def serve(page: Page, launcher: LauncherStub, *, empty: bool = False) -> None:
         request = route.request
         path = urlsplit(request.url).path
         rel = path[path.index("/api/"):] if "/api/" in path else ""
-        answered = launcher.answer(request.method, rel)
+        posted = json.loads(request.post_data) if request.method == "POST" and request.post_data else None
+        answered = launcher.answer(request.method, rel, posted)
         if answered is not None:
             status, body = answered
             return route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
@@ -167,6 +169,42 @@ def desktop(browser, lang: str, problems: list[str]) -> None:  # type: ignore[no
     context.close()
 
 
+def channel(browser, lang: str, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """Settings → About's update channel: Stable by default, Beta on a press with main's newer commit
+    offered at once, what it brings in the dialog, and the update handed to the launcher."""
+    words = CHANNEL_WORDS[lang]
+    launcher = LauncherStub()
+    context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
+    page = context.new_page()
+    serve(page, launcher)
+    go(page, "/settings/about", lang)
+    card = page.locator("[data-desktop-app]")
+    stable = card.locator("[role='radio'][data-value='stable']")
+    expect(stable).to_have_attribute("aria-checked", "true", timeout=20000)
+    if card.locator("[data-code-status]").count():
+        problems.append(f"{lang}: Stable shows the agent code's row")
+    card.locator("[role='radio'][data-value='beta']").click()
+    expect(card.locator("[data-code-status]")).to_contain_text("main @ 3f2a1bc", timeout=10000)
+    if launcher.posts[-1:] != ["channel"] or launcher.channel != "beta":
+        problems.append(f"{lang}: Beta posted {launcher.posts}, channel {launcher.channel}")
+    expect(card.locator("[data-update-channel='beta']")).to_contain_text(words["launcher"])
+    shoot(page, f"update-channel-{lang}")
+    card.locator("[data-code-open]").click()
+    sheet = page.locator(".update-sheet")
+    expect(sheet.locator("[data-code-commits] li")).to_have_count(2)
+    sheet.locator("[data-code-action='update']").click()
+    expect(card.locator("[data-code-status]")).to_contain_text(words["updating"], timeout=10000)
+    if launcher.posts[-1:] != ["update-code"]:
+        problems.append(f"{lang}: Update posted {launcher.posts}")
+    context.close()
+
+
+CHANNEL_WORDS = {
+    "en": {"launcher": "still update only with a release", "updating": "Updating"},
+    "ru": {"launcher": "только с выпуском", "updating": "Обновляемся"},
+}
+
+
 def phone(browser, problems: list[str]) -> None:  # type: ignore[no-untyped-def]
     context = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, color_scheme="dark", is_mobile=True, has_touch=True)
     page = context.new_page()
@@ -206,6 +244,7 @@ def run() -> int:
         startup_check(browser, problems)
         for lang in ("en", "ru"):
             desktop(browser, lang, problems)
+            channel(browser, lang, problems)
         phone(browser, problems)
         toast_corner(browser, problems)
         browser.close()
