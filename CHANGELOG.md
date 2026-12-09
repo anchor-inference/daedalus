@@ -2,7 +2,7 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
-## Unreleased
+## 2026-12-09 — desktop-v1.0.0-rc.4
 
 - **A Beta update channel for the desktop installation.** Settings → About switches a native installation between Stable (the code moves only with a signed release, as before) and Beta, where the agent's code follows `main` on GitHub without a release: the launcher asks for `main`'s newest commits on its twice-daily release check and on Check, the card offers `main @ <commit>` with what it brings, and Update runs the launcher's protected update (data saved first, the agent's edits kept as a commit, everything put back if the new version does not start). The launcher and the application window still update only with a release, and the switch says so. Going back to Stable moves nothing; the next release that contains the commit catches it up. Docker mode has no channel and the card says why.
 - **An update to `main` brings its own app.** The release's prebuilt app was put over a checkout moved past the release, an older app over a newer host; the update now builds the app from the fetched tree with the runtime's Node before anything stops, refuses with nothing changed when the build fails, and a start keeps that build. An update the app asked for that fails after the stack stopped starts the version from before again, so the app comes back and says why.
