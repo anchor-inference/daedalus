@@ -26,7 +26,6 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 import clients
 import hashing
@@ -43,8 +42,15 @@ from subscriptions import (
 logger = logging.getLogger("keyproxy.claude")
 
 CLAUDE_API = "https://api.anthropic.com"
-CLAUDE_TOKEN_URL = "https://claude.ai/v1/oauth/token"
+CLAUDE_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+# The refresh exactly as Claude Code 2.1.340 sends it, read off the wire: a JSON body naming the scopes,
+# posted from its axios client, whose own User-Agent it keeps. The token endpoint answers a refresh that
+# says ``claude-code/<version>`` (or a browser) with a 429 rate_limit_error whatever the token, while the
+# same request under the axios agent is served; the old form-encoded refresh to claude.ai under the
+# claude-code agent failed this way on every expiry, and the run died with "token refresh failed: HTTP 429".
+CLAUDE_REFRESH_AGENT = "axios/1.15.2"
+CLAUDE_REFRESH_SCOPES = "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload user:plugins"
 CLAUDE_ENTRYPOINT = os.environ.get("KEYPROXY_CLAUDE_ENTRYPOINT", "sdk-cli")
 # The server refuses models to CLI versions it considers too old: a stale version answers every request
 # with a 400 invalid_request_error (claude_code_version_too_old), not with a degraded reply. The version,
@@ -592,15 +598,19 @@ class ClaudeAuth:
                 raise SubscriptionError("claude: login expired (run `claude auth login` on the host)")
             response = await client.post(
                 CLAUDE_TOKEN_URL,
-                content=urlencode({"grant_type": "refresh_token", "refresh_token": refresh, "client_id": CLAUDE_CLIENT_ID}),
+                json={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": CLAUDE_CLIENT_ID, "scope": CLAUDE_REFRESH_SCOPES},
                 headers={
-                    "content-type": "application/x-www-form-urlencoded",
-                    "accept": "application/json",
-                    "User-Agent": f"claude-code/{clients.version('claude')}",
-                    "anthropic-version": "2023-06-01",
+                    "Accept": "application/json, text/plain, */*",
+                    "Content-Type": "application/json",
+                    "User-Agent": CLAUDE_REFRESH_AGENT,
                 },
             )
             if response.status_code != 200:
+                logger.warning("claude token refresh failed: HTTP %s %s", response.status_code, response.text[:160])
+                # The refresh starts REFRESH_SKEW_SECONDS before expiry: a token still inside that margin
+                # serves this request, and the next one tries the refresh again.
+                if access and exp_ms / 1000 > time.time():
+                    return access
                 raise SubscriptionError(f"claude token refresh failed: HTTP {response.status_code} {response.text[:160]}")
             fresh = response.json()
             oauth["accessToken"] = str(fresh.get("access_token") or access)
