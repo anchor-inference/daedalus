@@ -1992,6 +1992,12 @@ def utf8_streams() -> None:
 
 def main() -> None:
     utf8_streams()
+    if sys.platform == "win32":
+        # On Windows every process runs from the checkout, whose root the environment puts on the
+        # path; the repair is in launcher/win_accept.py, beside the supervisor that needs it too.
+        from launcher import win_accept
+
+        win_accept.install()
     port = int(os.environ.get("KEYPROXY_PORT", "3200"))
     # A proxy that injects provider keys must not be one the local network can call, so the default
     # is the loopback interface and reaching further is something a caller asks for by name. In a

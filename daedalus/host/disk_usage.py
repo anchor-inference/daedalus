@@ -411,12 +411,15 @@ def remove(path: Path, *, max_entries: int) -> int:
 
 
 def free_space(path: Path) -> tuple[int, int]:
-    """Free and total bytes on the filesystem holding ``path``; free as an unprivileged writer sees it."""
+    """Free and total bytes on the filesystem holding ``path``; free as an unprivileged writer sees it.
+
+    ``shutil.disk_usage`` rather than ``os.statvfs``: it reads the same f_bavail and f_blocks on POSIX,
+    and Windows has no statvfs, where the disk guard failed every round with an AttributeError."""
     try:
-        info = os.statvfs(path)
+        usage = shutil.disk_usage(path)
     except OSError:
         return 0, 0
-    return info.f_bavail * info.f_frsize, info.f_blocks * info.f_frsize
+    return usage.free, usage.total
 
 
 def human(size: float) -> str:

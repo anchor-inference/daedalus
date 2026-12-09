@@ -132,6 +132,11 @@ assert _drain_spec is not None and _drain_spec.loader is not None
 update_drain = importlib.util.module_from_spec(_drain_spec)
 _drain_spec.loader.exec_module(update_drain)
 
+_accept_spec = importlib.util.spec_from_file_location("daedalus_win_accept", Path(__file__).with_name("win_accept.py"))
+assert _accept_spec is not None and _accept_spec.loader is not None
+win_accept = importlib.util.module_from_spec(_accept_spec)
+_accept_spec.loader.exec_module(win_accept)
+
 
 def dependency_service() -> Any:
     return dependency_runtime.Dependencies(BOT_REPO, STATE, REBUILD_TRIGGER_DIR, native=os.environ.get("DAEDALUS_NATIVE", "").lower() in ("1", "true", "yes", "on"))
@@ -1418,7 +1423,11 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             writer.write((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode("utf-8"))
         finally:
-            await writer.drain()
+            # A caller that hangs up before reading the answer (the app's status poll from a page
+            # that was closed) left a reset connection behind; that is not the supervisor's failure,
+            # and on Windows it used to print a traceback for every one.
+            with contextlib.suppress(ConnectionError):
+                await writer.drain()
             writer.close()
 
     async def serve_socket(self) -> None:
@@ -1576,4 +1585,5 @@ def utf8_streams() -> None:
 
 if __name__ == "__main__":
     utf8_streams()
+    win_accept.install()
     sys.exit(asyncio.run(main()))

@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **A Windows server no longer stops listening when one client leaves early.** On Windows, a client that reset its connection before it was accepted made Python's event loop close the whole listening socket ("Accept failed on a socket", WinError 64), and the process went on running deaf: the key proxy that way failed every model call with "All connection attempts failed" until a restart, and the agent that way could no longer be opened at 127.0.0.1:8765. Every process that serves on Windows (the agent, the supervisor, the key proxy, the guest door) now skips such a connection and goes on accepting. The disk guard also measures free space on Windows instead of failing every minute, and the supervisor no longer prints a traceback for a caller that hung up.
+
 ## 2026-12-09 — desktop-v1.0.0-rc.4.1
 
 - **Secrets are one bank, granted one by one.** A secret was owned by one chat or one project, so the same token was typed again for every chat that needed it. Now a secret is stored once and used only where it is granted: to a chat, or to a project and with it every chat of the project. The composer's secret sheet has three tabs (This chat, Project, Bank); attaching a bank secret the chat cannot use yet grants it to the chat, or to its whole project, and a secret made there is granted to the chat or the project as before. Settings → Security lists the bank with where each secret is granted, grants it to another chat or project and takes a grant back. One chat never sees two secrets under one name: a grant that would give it a second one is refused, except that a chat's own secret still wins over its project's. A deleted chat or project takes its grants with it and leaves the secret in the bank. Every existing secret comes over with a grant to the chat or project it belonged to, its value sealed again on the first start.

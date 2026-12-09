@@ -345,6 +345,12 @@ def main(argv: list[str] | None = None) -> int:
         handler_.addFilter(_DiagFilter())
     install_logging_filter(shared())
     _install_task_dump()
+    if sys.platform == "win32":
+        # On Windows every process runs from the checkout, whose root the environment puts on the
+        # path; the repair is in launcher/win_accept.py, beside the supervisor that needs it too.
+        from launcher import win_accept
+
+        win_accept.install()
     handler = {"check": cmd_check, "serve": cmd_serve, "doctor": cmd_doctor, "bench": cmd_bench, "auth": cmd_auth, "db": cmd_db, "self": cmd_self, "components": cmd_components}[args.command]
     return asyncio.run(handler(args))
 

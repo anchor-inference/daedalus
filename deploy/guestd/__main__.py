@@ -179,4 +179,10 @@ async def main() -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if sys.platform == "win32":
+        # On Windows every process runs from the checkout, whose root the environment puts on the
+        # path; the repair is in launcher/win_accept.py, beside the supervisor that needs it too.
+        from launcher import win_accept
+
+        win_accept.install()
     asyncio.run(main())
