@@ -50,7 +50,12 @@ func (n *Native) buildApp(ctx context.Context, tree, commit string) (string, err
 	// nothing the installation owns would ever clean, and which outlives an uninstall.
 	env := append(n.runtimeEnv(), "npm_config_cache="+filepath.Join(n.paths.Runtime, "cache", "npm"), "npm_config_update_notifier=false", "npm_config_fund=false")
 	for _, step := range [][]string{{"ci", "--no-audit", "--no-fund"}, {"run", "build"}} {
+		// npm.cmd is a batch file, started through cmd.exe as hostprobe.go starts the CLIs' own .cmd
+		// shims, rather than handed to CreateProcess as if it were a program.
 		cmd := exec.CommandContext(ctx, npm, step...)
+		if runtime.GOOS == "windows" {
+			cmd = exec.CommandContext(ctx, "cmd.exe", append([]string{"/c", npm}, step...)...)
+		}
 		cmd.Dir = miniapp
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
