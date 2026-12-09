@@ -114,22 +114,6 @@ async def set_effort(manager: Any, session_id: str, effort: str) -> None:
         await manager.set_model(session_id, thinking=True, reasoning_effort=effort)
 
 
-def unfinished_jobs(manager: Any, session_id: str) -> int:
-    """Background jobs of the session still running, or ended and not yet told to it.
-
-    A subagent that ends its turn on "the suite is running" has not finished: the job's end wakes it
-    with a new run. Reporting and removing it at that turn's end delivered a half-done report and,
-    because deleting a session ends its jobs, killed the very job it was waiting for. A service is
-    left running on purpose and never ends, so it does not hold the report back.
-    """
-    jobs = getattr(manager, "jobs", {}).get(session_id, {})
-    return sum(
-        1
-        for job in jobs.values()
-        if getattr(job, "kind", "job") != "service" and (getattr(job, "running", False) or not getattr(job, "reported", True))
-    )
-
-
 def no_answer(state: Any) -> str:
     """The missing reply, with the error that ended the run when the host recorded one."""
     kind = str(getattr(state, "last_error_kind", "") or "")
@@ -650,7 +634,7 @@ class Subagents:
             state = await manager.get_state(cid)
             if state is None:
                 raise RuntimeError("the quick agent's session disappeared")
-            if not state.running and state.pending is None and not unfinished_jobs(manager, cid):
+            if not state.running and state.pending is None and not manager.unfinished_jobs(cid):
                 return "done"
             if now >= min(deadline, ceiling):
                 break
@@ -779,7 +763,7 @@ class Subagents:
                 state = await manager.get_state(cid)
                 if state is None:
                     raise RuntimeError("the subagent session disappeared")
-                if not state.running and state.pending is None and not unfinished_jobs(manager, cid) and not await manager.queued_input(cid):
+                if not state.running and state.pending is None and not manager.unfinished_jobs(cid) and not await manager.queued_input(cid):
                     cause, detail = stop_of(state, "failed" if state.last_error_kind else "completed", retry_limit=self.app.config.ops.provider_retry_max_attempts)
                     if cause != "completed":
                         # A helper the cap or the provider stopped is not done, and removing it lost the
@@ -1070,7 +1054,7 @@ class Subagents:
         if quick_agent.is_quick(state.metadata):
             return  # its only way back is the call that started it; past that call nobody waits for it
         cause, detail = stop_of(state, status, retry_limit=self.app.config.ops.provider_retry_max_attempts)
-        if cause == "completed" and unfinished_jobs(manager, session_id):
+        if cause == "completed" and manager.unfinished_jobs(session_id):
             # Not done: the job's end starts the subagent's next run, and that run's end reports.
             return
         if cause == "completed" and await manager.queued_input(session_id):
@@ -1356,7 +1340,7 @@ class Subagents:
             if row["metadata"].get(PARKED_KEY) or row["metadata"].get(HELD_KEY):
                 continue  # not forgotten: the cap holds it, and the host moves it on when the cap reopens
             child = await manager.get_state(cid)
-            if child is None or child.running or child.pending is not None or child.compacting or unfinished_jobs(manager, cid):
+            if child is None or child.running or child.pending is not None or child.compacting or manager.unfinished_jobs(cid):
                 continue
             idle = now - _timestamp(row["last_message_at"])
             if idle < limit:

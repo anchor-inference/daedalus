@@ -2493,13 +2493,42 @@ class SessionManager:
         """The ids of the session's own jobs that still run, services included."""
         return [job.id for job in self.jobs.get(session_id, {}).values() if job.running]
 
-    def working_subagents(self, session_id: str) -> int:
-        """How many of the session's subagents are at work: a turn in flight, a question to the
-        operator outstanding, or a compaction. A helper kept for follow-ups and idle is not."""
+    def unfinished_jobs(self, session_id: str) -> int:
+        """Background jobs of the session still running, or ended and not yet told to it.
+
+        A subagent that ends its turn on "the suite is running" has not finished: the job's end wakes it
+        with a new run. Reporting and removing it at that turn's end delivered a half-done report and,
+        because deleting a session ends its jobs, killed the very job it was waiting for. A service is
+        left running on purpose and never ends, so it does not hold the report back.
+        """
         return sum(
-            1 for state in self._states.values()
-            if state.metadata.get("subagent_of") == session_id and (state.running or state.pending is not None or state.compacting is not None)
+            1
+            for job in self.jobs.get(session_id, {}).values()
+            if getattr(job, "kind", "job") != "service" and (getattr(job, "running", False) or not getattr(job, "reported", True))
         )
+
+    async def working_subagents(self, session_id: str) -> int:
+        """How many of the session's subagents are still at work: the ones whose final report is still to come.
+
+        A turn in flight is only one way. A helper whose turn ended is still at work while a job of its
+        own runs (the job's end starts its next run, and that run reports), while input waits for its
+        next run, while a call of its waits for the operator's Allow, or while it asked the operator a
+        question. Counting only the turn in flight let a goal send its leader the next step while the
+        helper it waited for sat between two runs. A helper kept for follow-ups and idle is not at work.
+        """
+        working = 0
+        for state in list(self._states.values()):
+            if state.metadata.get("subagent_of") != session_id:
+                continue
+            child = state.session.id
+            if (state.running or state.pending is not None or state.compacting is not None
+                    or state.metadata.get("policy_pending") or self.unfinished_jobs(child)):
+                working += 1
+                continue
+            queued = await self.live.load(child)
+            if queued.get("follow_up") or queued.get("steer"):
+                working += 1
+        return working
 
     async def task_views(self, session_id: str) -> list[dict[str, Any]]:
         """Every background job of a session, as one operator-facing list.

@@ -5,6 +5,7 @@ scripted provider and a scripted judge."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -435,16 +436,60 @@ async def test_what_the_turn_did_is_the_judges_alone_and_its_jobs_go_into_the_st
     assert text_of(step).startswith("now run the tests") and "job-7" in text_of(step) and "JobWait" in text_of(step)
 
 
-async def test_working_helpers_hold_the_goal_until_their_report_wakes_the_session(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def helper_of(r: Any, leader: str) -> Any:
+    """An idle subagent of ``leader``, as the host holds it."""
+    state = await r.manager.create_session("chat")
+    state.metadata["subagent_of"] = leader
+    return state
+
+
+async def test_a_helper_is_at_work_until_its_final_report_is_still_to_come(rig: Any) -> None:
+    manager = rig.manager
+    sid = await chat(rig)
+    helper = await helper_of(rig, sid)
+    assert await manager.working_subagents(sid) == 0  # idle, kept for follow-ups
+
+    # Its turn ended on a job of its own: the job's end starts the run that reports.
+    manager.jobs[helper.session.id] = {"job-1": SimpleNamespace(kind="job", running=True, reported=False)}
+    assert await manager.working_subagents(sid) == 1
+    manager.jobs[helper.session.id] = {"job-1": SimpleNamespace(kind="job", running=False, reported=False)}
+    assert await manager.working_subagents(sid) == 1  # ended, not yet told to it
+    manager.jobs[helper.session.id] = {"svc-1": SimpleNamespace(kind="service", running=True, reported=False)}
+    assert await manager.working_subagents(sid) == 0  # a server runs for good and holds nothing back
+
+    # Input waits for its next run.
+    await manager.live.save_queues(helper.session.id, [], [{"text": "and the docs"}])
+    assert await manager.working_subagents(sid) == 1
+    await manager.live.save_queues(helper.session.id, [], [])
+
+    # A call of its waits for the operator's Allow.
+    helper.metadata["policy_pending"] = {"call": "c1"}
+    assert await manager.working_subagents(sid) == 1
+    helper.metadata.pop("policy_pending")
+
+    # A turn in flight.
+    gate = asyncio.Event()
+    helper.task = asyncio.create_task(gate.wait())
+    assert await manager.working_subagents(sid) == 1
+    gate.set()
+    await helper.task
+    assert await manager.working_subagents(sid) == 0
+    assert await manager.working_subagents(helper.session.id) == 0  # someone else's helpers are not counted
+
+
+async def test_working_helpers_hold_the_goal_until_their_report_wakes_the_session(rig: Any) -> None:
     sid = await active_goal(rig)
+    helper = await helper_of(rig, sid)
     await finished_run(rig.manager, sid, "r-1", ("SpawnAgent", {"name": "scout", "task": "look"}))
-    monkeypatch.setattr(rig.manager, "working_subagents", lambda session_id: 1 if session_id == sid else 0)
+    # The helper's turn ended on its test run: it is between two runs, its report still to come.
+    rig.manager.jobs[helper.session.id] = {"job-1": SimpleNamespace(kind="job", running=True, reported=False)}
     judged = len(rig.asked)
     assert await rig.service.judge(sid, "r-1") == "skipped:helpers"
     assert len(rig.asked) == judged and (await rig.service.view(sid))["status"] == "active"  # type: ignore[index]
+    assert marked(await user_rows(rig.manager, sid), "continue") == []
     # The helper's report starts the run whose end is judged.
     assert session_goal._judged("subagent:scout") and session_goal._judged("events") and not session_goal._judged("schedule")
-    monkeypatch.setattr(rig.manager, "working_subagents", lambda session_id: 0)
+    rig.manager.jobs[helper.session.id] = {}
     await finished_run(rig.manager, sid, "r-2", ("Read", {"path": "report.md"}))
     assert await rig.service.judge(sid, "r-2") == "done"
 
