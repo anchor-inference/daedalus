@@ -5325,6 +5325,20 @@ CREATE TABLE IF NOT EXISTS sidebar_group_items (
 CREATE INDEX IF NOT EXISTS sidebar_group_items_by_group ON sidebar_group_items(group_id, position);
 """)
 
+# The pinned block in the operator's order rather than by pin time alone: a project's or a chat's pin and a
+# group's pin carry a position, and the block sorts by it, then newest pin first. Every pin made before
+# this stands at 0, so the block reads as it did until the operator drags something; a new pin takes a
+# place above the lowest, so it heads the block as a new pin always has. Added only where missing, for the
+# reason ``_usage_speed`` gives: a database lowered and migrated again must not fail on a column it has.
+async def _pin_positions(conn: aiosqlite.Connection) -> None:
+    for table, column in (("project_pins", "position"), ("sidebar_groups", "pin_position")):
+        present = {row[1] for row in await (await conn.execute(f"PRAGMA table_info({table})")).fetchall()}
+        if column not in present:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _pin_positions))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

@@ -121,7 +121,7 @@ describe("the sidebar's groups", { timeout: 30_000 }, () => {
     await render();
     expect(labels()).toEqual(["Pinned", "Groups", "Projects", "Chats"]);
     const block = host.querySelector("[data-pinned]")!;
-    expect(Array.from(block.children).map((c) => (c as HTMLElement).dataset.group ?? (c as HTMLElement).dataset.project)).toEqual(["pentest", "gw"]);
+    expect(Array.from(block.children).map((c) => (c as HTMLElement).dataset.pin)).toEqual(["pentest", "group:gw"]);
     await act(async () => groupRow("gw").click());
     expect(block.querySelector('[data-gitem="site"]')).not.toBeNull();
     // The unpinned group stays under Groups; nothing is left under Chats but its header.
@@ -206,5 +206,23 @@ describe("the sidebar's groups", { timeout: 30_000 }, () => {
     expect(menuItems().map((b) => b.textContent)).toContain("Move to group");
     await act(async () => host.querySelector<HTMLButtonElement>('[data-session="c2"] .sb-acts button[aria-haspopup="menu"]')!.click());
     expect(menuItems().map((b) => b.textContent)).toContain("Move to group");
+  });
+
+  it("reorders the pinned block with Alt and an arrow on a row and from its menu, in the operator's order", async () => {
+    const put = vi.spyOn(api, "put").mockResolvedValue({});
+    listing.data.groups = [group("gw", "Work", ["site", "oracle", "c1"], { pinned_at: "2026-10-05T00:00:00Z", pin_position: 1 })];
+    listing.data.projects = listing.data.projects.map((p) => (p.id === "pentest" ? { ...p, pinned_at: "2026-10-06T00:00:00Z", pin_position: 0 } : p.id === "c2" ? { ...p, pinned_at: "2026-10-01T00:00:00Z", pin_position: 2 } : p));
+    await render();
+    const block = host.querySelector("[data-pinned]")!;
+    expect(Array.from(block.children).map((c) => (c as HTMLElement).dataset.pin)).toEqual(["pentest", "group:gw", "c2"]);
+    groupRow("gw").focus();
+    await key(groupRow("gw"), { key: "ArrowUp", altKey: true });
+    expect(put).toHaveBeenLastCalledWith("/api/pins/order", { keys: ["group:gw", "pentest", "c2"] });
+    // A pinned chat's menu has the same moves; the end it stands at is offered disabled.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-session="c2"] .sb-acts button[aria-haspopup="menu"]')!.click());
+    const down = menuItems().find((b) => b.textContent === "Move down")!;
+    expect(down.getAttribute("aria-disabled") === "true" || down.hasAttribute("data-disabled")).toBe(true);
+    await act(async () => menuItems().find((b) => b.textContent === "Move up")!.click());
+    expect(put).toHaveBeenLastCalledWith("/api/pins/order", { keys: ["pentest", "c2", "group:gw"] });
   });
 });

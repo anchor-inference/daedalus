@@ -275,6 +275,11 @@
    slot and overhangs it by 2 px a side, so the group's name starts where a project's does. --g is the
    group's colour, set on the group's own element from one of five theme tokens (groups.ts). */
 .sb-group { position: relative; display: flex; flex-direction: column; gap: 2px; }
+/* An item of the pinned block, which the block reorders by: a pinned chat's forks travel with it. */
+.sb-pinitem { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.sb-pinitem.drop-before::before, .sb-pinitem.drop-after::after { content: ""; position: absolute; left: var(--space-2); right: var(--space-2); z-index: 1; height: 2px; border-radius: 1px; background: var(--ring); }
+.sb-pinitem.drop-before::before { top: -2px; }
+.sb-pinitem.drop-after::after { bottom: -2px; }
 .sb-gbadge { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin: 0 -2px; border-radius: var(--radius-xs); background: var(--g, var(--accent)); color: var(--accent-ink); font-size: var(--fs-12); font-weight: 600; line-height: 1; }
 .sb-gbadge.sm { width: 16px; height: 16px; margin: 0; border-radius: 4px; }
 .sb-grow > .sb-t { flex: 0 1 auto; font-weight: 500; }

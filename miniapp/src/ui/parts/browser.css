@@ -273,7 +273,8 @@
 .ph-kinds .tab[data-tab="chrome"].on .ic { color: var(--kind-chrome); }
 .ph-kinds .tab[data-tab="remote"].on .ic { color: var(--kind-remote); }
 .ph-hero-picks { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 100%; }
-.ph-hero-picks .ph-where { min-width: 0; max-width: 100%; }
+.ph-hero-picks .ph-where, .ph-hero-picks .ph-group { min-width: 0; max-width: 100%; }
+.ph-group.fixed { cursor: default; }
 .ph-hero .kind-select.ph-btn { max-width: none; height: 32px; padding: 0 14px; background: var(--surface-2); border-radius: var(--radius-sm); font-size: var(--fs-14); font-weight: 500; }
 .ph-hero .kind-select.ph-btn.kind-computer { background: color-mix(in srgb, var(--kind-computer) 18%, var(--surface-2)); }
 .ph-hero .kind-select.ph-btn.kind-chrome { background: color-mix(in srgb, var(--kind-chrome) 18%, var(--surface-2)); }

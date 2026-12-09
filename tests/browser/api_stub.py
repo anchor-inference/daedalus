@@ -2410,16 +2410,25 @@ class GroupsStub:
     def __init__(self) -> None:
         self.groups: list[dict] = []
         self.made = 0
+        self.pin_places: dict[str, int] = {}
+        """A pinned project's place in the pinned block, by project id, as ``PUT /api/pins/order`` left it;
+        a harness that keeps the pins themselves (screenshots.PINS) reads it into its listing."""
 
     def reset(self, groups: list[dict] | None = None) -> None:
         self.groups = [dict(g, items=list(g["items"])) for g in (groups or [])]
+        self.pin_places = {}
+
+    def top_pin(self) -> int:
+        """The place a new pin takes: above the topmost, as the host's ``TOP_PIN`` gives it."""
+        places = [*self.pin_places.values(), *(g.get("pin_position", 0) for g in self.groups if g["pinned_at"])]
+        return min(places, default=0) - 1
 
     def seed(self, items_work: list[str], items_home: list[str], *, pinned: bool = False) -> None:
         """Two groups of the invented installation: "Work", open in the pictures, and "Home"."""
         now = datetime.now(UTC).isoformat()
         self.reset([
-            {"id": "gwork", "name": "Work", "color": "orange", "pinned_at": now if pinned else "", "position": 0, "created_at": now, "items": items_work},
-            {"id": "ghome", "name": "Home", "color": "cyan", "pinned_at": "", "position": 1, "created_at": now, "items": items_home},
+            {"id": "gwork", "name": "Work", "color": "orange", "pinned_at": now if pinned else "", "pin_position": 0, "position": 0, "created_at": now, "items": items_work},
+            {"id": "ghome", "name": "Home", "color": "cyan", "pinned_at": "", "pin_position": 0, "position": 1, "created_at": now, "items": items_home},
         ])
 
     def listed(self) -> list[dict]:
@@ -2436,12 +2445,21 @@ class GroupsStub:
             return 200, {"groups": self.listed()}
         if path == "/api/groups" and method == "POST":
             self.made += 1
-            group = {"id": f"gnew{self.made}", "name": " ".join(str(sent.get("name", "")).split()), "color": sent.get("color") or "violet", "pinned_at": "",
+            group = {"id": f"gnew{self.made}", "name": " ".join(str(sent.get("name", "")).split()), "color": sent.get("color") or "violet", "pinned_at": "", "pin_position": 0,
                      "position": len(self.groups), "created_at": datetime.now(UTC).isoformat(), "items": []}
             for project_id in sent.get("project_ids") or []:
                 self.place(project_id, group)
             self.groups.append(group)
             return 200, group
+        if path == "/api/pins/order" and method == "PUT":
+            keys = [str(k) for k in sent.get("keys") or []]
+            for position, key in enumerate(keys):
+                group = self.find(key.removeprefix("group:")) if key.startswith("group:") else None
+                if group is not None:
+                    group["pin_position"] = position
+                elif not key.startswith("group:"):
+                    self.pin_places[key] = position
+            return 200, {"keys": keys}
         if path == "/api/groups/order" and method == "PUT":
             named = [i for i in sent.get("ids") or [] if self.find(i)]
             order = named + [g["id"] for g in self.listed() if g["id"] not in named]
@@ -2460,6 +2478,8 @@ class GroupsStub:
             if sent.get("color") in self.COLORS:
                 group["color"] = sent["color"]
             if "pinned" in sent:
+                if sent["pinned"] and not group["pinned_at"]:
+                    group["pin_position"] = self.top_pin()
                 group["pinned_at"] = (group["pinned_at"] or datetime.now(UTC).isoformat()) if sent["pinned"] else ""
             return 200, group
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "group" and method == "PUT":

@@ -1928,7 +1928,9 @@ export type ProjectRef = Omit<Project, "sessions">;
 export type ProjectFolder = ProjectRef & { members?: number; total: number; active: number; loops: number; last_message_at: string; orchestrator?: Orchestration | null;
   /** When the project, or the chat it is the scratch project of, was pinned to the top of the
    *  sidebar; empty or absent when it is not pinned. The newest pin is listed first. */
-  pinned_at?: string };
+  pinned_at?: string;
+  /** Its place in the pinned block, which sorts by it before the pin's time (groups.ts, `pinKeys`). */
+  pin_position?: number };
 
 /** What the agents list says about a project whose orchestrator is on: it is drawn as one entry. */
 export type Orchestration = { enabled: boolean; session_id: string; staff: number; working: number; needs_you: number };
@@ -2189,7 +2191,7 @@ export type SessionList = {
 
 /** A named, coloured place in the sidebar for projects and chats of one theme. `items` are project
  *  ids, a chat's being its scratch project's, as a pin is keyed; an item is in one group at most. */
-export type SidebarGroup = { id: string; name: string; color: GroupColor; pinned_at: string; position: number; created_at: string; items: string[] };
+export type SidebarGroup = { id: string; name: string; color: GroupColor; pinned_at: string; pin_position?: number; position: number; created_at: string; items: string[] };
 export type GroupColor = "violet" | "orange" | "cyan" | "green" | "rose";
 
 export type AsrStatus = { configured: boolean; reason: string; provider: string; model: string; max_seconds: number; autosend: boolean; transcriber?: string; fallback?: string };

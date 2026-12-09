@@ -72,7 +72,7 @@ import { pinCommand, setPinned } from "../pins";
 import { PrivateMark, isPrivate } from "../privatechat";
 import { type ChatKind, KIND_TABS, byTab, kindIcon, kindPlate, tabCounts, useKindTab } from "../chatkind";
 import { remoteRowWords } from "../remote";
-import { type GroupDrag, type GroupView, createGroup, draggedNow, dropSide, endGroupDrag, groupColor, groupOf, patchGroup, placeInGroup, reorderGroups, reordered, setGroupFocus, sidebarModel, startGroupDrag, useGroupDrag, useGroupFocus } from "../groups";
+import { type GroupDrag, type GroupView, type PinnedEntry, movedPin, pinKeys, reorderPins, usePinMoves, createGroup, draggedNow, dropSide, endGroupDrag, groupColor, groupOf, patchGroup, placeInGroup, reorderGroups, reordered, setGroupFocus, sidebarModel, startGroupDrag, useGroupDrag, useGroupFocus } from "../groups";
 import { GroupBadge, GroupNameSheet, focusGroup, onNewGroup, useGroupCommands, useMoveToGroup } from "../groupui";
 
 type SearchList = SessionList & { semantic: boolean; reason: string; partial: boolean; indexing: boolean };
@@ -197,6 +197,9 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
     if (focusId && project) setGroupFocus("");
   }, [focusId, project]);
   const groupOrder = useMemo(() => allGroups.map((g) => g.id), [allGroups]);
+  // The whole block's order, read from the unfiltered listing: a drag or a key moves an item among every
+  // pin, not only those a filter left on screen.
+  const pinOrder = useMemo(() => pinKeys(everything.data ? agentsListing(everything.data) : null), [everything.data]);
   const focusOn = useCallback((id: string) => focusGroup(id, project ? onClearProject : undefined), [project, onClearProject]);
   // Everything outside the focused group sits folded at the bottom: the operator asked to see one
   // group, not to lose sight of the rest, and decided it starts folded.
@@ -316,7 +319,8 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
   // No label on an installation without groups: the column of one that never made a group reads as it
   // did, and the first group is made from a row's "Move to group" or from New chat's menu. It also
   // stands while a pinned group is dragged, as the place that unpins it.
-  const hiddenWords = { projects: plural("group.count.projects", model.hidden.projects), chats: plural("group.count.chats", model.hidden.chats) };
+  // "3 projects, 1 chat", with a part that is none left out: "0 chats" read as something hidden that is not.
+  const hiddenWords = { what: [model.hidden.projects ? plural("group.count.projects", model.hidden.projects) : "", model.hidden.chats ? plural("group.count.chats", model.hidden.chats) : ""].filter(Boolean).join(", ") || plural("group.count.projects", 0) };
   const showGroups = grouping &&(model.groups.length > 0 || (!!drag && takeUnpin(drag)));
 
   // Everything but a focused group: the whole column when none is focused, the folded rest when one is.
@@ -332,13 +336,11 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
         <>
           <DropLabel className={pinnedCount > 0 ? "sb-pinsec" : "sb-pinsec float"} take={grouping ? takePin : null} hint={t("group.drop.pin")} onTake={pinTo(true)}><span>{t("side.pinned")}</span></DropLabel>
           {pinnedCount > 0 && (
-            <div className="sb-pinned" data-pinned="">
-              {model.pinned.map((e) => e.view
-                ? <GroupSection key={e.key} view={e.view} inPinned {...groupProps} />
-                : e.folder!.chat
-                  ? <PinnedChat key={e.key} folder={e.folder!} onOpen={onOpen} current={current} rule={looseRule?.env} />
-                  : <ProjectGroup key={e.key} folder={e.folder!} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />)}
-            </div>
+            <PinnedBlock entries={model.pinned} order={pinOrder} render={(e) => e.view
+              ? <GroupSection view={e.view} inPinned {...groupProps} />
+              : e.folder!.chat
+                ? <PinnedChat folder={e.folder!} onOpen={onOpen} current={current} rule={looseRule?.env} />
+                : <ProjectGroup folder={e.folder!} onOpen={onOpen} current={current} filtered={filtered} toast={toast} docker={docker} />} />
           )}
         </>
       )}
@@ -459,6 +461,66 @@ export function SessionsScreen({ onOpen, toast, current, project = "", projects 
 }
 
 const NO_GROUPS: SidebarGroup[] = [];
+
+/**
+ * The pinned block, in the operator's order. A pinned item dragged inside it is moved, with a line where
+ * it lands, and never dropped into the project or group it passes over: inside the block a drag means
+ * "put it here", and joining a group is the Groups section's. The block hears the drag first (capture)
+ * for that reason, and lets any other drag through to the rows. Alt+↑/↓ on a focused row moves it too,
+ * and the row's menu has Move up and Move down for a phone.
+ */
+function PinnedBlock({ entries, order, render }: { entries: PinnedEntry[]; order: string[]; render: (entry: PinnedEntry) => ReactNode }) {
+  const [line, setLine] = useState<{ key: string; side: "before" | "after" } | null>(null);
+  const shown = useMemo(() => new Set(entries.map((e) => e.key)), [entries]);
+  const dragged = (e: React.DragEvent) => {
+    const d = draggedNow(e);
+    const key = d ? (d.kind === "group" ? `group:${d.id}` : d.projectId) : "";
+    return key && shown.has(key) ? key : "";
+  };
+  const target = (e: React.DragEvent) => {
+    const item = (e.target as HTMLElement).closest<HTMLElement>("[data-pin]");
+    if (!item?.dataset.pin) return null;
+    const box = item.getBoundingClientRect();
+    return { key: item.dataset.pin, side: e.clientY < box.top + box.height / 2 ? "before" as const : "after" as const };
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    // Only on the item's own row: Alt+↑ on a chat inside a pinned group or project would move the whole
+    // group, which is not what the focused row says.
+    const item = (e.target as HTMLElement).closest<HTMLElement>("[data-pin]");
+    const key = item && item.querySelector("[data-nav]") === e.target ? item.dataset.pin : "";
+    const next = key ? movedPin(order, key, e.key === "ArrowUp" ? -1 : 1) : null;
+    if (!key) return;
+    e.preventDefault();
+    if (next) void reorderPins(next);
+  };
+  return (
+    <div className="sb-pinned" data-pinned="" onKeyDown={onKey}
+      onDragOverCapture={(e) => {
+        if (!dragged(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "move";
+        const at = target(e);
+        if (at && (at.key !== line?.key || at.side !== line?.side)) setLine(at);
+      }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setLine(null); }}
+      onDropCapture={(e) => {
+        const key = dragged(e);
+        if (!key) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setLine(null);
+        endGroupDrag();
+        const at = target(e);
+        if (at && at.key !== key) void reorderPins(reordered(order, key, at.key, at.side));
+      }}>
+      {entries.map((e) => (
+        <div key={e.key} className={`sb-pinitem ${line?.key === e.key ? `drop-${line.side}` : ""}`} data-pin={e.key}>{render(e)}</div>
+      ))}
+    </div>
+  );
+}
 
 /** A section's label that takes a drop while something it can take is dragged: drawn then as a dashed
  *  zone saying what the drop does, as the row a chat would move into is ringed. `take` null takes
@@ -614,6 +676,12 @@ function GroupSection(props: GroupSectionProps) {
       else section.current?.querySelector<HTMLElement>(".sb-gkids [data-nav]")?.focus();
     } else if (e.key === "ArrowLeft" && plain && showing) { e.preventDefault(); toggle(false); }
   };
+  // One of the group's own items dragged within its tree is reordered: the group hears it before the
+  // rows do, or a loose chat passing over a project of the same group was moved into that project.
+  const ownItem = (e: React.DragEvent) => {
+    const d = draggedNow(e);
+    return d?.kind === "item" && g.items.includes(d.projectId) && showing;
+  };
   const onDragOver = (e: React.DragEvent<HTMLElement>) => {
     const d = draggedNow(e);
     if (!d || e.defaultPrevented) return;
@@ -643,7 +711,9 @@ function GroupSection(props: GroupSectionProps) {
   const label = [t(showing ? "group.fold" : "group.unfold", { name: g.name }), words, state ? stateWord(state) : ""].filter(Boolean).join(", ");
   return (
     <section ref={section} data-group={g.id} className={`sb-group ${showing ? "open" : ""} ${drop && "side" in drop ? `drop-${drop.side}` : ""}`} style={{ "--g": groupColor(g.color) } as CSSProperties}
-      onDragOver={onDragOver} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null); }} onDrop={onDrop}>
+      onDragOver={onDragOver} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null); }} onDrop={onDrop}
+      onDragOverCapture={(e) => { if (!ownItem(e)) return; onDragOver(e); e.stopPropagation(); }}
+      onDropCapture={(e) => { if (!ownItem(e)) return; onDrop(e); e.stopPropagation(); }}>
       <div ref={head} className={`sb-row sb-grow ${into !== null ? "drop" : ""}`} data-nav="group" data-group-head="" role="button" tabIndex={0} aria-expanded={showing} aria-label={label} title={g.name}
         onClick={() => toggle()} onKeyDown={onKey}
         draggable onDragStart={(e) => startGroupDrag(e, { kind: "group", id: g.id, name: g.name, pinned })} onDragEnd={endGroupDrag}>
@@ -852,9 +922,11 @@ const ProjectGroup = memo(function ProjectGroup({ folder, onOpen, current, filte
   const backToChat = asChatCommand(folder);
   const [dropping, setDropping] = useState(false);
   const moveToGroup = useMoveToGroup(folder.key);
+  const pinMoves = usePinMoves(pinned && !grouped ? folder.key : null);
   const items: MenuItem[] = [
     { label: t("side.project.newagent", { name: folder.name }), icon: "compose", onSelect: newIn },
     ...(grouped ? [] : [pinCommand(folder.key, pinned, { key: true })]),
+    ...pinMoves,
     ...(moveToGroup.item ? [moveToGroup.item] : []),
     ...(folder.system ? [{ label: t("agents.folder.tocompanion"), icon: "mic" as const, onSelect: () => navigate(pathFor("companion")) }] : []),
     { label: t("project.settings.for", { name: folder.name }), icon: "settings", onSelect: editProject },
@@ -1050,6 +1122,7 @@ const ChatRow = memo(function ChatRow({ row, onOpen, current, fork, nested, tail
   // entry about something other than the chat clicked. A chat made a project is opened, so the
   // project it now heads unfolds around it, selected.
   const { items, layers, run } = useSessionCommands(s, { projectName, chat, onMadeProject: () => onOpen(s.id) });
+  const pinMoves = usePinMoves(pin === "on" ? s.project_id : null);
   const here = current === s.id || kids.some((k) => k.id === current);
   const unread = !!s.unread_result;
   const state = wordState(s, kids);
@@ -1074,6 +1147,7 @@ const ChatRow = memo(function ChatRow({ row, onOpen, current, fork, nested, tail
     { label: t("side.beside"), icon: "columns", hint: t("side.key.beside"), onSelect: beside },
     { label: t("nav.ctx.newtab"), icon: "external", onSelect: () => void window.open(new URL(sessionPath(s.id), location.href).href, "_blank", "noopener") },
     ...(pin ? [pinCommand(s.project_id, pin === "on", { key: true })] : []),
+    ...pinMoves,
     ...(onNewIn ? [{ label: t("side.project.newagent", { name: projectName }), icon: "compose" as const, onSelect: onNewIn }] : []),
     "-",
     ...items.map((item): MenuItem => {

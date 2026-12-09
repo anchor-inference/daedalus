@@ -60,7 +60,7 @@ def main() -> int:
                 return page.get_by_role("menuitem", name=name, exact=True)
 
             def pinned_order(block=block) -> list[str]:  # type: ignore[no-untyped-def]
-                return block.evaluate("""el => [...el.children].map((c) => c.dataset.session || c.dataset.project)""") if block.count() else []
+                return block.evaluate("""el => [...el.children].map((c) => c.firstElementChild.dataset.session || c.firstElementChild.dataset.project)""") if block.count() else []
 
             # A chat from its ⋯ menu.
             digest = side.locator(f"[data-session='{shots.S4}']")
@@ -155,7 +155,7 @@ def main() -> int:
             drawer = page.locator(".ph-drawer-root.open")
             # The drawer is the sidebar: its pinned block heads the list, as the column's does.
             block = drawer.locator(".sb-pinned")
-            rows = block.evaluate("el => [...el.children].map((c) => c.dataset.session || c.dataset.project)") if block.count() else []
+            rows = block.evaluate("el => [...el.children].map((c) => c.firstElementChild.dataset.session || c.firstElementChild.dataset.project)") if block.count() else []
             check(rows == [shots.P1, shots.S6], f"{lang} phone: the drawer heads with the pins ({rows})")
             sections = drawer.locator(".sb-sec").evaluate_all("els => els.map((e) => e.textContent)")
             check(bool(sections) and sections[0].startswith(words["pinned"]), f"{lang} phone: the block heads the drawer ({sections})")

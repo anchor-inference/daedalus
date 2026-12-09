@@ -2,13 +2,13 @@
 // that names it, its own menu, and "Move to group" on a project's or a chat's menu. The column itself
 // (screens/Sessions.tsx) arranges them; groups.ts holds the model and the writes.
 
-import { type CSSProperties, type ReactNode, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import type { SidebarGroup } from "./api";
-import { GROUP_COLORS, createGroup, groupColor, groupOf, initials, patchGroup, placeInGroup, setGroupFocus, ungroup, useGroups } from "./groups";
+import { GROUP_COLORS, usePinMoves, createGroup, groupColor, groupOf, initials, patchGroup, placeInGroup, setGroupFocus, ungroup, useGroupFocus, useGroups } from "./groups";
 import { t } from "./i18n";
 import { openNewProject } from "./project/NewProject";
-import { navigate, pathFor } from "./router";
-import { type MenuItem, Sheet } from "./ui/dialogs";
+import { navigate, pathFor, useRoute } from "./router";
+import { type MenuItem, Popover, Sheet } from "./ui/dialogs";
 import { Icon } from "./icons";
 
 /** The group's mark: its initials on a rounded square of its colour. */
@@ -54,9 +54,11 @@ export function useGroupCommands(group: SidebarGroup, opts: { onFocus: () => voi
   const [renaming, setRenaming] = useState(false);
   const pinned = !!group.pinned_at;
   const pin = () => void patchGroup(group.id, { pinned: !pinned });
+  const pinMoves = usePinMoves(pinned ? `group:${group.id}` : null);
   const items: MenuItem[] = [
     { label: t("group.focus"), icon: "eye", onSelect: opts.onFocus },
     { label: t(pinned ? "pin.off" : "pin.on"), icon: "pushpin", hint: t("side.key.pin"), onSelect: pin },
+    ...pinMoves,
     { label: t("group.newchat"), icon: "compose", onSelect: () => navigate(groupChatPath(group.id)) },
     { label: t("group.newproject"), icon: "folderplus", onSelect: () => openNewProject("agents", { onPicked: (id) => void placeInGroup(id, group.id, { quiet: true }) }) },
     "-",
@@ -118,4 +120,80 @@ export function useMoveToGroup(projectId: string | null | undefined): { item: Me
   ];
   const layer = naming ? <GroupNameSheet title={t("group.new")} action={t("group.create")} onDone={(name) => createGroup(name, { items: [projectId] })} onClose={() => setNaming(false)} /> : null;
   return { item: { label: t("group.move"), icon: "grid", submenu }, layer };
+}
+
+/** Which group a chat about to start lands in, and whether the operator may choose it. */
+export type StartGroup = { group?: SidebarGroup; fixed: boolean; groups: SidebarGroup[]; choose: (id: string) => void };
+
+/**
+ * The group of the new chat on the start screen. A chat started in a project is the project's and lands
+ * in whatever group holds that project, so the chip only says which (`fixed`). A chat of its own joins
+ * the group the operator picks; until they pick, the one "New chat in group" named in the address, else
+ * the group shown alone in the column. What this answers is what the start screen sends: `group_id` for a
+ * chat of its own, nothing for a chat in a project, whose group is its project's.
+ */
+export function useStartGroup(project: string): StartGroup {
+  const groups = useGroups();
+  const asked = useRoute().query.get("group") ?? "";
+  const focus = useGroupFocus();
+  // null is "not chosen here": the address and the focus decide. A choice of "" is "no group".
+  const [chosen, setChosen] = useState<string | null>(null);
+  useEffect(() => setChosen(null), [asked, focus]);
+  if (project) return { group: groupOf(groups, project), fixed: true, groups, choose: setChosen };
+  const id = chosen ?? [asked, focus].find((x) => x && groups.some((g) => g.id === x)) ?? "";
+  return { group: groups.find((g) => g.id === id), fixed: false, groups, choose: setChosen };
+}
+
+/** Every group, and "No group" first, for the start screen's chip: a popover on a desktop, a sheet on a phone. */
+function GroupPickList({ groups, current, onPick }: { groups: SidebarGroup[]; current: string; onPick: (id: string) => void }) {
+  const badge = (g: SidebarGroup) => <GroupBadge group={g} size="sm" />;
+  const row = (id: string, name: string, tile: ReactNode) => (
+    <button key={id || "none"} type="button" className={`project-pick-row ${current === id ? "on" : ""}`} data-group={id || undefined} aria-pressed={current === id} onClick={() => onPick(id)}>
+      <span className="project-pick-tile">{tile}</span>
+      <span className="project-pick-main"><span className="project-pick-name truncate">{name}</span></span>
+      {current === id && <Icon name="check" size={16} />}
+    </button>
+  );
+  return (
+    <div className="project-pick group-pick">
+      <div className="project-pick-list" role="group" aria-label={t("start.group.label")}>
+        {row("", t("start.group.none"), <Icon name="grid" size={14} />)}
+        {groups.map((g) => row(g.id, g.name, badge(g)))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The group chip beside the project chip: the group's badge and name where the new chat will land in one,
+ * a picker of groups and "No group" for a chat of its own, and the project's group said, not offered,
+ * for a chat in a project. Absent on an installation without groups, whose start screen reads as it did.
+ */
+export function GroupChip({ start, phone = false }: { start: StartGroup; phone?: boolean }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  if (!start.groups.length) return null;
+  const g = start.group;
+  const name = g ? g.name : t("start.group.none");
+  const className = phone ? "ph-btn sm ph-group" : "composer-project composer-group";
+  if (start.fixed) {
+    if (!g) return null;
+    const words = t("start.group.fixed", { name: g.name });
+    return <span className={`${className} fixed`} data-group={g.id} role="note" aria-label={words} title={words}><GroupBadge group={g} size="sm" /><span className="truncate">{g.name}</span></span>;
+  }
+  const pick = (id: string) => { setOpen(false); start.choose(id); };
+  const list = <GroupPickList groups={start.groups} current={g?.id ?? ""} onPick={pick} />;
+  return (
+    <>
+      <button ref={button} type="button" className={className} data-group={g?.id} aria-haspopup="dialog" aria-expanded={open}
+        aria-label={`${t("start.group.label")}: ${name}`} title={t("start.group.label")} onClick={() => setOpen(!open)}>
+        {g ? <GroupBadge group={g} size="sm" /> : <Icon name="grid" size={phone ? 16 : 14} />}
+        <span className="truncate">{name}</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {open && (phone
+        ? <Sheet title={t("start.group.label")} onClose={() => setOpen(false)} size="sm">{list}</Sheet>
+        : <Popover anchor={button.current} onClose={() => setOpen(false)} className="project-menu" label={t("start.group.label")}>{list}</Popover>)}
+    </>
+  );
 }

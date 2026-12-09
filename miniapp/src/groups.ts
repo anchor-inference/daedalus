@@ -17,7 +17,8 @@ import { type Folder, type Row, type SidebarDay, sidebarSections } from "./group
 import { t } from "./i18n";
 import { invalidate, useQuery } from "./store";
 import { errorText } from "./ui";
-import { toast } from "./ui/dialogs";
+import { type MenuAction, toast } from "./ui/dialogs";
+import { agentsListingOf } from "./mode";
 
 export const GROUP_COLORS: readonly GroupColor[] = ["violet", "orange", "cyan", "green", "rose"];
 
@@ -44,7 +45,9 @@ export function initials(name: string): string {
  *  chats it holds; `inside` every chat in it, those of its projects included, for the focus card. */
 export type GroupView = { group: SidebarGroup; items: Folder[]; projects: number; chats: number; inside: number };
 
-export type PinnedEntry = { key: string; pinned_at: string; folder?: Folder; view?: GroupView };
+/** One item of the pinned block. `key` is a project's id (a chat's by its scratch project) or
+ *  `group:<id>`, the same key the host orders the block by (`PUT /api/pins/order`). */
+export type PinnedEntry = { key: string; pinned_at: string; pin_position: number; folder?: Folder; view?: GroupView };
 
 export type SidebarModel = {
   /** Pinned projects, chats and groups, newest pin first. */
@@ -87,9 +90,9 @@ export function sidebarModel(all: Folder[], groups: SidebarGroup[], opts: { filt
   const sections = sidebarSections(all.filter((f) => !held.has(f.key)), { filtered, pins: opts.pins, now: opts.now });
   const pinnedGroups = opts.pins === false ? [] : others.filter((v) => v.group.pinned_at);
   const pinned: PinnedEntry[] = [
-    ...sections.pinned.map((folder) => ({ key: folder.key, pinned_at: folder.pinned_at, folder })),
-    ...pinnedGroups.map((view) => ({ key: `group:${view.group.id}`, pinned_at: view.group.pinned_at, view })),
-  ].sort((a, b) => b.pinned_at.localeCompare(a.pinned_at) || a.key.localeCompare(b.key));
+    ...sections.pinned.map((folder) => ({ key: folder.key, pinned_at: folder.pinned_at, pin_position: folder.pin_position, folder })),
+    ...pinnedGroups.map((view) => ({ key: `group:${view.group.id}`, pinned_at: view.group.pinned_at, pin_position: view.group.pin_position ?? 0, view })),
+  ].sort(byPin);
   const outside = [...others.flatMap((v) => v.items), ...sections.pinned, ...sections.projects];
   const outsideProjects = outside.filter((f) => !f.chat).length;
   return {
@@ -101,6 +104,38 @@ export function sidebarModel(all: Folder[], groups: SidebarGroup[], opts: { filt
     focused,
     hidden: { projects: outsideProjects, chats: outside.length - outsideProjects + sections.chats },
   };
+}
+
+/** The pinned block's order: the operator's places first, then newest pin first among pins that share
+ *  one (every pin made before the block could be reordered stands at 0), then by key so it is stable. */
+function byPin(a: { key: string; pinned_at: string; pin_position: number }, b: { key: string; pinned_at: string; pin_position: number }): number {
+  return a.pin_position - b.pin_position || b.pinned_at.localeCompare(a.pinned_at) || a.key.localeCompare(b.key);
+}
+
+/**
+ * Every key of the pinned block in its order, read from the listing rather than from what the column
+ * draws: a filter hides pins the order still has to keep a place for, and the phone's Chats page and
+ * the drawer move an item without a column drawn. A grouped project or chat is not in the block (its
+ * group is), so it is left out as the column leaves it out.
+ */
+export function pinKeys(listing: Pick<SessionList, "projects" | "groups"> | null | undefined): string[] {
+  if (!listing) return [];
+  const groups = listing.groups ?? [];
+  const held = new Set(groups.flatMap((g) => g.items));
+  return [
+    ...listing.projects.filter((p) => p.pinned_at && !held.has(p.id)).map((p) => ({ key: p.id, pinned_at: p.pinned_at ?? "", pin_position: p.pin_position ?? 0 })),
+    ...groups.filter((g) => g.pinned_at).map((g) => ({ key: `group:${g.id}`, pinned_at: g.pinned_at, pin_position: g.pin_position ?? 0 })),
+  ].sort(byPin).map((e) => e.key);
+}
+
+/** The block's keys with `key` moved `delta` places (-1 up, +1 down), or null where it cannot go. */
+export function movedPin(keys: string[], key: string, delta: number): string[] | null {
+  const at = keys.indexOf(key);
+  const to = at + delta;
+  if (at < 0 || to < 0 || to >= keys.length) return null;
+  const next = keys.filter((k) => k !== key);
+  next.splice(to, 0, key);
+  return next;
 }
 
 /** The group a folder is in, or undefined. */
@@ -163,6 +198,34 @@ export async function ungroup(group: SidebarGroup): Promise<void> {
   } catch (error) {
     toast(errorText(error));
   }
+}
+
+/** The pinned block in a new order, top to bottom, as the host keeps it for every device. */
+export async function reorderPins(keys: string[]): Promise<void> {
+  try {
+    await api.put("/api/pins/order", { keys });
+    afterChange();
+  } catch (error) {
+    toast(errorText(error));
+  }
+}
+
+/**
+ * "Move up" and "Move down" for a pinned item's menu: the way to reorder the block without a drag, on a
+ * phone above all, and the menu's twin of Alt+↑/↓ on a focused row. Nothing for an item that is not in
+ * the block; the end it already stands at is offered disabled, so the pair never jumps about.
+ */
+export function usePinMoves(key: string | null | undefined): MenuAction[] {
+  const { data } = useQuery<SessionList>(key ? "/api/sessions?view=all" : null, { staleMs: 60000 });
+  if (!key || !data) return [];
+  const keys = pinKeys(agentsListingOf(data));
+  if (!keys.includes(key)) return [];
+  const up = movedPin(keys, key, -1);
+  const down = movedPin(keys, key, 1);
+  return [
+    { label: t("pin.up"), icon: "up", hint: t("side.key.pin.up"), disabled: !up, onSelect: () => { if (up) void reorderPins(up); } },
+    { label: t("pin.down"), icon: "down", hint: t("side.key.pin.down"), disabled: !down, onSelect: () => { if (down) void reorderPins(down); } },
+  ];
 }
 
 export async function reorderGroups(ids: string[]): Promise<void> {

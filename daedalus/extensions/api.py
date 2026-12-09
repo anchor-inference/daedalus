@@ -2362,6 +2362,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 next_cursor = base64.urlsafe_b64encode(json.dumps({"id": tail["id"], "at": tail["last_message_at"]}, separators=(",", ":")).encode()).decode().rstrip("=")
         projects = await manager.projects.list()
         pins = await manager.projects.pins()
+        pin_places = await manager.projects.pin_positions()
         if ids is None and not cursor and view != "archive":
             # A pinned chat is at the top of the sidebar however old it is, so the first page carries
             # it even when its last message falls beyond the page: otherwise an old pin would vanish
@@ -2418,7 +2419,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         # ``pinned_at`` orders the sidebar's Pinned block; empty is not pinned.
         # A chat's project with no session in it is one a moved chat left behind, and listed it would
         # be a nameless entry in every picker the listing feeds.
-        folders = [{**p.view(), **counts.get(p.id, empty), "orchestrator": orchestration(p, teams, waiting), "pinned_at": pins.get(p.id, "")}
+        folders = [{**p.view(), **counts.get(p.id, empty), "orchestrator": orchestration(p, teams, waiting), "pinned_at": pins.get(p.id, ""), "pin_position": pin_places.get(p.id, 0)}
                    for p in projects if not (p.settings.ephemeral and p.id not in counts)]
         folders.sort(key=lambda p: (p["last_message_at"] or p["created_at"], p["id"]), reverse=True)
         # The groups ride with the listing: the sidebar draws a project inside its group from the first
