@@ -409,7 +409,7 @@ class SessionGoals:
             # A side question or a question of the goal's still waits: the operator owes an answer, and
             # going on past it would decide for them what they were asked.
             return "question"
-        if self.manager.working_subagents(state.session.id):
+        if await self.manager.working_subagents(state.session.id):
             # The turn ended to wait for its helpers. A step sent now would have the agent poll them;
             # the last one's report wakes the session, and that run's end is judged.
             return "helpers"
