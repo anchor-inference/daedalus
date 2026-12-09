@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IssueAction, IssueEntry, IssueListing, counts, keepPicked, normalizeRepository, selectable, selectionItems, toggleAll, validRepository } from "./issueimport";
+import { IssueAction, IssueEntry, IssueListing, counts, keepPicked, normalizeRepository, selectable, selectionItems, toggleAll, validRepository } from "./issuemodel";
 
 function entry(number: number, action: IssueAction, fields: Partial<IssueEntry> = {}): IssueEntry {
   const linked = action !== "import" && action !== "too_large" && action !== "elsewhere";

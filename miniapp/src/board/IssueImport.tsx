@@ -22,7 +22,7 @@ import {
   type IssueEntry,
   type IssueListing,
   type IssueSource,
-} from "./issueimport";
+} from "./issuemodel";
 
 export function IssueImport({ projectId, onClose, onDone, toast }: { projectId: string; onClose: () => void; onDone: () => void; toast: (text: string) => void }) {
   const offline = useOffline();
