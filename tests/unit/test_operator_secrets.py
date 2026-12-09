@@ -133,11 +133,12 @@ async def test_use_is_audited(db: Database, store: OperatorSecrets) -> None:
     assert row is not None and row["last_used_by"] == "BrowserAct in chat" and row["uses"] == 1 and row["last_used_at"]
 
 
-async def test_a_secret_whose_scope_is_gone_goes_with_it(db: Database, store: OperatorSecrets) -> None:
-    await store.put("session", "other", "elsewhere", "not-for-chat-1")
+async def test_a_secret_whose_chat_is_gone_stays_in_the_bank_with_no_access(db: Database, store: OperatorSecrets) -> None:
+    secret = await store.put("session", "other", "elsewhere", "not-for-chat-1")
     await db.execute("DELETE FROM sessions WHERE id = 'other'")
     await store.load()
-    assert store.listed() == []
+    assert [(s.id, s.access, s.value) for s in store.listed()] == [(secret.id, {}, "not-for-chat-1")]
+    assert await db.fetchall("SELECT * FROM operator_secret_access") == []
 
 
 async def test_the_prompt_names_never_values(store: OperatorSecrets) -> None:

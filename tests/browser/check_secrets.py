@@ -74,11 +74,21 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         data = json.loads(req.post_data) if req.post_data else None
         HOST.posted.append((req.method, rel, data))
         if rel == "/api/secrets" and isinstance(data, dict):
-            name = str(data["name"])
-            kept = {"id": f"s{len(HOST.secrets) + 1}", "name": name, "scope": data["scope"], "scope_id": SESSION, "note": data.get("note", ""), "placeholder": f"«secret:{name}»",
+            name, grant = str(data["name"]), str(data.get("grant") or "none")
+            access = [{"kind": grant, "id": SESSION if grant == "session" else "p", "title": "Router" if grant == "session" else "Home network", "granted_at": "2026-10-08T12:00:00Z"}] if grant != "none" else []
+            kept = {"id": f"s{len(HOST.secrets) + 1}", "name": name, "note": data.get("note", ""), "placeholder": f"«secret:{name}»", "access": access, "via": grant if access else None,
                     "env": "DAEDALUS_SECRET_" + name.upper(), "created_at": "2026-10-08T12:00:00Z", "updated_at": "2026-10-08T12:00:00Z", "last_used_at": None, "last_used_by": "", "uses": 0, "readable": True}
             HOST.secrets.append(kept)
-            return answer(kept)
+            return answer({**kept, "replaced": False})
+        if rel.startswith("/api/secrets/") and req.method == "DELETE" and "/access/" in rel:
+            # Taking a fresh chip off takes back the grant first; what is left decides whether the secret goes.
+            secret_id, _, kind, target = rel.split("/")[3:7]
+            for secret in HOST.secrets:
+                if secret["id"] == secret_id:
+                    secret["access"] = [a for a in secret["access"] if (a["kind"], a["id"]) != (kind, target)]
+                    secret["via"] = None
+                    return answer(secret)
+            return answer({"detail": "no such secret"}, 404)
         if rel.startswith("/api/secrets/") and req.method == "DELETE" and rel.count("/") == 3:
             HOST.secrets = [s for s in HOST.secrets if s["id"] != rel.rsplit("/", 1)[1]]
             return answer({"ok": True})
@@ -99,7 +109,7 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if rel == "/api/auth/me":
         return answer({"user_id": 1, "via": "token"})
     if rel == "/api/secrets":
-        return answer({"secrets": HOST.secrets, "project_id": "p", "project_name": "Home network"})
+        return answer({"secrets": [s for s in HOST.secrets if s["access"]], "others": [s for s in HOST.secrets if not s["access"]], "project_id": "p", "project_name": "Home network"})
     if rel == f"/api/sessions/{SESSION}":
         return answer(HOST.detail())
     if rel.startswith(f"/api/sessions/{SESSION}/"):
@@ -166,7 +176,7 @@ def send_and_read(page: Page, where: str, problems: list[str]) -> None:
     if VALUE.split("\n")[0] in page.content():
         problems.append(f"{where}: the value is still in the page after it was attached")
     kept = writes("/api/secrets")
-    if not kept or not isinstance(kept[-1], dict) or kept[-1].get("value") != VALUE or kept[-1].get("name") != "router_admin" or kept[-1].get("session_id") != SESSION:
+    if not kept or not isinstance(kept[-1], dict) or kept[-1].get("value") != VALUE or kept[-1].get("name") != "router_admin" or kept[-1].get("session_id") != SESSION or kept[-1].get("grant") != "session":
         problems.append(f"{where}: the value did not go to the host on its own request ({kept})")
     shot(page, f"draft-{where}")
     page.locator(".composer .composer-field").fill("Log in and read the firmware version")
@@ -213,7 +223,8 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     item.click()
     fill_form(page, "desktop", problems)
     send_and_read(page, "desktop", problems)
-    # A secret attached by mistake goes again with its chip, and the host forgets it.
+    # A secret attached by mistake goes again with its chip: the draft's grant is taken back, and the
+    # secret, which nothing else has access to, leaves the bank.
     page.locator(".composer .plus").click()
     page.locator(".attach-menu [data-action='secret']").click()
     page.locator(".secret-sheet").wait_for(timeout=5000)
@@ -223,9 +234,10 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.locator("#secret-value").fill("wifi-password-9")
     page.locator(".secret-add .btn.primary").click()
     page.locator(".composer .attachments .secret-chip").wait_for(timeout=5000)
-    before = len([1 for method, rel, _ in HOST.posted if method == "DELETE" and rel.startswith("/api/secrets/")])
+    fresh = HOST.secrets[-1]["id"]
     page.locator(".composer .attachments .secret-chip .secret-chip-x").click()
-    wait_for(page, lambda: len([1 for method, rel, _ in HOST.posted if method == "DELETE" and rel.startswith("/api/secrets/")]) > before, "desktop: removing a fresh chip takes the secret back", problems)
+    taken = [f"/api/secrets/{fresh}/access/session/{SESSION}", f"/api/secrets/{fresh}"]
+    wait_for(page, lambda: [rel for method, rel, _ in HOST.posted if method == "DELETE" and rel.startswith(f"/api/secrets/{fresh}")] == taken, "desktop: removing a fresh chip takes back its grant and the secret", problems)
     context.close()
     return problems
 

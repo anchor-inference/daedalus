@@ -162,7 +162,7 @@ def _operator_secrets(spec: TerminalSpec) -> dict[str, str]:
     if spec.owner.kind == "session":
         return store.environment(spec.owner.id, files=False)
     if spec.owner.kind == "project":
-        return store.variables(store.listed(scope_kind="project", scope_id=spec.owner.id), files=False)
+        return store.variables(store.granted_to("project", spec.owner.id), files=False)
     return {}
 
 

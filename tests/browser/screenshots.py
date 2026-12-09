@@ -1144,7 +1144,8 @@ def respond(route, body, *, content_type: str = "application/json", status: int 
 
 
 def seed_secrets() -> None:
-    """What Settings → Security lists in the pictures: three secrets and a saved sign-in, once per run.
+    """What Settings → Security lists in the pictures: four secrets of the bank (granted to a chat, to a
+    project and a chat, or nowhere yet) and a saved sign-in, once per run.
 
     A store a check has filled already is left as it is."""
     from api_stub import SECRETS
@@ -1153,9 +1154,10 @@ def seed_secrets() -> None:
         return
     SECRETS.pictured = True  # type: ignore[attr-defined]
     SECRETS.projects = [{"id": "p1", "name": "Home network"}]
-    SECRETS.seed("router_admin", scope_id="s1", scope_title="Router setup", note="ISP router web admin", used=(datetime.now(UTC) - timedelta(hours=5)).isoformat(), uses=3, by="BrowserAct")
-    SECRETS.seed("nas_ssh", scope="project", scope_id="p1", scope_title="Home network", note="NAS admin over SSH")
-    SECRETS.seed("release_token", scope_id="s2", scope_title="Release notes")
+    SECRETS.seed("router_admin", access=[("session", "s1", "Router setup")], note="ISP router web admin", used=(datetime.now(UTC) - timedelta(hours=5)).isoformat(), uses=3, by="BrowserAct")
+    SECRETS.seed("nas_ssh", access=[("project", "p1", "Home network"), ("session", "s2", "Release notes")], note="NAS admin over SSH")
+    SECRETS.seed("release_token", access=[("session", "s2", "Release notes")])
+    SECRETS.seed("spare_key", access=[], note="kept for later")
     SECRETS.logins = [{"id": "l1", "site": "router.local", "name": "router.local", "created_at": "2026-10-28T09:00:00Z", "updated_at": "2026-10-28T09:00:00Z",
                        "last_used_at": (datetime.now(UTC) - timedelta(days=2)).isoformat(), "uses": 4, "readable": True}]
 

@@ -1038,6 +1038,7 @@ class SessionManager:
         because the policy refuses every command that names the sealed state directory."""
         self.secrets.project_of = self._project_of
         self.secrets.staff_of = self._staff_of
+        self.projects.on_removed.append(lambda project_id: self.secrets.forget_target("project", project_id))
         self._tool_rules_key: bytes | None = None
         self._computer_live: tuple[float, bool] = (0.0, False)
         """When the desktop daemon's endpoint was last looked at, and whether it was there."""
@@ -2700,7 +2701,11 @@ class SessionManager:
                     (project.id,),
                 )
         await self.projects.list()
+        # The database's triggers took the grants of the chat (and of a scratch project that went with it);
+        # the bank's secrets stay, with what access is left.
+        self.secrets.forget_target("session", session_id)
         if state.project is not None and await self.projects.get(state.project.id) is None:
+            self.secrets.forget_target("project", state.project.id)
             await self._remove_host_chat_folder(state.project, session_id)
             if delete_workspace:
                 await self._remove_scratch_folder(state.project)
@@ -4598,10 +4603,12 @@ class SessionManager:
         if guest is not None:
             words = {**words, guest_turns.METADATA_KEY: guest.as_metadata()}
         if secrets and (handed := self.secrets.named(secrets, session_id)):
-            lines = "\n".join(operator_secrets.attachment_text(secret) for secret in handed)
+            # How the chat reaches each one (its own grant or its project's), for the line and the chip.
+            via = {secret.id: how for secret, how in self.secrets.reach(session_id)}
+            lines = "\n".join(operator_secrets.attachment_text(secret, via.get(secret.id, "session")) for secret in handed)
             text = f"{text.rstrip()}\n\n{lines}" if text.strip() else lines
             written = f"{written.rstrip()}\n\n{lines}" if written.strip() else lines
-            words = {**words, "daedalus.secrets": [{"name": secret.name, "scope": secret.scope_kind} for secret in handed]}
+            words = {**words, "daedalus.secrets": [{"name": secret.name, "scope": via.get(secret.id, "session")} for secret in handed]}
         if origin == "operator":
             # Writing to a session is having read it: the unread mark of its last result goes.
             try:
