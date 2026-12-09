@@ -512,21 +512,29 @@ permission request or a short question carries Allow/Deny (or its options) on th
 the platform shows buttons; a host-level permission never does and is answered in the app. When a
 pushed request is answered anywhere else, the other devices are told to close it.
 
-**Secrets the agent uses without reading.** `POST /api/secrets` with `{"session_id", "scope":
-"session"|"project", "name", "value", "note"}` keeps a value for that chat or for its project (staff
-included); from Settings, where there is no chat, `{"project_id", "scope": "project", …}` files it
-under that project. The value is sealed with AES-GCM under a key in the secrets directory and no list
-or write ever sends it back. `GET /api/secrets` lists every one — `{"id", "name", "scope",
-"scope_title", "note", "placeholder", "env", "created_at", "updated_at", "last_used_at",
-"last_used_by", "uses", "readable"}` — with `projects`, the ones a secret can be filed under; and
-`?session_id=` lists the ones that chat may use, with the project it could file one under and
-`others`, every secret it cannot attach. `PATCH /api/secrets/{id}` with any of `{"name", "value",
+**Secrets the agent uses without reading.** Secrets are one bank: each is stored once and used only
+where it is granted, to a chat or to a project (and with it every chat of the project, staff included).
+`POST /api/secrets` with `{"name", "value", "note", "grant": "session"|"project"|"none", "session_id",
+"project_id"}` puts one in the bank and grants it to that chat, to a project (named, or the chat's), or
+to nothing yet; handed to a chat or project that already has a secret of that name, it is that secret's
+new value instead (`"replaced": true`). The value is sealed with AES-GCM under a key in the secrets
+directory, bound to the secret's id and name, and no list or write ever sends it back. `GET /api/secrets`
+lists the bank — `{"id", "name", "note", "placeholder", "env", "created_at", "updated_at",
+"last_used_at", "last_used_by", "uses", "readable", "access": [{"kind", "id", "title", "granted_at"}]}`
+— with `projects`, the ones a secret can be granted to; and `?session_id=` lists the ones that chat may
+use, each with `via` (`session`, `project` or `staff`: how the chat reaches it), the chat's project, and
+`others`, the rest of the bank. `POST /api/secrets/{id}/access` with `{"kind", "target_id"}` grants one
+more chat or project, `DELETE /api/secrets/{id}/access/{kind}/{target_id}` takes a grant back (the secret
+stays in the bank), and `GET /api/secrets/{id}/access` lists them. A grant that would show one chat two
+secrets under one name is refused with 409; a chat's own secret and its project's of the same name are
+allowed, and the chat's wins. A deleted chat or project loses its grants and the secret stays.
+`PATCH /api/secrets/{id}` with any of `{"name", "value",
 "note"}` changes it in place: a new value replaces the old one (nothing keeps the old one but the
 redactor, which goes on masking it), and a new name re-seals the value and changes the placeholder.
 `POST /api/secrets/{id}/reveal` with `{"purpose": "reveal"|"copy"}` answers `{"value"}` for the
 operator to read or copy, marked `Cache-Control: no-store`, after writing who and when to
 `operator_secret_audit` (never the value); the side panel's and a terminal's credentials are refused.
-`GET /api/secrets/{id}/usage` names the conversations in the secret's scope whose history carries its
+`GET /api/secrets/{id}/usage` names the conversations it is granted to whose history carries its
 placeholder, and the last lines of that audit, which the app shows before a removal.
 `DELETE /api/secrets/{id}` takes one back at once. A message names the secrets it carries in `secrets` (a list on
 `/messages`, comma-separated on `/upload`); the model is told the name, the note and the placeholder
@@ -535,7 +543,7 @@ browser's private form (`{"id", "site", "name": "login:<site>", "last_used_at", 
 never a username or a password), which `DELETE /api/secrets/logins/{id}` forgets; they are never the
 agent's to use (docs/architecture/browser.md, The private sign-in). The composer's Secret sheet and
 Settings → Security draw this one list as a small manager: search, add, reveal, copy, edit and remove,
-with attaching first on the rows a chat may use.
+with attaching first on the rows a chat may use and granting on the rest.
 
 **MCP servers.** `GET /api/mcp/servers` lists them, with the address an OAuth sign-in returns to. `POST /api/mcp/try` with `{"input",
 "name"?}` — a pasted command, address or README block — starts the server once without saving it and

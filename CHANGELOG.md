@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **Secrets are one bank, granted one by one.** A secret was owned by one chat or one project, so the same token was typed again for every chat that needed it. Now a secret is stored once and used only where it is granted: to a chat, or to a project and with it every chat of the project. The composer's secret sheet has three tabs (This chat, Project, Bank); attaching a bank secret the chat cannot use yet grants it to the chat, or to its whole project, and a secret made there is granted to the chat or the project as before. Settings → Security lists the bank with where each secret is granted, grants it to another chat or project and takes a grant back. One chat never sees two secrets under one name: a grant that would give it a second one is refused, except that a chat's own secret still wins over its project's. A deleted chat or project takes its grants with it and leaves the secret in the bank. Every existing secret comes over with a grant to the chat or project it belonged to, its value sealed again on the first start.
+
 ## 2026-12-09 — desktop-v1.0.0-rc.4
 
 - **A child the launcher stops right after starting it stays stopped.** A Stop that came before the launcher had actually started the program found nothing to stop, and the program started a moment later ran on with nothing watching it: a tunnel turned off just after it was turned on stayed up.

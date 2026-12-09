@@ -326,7 +326,7 @@ def _atlas_shape(path: Path) -> dict[str, object]:
         return {
             "indexes": sorted(connection.execute(
                 "SELECT name, tbl_name, coalesce(sql, '') FROM sqlite_master WHERE type = 'index' AND tbl_name LIKE 'atlas%'")),
-            "triggers": sorted(connection.execute("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'trigger'")),
+            "triggers": sorted(connection.execute("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'trigger' AND tbl_name LIKE 'atlas%'")),
             "references": sorted(
                 (name, row[2], row[3], row[4], row[5], row[6]) for name in _ATLAS_REFERENCING
                 for row in connection.execute(f"PRAGMA foreign_key_list('{name}')")),

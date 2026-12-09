@@ -2,15 +2,17 @@
 manager, on a desktop and on a phone, and the same manager in Settings → Security.
 
 The manager's logic has unit tests (miniapp/src/secrets.test.tsx); this is what only exists once it is
-drawn against a host: the three views of a chat's secrets and the "all" view grouped by project, search,
+drawn against a host: the three views of a chat's secrets (its own, its project's, the bank), search,
 sort, the keyboard (arrows, Enter, `/`, N), every row masked and the page never carrying a value until an
 eye is pressed, the eye fetching one value on its own request and hiding it again (on a second press, on
 another row, when the sheet closes and by itself after half a minute), Copy through the same request, an
 edit, a new value under the old name, a removal warned about and taken back with Undo and then sent when
-the undo runs out, attaching and taking off with one press on a row, the question before unsaved edits
-are dropped, and a new secret saved and attached in one press. In Settings: every secret as rows of a
-table, the open one beside the list once the column has room (900 px) and a sheet over it when not, and
-"Add secret" as the section's header button. The values are the stub's invented ones
+the undo runs out, attaching and taking off with one press on a row, a bank secret granted to the chat
+and attached in one press and its grant taken back with its chip, the question before unsaved edits are
+dropped, and a new secret saved and attached in one press. In Settings: the bank as rows of a table, each
+with where it is granted, the open one beside the list once the column has room (900 px) and a sheet over
+it when not, a grant added and taken back from the open secret, and "Add secret" as the section's header
+button, which keeps a new secret with no access. The values are the stub's invented ones
 (``api_stub.FAKE_SECRET_VALUE``). ``SHOTS=dir`` keeps a picture of the manager, never with a value shown.
 
     cd miniapp && npm run build
@@ -54,15 +56,18 @@ SENT: list[dict] = []
 
 
 def seed() -> None:
-    """A chat in a project with two secrets of its own, one of the project's, and one of another chat."""
+    """A chat in a project with two secrets granted to it, one granted to the project, one to another chat,
+    and one in the bank that nothing may use yet."""
     store = api_stub.FakeSecrets()
     store.chat = SESSION
     store.project = {"id": "p", "name": "Home network"}
     store.projects = [{"id": "p", "name": "Home network"}, {"id": "p2", "name": "Release"}]
-    router = store.seed("router_admin", scope_title="Router", note="ISP router web admin, user admin", used="2026-11-04T20:10:00Z", uses=3, by=f"Exec in {SESSION}")
-    store.seed("wifi", scope_title="Router", note="home Wi-Fi")
-    store.seed("nas", scope="project", scope_id="p", scope_title="Home network", note="NAS admin over SSH", used="2026-11-02T20:10:00Z", uses=1, by="BrowserAct (agent) on https://nas.example")
-    store.seed("github_token", scope_id="sess-9", scope_title="Release notes", note="repo scope only")
+    chat = [("session", SESSION, "Router")]
+    router = store.seed("router_admin", access=chat, note="ISP router web admin, user admin", used="2026-11-04T20:10:00Z", uses=3, by=f"Exec in {SESSION}")
+    store.seed("wifi", access=chat, note="home Wi-Fi")
+    store.seed("nas", access=[("project", "p", "Home network")], note="NAS admin over SSH", used="2026-11-02T20:10:00Z", uses=1, by="BrowserAct (agent) on https://nas.example")
+    store.seed("github_token", access=[("session", "sess-9", "Release notes")], note="repo scope only")
+    store.seed("deploy_key", access=[], note="kept for the next release")
     store.usage[router["id"]] = [{"id": SESSION, "title": "Router"}, {"id": "sess-7", "title": "Firmware update"}]
     store.audit[router["id"]] = [{"at": "2026-11-04T20:10:00Z", "name": "router_admin", "action": "copy", "via": "token"}]
     api_stub.SECRETS = store
@@ -206,15 +211,16 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     if names(page) != ["nas"]:
         problems.append(f"desktop: the project's view lists {names(page)}")
     tab(page, 2)
-    # Grouped by project: this chat's and its project's under the project, the other chat (in no
-    # project the list knows) with the chats outside one.
-    groups = page.locator(f"{SHEET} .secrets-group").evaluate_all("gs => gs.map(g => g.dataset.group)")
-    if names(page) != ["router_admin", "nas", "wifi", "github_token"] or groups != ["p", "none"]:
-        problems.append(f"desktop: the all view is {names(page)} in groups {groups}")
-    if row(page, "github_token").locator(".secret-row-attach").count():
-        problems.append("desktop: another chat's secret offers to be attached")
+    # The bank: every secret, each saying where it is granted, one granted nowhere saying so.
+    if names(page) != ["router_admin", "nas", "deploy_key", "github_token", "wifi"]:
+        problems.append(f"desktop: the bank view is {names(page)}")
+    where = row(page, "deploy_key").locator(".secret-where").inner_text().strip()
+    if row(page, "deploy_key").locator(".secret-where[data-access='none']").count() != 1:
+        problems.append(f"desktop: a secret granted nowhere reads {where!r}")
+    if row(page, "github_token").locator(".secret-row-attach.grant").count() != 1:
+        problems.append("desktop: another chat's secret does not offer to be granted here")
     masked(page, "desktop", problems)
-    shot(page, "desktop-all")
+    shot(page, "desktop-bank")
 
     # Search and sort.
     page.locator(f"{SHEET} .secrets-search input").fill("ssh")
@@ -333,6 +339,25 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     if row(page, "nas").locator(".secret-row-attach").get_attribute("aria-pressed") != "true":
         problems.append("desktop: the attached row is not marked")
 
+    # A bank secret the chat may not use: its press asks whether to grant it to the chat or the whole
+    # project, grants it and attaches it; taking it off again takes the grant back and keeps the secret.
+    tab(page, 2)
+    row(page, "github_token").locator(".secret-row-attach.grant").click()
+    page.locator(".dialog").wait_for(timeout=5000)
+    if page.locator(".dialog .dialog-actions .btn").count() != 3:
+        problems.append("desktop: granting from the bank does not offer the chat and the project")
+    shot(page, "desktop-grant")
+    page.locator(".dialog .dialog-actions .btn.primary").click()
+    github = next(r for r in store.items if r["name"] == "github_token")
+    wait_for(page, lambda: any(a["kind"] == "session" and a["id"] == SESSION for a in github["access"]), "desktop: the bank secret granted to this chat", problems)
+    wait_for(page, lambda: [c.strip() for c in page.locator(".composer .attachments .secret-chip").all_inner_texts()] == ["nas", "github_token"], "desktop: the granted secret on the draft", problems)
+    wait_for(page, lambda: row(page, "github_token").locator(".secret-row-attach[aria-pressed='true']").count() == 1, "desktop: the granted row marked attached", problems)
+    row(page, "github_token").locator(".secret-row-attach").click()
+    wait_for(page, lambda: not any(a["kind"] == "session" and a["id"] == SESSION for a in github["access"]), "desktop: taking it off taking the grant back", problems)
+    wait_for(page, lambda: [c.strip() for c in page.locator(".composer .attachments .secret-chip").all_inner_texts()] == ["nas"], "desktop: the chip leaving the draft", problems)
+    if github["id"] in store.deleted or len(github["access"]) != 1:
+        problems.append(f"desktop: taking a granted bank secret off touched more than its grant ({github}, {store.deleted})")
+
     # A revealed value goes with the sheet.
     row(page, "nas").locator(".secret-row-open").click()
     pane(page).locator(".secret-reveal").click()
@@ -384,8 +409,8 @@ def light(browser) -> list[str]:  # type: ignore[no-untyped-def]
     open_sheet(page, phone=False)
     tab(page, 2)
     row(page, "github_token").wait_for(timeout=5000)
-    if row(page, "github_token").locator(".secret-row-attach").count():
-        problems.append("light: another chat's secret offers Attach")
+    if row(page, "github_token").locator(".secret-row-attach.grant").count() != 1:
+        problems.append("light: another chat's secret does not offer to be granted")
     masked(page, "light", problems)
     shot(page, "desktop-light")
     context.close()
@@ -442,8 +467,8 @@ def settings(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.goto(f"{BASE}/settings/security?token=t&scheme=dark&lang={LANG}")
     page.locator(".secrets-card .secret-row").first.wait_for(timeout=15000)
     count = page.locator(".secrets-card .secret-row").count()
-    if count != 4:
-        problems.append(f"settings: the manager lists {count} secrets, not every one")
+    if count != 5:
+        problems.append(f"settings: the manager lists {count} secrets, not the whole bank")
     if page.locator(".secrets-card .secret-row-attach").count():
         problems.append("settings: a row offers Attach where there is no message")
     masked(page, "settings", problems)
@@ -475,6 +500,17 @@ def settings(browser) -> list[str]:  # type: ignore[no-untyped-def]
         page.wait_for_timeout(300)
         Path(SHOTS).mkdir(parents=True, exist_ok=True)
         page.screenshot(path=f"{SHOTS}/secrets-manage-settings-{LANG}.png")
+    # The open secret's access: granted to one more project from the picker, and a grant taken back.
+    row(page, "nas").locator(".secret-row-open").click()
+    pane(page).locator(".secret-access-chip[data-target='p']").wait_for(timeout=5000)
+    pane(page).locator(".secret-access-grant .dropdown-btn").click()
+    page.locator("[role='option'][data-value='project:p2']").click()
+    nas = next(r for r in api_stub.SECRETS.items if r["name"] == "nas")
+    wait_for(page, lambda: [a["id"] for a in nas["access"]] == ["p", "p2"], "settings: the picker granting another project", problems)
+    wait_for(page, lambda: pane(page).locator(".secret-access-chip").count() == 2, "settings: the new grant drawn as a chip", problems)
+    pane(page).locator(".secret-access-chip[data-target='p'] .secret-access-x").click()
+    wait_for(page, lambda: [a["id"] for a in nas["access"]] == ["p2"], "settings: the × taking a grant back", problems)
+    wait_for(page, lambda: row(page, "nas").locator(".secret-where").inner_text().strip() == "Release", "settings: the row saying where it is granted now", problems)
     page.locator(".settings-head .secrets-add-open").click()
     page.locator(".secrets-card #secret-name").wait_for(timeout=5000)
     page.locator("#secret-name").fill("Backup key")
@@ -482,8 +518,8 @@ def settings(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.locator(".secrets-card .secret-add .secret-save").click()
     wait_for(page, lambda: page.locator(".secrets-card .secret-row[data-secret='backup_key']").count() == 1, "settings: the added secret in the list", problems)
     added = next((r for r in api_stub.SECRETS.items if r["name"] == "backup_key"), None)
-    if not added or added["scope"] != "project" or added["scope_id"] != "p":
-        problems.append(f"settings: the secret was not filed under the first project ({added})")
+    if not added or added["access"] != []:
+        problems.append(f"settings: a new secret was granted somewhere before anyone asked ({added})")
     if NEW_VALUE in page.content():
         problems.append("settings: the added value stayed in the page")
     context.close()
@@ -521,7 +557,7 @@ def run() -> int:
     for problem in problems:
         print("FAIL", problem)
     if not problems:
-        print("ok: the secrets manager lists, searches, sorts, reveals and hides, copies, edits, replaces, removes with undo, attaches and guards unsaved edits, on a desktop, a phone and in Settings")
+        print("ok: the secrets manager lists the bank, searches, sorts, reveals and hides, copies, edits, replaces, removes with undo, grants, revokes, attaches and guards unsaved edits, on a desktop, a phone and in Settings")
     return 1 if problems else 0
 
 
