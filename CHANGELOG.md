@@ -2,7 +2,7 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
-## Unreleased
+## 2026-12-10 — desktop-v1.0.0-rc.4.2
 
 - **A Windows server no longer stops listening when one client leaves early.** On Windows, a client that reset its connection before it was accepted made Python's event loop close the whole listening socket ("Accept failed on a socket", WinError 64), and the process went on running deaf: the key proxy that way failed every model call with "All connection attempts failed" until a restart, and the agent that way could no longer be opened at 127.0.0.1:8765. Every process that serves on Windows (the agent, the supervisor, the key proxy, the guest door) now skips such a connection and goes on accepting. The disk guard also measures free space on Windows instead of failing every minute, and the supervisor no longer prints a traceback for a caller that hung up.
 
