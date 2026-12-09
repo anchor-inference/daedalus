@@ -6570,11 +6570,17 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         return await manager.queued_input(session_id)
 
     @api.post("/api/sessions/{session_id}/steer/{msg_id}")
-    async def steer_queued(session_id: str, msg_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
-        """Hand a message waiting for the end of the turn to the run now, before its next model call."""
+    async def steer_queued(session_id: str, msg_id: str, interrupt: bool = False, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """Hand a message waiting for the end of the turn to the run now, before its next model call.
+        With ``interrupt`` the tool calls under way are broken off too, so it is read at once."""
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
+        if interrupt:
+            stopped = await manager.steer_past_queue(session_id, msg_id)
+            if stopped is None:
+                raise HTTPException(409, "that message has already reached the agent")
+            return {"steered": True, "interrupted": stopped}
         if not await manager.steer_queued(session_id, msg_id):
             raise HTTPException(409, "that message has already reached the agent")
         return {"steered": True}

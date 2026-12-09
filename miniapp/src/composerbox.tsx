@@ -143,8 +143,9 @@ export type ComposerProps = {
   onWithdraw?: (message: QueuedMessage) => void;
   /** Take a waiting message back into the field to change it: a withdrawal whose words come back. */
   onEdit?: (message: QueuedMessage) => void;
-  /** Hand a waiting follow-up to the run now, before its next model call. */
-  onSteer?: (message: QueuedMessage) => void;
+  /** Hand a waiting follow-up to the run now, before its next model call; with ``interrupt`` the tool
+   *  calls under way are broken off too, so the agent reads it at once. */
+  onSteer?: (message: QueuedMessage, interrupt?: boolean) => void;
   questions?: Question[] | null;
   onAnswer?: (answers: Answer[]) => Promise<void>;
   /** The operator's answer to the waiting question, taken by the host and still with the translator: the
@@ -672,6 +673,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               <span className="steer-hint sub">{t(s.kind === "follow_up" ? "composer.queued.hint" : "composer.steered.hint")}</span>
               {s.kind === "follow_up" && props.onSteer && status === "running" && (
                 <button type="button" className="btn small steer-now" onClick={() => props.onSteer!(s)} title={t("composer.steer.now.title")}>{t("composer.steer.now")}</button>
+              )}
+              {props.onSteer && status === "running" && (
+                <button type="button" className="btn small steer-interrupt" onClick={() => props.onSteer!(s, true)} title={t("composer.steer.interrupt.title")}>{t("composer.steer.interrupt")}</button>
               )}
               {props.onEdit && (
                 <button type="button" className="iconbtn small steer-edit" onClick={() => props.onEdit!(s)} aria-label={t("composer.steer.edit")} title={t("composer.steer.edit.title")}>

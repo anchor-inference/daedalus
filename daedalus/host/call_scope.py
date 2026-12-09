@@ -16,8 +16,9 @@ each with a copy of the context, so one call's scope never leaks into a sibling'
 
 from __future__ import annotations
 
+import asyncio
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(slots=True)
@@ -45,4 +46,52 @@ def current() -> CallScope | None:
     return CURRENT.get()
 
 
-__all__ = ["CURRENT", "CallScope", "current"]
+@dataclass(slots=True)
+class Running:
+    """A tool invocation under way: the task its work runs in, and whether the operator broke it off."""
+
+    task: asyncio.Task[object]
+    interrupted: bool = False
+
+
+@dataclass(slots=True)
+class _Registry:
+    calls: dict[str, dict[str, Running]] = field(default_factory=dict)
+
+
+_RUNNING = _Registry()
+
+
+def track(session_id: str, tool_call_id: str, task: asyncio.Task[object]) -> Running:
+    """Note an invocation's task, so a message sent past the queue can break it off (``interrupt``)."""
+    running = Running(task)
+    _RUNNING.calls.setdefault(session_id, {})[tool_call_id or str(id(task))] = running
+    return running
+
+
+def untrack(session_id: str, running: Running) -> None:
+    calls = _RUNNING.calls.get(session_id)
+    if calls is None:
+        return
+    for key, entry in list(calls.items()):
+        if entry is running:
+            del calls[key]
+    if not calls:
+        _RUNNING.calls.pop(session_id, None)
+
+
+def interrupt(session_id: str) -> int:
+    """Break off every tool call the session has under way; how many there were.
+
+    Each is cancelled the way the operator's Stop cancels it — a command is ended, a wait gives up —
+    but the run goes on: the call answers that it was interrupted, and the run's next step reads the
+    message that did it."""
+    calls = list((_RUNNING.calls.get(session_id) or {}).values())
+    for running in calls:
+        if not running.task.done():
+            running.interrupted = True
+            running.task.cancel()
+    return sum(1 for running in calls if running.interrupted)
+
+
+__all__ = ["CURRENT", "CallScope", "Running", "current", "interrupt", "track", "untrack"]

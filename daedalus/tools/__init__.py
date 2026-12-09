@@ -7,6 +7,7 @@ carries a ``search_hint`` (see :func:`search_hint`).
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import pkgutil
@@ -37,6 +38,14 @@ def _explained(exc: TypeError, tool: Tool) -> str | None:
     return f"{tool.name} is missing {match.group('missing')}; accepted arguments: {accepted}"
 
 
+INTERRUPTED = (
+    "Interrupted: the operator sent a message while this call ran, and it was stopped before it finished "
+    "(a command it started was ended). Read their message, which follows, before anything else; repeat the "
+    "call only if it still makes sense after it."
+)
+"""The result of a call the operator broke off with a message sent past the queue."""
+
+
 def _guarded(tool: Tool) -> Tool:
     """A call with a misspelled or missing argument answers with the accepted names, not a Python traceback.
 
@@ -50,9 +59,20 @@ def _guarded(tool: Tool) -> Tool:
     async def invoke(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         # The call this invocation serves, for a backend that runs its commands on another machine
         # (``daedalus.host.call_scope``): opened here because every tool passes through here.
-        scope = call_scope.CURRENT.set(call_scope.CallScope(context.session_id, str(context.metadata.get("tool_call_id") or ""), tool.name))
+        call_id = str(context.metadata.get("tool_call_id") or "")
+        scope = call_scope.CURRENT.set(call_scope.CallScope(context.session_id, call_id, tool.name))
+        # The work runs in a task of its own so that a message the operator sends past the queue can
+        # break it off (``call_scope.interrupt``) while the run goes on. The task is made after the
+        # scope is set, so it carries the scope; a Stop that cancels this invocation cancels it too.
+        work = asyncio.ensure_future(original(context, arguments))
+        running = call_scope.track(context.session_id, call_id, work)
         try:
-            return _concealed(await original(context, arguments))
+            return _concealed(await work)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not running.interrupted or (current is not None and current.cancelling()):
+                raise
+            return ToolResult(tool_call_id=call_id, content=INTERRUPTED, is_error=True)
         except TypeError as exc:
             # Only the call boundary is caught: an error raised deeper inside the tool has a real traceback.
             frames = inspect.trace()
@@ -61,6 +81,7 @@ def _guarded(tool: Tool) -> Tool:
                 raise
             return ToolResult(tool_call_id=str(context.metadata.get("tool_call_id") or ""), content=explained, is_error=True)
         finally:
+            call_scope.untrack(context.session_id, running)
             call_scope.CURRENT.reset(scope)
 
     tool.invoke = invoke  # type: ignore[method-assign]

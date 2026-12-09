@@ -47,7 +47,11 @@ second run. `GET /api/sessions/{id}/steer` lists what is still waiting, oldest f
 `[{"id", "text", "queued_at"}]`, and `DELETE /api/sessions/{id}/steer/{id}` takes one back — **409**
 once the run has read it, because by then it is in the history and no longer in a queue. The ids are
 the ones the queue is stored under, so they survive a restart and mean the same thing to every
-client. Whenever the queue changes — a steer taken in, one withdrawn, or a round placing what was
+client. `POST /api/sessions/{id}/steer/{id}` hands a waiting follow-up to the run at its next step;
+with `?interrupt=true` it also breaks off the tool calls under way (a command is ended, a wait gives
+up, as Stop would), each answering that the operator interrupted it, so the message is read at once
+rather than after a long call. It answers `{"steered": true, "interrupted": <calls broken off>}`, and
+**409** when the message has already reached the agent or the run is over. Whenever the queue changes — a steer taken in, one withdrawn, or a round placing what was
 waiting — the session's event stream (`GET /api/sessions/{id}/stream`) carries a `steer_changed`
 event with the whole queue in its payload, so a composer draws its cards from the events and never
 polls.
