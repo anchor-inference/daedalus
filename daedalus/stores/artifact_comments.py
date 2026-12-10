@@ -139,7 +139,9 @@ class CommentStore:
         if status is not None and status not in STATUSES:
             raise ArtifactError("status is open or resolved")
         where, params = ("artifact_id=? AND status=?", (artifact_id, status)) if status else ("artifact_id=?", (artifact_id,))
-        rows = await self.db.fetchall(f"SELECT * FROM artifact_threads WHERE {where} ORDER BY created_at, id", params)
+        # Two threads opened within one tick of the clock share created_at; the random id put them in
+        # any order, so the tie goes to the order they were written in, as the messages' does.
+        rows = await self.db.fetchall(f"SELECT * FROM artifact_threads WHERE {where} ORDER BY created_at, rowid", params)
         if not rows:
             return []
         marks = ",".join("?" for _ in rows)
