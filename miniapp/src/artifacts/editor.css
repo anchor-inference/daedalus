@@ -34,6 +34,8 @@
 .af-ed-empty { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-5) var(--space-4); color: var(--fg-3); font-size: var(--fs-13); line-height: 1.45; }
 .af-ed-empty b { color: var(--fg); font-size: var(--fs-14); font-weight: 500; }
 
+/* A field's box is the card colour: a step off the panel's ground in the dark scheme and in the light
+   one, where the quieter surface is the ground itself and a box of it could not be seen. */
 /* -- properties ---------------------------------------------------------------------------------- */
 .af-ed-props { padding-bottom: var(--space-5); }
 .af-ed-what { display: flex; align-items: center; gap: 2px; min-height: var(--ctl-h-lg); padding: 0 var(--space-2) 0 var(--space-3); }
@@ -43,24 +45,30 @@
 .af-ed-section-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--ctl-h-sm); }
 .af-ed-section-head h4 { margin: 0; color: var(--fg-2); font-size: var(--fs-12); font-weight: 600; }
 .af-ed-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; align-items: center; }
+/* A size and how it is set: the number needs less room than the words beside it. */
+.af-ed-pair.size { grid-template-columns: 96px minmax(0, 1fr); }
 .af-ed-quad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; flex: 1; min-width: 0; }
 .af-ed-linked { display: flex; align-items: center; gap: 4px; }
 .af-ed-linked > .af-ed-num { flex: 1; }
 .af-ed-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--ctl-h-sm); }
-.af-ed-row-label { flex: none; width: 76px; overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); text-overflow: ellipsis; white-space: nowrap; }
+.af-ed-row-label { flex: none; width: 104px; overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); text-overflow: ellipsis; white-space: nowrap; }
 .af-ed-row > :not(.af-ed-row-label) { min-width: 0; }
 .af-ed-row > .af-ed-color, .af-ed-row > .af-ed-text, .af-ed-row > .dropdown, .af-ed-row > .af-ed-num { flex: 1; }
-.af-ed .segmented { margin: 0; }
+.af-ed .segmented { margin: 0; background: var(--card); }
 .af-ed-wide { display: flex; }
 .af-ed .dropdown { max-width: 100%; }
-.af-ed .dropdown-btn { width: 100%; justify-content: space-between; border-color: transparent; background: var(--surface-2); font-weight: 400; }
+.af-ed .dropdown-btn { width: 100%; justify-content: space-between; border-color: transparent; background: var(--card); font-weight: 400; }
 .af-ed .dropdown-btn:hover:not(:disabled) { background: var(--hover); }
 .af-ed-choice button { padding: 0 var(--space-2); }
 
 /* A number: its label is the handle a drag changes it by, and sits inside the box with the value. */
-.af-ed-num { display: flex; align-items: center; min-width: 0; height: var(--ctl-h-sm); box-sizing: border-box; border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--surface-2); }
-.af-ed-num:hover { border-color: var(--line); }
-.af-ed-num:focus-within { border-color: var(--fg-3); background: var(--card); }
+.af-ed-num { display: flex; align-items: center; min-width: 0; height: var(--ctl-h-sm); box-sizing: border-box; border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--card); }
+.af-ed-num:hover { border-color: var(--line-strong); }
+.af-ed-num:focus-within { border-color: var(--fg-3); }
+/* A unit rather than a name: it follows the value, and is still the handle. */
+.af-ed-num.after { flex-direction: row-reverse; }
+.af-ed-num.after .af-ed-num-label { padding: 0 var(--space-2) 0 2px; }
+.af-ed-num.after input { padding: 0 2px 0 var(--space-2); }
 .af-ed-num-label { flex: none; min-width: 20px; padding: 0 2px 0 var(--space-2); color: var(--fg-3); font-size: var(--fs-12); line-height: 1; white-space: nowrap; cursor: ew-resize; user-select: none; touch-action: none; }
 .af-ed-num-label:empty { min-width: 0; padding: 0 0 0 var(--space-1); }
 .af-ed-num input, .af-ed-color input, .af-ed-text { min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
@@ -68,13 +76,14 @@
 .af-ed-num.quiet input, .af-ed-color.quiet input { color: var(--fg-3); }
 .af-ed-num.off { opacity: .5; }
 .af-ed-quad .af-ed-num-label { min-width: 0; padding-left: 5px; }
-.af-ed-text { flex: 1; height: var(--ctl-h-sm); box-sizing: border-box; padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--surface-2); }
-.af-ed-text:focus { border-color: var(--fg-3); background: var(--card); }
+.af-ed-text { flex: 1; height: var(--ctl-h-sm); box-sizing: border-box; padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--card); }
+.af-ed-text:hover { border-color: var(--line-strong); }
+.af-ed-text:focus { border-color: var(--fg-3); }
 
 /* A colour: the chip opens the picker, the text beside it takes any CSS colour. */
-.af-ed-color { display: flex; align-items: center; gap: 6px; min-width: 0; height: var(--ctl-h-sm); box-sizing: border-box; padding: 0 var(--space-1) 0 4px; border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--surface-2); }
-.af-ed-color:hover { border-color: var(--line); }
-.af-ed-color:focus-within { border-color: var(--fg-3); background: var(--card); }
+.af-ed-color { display: flex; align-items: center; gap: 6px; min-width: 0; height: var(--ctl-h-sm); box-sizing: border-box; padding: 0 var(--space-1) 0 4px; border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--card); }
+.af-ed-color:hover { border-color: var(--line-strong); }
+.af-ed-color:focus-within { border-color: var(--fg-3); }
 .af-ed-color input { flex: 1; width: 100%; height: 100%; padding: 0; }
 .af-ed-chip, .af-ed-swatch { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; cursor: pointer; overflow: hidden;
   background: repeating-conic-gradient(color-mix(in srgb, var(--fg-3) 35%, transparent) 0% 25%, transparent 0% 50%) 50% / 8px 8px; box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -93,7 +102,9 @@
 .af-ed-track-fill { position: absolute; inset: 0; border-radius: inherit; }
 .af-ed-track:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .af-ed-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
-.af-ed-swatch { background-image: none; }
+/* Inside a menu's box every button is a row; these are not. */
+.af-ed-pop .af-ed-swatch { flex: none; width: 18px; min-width: 0; height: 18px; min-height: 0; padding: 0; border-radius: 5px; background-image: none; }
+.af-ed-pop .iconbtn { flex: none; width: var(--ctl-h-sm); min-height: 0; height: var(--ctl-h-sm); padding: 0; justify-content: center; }
 
 /* -- layers -------------------------------------------------------------------------------------- */
 .af-ed-layers { padding: var(--space-1) var(--space-1) var(--space-4); }
@@ -128,7 +139,7 @@
 
 /* -- code ---------------------------------------------------------------------------------------- */
 .af-ed-code { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.af-ed-code-view { flex: 1; min-height: 0; overflow: hidden; background: var(--surface-2); }
+.af-ed-code-view { flex: 1; min-height: 0; overflow: hidden; background: var(--card); }
 .af-ed-code .af-ed-foot { border-top: 1px solid var(--line); }
 
 /* -- a phone, and a column as narrow as the chat's panel ------------------------------------------ */

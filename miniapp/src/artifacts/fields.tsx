@@ -46,6 +46,8 @@ export type NumberFieldProps = {
   min?: number;
   max?: number;
   step?: number;
+  /** The label is a unit and follows the value (`100 %`). */
+  after?: boolean;
   /** Where a drag or an arrow starts from when the value is not a number (`auto`). */
   base?: number;
   disabled?: boolean;
@@ -53,7 +55,7 @@ export type NumberFieldProps = {
   onCommit: (value: string | null) => void;
 };
 
-export function NumberField({ label, name, value, set = true, unit, min = -Infinity, max = Infinity, step = 1, base = 0, disabled, onPreview, onCommit }: NumberFieldProps) {
+export function NumberField({ label, name, value, set = true, unit, min = -Infinity, max = Infinity, step = 1, after, base = 0, disabled, onPreview, onCommit }: NumberFieldProps) {
   const [shown, hold] = useHeld(shownValue(value, unit));
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -126,7 +128,7 @@ export function NumberField({ label, name, value, set = true, unit, min = -Infin
   }
 
   return (
-    <label className={`af-ed-num ${set ? "" : "quiet"} ${disabled ? "off" : ""}`} title={name}>
+    <label className={`af-ed-num ${set ? "" : "quiet"} ${after ? "after" : ""} ${disabled ? "off" : ""}`} title={name}>
       <span className="af-ed-num-label" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>{label}</span>
       <input
         ref={input}
@@ -177,7 +179,9 @@ function Picker({ color, palette, onPreview, onCommit }: { color: Rgba; palette:
   // Hue and saturation are kept here, not read back from the colour: at black or grey they have no
   // value of their own, and the handle would jump to the corner the moment the colour got there.
   const [hsv, setHsv] = useState<Hsv>(() => toHsv(color));
-  const [alpha, setAlpha] = useState(color.a);
+  // An element with no colour at all starts the picker opaque: a colour picked for it at its own
+  // zero opacity would be written and never seen.
+  const [alpha, setAlpha] = useState(color.a === 0 ? 1 : color.a);
   const latest = useRef({ hsv, alpha });
   latest.current = { hsv, alpha };
   const text = (next: Hsv, a: number) => formatColor(fromHsv(next, a));

@@ -392,11 +392,14 @@
     hovered = element;
     draw();
   }, true);
-  document.documentElement.addEventListener("mouseleave", () => {
-    if (!hovered) return;
+  // The pointer left the page (for the canvas, the panel): nothing in it is under the pointer now.
+  const unhover = (event) => {
+    if (event.relatedTarget || !hovered) return;
     hovered = null;
     draw();
-  });
+  };
+  addEventListener("pointerout", unhover, true);
+  addEventListener("mouseout", unhover, true);
   // The keys an editor needs reach the app, which has no other way to hear them while the frame has
   // the focus. Only while pointing: a page being viewed or played keeps every key.
   // Letters by their place on the keyboard, so they are the same keys in any layout.

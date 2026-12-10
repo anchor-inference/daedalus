@@ -383,6 +383,17 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const focusAt = focusBoard ? focusList.indexOf(focusBoard) : -1;
   const presented = present !== null ? order[present] ?? null : null;
 
+  // A page is not always told that the pointer left it for the app around it, and would go on
+  // outlining the element it was last over. The app hears the pointer only while it is outside
+  // every page, so that is when it says so: a few times a second at most, to every page.
+  const unhovered = useRef(0);
+  const onOutside = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // Over the layers list the outline is the list's own: the row under the pointer names it.
+    if (mode !== "select" || Date.now() - unhovered.current < 150 || (event.target as HTMLElement).closest?.(".af-ed-layers")) return;
+    unhovered.current = Date.now();
+    for (const frame of frames.current.values()) frame.post({ type: "hover", tid: null });
+  };
+
   const accent = useMemo(() => (typeof window === "undefined" ? "" : getComputedStyle(document.documentElement).getPropertyValue("--primary").trim()), []);
   const activeEditor = hub.editor(hub.active);
   const saveState = hub.saveState();
@@ -390,7 +401,7 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const showPanel = mode === "select" && panelOpen && focus === null;
 
   return (
-    <div ref={wrap} className={`af-canvas-wrap ${compact ? "stacked" : ""}`}>
+    <div ref={wrap} className={`af-canvas-wrap ${compact ? "stacked" : ""}`} onPointerMove={onOutside}>
      <div className="af-canvas-area">
       <div
         ref={root}

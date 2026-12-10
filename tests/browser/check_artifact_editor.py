@@ -7,7 +7,8 @@ the new inline style exactly where the element's style was, every other byte as 
 steps with the arrows. Undo walks both back, in the page and in the published source. Words are
 edited in place with a double click. The layers list chooses, hides and reorders; Delete, Ctrl+D and
 Ctrl+G remove, copy and wrap; a tweak is turned live and saved as the default; the Code tab saves the
-whole text with Ctrl+S. A save that meets the agent's own change to the same artboard is made again
+whole text with Ctrl+S. The panel's layout, padding, size, shadow and colour picker each write the
+inline style the design skill teaches. A save that meets the agent's own change to the same artboard is made again
 on the agent's text, and neither side's change is lost. On a phone the panel is a sheet under the
 canvas. With SHOTS set, the pictures go there.
 """
@@ -40,12 +41,16 @@ WORDS = {
         "fill": "Fill", "size": "Font size", "layers": "Layers", "tweaks": "Tweaks", "code": "Code", "properties": "Properties",
         "hide": "Hide the element", "show": "Show the element", "save_default": "Save as default", "merged": "Your changes were made again",
         "accent": "Accent", "width": "Width", "duplicate": "Duplicate", "fit": "Show everything",
+        "grid": "Grid", "flex": "Flex", "column": "Down", "columns": "Columns", "gap": "Gap between items", "padding": "Padding", "padding_link": "One padding for all sides",
+        "padding_top": "Padding at the top", "width_mode": "How the width is set", "fill_size": "Fill", "shadow_add": "Add a shadow", "shadow_blur": "Shadow blur", "pick_fill": "Pick: Fill",
     },
     "ru": {
         "select": "Выбирать элементы для правки", "view": "Рука: двигать холст и пробовать страницы", "comment": "Комментарии (появятся позже)", "undo": "Отменить", "redo": "Вернуть",
         "fill": "Заливка", "size": "Размер шрифта", "layers": "Слои", "tweaks": "Настройки", "code": "Код", "properties": "Свойства",
         "hide": "Скрыть элемент", "show": "Показать элемент", "save_default": "Сохранить как исходные", "merged": "Ваши правки перенесены",
         "accent": "Accent", "width": "Ширина", "duplicate": "Дублировать", "fit": "Показать всё",
+        "grid": "Сетка", "flex": "Ряд", "column": "В столбец", "columns": "Число колонок", "gap": "Зазор между элементами", "padding": "Внутренние поля", "padding_link": "Одно поле для всех сторон",
+        "padding_top": "Поле сверху", "width_mode": "Как задана ширина", "fill_size": "Заполнить", "shadow_add": "Добавить тень", "shadow_blur": "Размытие тени", "pick_fill": "Выбрать: Заливка",
     },
 }
 
@@ -261,6 +266,11 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         shot(page, f"editor-layers-{lang}-{SCHEME}")
         nav = rows.filter(has=page.locator(".af-ed-layer-tag", has_text="nav")).first
         nav.hover()
+        # Resting on a row outlines its element in the page, for as long as the pointer rests there.
+        page.mouse.move(nav.bounding_box()["x"] + 80, nav.bounding_box()["y"] + 10)  # type: ignore[index]
+        soft = "list => list.filter((box) => box.style.display !== 'none' && box.style.opacity === '0.55').length"
+        expect(cart.locator("[data-dae-chrome] > div").first).to_have_css("display", "block")
+        assert cart.locator("[data-dae-chrome] > div").evaluate_all(soft) == 1, "the row under the pointer is not outlined in the page"
         nav.get_by_role("button", name=words["hide"]).click()
         expect(cart.locator("nav")).to_have_css("display", "none")
         expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
@@ -367,6 +377,120 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         stub.close()
 
 
+def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """The panel's other controls, each once: what it writes is the inline style the design skill
+    teaches, so the panel reads back what it wrote."""
+    words = WORDS[lang]
+    stub = ArtifactStub(shots.S1)
+    stub.start(APP_ORIGIN)
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    watch(page, stub, errors)
+    route(page, stub)
+
+    def style_of(selector: str) -> str:
+        return page.frame_locator(CART_FRAME).locator(selector).first.get_attribute("style") or ""
+
+    try:
+        open_design(page, lang)
+        cart = page.frame_locator(CART_FRAME)
+        page.locator(".af-canvas").focus()
+        page.keyboard.press("v")
+        panel = page.locator(".af-ed")
+        expect(panel).to_be_visible()
+
+        # A grid's columns are a count, written in the one shape the panel reads back.
+        press(page, "h1")
+        expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
+        page.keyboard.press("Escape")
+        expect(panel.locator(".af-ed-tag")).to_have_text("section")
+        page.keyboard.press("Escape")
+        expect(panel.locator(".af-ed-tag")).to_have_text("main")
+        expect(panel.get_by_role("radio", name=words["grid"], exact=True)).to_have_attribute("aria-checked", "true")
+        columns = panel.get_by_role("textbox", name=words["columns"], exact=True)
+        expect(columns).to_have_value("2")
+        columns.focus()
+        columns.press("ArrowUp")
+        expect(cart.locator("main")).to_have_attribute("style", "flex:1;padding:48px;display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:48px")
+        expect(columns).to_have_value("3")
+        # Flex: the direction and the gap are the element's own.
+        panel.get_by_role("radio", name=words["flex"], exact=True).click()
+        expect(cart.locator("main")).to_have_css("display", "flex")
+        panel.get_by_role("radio", name=words["column"], exact=True).click()
+        expect(cart.locator("main")).to_have_css("flex-direction", "column")
+        gap = panel.get_by_role("textbox", name=words["gap"], exact=True)
+        gap.fill("1.5rem")
+        gap.press("Enter")
+        assert "gap:1.5rem" in style_of("main"), style_of("main")
+        expect(gap).to_have_value("1.5rem")
+
+        # Padding, one value or four.
+        press(page, "aside h3")
+        expect(panel.locator(".af-ed-tag")).to_have_text("h3", timeout=10000)
+        page.keyboard.press("Escape")
+        expect(panel.locator(".af-ed-tag")).to_have_text("aside")
+        padding = panel.get_by_role("textbox", name=words["padding"], exact=True)
+        expect(padding).to_have_value("24")
+        padding.fill("32")
+        padding.press("Enter")
+        assert "padding:32px" in style_of("aside"), style_of("aside")
+        panel.get_by_role("button", name=words["padding_link"]).click()
+        top = panel.get_by_role("textbox", name=words["padding_top"], exact=True)
+        top.fill("8")
+        top.press("Enter")
+        assert "padding:8px 32px 32px 32px" in style_of("aside"), style_of("aside")
+
+        # Fill the row: in a flex parent that is `flex: 1` along it, and a stretch across it.
+        panel.get_by_role("combobox", name=words["width_mode"]).or_(panel.locator(".dropdown-btn[aria-label^='" + words["width_mode"] + "']")).first.click()
+        page.get_by_role("option", name=words["fill_size"], exact=True).click()
+        assert "align-self:stretch" in style_of("aside"), style_of("aside")
+
+        # A shadow added, then moved by its fields.
+        panel.get_by_role("button", name=words["shadow_add"]).click()
+        expect(cart.locator("aside")).not_to_have_css("box-shadow", "none")
+        blur = panel.get_by_role("textbox", name=words["shadow_blur"], exact=True)
+        expect(blur).to_have_value("12")
+        blur.fill("20")
+        blur.press("Enter")
+        assert "box-shadow:0 4px 20px rgba(0, 0, 0, 0.2)" in style_of("aside"), style_of("aside")
+
+        # The picker: a drag across its plane shows on the page all the way, and is written once.
+        writes = len(publishes(stub))
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        writes = len(publishes(stub))
+        panel.get_by_role("button", name=words["pick_fill"]).click()
+        plane = page.locator(".af-ed-plane")
+        expect(plane).to_be_visible()
+        box = plane.bounding_box()
+        assert box
+        page.mouse.move(box["x"] + 20, box["y"] + 20)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] - 10, box["y"] + 30, steps=5)
+        during = computed(page, "aside", "backgroundColor")
+        # A colour that can be seen: the element had none, and the picker starts it opaque.
+        assert during.startswith("rgb(") and during != "rgb(255, 255, 255)", during
+        assert len(publishes(stub)) == writes, "a colour being dragged was saved before it was let go"
+        page.mouse.up()
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        assert len(publishes(stub)) == writes + 1
+        assert "background-color:#" in style_of("aside"), style_of("aside")
+        expect(cart.locator("aside")).to_have_css("background-color", during)
+        # The pointer has left the page: nothing in it is outlined as under the pointer any more.
+        boxes = cart.locator("[data-dae-chrome] > div")
+        assert boxes.evaluate_all("list => list.filter((box) => box.style.display !== 'none' && box.style.opacity === '0.55').length") == 0
+        shot(page, f"editor-picker-{lang}-{SCHEME}")
+        page.keyboard.press("Escape")
+        expect(plane).to_have_count(0)
+
+        # Everything above is in the version the host has, as inline styles.
+        text = live_text(stub)
+        for piece in ("grid-template-columns:repeat(3, minmax(0, 1fr))", "flex-direction:column", "gap:1.5rem", "padding:8px 32px 32px 32px", "box-shadow:0 4px 20px rgba(0, 0, 0, 0.2)"):
+            assert piece in text, piece
+    finally:
+        context.close()
+        stub.close()
+
+
 def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
     words = WORDS[lang]
     stub = ArtifactStub(shots.S1)
@@ -426,6 +550,7 @@ def run() -> int:
         browser = playwright.chromium.launch(executable_path=CHROMIUM)
         for lang in os.environ.get("LANGS", "en,ru").split(","):
             desktop(browser, lang, errors)
+            controls(browser, lang, errors)
             phone(browser, lang, errors)
         browser.close()
     assert not errors, errors

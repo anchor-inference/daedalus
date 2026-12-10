@@ -201,7 +201,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
 
       <Section title={t("artifacts.edit.size")}>
         {(["width", "height"] as const).map((axis) => (
-          <div className="af-ed-pair" key={axis}>
+          <div className="af-ed-pair size" key={axis}>
             {num(axis === "width" ? "W" : "H", t(axis === "width" ? "artifacts.edit.width" : "artifacts.edit.height"), axis, axis, { min: 0, base: axis === "width" ? live?.rect.w : live?.rect.h })}
             <Select value={sizeMode(axis)} options={sizeOptions} onChange={(mode) => setSize(axis, mode)} label={t(axis === "width" ? "artifacts.edit.width.mode" : "artifacts.edit.height.mode")} />
           </div>
@@ -300,7 +300,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
           <ColorField name={t("artifacts.edit.fill")} value={fill} set={has(fillIn)} palette={palette} onPreview={(value) => preview({ [fillIn]: value })} onCommit={(value) => commit({ [fillIn]: value })} />
         </Row>
         <Row label={t("artifacts.edit.opacity")}>
-          <NumberField label="%" name={t("artifacts.edit.opacity")} value={`${opacity}%`} set={has("opacity")} unit="%" min={0} max={100}
+          <NumberField label="%" after name={t("artifacts.edit.opacity")} value={`${opacity}%`} set={has("opacity")} unit="%" min={0} max={100}
             onPreview={(value) => preview({ opacity: trimNumber(px(value) / 100) })} onCommit={(value) => commit({ opacity: value === null || px(value) >= 100 ? null : trimNumber(px(value) / 100) })} />
         </Row>
         <div className="af-ed-linked">
