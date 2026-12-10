@@ -399,6 +399,16 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const saveState = hub.saveState();
   const elsewhere = hub.selection?.board ?? null;
   const showPanel = mode === "select" && panelOpen && focus === null;
+  // Under the canvas the panel takes close to half of it. With nothing chosen yet, the artboards are
+  // fitted again into what is left, or the sheet opens over the very artboard the operator meant to
+  // press. Not once something is chosen: the view is then where they put it. A layout effect, so
+  // the mark is cleared before the canvas hears of its new size and fits itself.
+  const sheetOpen = showPanel && compact;
+  const sheetWas = useRef(false);
+  useLayoutEffect(() => {
+    if (sheetOpen && !sheetWas.current && !hub.selection) fittedFor.current = null;
+    sheetWas.current = sheetOpen;
+  }, [hub, sheetOpen]);
 
   return (
     <div ref={wrap} className={`af-canvas-wrap ${compact ? "stacked" : ""}`} onPointerMove={onOutside}>
@@ -491,7 +501,13 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
               <IconButton icon="undo" size={28} disabled={!activeEditor?.canUndo} label={t("artifacts.edit.undo")} kbd="Ctrl+Z" onClick={() => hub.undo()} />
               <IconButton icon="redo" size={28} disabled={!activeEditor?.canRedo} label={t("artifacts.edit.redo")} kbd="Ctrl+Shift+Z" onClick={() => hub.redo()} />
               <IconButton icon="panel" size={28} pressed={panelOpen} label={t("artifacts.edit.panel")} onClick={() => setPanelOpen((open) => !open)} />
-              {activeEditor && (
+              {activeEditor && saveState === "error" && (
+                <button type="button" className="af-save error" data-state="error" aria-label={t("artifacts.edit.save.retry")} title={t("artifacts.edit.save.retry")} onClick={() => { void hub.flush(); }}>
+                  <span className="af-save-dot" aria-hidden="true" />
+                  <span className="af-save-word">{t("artifacts.edit.save.error")}</span>
+                </button>
+              )}
+              {activeEditor && saveState !== "error" && (
                 <span className={`af-save ${saveState}`} role="status" data-state={saveState}>
                   <span className="af-save-dot" aria-hidden="true" />
                   <span className="af-save-word">{t(`artifacts.edit.save.${saveState}`)}</span>

@@ -15,6 +15,13 @@
 .af-save.saving .af-save-dot, .af-save.conflict .af-save-dot { background: var(--attention); }
 .af-save.error .af-save-dot { background: var(--bad); }
 .af-save.error { color: var(--bad); }
+/* A save that did not reach the host is tried again by a press on the words that say so. */
+button.af-save { height: var(--ctl-h-sm); border: 0; border-radius: var(--radius-xs); background: none; font: inherit; font-size: var(--fs-12); cursor: pointer; }
+button.af-save:hover { background: var(--hover); }
+button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+/* While elements are being chosen the outline in the page says where the keyboard is; a ring round
+   the whole canvas after every Delete or Undo would only frame the work in the focus colour. */
+.af-canvas.mode-select:focus-visible { box-shadow: none; }
 /* An element of one artboard is chosen: the others step back, so the eye stays on the one in hand. */
 .af-board.dim { opacity: .55; }
 .af-strip.dim { opacity: .45; }
@@ -31,7 +38,7 @@
 .af-ed-head .tabs .tab { height: var(--ctl-h-sm); padding: 0 var(--space-2); }
 .af-ed-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 .af-ed-body.code { display: flex; overflow: hidden; }
-.af-ed-empty { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-5) var(--space-4); color: var(--fg-3); font-size: var(--fs-13); line-height: 1.45; }
+.af-ed-empty { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-4) var(--space-3); color: var(--fg-3); font-size: var(--fs-13); line-height: 1.45; }
 .af-ed-empty b { color: var(--fg); font-size: var(--fs-14); font-weight: 500; }
 
 /* A field's box is the card colour: a step off the panel's ground in the dark scheme and in the light
@@ -54,8 +61,20 @@
 .af-ed-row-label { flex: none; width: 104px; overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); text-overflow: ellipsis; white-space: nowrap; }
 .af-ed-row > :not(.af-ed-row-label) { min-width: 0; }
 .af-ed-row > .af-ed-color, .af-ed-row > .af-ed-text, .af-ed-row > .dropdown, .af-ed-row > .af-ed-num { flex: 1; }
-.af-ed .segmented { margin: 0; background: var(--card); }
-.af-ed-wide { display: flex; }
+/* A choice takes the whole of the row or the cell it stands in, its options sharing it evenly: a
+   track with its buttons packed to one end reads as a control with something missing. */
+.af-ed .segmented { display: flex; margin: 0; background: var(--card); }
+.af-ed .segmented button { flex: 1 1 0; min-width: 0; }
+.af-ed-row > .segmented { flex: 1; }
+/* A flex box's nine places, beside its direction and its gap. */
+.af-ed-flex { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; }
+.af-ed-flex-side { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.af-ed-pad { display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); width: calc(var(--ctl-h-sm) * 2 + 6px); height: calc(var(--ctl-h-sm) * 2 + 6px); box-sizing: border-box; padding: 3px; border-radius: var(--radius-xs); background: var(--card); }
+.af-ed-pad button { display: grid; place-items: center; min-width: 0; padding: 0; border: 0; border-radius: 4px; background: none; cursor: pointer; }
+.af-ed-pad button span { width: 4px; height: 4px; border-radius: 50%; background: var(--fg-3); opacity: .6; }
+.af-ed-pad button:hover span { opacity: 1; background: var(--fg); }
+.af-ed-pad button.on span { width: 10px; height: 10px; border-radius: 3px; background: var(--primary); opacity: 1; }
+.af-ed-pad button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .af-ed .dropdown { max-width: 100%; }
 .af-ed .dropdown-btn { width: 100%; justify-content: space-between; border-color: transparent; background: var(--card); font-weight: 400; }
 .af-ed .dropdown-btn:hover:not(:disabled) { background: var(--hover); }
@@ -71,8 +90,10 @@
 .af-ed-num.after input { padding: 0 2px 0 var(--space-2); }
 .af-ed-num-label { flex: none; min-width: 20px; padding: 0 2px 0 var(--space-2); color: var(--fg-3); font-size: var(--fs-12); line-height: 1; white-space: nowrap; cursor: ew-resize; user-select: none; touch-action: none; }
 .af-ed-num-label:empty { min-width: 0; padding: 0 0 0 var(--space-1); }
-.af-ed-num input, .af-ed-color input, .af-ed-text { min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
-.af-ed-num input { flex: 1; width: 100%; height: 100%; padding: 0 var(--space-1) 0 2px; }
+.af-ed-num input, .af-ed-color input, .af-ed-text { min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font: inherit; font-size: var(--fs-13); }
+/* Figures of one width, so a number being dragged does not shift. Numbers only: the same setting
+   spaces out the hyphens of `system-ui` and `var(--accent)` as if they were minus signs. */
+.af-ed-num input { flex: 1; width: 100%; height: 100%; padding: 0 var(--space-1) 0 2px; font-variant-numeric: tabular-nums; }
 .af-ed-num.quiet input, .af-ed-color.quiet input { color: var(--fg-3); }
 .af-ed-num.off { opacity: .5; }
 .af-ed-quad .af-ed-num-label { min-width: 0; padding-left: 5px; }

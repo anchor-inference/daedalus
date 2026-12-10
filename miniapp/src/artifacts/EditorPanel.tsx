@@ -9,7 +9,7 @@ import { IconButton, Tabs } from "../ui/primitives";
 import type { TweakSpec, TweakStore } from "./bridge";
 import { paletteOf } from "./cssvalues";
 import type { EditorHub } from "./editor";
-import { LayersTab } from "./LayersTab";
+import { LayersTab, caption } from "./LayersTab";
 import { PropertiesTab } from "./PropertiesTab";
 import { TweaksTab } from "./TweaksTab";
 
@@ -52,12 +52,15 @@ export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose }: Editor
   const live = hub.selection?.live && node && hub.selection.live.tid === node.tid && hub.selection.live.path === node.path ? hub.selection.live : null;
 
   let body;
-  if (!board) body = <div className="af-ed-empty">{t("artifacts.edit.none.board")}</div>;
+  const nothing = <div className="af-ed-empty"><b>{t("artifacts.edit.none.element")}</b><span>{t("artifacts.edit.none.hint")}</span></div>;
+  // A press on an element of any artboard chooses the artboard with it, so the properties never
+  // ask for an artboard first; the tabs that are about one artboard do.
+  if (!board) body = tab === "properties" ? nothing : <div className="af-ed-empty">{t("artifacts.edit.none.board")}</div>;
   else if (!doc) body = <div className="af-ed-empty" role="status">{editor?.state === "error" ? t("artifacts.edit.notice.load") : t("common.loading")}</div>;
   else if (tab === "properties") {
     body = node
-      ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} palette={palette} fonts={fonts} />
-      : <div className="af-ed-empty"><b>{t("artifacts.edit.none.element")}</b><span>{t("artifacts.edit.none.hint")}</span></div>;
+      ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} caption={caption(doc, node)} palette={palette} fonts={fonts} />
+      : nothing;
   } else if (tab === "layers") body = <LayersTab hub={hub} board={board} doc={doc} />;
   else if (tab === "tweaks") {
     body = doc.tweaks?.spec

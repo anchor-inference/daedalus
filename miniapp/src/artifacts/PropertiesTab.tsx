@@ -8,12 +8,12 @@ import { useState, type ReactNode } from "react";
 import { Icon, type IconName } from "../icons";
 import { plural, t } from "../i18n";
 import { IconButton, Segmented, Select, Switch } from "../ui/primitives";
-import { blurOf, formatShadow, gridCount, gridTemplate, parseColor, parseShadow, readQuantity, trimNumber, withBlur, type Shadow } from "./cssvalues";
+import { blurOf, formatShadow, gridCount, gridTemplate, gridUniform, parseColor, parseShadow, readQuantity, trimNumber, withBlur, type Shadow } from "./cssvalues";
 import type { EditorHub, LiveElement } from "./editor";
 import { ColorField, NumberField, Section } from "./fields";
 import { inlineValue, type ElementNode } from "./source";
 
-type Props = { hub: EditorHub; node: ElementNode; live: LiveElement | null; count: number; palette: readonly string[]; fonts: readonly string[] };
+type Props = { hub: EditorHub; node: ElementNode; live: LiveElement | null; count: number; caption: string; palette: readonly string[]; fonts: readonly string[] };
 
 type StyleProps = Record<string, string | null>;
 
@@ -26,6 +26,30 @@ function IconChoice<T extends string>({ value, options, onChange, label }: { val
           <span style={option.turn ? { display: "inline-flex", transform: `rotate(${option.turn}deg)` } : undefined}><Icon name={option.icon} size={16} /></span>
         </button>
       ))}
+    </div>
+  );
+}
+
+const PLACES = ["flex-start", "center", "flex-end"] as const;
+type Place = (typeof PLACES)[number];
+
+/** Where a flex box puts what it holds, as nine places on a square: across the page and down it,
+ *  whichever way the box runs. A box that spreads its items out or stretches them has no one place,
+ *  and none is marked; a press still sets one. */
+function AlignPad({ column, justify, align, onChange }: { column: boolean; justify: string; align: string; onChange: (justify: Place, align: Place) => void }) {
+  const across = ["left", "center", "right"] as const;
+  const down = ["top", "middle", "bottom"] as const;
+  return (
+    <div className="af-ed-pad" role="radiogroup" aria-label={t("artifacts.edit.pad")}>
+      {PLACES.flatMap((y, row) => PLACES.map((x, col) => {
+        const on = column ? justify === y && align === x : justify === x && align === y;
+        const name = `${t(`artifacts.edit.pad.${down[row]}`)}, ${t(`artifacts.edit.pad.${across[col]}`)}`;
+        return (
+          <button key={`${row}${col}`} type="button" role="radio" aria-checked={on} aria-label={name} title={name} className={on ? "on" : ""} data-place={`${down[row]}-${across[col]}`} onClick={() => (column ? onChange(y, x) : onChange(x, y))}>
+            <span />
+          </button>
+        );
+      }))}
     </div>
   );
 }
@@ -45,7 +69,7 @@ const SIDE_KEYS = ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"]
 
 type SizeMode = "fixed" | "hug" | "fill";
 
-export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props) {
+export function PropertiesTab({ hub, node, live, count, caption, palette, fonts }: Props) {
   const computed = live?.computed ?? {};
   const inline = (name: string) => inlineValue(node, name);
   const has = (name: string) => inline(name) !== null;
@@ -53,7 +77,10 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
   const preview = (props: StyleProps) => hub.preview(props);
   const commit = (props: StyleProps) => { hub.edit((targets) => ({ kind: "style", targets, props })); };
   const num = (label: ReactNode, name: string, css: string, key: string, options: { unit?: string; min?: number; max?: number; step?: number; base?: number; normal?: string } = {}) => {
-    const raw = shown(css, key);
+    // What the page resolved is a measurement, to a thousandth of a pixel (`695.078px`); shown
+    // for an element that sets nothing of its own, it is rounded to what anyone would type.
+    const measured = readQuantity(computed[key]);
+    const raw = inline(css) ?? (measured && measured.unit === "px" ? `${Math.round(measured.n * 10) / 10}px` : computed[key] ?? "");
     return (
       <NumberField
         label={label}
@@ -72,20 +99,36 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
   };
 
   // -- size ---------------------------------------------------------------------------------------
-  const parentFlex = !!live?.parent && live.parent.display.includes("flex");
+  const parentDisplay = live?.parent?.display ?? "";
+  const parentFlex = parentDisplay.includes("flex");
   const mainAxis = parentFlex ? (live!.parent!.flexDirection.startsWith("column") ? "height" : "width") : null;
   const grows = () => {
     const flex = inline("flex");
     const grow = inline("flex-grow");
     return (!!flex && /^[1-9]/.test(flex.trim())) || (!!grow && Number(grow) > 0);
   };
+  const absolute = (inline("position") ?? computed.position) === "absolute";
+  // A box that is laid out as a block of its own (not a word in a line) is as wide as the room it
+  // is given unless something says otherwise.
+  const blockLevel = /^(block|flex|grid|list-item|flow-root|table)$/.test(computed.display ?? "");
+  // Across a flex parent a child is stretched unless it or the parent says otherwise.
+  const stretched = () => {
+    const self = inline("align-self");
+    if (self && self !== "auto") return self === "stretch";
+    return /^(normal|stretch|)$/.test(live?.parent?.alignItems ?? "");
+  };
   const sizeMode = (axis: "width" | "height"): SizeMode => {
     const value = inline(axis);
     if (parentFlex && mainAxis === axis && grows()) return "fill";
-    if (parentFlex && mainAxis !== axis && inline("align-self") === "stretch" && !value) return "fill";
     if (value === "100%") return "fill";
-    if (!value || /^(auto|fit-content|max-content)$/.test(value)) return "hug";
-    return "fixed";
+    if (value && /^(fit-content|max-content|min-content)$/.test(value)) return "hug";
+    if (value && value !== "auto") return "fixed";
+    // No size of its own: the layout around it decides, and the panel says what that comes to. A
+    // heading with no width is as wide as its column, and calling that "hug" would be wrong.
+    if (absolute) return "hug";
+    if (parentFlex) return mainAxis !== axis && stretched() ? "fill" : "hug";
+    if (axis === "width" && (blockLevel || parentDisplay.includes("grid"))) return "fill";
+    return "hug";
   };
   const setSize = (axis: "width" | "height", mode: SizeMode) => {
     const main = parentFlex && mainAxis === axis;
@@ -96,8 +139,9 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
       props[axis] = `${Math.round(axis === "width" ? live?.rect.w ?? px(computed.width) : live?.rect.h ?? px(computed.height))}px`;
       if (cross && inline("align-self") === "stretch") props["align-self"] = null;
     } else if (mode === "hug") {
-      props[axis] = null;
-      // In a flex parent a child stretches across by default; hugging has to say otherwise.
+      // In a flex parent a child stretches across by default; hugging has to say otherwise. So has
+      // a block's width, which is the whole row unless it is told to fit what it holds.
+      props[axis] = !parentFlex && !absolute && axis === "width" && (blockLevel || parentDisplay.includes("grid")) ? "fit-content" : null;
       if (cross) props["align-self"] = "flex-start";
     } else if (main) {
       props[axis] = null;
@@ -105,7 +149,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
     } else if (cross) {
       props[axis] = null;
       props["align-self"] = "stretch";
-    } else props[axis] = "100%";
+    } else props[axis] = axis === "width" && blockLevel && !absolute ? null : "100%";
     commit(props);
   };
   const sizeOptions = [
@@ -114,9 +158,6 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
     { id: "fill" as const, label: t("artifacts.edit.size.fill") },
   ];
 
-  // -- position -------------------------------------------------------------------------------------
-  const absolute = (inline("position") ?? computed.position) === "absolute";
-
   // -- layout ---------------------------------------------------------------------------------------
   const display = inline("display") ?? computed.display ?? "block";
   const layout: "block" | "flex" | "grid" = display.includes("flex") ? "flex" : display.includes("grid") ? "grid" : "block";
@@ -124,6 +165,9 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
   const wraps = (inline("flex-wrap") ?? computed.flexWrap ?? "nowrap").startsWith("wrap");
   const align = inline("align-items") ?? computed.alignItems ?? "normal";
   const justify = inline("justify-content") ?? computed.justifyContent ?? "normal";
+  const columns = inline("grid-template-columns");
+  const ownColumns = columns !== null && !gridUniform(columns);
+  const [template, setTemplate] = useState<string | null>(null);
   const paddings = SIDES.map((side, index) => inline(`padding-${side}`) ?? computed[SIDE_KEYS[index]] ?? "0px");
   const [splitPadding, setSplitPadding] = useState<boolean | null>(null);
   const paddingSplit = splitPadding ?? !paddings.every((value) => value === paddings[0]);
@@ -192,7 +236,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
     <div className="af-ed-props">
       <div className="af-ed-what">
         <code className="af-ed-tag">{node.tag}</code>
-        <span className="af-ed-what-text">{count > 1 ? plural("artifacts.edit.count", count) : live?.text || ""}</span>
+        <span className="af-ed-what-text">{count > 1 ? plural("artifacts.edit.count", count) : caption}</span>
         <IconButton icon="copy" size={28} label={t("artifacts.edit.duplicate")} kbd="Ctrl+D" onClick={() => { hub.edit((targets) => ({ kind: "duplicate", targets })); }} />
         <IconButton icon="columns" size={28} label={t("artifacts.edit.wrap.flex")} kbd="Ctrl+G" onClick={() => { hub.edit((targets) => ({ kind: "wrap", targets, css: WRAP_FLEX })); }} />
         <IconButton icon="grid" size={28} label={t("artifacts.edit.wrap.grid")} onClick={() => { hub.edit((targets) => ({ kind: "wrap", targets, css: WRAP_GRID })); }} />
@@ -244,14 +288,17 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
         />
         {layout === "flex" && (
           <>
-            <div className="af-ed-pair">
-              <IconChoice
-                value={direction}
-                options={[{ id: "row", icon: "forward", name: t("artifacts.edit.direction.row") }, { id: "column", icon: "chevron", name: t("artifacts.edit.direction.column") }]}
-                onChange={(next) => commit({ "flex-direction": next })}
-                label={t("artifacts.edit.direction")}
-              />
-              {num(t("artifacts.edit.gap"), t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px" })}
+            <div className="af-ed-flex">
+              <AlignPad column={direction === "column"} justify={known(justify, justifyOptions, "flex-start")} align={known(align, alignOptions, "stretch")} onChange={(main, cross) => commit({ "justify-content": main, "align-items": cross })} />
+              <div className="af-ed-flex-side">
+                <IconChoice
+                  value={direction}
+                  options={[{ id: "row", icon: "down", turn: -90, name: t("artifacts.edit.direction.row") }, { id: "column", icon: "down", name: t("artifacts.edit.direction.column") }]}
+                  onChange={(next) => commit({ "flex-direction": next })}
+                  label={t("artifacts.edit.direction")}
+                />
+                {num(t("artifacts.edit.gap"), t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px" })}
+              </div>
             </div>
             <Row label={t("artifacts.edit.align")}>
               <Select value={known(align, alignOptions, "stretch")} options={alignOptions} onChange={(next) => commit({ "align-items": next })} label={t("artifacts.edit.align")} />
@@ -259,7 +306,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
             <Row label={t("artifacts.edit.justify")}>
               <Select value={known(justify, justifyOptions, "flex-start")} options={justifyOptions} onChange={(next) => commit({ "justify-content": next })} label={t("artifacts.edit.justify")} />
             </Row>
-            <Row label={t("artifacts.edit.wrap")}>
+            <Row label={t("artifacts.edit.wrap.short")}>
               <Switch checked={wraps} onChange={(next) => commit({ "flex-wrap": next ? "wrap" : null })} label={t("artifacts.edit.wrap")} />
             </Row>
           </>
@@ -272,6 +319,21 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
               <NumberField label={t("artifacts.edit.rows")} name={t("artifacts.edit.rows.name")} value={has("grid-template-rows") ? String(gridCount(inline("grid-template-rows"))) : ""} set={has("grid-template-rows")} unit="" min={1} max={24} base={gridCount(computed.gridTemplateRows) || 1}
                 onPreview={(value) => preview({ "grid-template-rows": gridTemplate(px(value)) })} onCommit={(value) => commit({ "grid-template-rows": value === null ? null : gridTemplate(px(value)) })} />
             </div>
+            {ownColumns && (
+              // Tracks the agent wrote its own way (`1fr 360px`) are more than a count: they are
+              // shown as written and edited as text, and the count above replaces them only when asked.
+              <Row label={t("artifacts.edit.columns.own")}>
+                <input
+                  className="af-ed-text"
+                  aria-label={t("artifacts.edit.columns.own.name")}
+                  value={template ?? columns ?? ""}
+                  spellCheck={false}
+                  onChange={(event) => setTemplate(event.target.value)}
+                  onBlur={() => { if (template !== null && template.trim() && template.trim() !== columns) commit({ "grid-template-columns": template.trim() }); setTemplate(null); }}
+                  onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); else if (event.key === "Escape") { event.stopPropagation(); setTemplate(null); } }}
+                />
+              </Row>
+            )}
             <div className="af-ed-pair">
               {num(t("artifacts.edit.gap"), t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px" })}
               <span />
@@ -297,7 +359,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
 
       <Section title={t("artifacts.edit.appearance")}>
         <Row label={t("artifacts.edit.fill")}>
-          <ColorField name={t("artifacts.edit.fill")} value={fill} set={has(fillIn)} palette={palette} onPreview={(value) => preview({ [fillIn]: value })} onCommit={(value) => commit({ [fillIn]: value })} />
+          <ColorField name={t("artifacts.edit.fill")} value={fill} resolved={computed.backgroundColor} set={has(fillIn)} palette={palette} onPreview={(value) => preview({ [fillIn]: value })} onCommit={(value) => commit({ [fillIn]: value })} />
         </Row>
         <Row label={t("artifacts.edit.opacity")}>
           <NumberField label="%" after name={t("artifacts.edit.opacity")} value={`${opacity}%`} set={has("opacity")} unit="%" min={0} max={100}
@@ -358,7 +420,7 @@ export function PropertiesTab({ hub, node, live, count, palette, fonts }: Props)
           {num(t("artifacts.edit.tracking"), t("artifacts.edit.tracking.name"), "letter-spacing", "letterSpacing", { step: 0.1, normal: "0px" })}
         </div>
         <Row label={t("artifacts.edit.color")}>
-          <ColorField name={t("artifacts.edit.color")} value={shown("color", "color")} set={has("color")} palette={palette} onPreview={(value) => preview({ color: value })} onCommit={(value) => commit({ color: value })} />
+          <ColorField name={t("artifacts.edit.color")} value={shown("color", "color")} resolved={computed.color} set={has("color")} palette={palette} onPreview={(value) => preview({ color: value })} onCommit={(value) => commit({ color: value })} />
         </Row>
         <Row label={t("artifacts.edit.text.align")}>
           <IconChoice

@@ -241,13 +241,16 @@ export type ColorFieldProps = {
   name: string;
   /** The CSS value on show; a colour the picker cannot read (a variable, a gradient) is text only. */
   value: string;
+  /** What the page resolves the value to. A `var(--accent)` means the artboard's accent, and drawn
+   *  in the app's own chip it would mean the app's: the chip shows this instead. */
+  resolved?: string;
   set?: boolean;
   palette: readonly string[];
   onPreview?: (value: string) => void;
   onCommit: (value: string | null) => void;
 };
 
-export function ColorField({ name, value, set = true, palette, onPreview, onCommit }: ColorFieldProps) {
+export function ColorField({ name, value, resolved, set = true, palette, onPreview, onCommit }: ColorFieldProps) {
   const [shown, hold] = useHeld(value);
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -273,7 +276,7 @@ export function ColorField({ name, value, set = true, palette, onPreview, onComm
   return (
     <div className={`af-ed-color ${set ? "" : "quiet"}`}>
       <button ref={swatch} type="button" className="af-ed-chip" aria-label={t("artifacts.edit.pick", { name })} title={t("artifacts.edit.pick", { name })} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
-        <span style={{ background: parsed || /^(var|linear|radial|conic)/.test(shown) ? (draft ?? shown) : "transparent" }} />
+        <span style={{ background: parsed ? (draft ?? shown) : draft === null && parseColor(resolved) ? resolved : /^(linear|radial|conic)/.test(shown) ? shown : "transparent" }} />
       </button>
       <input
         aria-label={name}
@@ -291,7 +294,7 @@ export function ColorField({ name, value, set = true, palette, onPreview, onComm
       {open && (
         <Popover anchor={swatch.current} onClose={() => setOpen(false)} label={name} role="dialog" side="left" align="start" width={232} offset={12} className="af-ed-pop">
           <Picker
-            color={parsed ?? { r: 128, g: 128, b: 128, a: 1 }}
+            color={parsed ?? parseColor(resolved) ?? { r: 128, g: 128, b: 128, a: 1 }}
             palette={palette}
             onPreview={(next) => { setDraft(next); onPreview?.(next); }}
             onCommit={(next) => write(next)}

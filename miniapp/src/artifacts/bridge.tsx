@@ -76,7 +76,7 @@ export function readBridge(data: unknown): BridgeMessage | null {
         tag: primary.tag ?? "",
         rect: box(message.rect),
         computed: Object.fromEntries(Object.entries(computed).filter(([, value]) => typeof value === "string")) as Record<string, string>,
-        parent: parent ? { display: String(parent.display ?? ""), flexDirection: String(parent.flexDirection ?? "") } : null,
+        parent: parent ? { display: String(parent.display ?? ""), flexDirection: String(parent.flexDirection ?? ""), alignItems: String(parent.alignItems ?? "") } : null,
         text: typeof message.text === "string" ? message.text : "",
         editable: message.editable === true,
       },

@@ -153,7 +153,7 @@
       tagName: element.localName,
       rect: boxOf(element),
       computed,
-      parent: aboveStyle ? { display: aboveStyle.display, flexDirection: aboveStyle.flexDirection } : null,
+      parent: aboveStyle ? { display: aboveStyle.display, flexDirection: aboveStyle.flexDirection, alignItems: aboveStyle.alignItems } : null,
       text: (element.textContent || "").trim().slice(0, 200),
       editable: canEdit(element),
     };

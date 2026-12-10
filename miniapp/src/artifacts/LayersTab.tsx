@@ -12,7 +12,7 @@ import { addressOf, attrOf, inlineValue, type ElementNode, type SourceDoc } from
 type Props = { hub: EditorHub; board: string; doc: SourceDoc };
 
 /** What a row says after the tag: the element's own words, or what its author named it. */
-function caption(doc: SourceDoc, element: ElementNode): string {
+export function caption(doc: SourceDoc, element: ElementNode): string {
   if (element.text !== null && element.text.trim()) return element.text.trim().replace(/\s+/g, " ").slice(0, 60);
   const label = attrOf(element, "aria-label") ?? attrOf(element, "alt");
   if (label) return label.slice(0, 60);
