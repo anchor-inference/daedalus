@@ -1,19 +1,35 @@
 // The app's side of the bridge to an artifact's frames: support.js inside each frame says when the
-// page is ready (with its title, size and the tweaks it offers) and reports its errors; the app sends
-// it tweak values. Messages are `{dae: 1, type, …}` over postMessage, and only a message whose source
+// page is ready (with its title, size and the tweaks it offers), reports its errors and, while the
+// canvas is choosing elements, says which element the pointer chose, the words typed into one, and
+// the keys and the wheel it would otherwise keep from the canvas; the app sends it tweak values, the
+// mode and the editor's changes. Messages are `{dae: 1, type, …}` over postMessage, and only a message whose source
 // is the very frame this component made is read: the frames run on another origin under a sandbox
 // without `allow-same-origin`, so their origin is the opaque "null" and says nothing about who sent it.
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { LiveElement } from "./editor";
 import { BRIDGE } from "./model";
+import type { Address } from "./source";
 
 export type TweakEditor = { editor: string; default?: unknown; label?: string; options?: unknown[]; min?: number; max?: number; step?: number; unit?: string };
 export type TweakSpec = Record<string, TweakEditor>;
-export type TweakValues = Record<string, string>;
+/** A value as the page takes it: a range's number gets its unit there, a boolean becomes 1 or 0. */
+export type TweakValue = string | number | boolean;
+export type TweakValues = Record<string, TweakValue>;
 
 export type BridgeReady = { type: "ready"; title: string; size: { w: number; h: number } | null; tweaks: TweakSpec | null };
 export type BridgeError = { type: "error"; message: string; source: string; line: number | null };
-export type BridgeMessage = BridgeReady | BridgeError;
+/** What the pointer chose in the page: every chosen element, and the page's description of the last. */
+export type BridgeSelect = { type: "select"; items: Address[]; live: LiveElement | null; /** Chosen by a press in the page, not at the app's asking. */ pointer: boolean };
+export type BridgeText = { type: "text"; tid: number; path: string; text: string };
+export type BridgeKey = { type: "key"; key: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
+/** The wheel over a page being pointed at, in the page's own pixels from its top left corner. */
+export type BridgeWheel = { type: "wheel"; dx: number; dy: number; unit: number; ctrl: boolean; x: number; y: number };
+export type BridgeRect = { type: "rect"; items: { tid: number; path: string; rect: Box }[] };
+export type BridgeEdit = BridgeSelect | BridgeText | BridgeKey | BridgeWheel | BridgeRect;
+export type BridgeMessage = BridgeReady | BridgeError | BridgeEdit;
+
+type Box = { x: number; y: number; w: number; h: number };
 
 /** The sandbox every artifact frame gets: scripts and forms run, popups open (and leave the sandbox, so
  *  a link the page opens is an ordinary tab), and nothing is same-origin with anything. */
@@ -27,10 +43,60 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
+function box(value: unknown): Box {
+  const rect = record(value) ?? {};
+  const n = (key: string) => (Number.isFinite(Number(rect[key])) ? Number(rect[key]) : 0);
+  return { x: n("x"), y: n("y"), w: n("w"), h: n("h") };
+}
+
+function address(value: unknown): Address | null {
+  const item = record(value);
+  if (!item || !Number.isInteger(item.tid) || (item.tid as number) < 0 || typeof item.path !== "string" || !/^\d+(\/\d+)*$/.test(item.path)) return null;
+  return { tid: item.tid as number, path: item.path, ...(typeof item.tagName === "string" ? { tag: item.tagName } : {}) };
+}
+
 /** A message from a frame, read into one the app knows, or null for anything else. */
 export function readBridge(data: unknown): BridgeMessage | null {
   const message = record(data);
   if (!message || message.dae !== BRIDGE) return null;
+  if (message.type === "select") {
+    const primary = address(message);
+    const items = (Array.isArray(message.selection) ? message.selection : []).map(address).filter((item): item is Address => !!item);
+    const pointer = message.pointer === true;
+    if (!primary || !items.length) return { type: "select", items: [], live: null, pointer };
+    const computed = record(message.computed) ?? {};
+    const parent = record(message.parent);
+    return {
+      type: "select",
+      items,
+      pointer,
+      live: {
+        tid: primary.tid,
+        path: primary.path,
+        tag: primary.tag ?? "",
+        rect: box(message.rect),
+        computed: Object.fromEntries(Object.entries(computed).filter(([, value]) => typeof value === "string")) as Record<string, string>,
+        parent: parent ? { display: String(parent.display ?? ""), flexDirection: String(parent.flexDirection ?? ""), alignItems: String(parent.alignItems ?? "") } : null,
+        text: typeof message.text === "string" ? message.text : "",
+        editable: message.editable === true,
+      },
+    };
+  }
+  if (message.type === "text") {
+    const target = address(message);
+    return target && typeof message.text === "string" ? { type: "text", tid: target.tid, path: target.path, text: message.text.slice(0, 20000) } : null;
+  }
+  if (message.type === "key") {
+    return typeof message.key === "string" ? { type: "key", key: message.key, code: typeof message.code === "string" ? message.code : "", ctrl: message.ctrl === true, shift: message.shift === true, alt: message.alt === true } : null;
+  }
+  if (message.type === "wheel") {
+    const n = (key: string) => (Number.isFinite(Number(message[key])) ? Number(message[key]) : 0);
+    return { type: "wheel", dx: n("dx"), dy: n("dy"), unit: n("unit"), ctrl: message.ctrl === true, x: n("x"), y: n("y") };
+  }
+  if (message.type === "rect") {
+    const items = (Array.isArray(message.items) ? message.items : []).flatMap((item) => { const found = address(item); return found ? [{ tid: found.tid, path: found.path, rect: box(record(item)?.rect) }] : []; });
+    return { type: "rect", items };
+  }
   if (message.type === "ready") {
     const size = record(message.size);
     const w = Number(size?.w);
@@ -55,10 +121,14 @@ export function readBridge(data: unknown): BridgeMessage | null {
   return null;
 }
 
-/** The values a frame starts with: each tweak's default, under the values set since. */
+/** The values a frame starts with: each tweak's default, under the values set since. A number and a
+ *  boolean stay what they are: the page adds a range's unit to a number, and not to a string. */
 export function tweakValues(spec: TweakSpec | null, values: TweakValues | undefined): TweakValues {
   const out: TweakValues = {};
-  for (const [name, entry] of Object.entries(spec ?? {})) if (entry.default !== undefined && entry.default !== null) out[name] = String(entry.default);
+  for (const [name, entry] of Object.entries(spec ?? {})) {
+    const value = entry.default;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") out[name] = value;
+  }
   return { ...out, ...(values ?? {}) };
 }
 
@@ -68,15 +138,15 @@ export type TweakStore = {
   /** The values set from the app, by artboard path; an artboard with none shows its defaults. */
   values: Record<string, TweakValues>;
   learn: (path: string, spec: TweakSpec | null) => void;
-  set: (path: string, name: string, value: string) => void;
+  set: (path: string, name: string, value: TweakValue) => void;
+  /** Back to the defaults the artboard declares: sent as values, since the page keeps what it was last told. */
   reset: (path: string) => void;
 };
 
 /**
  * The tweaks of a design's artboards: what each one offers and the values set for it. The values are
  * held by artboard rather than by frame, so a frame that reloads (a new version, scrolled out of
- * view and back) is sent the same values again when it says it is ready. The panel that edits them
- * comes later; the store is the part every frame already needs.
+ * view and back) is sent the same values again when it says it is ready.
  */
 export function useTweakStore(): TweakStore {
   const [specs, setSpecs] = useState<Record<string, TweakSpec | null>>({});
@@ -84,16 +154,13 @@ export function useTweakStore(): TweakStore {
   const learn = useCallback((path: string, spec: TweakSpec | null) => {
     setSpecs((current) => (current[path] === spec || (path in current && JSON.stringify(current[path]) === JSON.stringify(spec)) ? current : { ...current, [path]: spec }));
   }, []);
-  const set = useCallback((path: string, name: string, value: string) => {
+  const set = useCallback((path: string, name: string, value: TweakValue) => {
     setValues((current) => ({ ...current, [path]: { ...(current[path] ?? {}), [name]: value } }));
   }, []);
+  const specsRef = useRef(specs);
+  specsRef.current = specs;
   const reset = useCallback((path: string) => {
-    setValues((current) => {
-      if (!(path in current)) return current;
-      const next = { ...current };
-      delete next[path];
-      return next;
-    });
+    setValues((current) => (path in current ? { ...current, [path]: tweakValues(specsRef.current[path] ?? null, undefined) } : current));
   }, []);
   return useMemo(() => ({ specs, values, learn, set, reset }), [specs, values, learn, set, reset]);
 }
@@ -109,16 +176,23 @@ type FrameProps = {
   style?: CSSProperties;
   /** The tweak values set from the app; sent whenever they change and again once the page is ready. */
   values?: TweakValues;
+  /** The canvas's mode, told to the page when it is ready and whenever it changes; with it the colour
+   *  of the outlines the page draws and the scale it is shown at, so they stay thin at any zoom. */
+  mode?: "view" | "select" | "comment" | "play";
+  accent?: string;
+  zoom?: number;
   onReady?: (message: BridgeReady) => void;
   onError?: (message: BridgeError) => void;
+  /** What the page says while elements are being chosen in it. */
+  onEdit?: (message: BridgeEdit) => void;
 };
 
 /** One sandboxed frame of an artifact, with the bridge wired to it. */
-export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function ArtifactFrame({ src, title, width, height, className, style, values, onReady, onError }, handle) {
+export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function ArtifactFrame({ src, title, width, height, className, style, values, mode, accent, zoom, onReady, onError, onEdit }, handle) {
   const frame = useRef<HTMLIFrameElement>(null);
   const ready = useRef(false);
-  const latest = useRef({ values, onReady, onError });
-  latest.current = { values, onReady, onError };
+  const latest = useRef({ values, mode, accent, zoom, onReady, onError, onEdit });
+  latest.current = { values, mode, accent, zoom, onReady, onError, onEdit };
 
   const post = (message: Record<string, unknown>) => {
     // "*": the frame's origin is opaque and cannot be named. The window is the frame's own, which is
@@ -136,8 +210,10 @@ export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function Artifa
       if (message.type === "ready") {
         ready.current = true;
         if (latest.current.values && Object.keys(latest.current.values).length) post({ type: "tweaks", values: latest.current.values });
+        if (latest.current.mode) post({ type: "mode", mode: latest.current.mode, accent: latest.current.accent, zoom: latest.current.zoom });
         latest.current.onReady?.(message);
-      } else latest.current.onError?.(message);
+      } else if (message.type === "error") latest.current.onError?.(message);
+      else latest.current.onEdit?.(message);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -146,6 +222,10 @@ export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function Artifa
   useEffect(() => {
     if (ready.current && values) post({ type: "tweaks", values });
   }, [values]);
+
+  useEffect(() => {
+    if (ready.current && mode) post({ type: "mode", mode, accent, zoom });
+  }, [mode, accent, zoom]);
 
   return (
     <iframe

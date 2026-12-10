@@ -4,18 +4,21 @@ Two artifacts of one chat: a page (an ``index.html`` and its stylesheet, three v
 (``canvas.json`` with four artboards on two rows, a title note and a sticky, and a second page of the
 design with one more artboard; two versions). The frames are served by a door of their own on another
 port of 127.0.0.1, as the host's services listener serves ``/a/<token>/<path>``: the same sandbox and
-content security policy headers, the frame base from ``GET /api/artifacts/{id}/frame``, and a small
-``support.js`` for any folder that has none, which speaks the bridge (``ready``, ``error``, ``tweaks``).
-The token is the stub's own plain encoding, not a signature: what is under test is the app's side.
+content security policy headers, the frame base from ``GET /api/artifacts/{id}/frame``, and the host's
+own ``support.js`` for any folder that has none. The token is the stub's own plain encoding, not a
+signature: what is under test is the app's side.
+
+``POST …/publish`` writes a new version in memory by the host's rule: the call is refused with the
+files that changed since ``base_version`` when any of the files it writes did, and a write that
+changes nothing makes no version.
 
 With ``whiteboard=True`` a third artifact joins them: a whiteboard whose ``board.json`` holds cards in a
 group, edges, a picture asset (``_blob/<id>``, read through ``GET /api/artifacts/{id}/assets/{asset}``)
-and a node that shows the pricing page live. Saving it goes through ``publish`` with the per-file
-conflict rule (409 when ``board.json`` changed since the base), and ``/api/canvas-links/<old id>``
-answers which whiteboard an old canvas became. ``WHITEBOARD_BOARDS``, a comma list of JSON files, adds
-more whiteboards: each file is a board (``{nodes, edges}``) or ``{"title", "board", "assets": [{"id",
-"name", "content_type", "base64"}]}``, so a board exported from a database copy can be looked at here.
-Such files are for a scratch run and never belong in the tree.
+and a node that shows the pricing page live. ``/api/canvas-links/<old id>`` answers which whiteboard an
+old canvas became. ``WHITEBOARD_BOARDS``, a comma list of JSON files, adds more whiteboards: each file is
+a board (``{nodes, edges}``) or ``{"title", "board", "assets": [{"id", "name", "content_type",
+"base64"}]}``, so a board exported from a database copy can be looked at here. Such files are for a
+scratch run and never belong in the tree.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -35,26 +39,9 @@ NOW = datetime.now(UTC)
 
 SANDBOX = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
 
-SUPPORT_JS = """(function () {
-  function post(message) { message.dae = 1; try { parent.postMessage(message, "*"); } catch (e) {} }
-  function apply(values) { for (var name in values) document.documentElement.style.setProperty(name, values[name]); }
-  window.addEventListener("message", function (event) {
-    var data = event.data;
-    if (event.source !== parent || !data || data.dae !== 1) return;
-    if (data.type === "tweaks" && data.values) apply(data.values);
-  });
-  window.addEventListener("error", function (event) { post({ type: "error", message: String(event.message || "error"), source: event.filename || "", line: event.lineno || null }); });
-  window.addEventListener("unhandledrejection", function (event) { post({ type: "error", message: String(event.reason), source: "", line: null }); });
-  var original = console.error;
-  console.error = function () { post({ type: "error", message: [].map.call(arguments, String).join(" "), source: "", line: null }); return original.apply(console, arguments); };
-  document.addEventListener("DOMContentLoaded", function () {
-    var block = document.getElementById("tweaks"), tweaks = null;
-    if (block) { try { tweaks = JSON.parse(block.textContent); } catch (e) { tweaks = null; } }
-    if (tweaks) { var start = {}; for (var name in tweaks) if (tweaks[name] && tweaks[name].default != null) start[name] = String(tweaks[name].default); apply(start); }
-    post({ type: "ready", title: document.title, size: { w: innerWidth, h: innerHeight }, tweaks: tweaks });
-  });
-})();
-"""
+# The runtime the host ships, as the host serves it: the editor's checks choose elements and change
+# them through this very file, so a stand-in would only prove the stand-in.
+SUPPORT_JS = (Path(__file__).resolve().parents[2] / "daedalus" / "artifacts" / "runtime" / "support.js").read_text(encoding="utf-8")
 
 TWEAKS = '<script type="application/json" id="tweaks">{"--accent":{"editor":"color","default":"#e8251a","label":"Accent"},"--density":{"editor":"enum","options":["compact","cozy"],"default":"cozy"}}</script>'
 
@@ -485,15 +472,18 @@ class ArtifactStub:
         if rest[1:] == ["publish"] and method == "POST":
             data = body or {}
             self.publishes.append(data)
+            patch = data.get("files") or {}
             base = int(data.get("base_version", -1))
             live = self.files_of(id_, "live") or {}
             before = self.files_of(id_, base) if base else {}
             if before is None or base > found["version"]:
                 return 400, {"detail": f"base_version {base} is not a version of this artifact"}, "application/json"
-            changed = sorted(path for path in data.get("files", {}) if live.get(path) != before.get(path))
+            changed = sorted(path for path in patch if live.get(path) != before.get(path))
             if changed:
                 return 409, {"error": "conflict", "live_version": found["version"], "files": changed, "detail": f"changed since your version: {', '.join(changed)}"}, "application/json"
-            self.commit(id_, data.get("files", {}), author="operator", label=data.get("label"))
+            same = all(text is not None and hashlib.sha256(text.encode()).hexdigest() == live.get(path) for path, text in patch.items())
+            if not same:
+                self.commit(id_, patch, author="operator", label=data.get("label"))
             return 200, {"version": self.version_view(id_, self.versions[id_][-1], True), "warnings": []}, "application/json"
         if rest[1:] == ["assets"] and method == "GET":
             return 200, {"assets": [{"id": key, "name": name, "content_type": mime, "size": len(data), "created_at": found["created_at"], "url": f"_blob/{key}"} for key, (name, mime, data) in self.assets.get(id_, {}).items()]}, "application/json"

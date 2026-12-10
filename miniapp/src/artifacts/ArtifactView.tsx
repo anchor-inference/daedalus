@@ -7,7 +7,7 @@
 // What holds the viewer is the artifacts page or the chat's Artifacts tab; it knows neither, only the
 // exits it is given.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { useEvent, useStreamUp } from "../events";
 import { Icon } from "../icons";
@@ -18,7 +18,8 @@ import { Sheet, useMedia } from "../ui/index";
 import { Button, IconButton } from "../ui/primitives";
 import { relTimeLong } from "../format";
 import { ArtifactFrame, type BridgeError } from "./bridge";
-import { DesignCanvas } from "./DesignCanvas";
+import { DesignCanvas, type Editing } from "./DesignCanvas";
+import { ConflictError, type Notice, type Transport } from "./editor";
 import { fileName, frameSrc, parseDesign, typeIcon, type Artifact, type ArtifactDetail, type DesignIndex, type FrameAnswer, type Version, type VersionFile } from "./model";
 import { kindName } from "./parts";
 import { Whiteboard } from "./whiteboard/Whiteboard";
@@ -235,6 +236,31 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
     }
   }
 
+  // How the editor reads and writes this artifact's artboards. A refusal that names a conflict is
+  // the one failure it handles itself; every other is the save's to report.
+  const transport = useMemo<Transport>(() => ({
+    read: (path, version) => api.getText(`/api/artifacts/${encodeURIComponent(id)}/file/${path.split("/").map(encodeURIComponent).join("/")}?version=${version}`),
+    publish: async (base, files) => {
+      try {
+        const answer = await api.post<{ version: Version }>(`/api/artifacts/${encodeURIComponent(id)}/publish`, { base_version: base, files });
+        return { version: answer.version.n, files: answer.version.files ?? [] };
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409 && error.data.error === "conflict") {
+          throw new ConflictError(Number(error.data.live_version) || 0, Array.isArray(error.data.files) ? error.data.files.map(String) : []);
+        }
+        throw error;
+      }
+    },
+  }), [id]);
+  const onPublished = useCallback(() => {
+    invalidate("/api/artifacts");
+    void reloadRef.current();
+    versionsRefresh.current();
+  }, []);
+  const notify = useCallback((notice: Notice) => toast(t(`artifacts.edit.notice.${notice}`)), [toast]);
+  const liveVersion = live?.version.n ?? 0;
+  const editing = useMemo<Editing>(() => ({ transport, version: liveVersion, onPublished, notify }), [liveVersion, notify, onPublished, transport]);
+
   if (!artifact || !live) {
     return (
       <div className={`af-viewer ${column ? "narrow" : ""}`}>
@@ -286,7 +312,7 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
               <span>{t("artifacts.empty.version.body")}</span>
             </div>
           ) : (
-            <Content artifact={artifact} loaded={live} narrow={narrow} column={column} toast={toast} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
+            <Content artifact={artifact} loaded={live} narrow={narrow} column={column} toast={toast} editing={editing} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
           )}
           {older && (
             <div className="af-older" aria-label={t("artifacts.older.label", { n: older.n })}>
@@ -317,7 +343,8 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
   );
 }
 
-function Content({ artifact, loaded, narrow, column, toast, older = false, onPageError }: { artifact: Artifact; loaded: Loaded; narrow: boolean; column: boolean; toast: (message: string) => void; older?: boolean; onPageError?: (error: BridgeError) => void }) {
+/** `editing` is handed in for the live version only: an older one is looked at, never written. */
+function Content({ artifact, loaded, narrow, column, toast, older = false, editing, onPageError }: { artifact: Artifact; loaded: Loaded; narrow: boolean; column: boolean; toast: (message: string) => void; older?: boolean; editing?: Editing; onPageError?: (error: BridgeError) => void }) {
   // A whiteboard draws its board.json itself and needs no frame of its own (only the artifacts it
   // embeds do, each asking for its own), so it is drawn even where the door is missing.
   if (artifact.type === "whiteboard") return <Whiteboard id={artifact.id} title={artifact.title} version={loaded.version.n} readOnly={older} column={column} toast={toast} />;
@@ -334,7 +361,7 @@ function Content({ artifact, loaded, narrow, column, toast, older = false, onPag
     return (
       <>
         {loaded.missingIndex && <div className="af-banner warn" role="status"><Icon name="alert" size={16} /><span>{t("artifacts.design.noindex")}</span></div>}
-        <DesignCanvas design={loaded.design} base={loaded.base} files={loaded.files} label={artifact.title} compact={narrow} />
+        <DesignCanvas design={loaded.design} base={loaded.base} files={loaded.files} label={artifact.title} compact={narrow} editing={editing} />
       </>
     );
   }

@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<script src="./support.js"></script>
+<meta charset="utf-8">
+<title>Numbering</title>
+<helmet>
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="data:,">
+  <style>.card { display: flex; gap: 12px; }</style>
+  <title>A second title</title>
+</helmet>
+<style>body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }</style>
+</head>
+<body style="background:#fff">
+<!-- A comment and the words around it are not elements. -->
+<main style="width:1280px;padding:32px;box-sizing:border-box">
+  <h1 style="margin:0 0 16px;font-size:32px">Numbering &amp; nesting</h1>
+  <p>One paragraph<br>on two lines, a rule after it
+  <hr>
+  <p>An unclosed paragraph<div style="padding:4px">ended by a block</div>
+  <ul style="margin:0;padding-left:20px">
+    <li>One
+      <ol>
+        <li>One a
+        <li>One b <em>stressed</em>
+          <ul><li>Deep<li>Deeper</ul>
+      </ol>
+    <li>Two<wbr>parts
+    <li>Three <a href="#three">link</a>
+  </ul>
+  <div class="cards" style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:16px">
+    <div class="card" style="padding:16px;border:1px solid #ddd"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="width:48px;height:48px"><span>Plan</span><b class="price" style="font-size:20px">$9</b></div>
+    <div class="card" style="padding:16px;border:1px solid #ddd"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="width:48px;height:48px"><span>Plan</span><b class="price" style="font-size:20px">$9</b></div>
+    <div class="card" style="padding:16px;border:1px solid #ddd"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="width:48px;height:48px"/><span>Plan</span><b class="price" style="font-size:20px">$9</b></div>
+  </div>
+  <table><caption>Totals</caption><tr><th>Item<td>Price<tr><td>Tote<td>$38</table>
+  <p><b>bold <i>both</b> italic</i> plain</p>
+  <svg viewBox="0 0 24 24" width="24" height="24"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/></linearGradient></defs><g><path d="M0 0h24v24H0z" fill="url(#g)"/><circle cx="12" cy="12" r="4"/></g></svg>
+  <template><div>held back <b>and not counted</b></div></template>
+  <form><label>Name <input name="n" value="x"></label><select name="s"><option>a<option selected>b</select><textarea name="t">&lt;b&gt;text, not markup&lt;/b&gt;</textarea></form>
+  <details open><summary>More</summary><p>Inside</p></details>
+</main>
+<script type="application/json" id="data">{"a": "<b>not markup</b>"}</script>
+</body>
+</html>
+<footer style="padding:8px 32px">after the end of the body</footer>

@@ -1,0 +1,103 @@
+// The editor's panel beside the canvas: the chosen element's properties, the artboard's layers, its
+// tweaks and its source, as four tabs. A column on the right of a desktop's canvas; under the canvas
+// on a phone and in a column as narrow as the chat's panel, where the canvas keeps the upper part of
+// the view so the element being changed stays in sight.
+
+import { Suspense, lazy, useMemo, useState } from "react";
+import { t } from "../i18n";
+import { IconButton, Tabs } from "../ui/primitives";
+import type { TweakSpec, TweakStore } from "./bridge";
+import { paletteOf } from "./cssvalues";
+import type { EditorHub } from "./editor";
+import { LayersTab, caption } from "./LayersTab";
+import { PropertiesTab } from "./PropertiesTab";
+import { TweaksTab } from "./TweaksTab";
+
+const CodeTab = lazy(() => import("./CodeTab"));
+
+type Tab = "properties" | "layers" | "tweaks" | "code";
+
+export type EditorPanelProps = {
+  hub: EditorHub;
+  store: TweakStore;
+  /** Under the canvas rather than beside it. */
+  sheet: boolean;
+  /** The source is shown and not typed into: a phone's keyboard over half a screen of code edits nothing well. */
+  readOnlyCode: boolean;
+  onClose: () => void;
+};
+
+const GENERIC = ["system-ui, sans-serif", "Georgia, serif", "ui-monospace, monospace"];
+
+/** The font families a source names, for the family field's suggestions. */
+function fontsOf(source: string): string[] {
+  const found = new Set<string>();
+  for (const match of source.matchAll(/font-family\s*:\s*([^;"}<]+|"[^"]*"[^;}<]*)/g)) {
+    const value = match[1].replace(/&quot;/g, '"').trim();
+    if (value && !value.startsWith("var(")) found.add(value);
+  }
+  return [...found, ...GENERIC.filter((value) => !found.has(value))].slice(0, 12);
+}
+
+export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose }: EditorPanelProps) {
+  const [tab, setTab] = useState<Tab>("properties");
+  const board = hub.active;
+  const editor = hub.editor(board);
+  const doc = editor?.doc ?? null;
+  const source = doc?.source ?? "";
+  const palette = useMemo(() => paletteOf(source), [source]);
+  const fonts = useMemo(() => fontsOf(source), [source]);
+  const chosen = hub.selection?.board === board ? hub.chosen() : [];
+  const node = chosen.length ? chosen[chosen.length - 1] : null;
+  const live = hub.selection?.live && node && hub.selection.live.tid === node.tid && hub.selection.live.path === node.path ? hub.selection.live : null;
+
+  let body;
+  const nothing = <div className="af-ed-empty"><b>{t("artifacts.edit.none.element")}</b><span>{t("artifacts.edit.none.hint")}</span></div>;
+  // A press on an element of any artboard chooses the artboard with it, so the properties never
+  // ask for an artboard first; the tabs that are about one artboard do.
+  if (!board) body = tab === "properties" ? nothing : <div className="af-ed-empty">{t("artifacts.edit.none.board")}</div>;
+  else if (!doc) body = <div className="af-ed-empty" role="status">{editor?.state === "error" ? t("artifacts.edit.notice.load") : t("common.loading")}</div>;
+  else if (tab === "properties") {
+    body = node
+      ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} caption={caption(doc, node)} palette={palette} fonts={fonts} />
+      : nothing;
+  } else if (tab === "layers") body = <LayersTab hub={hub} board={board} doc={doc} />;
+  else if (tab === "tweaks") {
+    body = doc.tweaks?.spec
+      ? <TweaksTab hub={hub} board={board} spec={doc.tweaks.spec as TweakSpec} store={store} palette={palette} />
+      : <div className="af-ed-empty">{t("artifacts.edit.tweaks.none")}</div>;
+  } else {
+    body = (
+      <Suspense fallback={<div className="af-ed-empty" role="status">{t("common.loading")}</div>}>
+        <CodeTab
+          key={board}
+          source={source}
+          span={node && !node.implied ? { start: node.start, end: node.end } : null}
+          readOnly={readOnlyCode}
+          onSave={(text) => { if (hub.apply(board, { kind: "replace", source: text })) void hub.editor(board)?.flush(); }}
+        />
+      </Suspense>
+    );
+  }
+
+  return (
+    <aside className={`af-ed ${sheet ? "sheet" : ""}`} data-ui="" data-tab={tab} aria-label={t("artifacts.edit.panel")}>
+      <div className="af-ed-head">
+        <Tabs
+          value={tab}
+          onChange={(next) => setTab(next as Tab)}
+          label={t("artifacts.edit.panel")}
+          variant="panel"
+          tabs={[
+            { id: "properties", label: t("artifacts.edit.tab.properties") },
+            { id: "layers", label: t("artifacts.edit.tab.layers") },
+            { id: "tweaks", label: t("artifacts.edit.tab.tweaks") },
+            { id: "code", label: t("artifacts.edit.tab.code") },
+          ]}
+        />
+        <IconButton icon={sheet ? "chevron" : "close"} size={28} label={t("artifacts.edit.panel.hide")} onClick={onClose} />
+      </div>
+      <div className={`af-ed-body ${tab}`}>{body}</div>
+    </aside>
+  );
+}

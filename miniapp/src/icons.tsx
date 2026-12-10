@@ -11,11 +11,11 @@ import {
   Columns2, Compass, Copy, Crop, Database, Diamond, Dot, Download, Dumbbell, Ellipsis, EllipsisVertical,
   ExternalLink, Eye, EyeOff, FastForward, File, FileText, Flag, Folder, FolderPlus, Gift, GitBranch, GitBranchPlus,
   GitFork, Globe, Grid2x2Plus, Hand, Headset, Heart, House, Image, Import, Inbox, Italic, Key, Languages,
-  Laptop, LayoutGrid, LetterB, LetterH, Lightbulb, Link, List, ListOrdered, ListTodo, Lock, LogIn, Mail,
-  MapPin, Maximize2, Menu, Minimize2, MessageCircle, Mic, Minus, Monitor, Network, NotebookText, PanelLeft, PanelRight,
-  Paperclip, Pause, Pencil, PictureInPicture2, Pin, Plane, Play, Plug, Plus, QuestionMark, RefreshCw, Reply, RotateCw, ScanText,
+  Laptop, Layers, LayoutGrid, LetterB, LetterH, Lightbulb, Link, List, ListOrdered, ListTodo, Lock, LogIn, Mail,
+  MapPin, Maximize2, Menu, Minimize2, MessageCircle, Mic, Minus, Monitor, MousePointer2, Network, NotebookText, PanelLeft, PanelRight,
+  Paperclip, Pause, Pencil, PictureInPicture2, Pin, Pipette, Plane, Play, Plug, Plus, QuestionMark, Redo2, RefreshCw, Reply, RotateCw, ScanText,
   Scissors, Search, Send, SeparatorHorizontal, Settings, Settings2, Share, Shield, ShoppingCart, Smartphone,
-  Square, SquareKanban, Star, Target, SquarePen, SquareSplitHorizontal, SquareTerminal, Strikethrough, Table, TextAlignStart,
+  Square, SquareKanban, Star, Target, SquarePen, SquareSplitHorizontal, SquareTerminal, Strikethrough, Table, TextAlignCenter, TextAlignEnd, TextAlignJustify, TextAlignStart,
   TextQuote, Trash, TriangleExclamationPoint, Undo2, Unlink, User, Utensils, Volume1, VolumeX, WandSparkles,
   WifiOff, Wrench, X, Zap,
 } from "lucide";
@@ -34,7 +34,8 @@ export type IconName =
   | "open" | "cut" | "selectall"
   | "info" | "gauge" | "coin" | "brain" | "activity"
   | "atlas" | "graph" | "shapes" | "voice" | "broom" | "target"
-  | "detach" | "taller" | "shorter";
+  | "detach" | "taller" | "shorter"
+  | "cursor" | "layers" | "pipette" | "redo" | "aligncenter" | "alignend" | "alignjustify";
 
 /** One glyph as Lucide ships it: the SVG elements of a 24-unit drawing, each a tag and its attributes. */
 type IconNode = readonly (readonly [tag: string, attrs: Readonly<Record<string, string | number | undefined>>])[];
@@ -194,6 +195,13 @@ const NODES: Record<IconName, IconNode> = {
   broom: BroomSparkles,
   // A chat's goal (/goal): what the work aims at until it is reached.
   target: Target,
+  cursor: MousePointer2,
+  layers: Layers,
+  pipette: Pipette,
+  redo: Redo2,
+  aligncenter: TextAlignCenter,
+  alignend: TextAlignEnd,
+  alignjustify: TextAlignJustify,
 };
 
 const FILLED: ReadonlySet<IconName> = new Set<IconName>(["stop"]);
