@@ -146,6 +146,13 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
         "conversation's token in your hands",
         "lazy",
     ),
+    "artifacts": ToolGroupSpec(
+        "Artifacts the operator opens in the app, whenever they ask for a page, a mockup, a design, a prototype, screens or "
+        "'макет': an HTML page with its files, or a design canvas of artboards; create one with its format guide, list, read, "
+        "write files as versions, edit text in place, upload a picture or a font (ArtifactCreate, ArtifactList, ArtifactRead, "
+        "ArtifactWrite, ArtifactEdit, ArtifactUpload). Not an HTML file left in the workspace, not a Canvas board",
+        "lazy",
+    ),
     "board": ToolGroupSpec(
         "The session's task board, the plan of record for work with more than a few steps: tasks with acceptance "
         "criteria and checklists that survive compaction and restarts",

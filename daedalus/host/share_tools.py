@@ -134,6 +134,9 @@ STAYS: frozenset[str] = frozenset({
     # not run or show it is of little use to the person it was shared with.
     "ServiceStart", "ServiceList", "ServiceLogs", "ServiceStop",
     "CanvasCreate", "CanvasEdit", "CanvasInspect", "CanvasList", "CanvasRead", "CanvasShow",
+    # Artifacts are the chat's and its project's, as canvases are, and the person the chat is shared with
+    # works on them the way they work on a canvas.
+    "ArtifactCreate", "ArtifactEdit", "ArtifactList", "ArtifactRead", "ArtifactUpload", "ArtifactWrite",
     # Reading a skill and replaying a recorded browser task change nothing of the installation's.
     "Skill", "BrowserReplay",
     "AskUser", "SideQuestion", "DropSideQuestion", "WithdrawQuestions", "Decide", "StaySilent",

@@ -1,0 +1,191 @@
+---
+name: artifact-design
+description: Design screens, mockups, prototypes and UI flows as a design artifact in Daedalus, a canvas of HTML artboards the operator views, plays through and edits in the app; covers canvas.json, the artboard format with inline styles and tweaks, canvas layout, sizes and the taste rules.
+requires: artifacts
+---
+# Design artifacts
+
+A design artifact is a canvas of **artboards**: each artboard is one HTML file drawn at a fixed size,
+placed on the canvas by `canvas.json`. The operator opens it at `/app/artifacts/<id>`, pans and zooms,
+focuses one board, plays a prototype through the links between boards, and edits styles and text in a
+properties panel. That panel edits the **source**: what you write is exactly what it reads and writes
+back, so the format below is not a suggestion.
+
+## Workflow
+
+1. `ArtifactCreate(type="design", title=…)`; the first write is `base_version=0`.
+2. Decide the screens, their sizes and the rows they sit in before writing anything.
+3. Write `canvas.json` **and** every artboard in **one** `ArtifactWrite(files={…})`.
+4. Read the answer's warnings and fix each with another write. A warning means something the canvas
+   or the editor cannot do with the board as written.
+5. Check by reasoning, not screenshots: for each board, add up the rows of content (line count ×
+   line height + padding + gaps) and make sure it fits the board's `w`×`h`. Nothing may spill.
+6. Change a detail with `ArtifactEdit` (`old` must occur once), a whole board with `ArtifactWrite` of
+   that one file. Pass the version you last read; a refusal names files the operator changed since:
+   `ArtifactRead` them and redo your change on what is there.
+7. Link it: `[Checkout flow](/app/artifacts/<id>)`.
+
+## canvas.json
+
+```json
+{
+  "v": 1,
+  "title": "Checkout flow",
+  "launch": {"view": "canvas"},
+  "pages": [{"id": "p1", "name": "Mobile"}, {"id": "p2", "name": "Desktop"}],
+  "boards": {
+    "Cart.html":     {"x": 0,   "y": 0, "w": 390, "h": 844, "title": "Cart",     "page": "p1", "is_interactive": true},
+    "Shipping.html": {"x": 470, "y": 0, "w": 390, "h": 844, "title": "Shipping", "page": "p1", "is_interactive": true},
+    "Paid.html":     {"x": 940, "y": 0, "w": 390, "h": 844, "title": "Paid",     "page": "p1"},
+    "Desktop.html":  {"x": 0,   "y": 0, "w": 1440, "h": 900, "title": "Desktop cart", "page": "p2", "expand": "fill"}
+  },
+  "order": ["Cart.html", "Shipping.html", "Paid.html", "Desktop.html"],
+  "notes": {
+    "t1": {"x": 0, "y": -120, "text": "Checkout, mobile", "kind": "title", "maxW": 1330},
+    "n1": {"x": 1410, "y": 0, "w": 240, "text": "Shipping is one screen: the address form and the method together.", "fill": "yellow"}
+  }
+}
+```
+
+- `boards` is keyed by the artboard's file path; `x`, `y` place its top-left corner, `w`, `h` are its
+  size in CSS pixels (40 to 8000). `title` is the name strip above it. `page` names an entry of `pages`;
+  leave `pages` out for a single page.
+- `order` lists every board, back to front; Play and Present step through it in this order.
+- `is_interactive: true` lets the board's own `<script>` run; boards without it are drawn static.
+- `expand: "fill"` marks a fluid page (a desktop layout that should stretch); others are fixed frames.
+- `launch.view` is `canvas`, or `focused` with `"file": "Cart.html"` to open on one board.
+- `notes`: `kind: "title"` is one bold line over a row of boards (`maxW` its width); without `kind` it is a
+  sticky with a width `w` and a `fill` of gray, yellow, red, orange, green, teal, blue, purple or pink.
+- Keep any key you find that you do not know: the editor and other writers add their own.
+
+### Layout on the canvas
+
+- One row per flow or per device, reading left to right in the order a person moves through it.
+- **80 px** between boards in a row, **120 px** between rows. A title note sits 120 px above its row.
+- Stickies go to the right of the row they explain, 80 px from its last board.
+- Sizes: **phone 390×844**, tablet 820×1180, **desktop 1440×900** (pages 1280 to 1440 wide; a long
+  page is taller, e.g. 1440×2400). Use one size per row.
+
+## An artboard
+
+Every artboard is a complete HTML document of this shape:
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<script src="./support.js"></script>
+<meta charset="utf-8">
+<title>Cart</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script type="application/json" id="tweaks">
+{"--accent": {"editor": "color", "default": "#1f6feb", "label": "Accent"},
+ "--radius": {"editor": "range", "min": 0, "max": 24, "step": 2, "unit": "px", "default": 12, "label": "Corner radius"},
+ "--density": {"editor": "enum", "options": ["compact", "cozy"], "default": "cozy", "label": "Density"},
+ "--show-promo": {"editor": "boolean", "default": true, "label": "Promo banner"},
+ "--cta": {"editor": "text", "default": "Continue to shipping", "label": "Button text"}}
+</script>
+<style>
+  html, body { margin: 0; }
+  body { font-family: Inter, system-ui, sans-serif; color: #14161a; -webkit-font-smoothing: antialiased; }
+  a:hover { text-decoration: underline; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :root[data-show-promo="false"] [data-promo] { display: none; }
+</style>
+</head>
+<body>
+<main style="width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; background: #ffffff; overflow: hidden;">
+  <header style="display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid #e6e8eb;">
+    <h1 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600;">Your cart</h1>
+    <span style="font-size: 14px; line-height: 20px; color: #5b6270;">3 items</span>
+  </header>
+  <p data-promo style="margin: 16px 20px 0; padding: 12px 16px; border-radius: var(--radius); background: #eef4ff; font-size: 14px; line-height: 20px; color: #1b3a72;">Free delivery on orders over €50.</p>
+  <ul style="list-style: none; margin: 0; padding: 8px 20px; display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 12px;">
+    <li style="display: flex; gap: 12px; align-items: center; padding: 12px 0;">
+      <div role="img" aria-label="Product photo" style="width: 64px; height: 64px; border-radius: 8px; background: #e9e4da;"></div>
+      <div style="flex: 1; min-width: 0;">
+        <p style="margin: 0; font-size: 16px; line-height: 22px; font-weight: 500;">Linen shirt</p>
+        <p style="margin: 2px 0 0; font-size: 14px; line-height: 20px; color: #5b6270;">Sand · M</p>
+      </div>
+      <span style="font-size: 16px; line-height: 22px; font-weight: 600;">€49</span>
+    </li>
+  </ul>
+  <footer style="margin-top: auto; padding: 16px 20px 32px; border-top: 1px solid #e6e8eb;">
+    <a href="Shipping.html" style="display: block; text-align: center; padding: 14px 20px; border-radius: var(--radius); background: var(--accent); color: #ffffff; font-size: 16px; line-height: 22px; font-weight: 600; text-decoration: none;">Continue to shipping</a>
+  </footer>
+</main>
+</body>
+</html>
+```
+
+The rules the canvas and the editor rely on:
+
+- `<script src="./support.js"></script>` is the **first line of `<head>`**, written exactly so. Daedalus
+  serves it in every folder; never write a file of that name. It sizes the board, applies tweaks and
+  reports errors to the canvas.
+- The root element is sized to the frame: `width` and `height` equal to the board's `w` and `h`, with
+  `box-sizing: border-box` and `overflow: hidden`. For an `expand: "fill"` board the root is fluid
+  (`min-height: 100vh`, widths in % or `fr`) and still looks right at the board's size.
+- **Styles are inline**, in each element's `style="…"`. The `<style>` in head holds only page basics
+  (margins, the font family, smoothing), `:hover` and `:focus-visible` rules, and selectors on tweak
+  attributes. The properties panel edits inline styles: a value in a class rule is a value the operator
+  cannot change.
+- Grids are written `grid-template-columns: repeat(N, minmax(0, 1fr))` so the panel can read and write N.
+- One element per visible thing; do not wrap everything in anonymous `div`s. The editor addresses an
+  element by its position in the source, so stable, plain markup makes every later edit precise.
+- Interactivity: an ordinary `<script>` at the end of `<body>`, only on boards marked `is_interactive`.
+- Navigation between boards: `<a href="Shipping.html">` (a path relative to this board). In Play and
+  Present it moves to that board, so a flow made of links is a clickable prototype.
+- No `<iframe>`, `<object>` or `<embed>`; no network except Google Fonts and the artifact's own files.
+
+### Tweaks
+
+Tweaks are the levers the operator turns without touching the source: declared in
+`<script type="application/json" id="tweaks">` in head, keyed by CSS custom property, each with an
+`editor` and a `default`, and an optional `label`:
+
+| editor | extra keys | the value the page receives |
+|---|---|---|
+| `color` | | `--accent: #1f6feb` |
+| `range` | `min`, `max`, `step`, `unit` | `--radius: 12px` |
+| `enum` | `options` | `--density: cozy`, and `data-density="cozy"` on `<html>` |
+| `boolean` | | `--show-promo: 1`/`0`, and `data-show-promo="true"`/`"false"` on `<html>` |
+| `text` | | `--cta: Continue to shipping` |
+
+Use them through `var(--accent)` in inline styles; switch layouts on an enum or a boolean with a head
+rule such as `:root[data-density="compact"] main { gap: 8px; }`. Offer two to five tweaks that matter
+(the accent, the density, a variant of the hero), not a knob for every value. Every board of one design
+declares the same tweaks with the same defaults.
+
+### Pictures and fonts
+
+- Upload a picture or a font with `ArtifactUpload(id, workspace_path)`; it answers `_blob/<id>`, used
+  relative to the artifact root (`src="_blob/…"` from a board at the top, `../_blob/…` one folder down).
+  Always with a real `alt`.
+- Fonts: any Google Font by `<link>` in head; or an uploaded font file in an `@font-face` in head.
+- Placeholders for pictures you do not have: a flat tinted block with a short caption of what goes
+  there (`Product photo, 4:5`), never a broken image or a stock-photo URL.
+
+## Taste
+
+Decide the product, the audience and the one thing each screen is for before choosing anything else.
+
+- **Type.** One family, two at most. A scale of a few steps (12, 14, 16, 20, 24, 32, 48) with line
+  heights on a 4 px grid; body text 16 px on desktop, 15 to 16 on phones. Weights 400 to 700.
+- **Spacing.** Multiples of 4 (8, 12, 16, 24, 32, 48, 64). Related things sit closer than unrelated
+  ones; use space before borders and boxes.
+- **Colour.** A neutral ramp plus one accent, used for the primary action and little else. Body text
+  contrast at least 4.5:1, large text 3:1; check light text on the accent.
+- **Hierarchy.** One primary action per screen, visibly first. Secondary actions quieter. Size, weight
+  and position do the work, not badges and labels.
+- **Real interface.** `<button>` for actions, `<a>` for navigation, `<label>` tied to every input,
+  realistic copy and data (names, prices, dates in the product's language), states that exist in the
+  product (empty, error, loading) when the flow needs them.
+- **Icons** are inline SVG (24×24 viewBox, `stroke="currentColor"`, 1.5 to 2 px strokes), never emoji.
+- **Consistency.** The same radius, border, shadow and button across every board of the design.
+- Avoid the reflexes that make a mockup look generated: a purple-to-blue gradient by default, glass
+  panels with nothing behind them, everything centred, three identical feature cards, invented
+  testimonials, logos and statistics, decorative blobs, a hero that says nothing about the product.
+- Phones: tap targets at least 44 px, content 16 to 20 px from the edges, the primary action within
+  thumb reach at the bottom.
