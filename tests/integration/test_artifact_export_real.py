@@ -204,3 +204,27 @@ async def test_the_check_reports_overflow_errors_and_refused_requests(door: Sess
     assert any("example.invalid" in line for line in phone.blocked), phone.blocked
     assert any("127.0.0.1:9" in line for line in phone.blocked), "the popup to another local address was refused"
     _keep("check-phone.png", phone.shot or b"")
+
+
+async def test_a_page_is_rendered_as_tall_as_its_content(door: SessionManager) -> None:
+    from PIL import Image
+    from pypdf import PdfReader
+
+    chat = (await door.create_session("Chat")).session.id
+    store = store_for(door)
+    made = await store.create("page", "Отчёт", Scope("chat", chat))
+    page = ('<!doctype html><html><head><script src="./support.js"></script><meta charset="utf-8"><title>Report</title></head>'
+            '<body style="margin:0"><h1 style="margin:0;height:200px">Quarterly report</h1><div style="height:1800px;background:#2a6f97"></div></body></html>')
+    await store.publish_files(made["id"], 0, {"index.html": page.encode()}, author="agent")
+    exporter = artifact_export.exporter_for(door)
+
+    picture = await exporter.export(made["id"], artifact_export.Request("png", scale=1))
+    _keep("page-" + picture.filename, picture.data)
+    assert picture.filename == "otchet-v1.png" and Image.open(io.BytesIO(picture.data)).size == (1280, 2000)
+    whole = await exporter.export(made["id"], artifact_export.Request("pdf"))
+    first = PdfReader(io.BytesIO(whole.data)).pages
+    assert len(first) == 1 and round(float(first[0].mediabox.height)) == 1500, "one page, 2000 CSS pixels tall"
+    sheets = await exporter.export(made["id"], artifact_export.Request("pdf", paper="a4"))
+    _keep("page-a4-" + sheets.filename, sheets.data)
+    pages = PdfReader(io.BytesIO(sheets.data)).pages
+    assert len(pages) >= 2 and abs(float(pages[0].mediabox.width) - 595.3) < 1 and "Quarterly report" in pages[0].extract_text()
