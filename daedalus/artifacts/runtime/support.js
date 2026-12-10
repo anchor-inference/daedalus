@@ -4,9 +4,11 @@
 //
 // It runs inside the page's sandbox (an opaque origin, no cookies) and talks to the app around it
 // by postMessage, in envelopes of `{dae: 1, type, ...}`. It says only what the page itself shows:
-// that it is ready (its title, size and declared tweaks), what it threw and, while the app is in a
-// mode that points at elements, which element the pointer chose. It takes from the app tweak
-// values, the viewing mode, a request to get ready for a capture and the editor's changes to the
+// that it is ready (its title, size and declared tweaks), what it threw, while the app is in a
+// mode that points at elements, which element the pointer chose, where the elements the app pins
+// comments to are, the words the operator highlights, and which link was followed when the app
+// moves between artboards itself. It takes from the app tweak values, the viewing mode, a request
+// to get ready for a capture, the elements to report the place of, and the editor's changes to the
 // elements it chose, and only from the frame's own parent window.
 //
 // Messages are posted to any origin: the page cannot know the app's origin from inside an opaque
@@ -238,11 +240,12 @@
   let reporting = false;
   // `pointer` marks a choice the operator made here, in the page, apart from one the app asked for
   // or an echo after a change: the app takes the keyboard to its canvas only for the first.
-  const report = (pointer) => {
+  const report = (pointer, at) => {
     chosen = chosen.filter((element) => element.isConnected);
     const primary = chosen[chosen.length - 1];
+    const point = at ? { point: { x: at.clientX, y: at.clientY, sx: scrollX, sy: scrollY } } : {};
     if (!primary) {
-      send({ type: "select", tid: null, path: null, selection: [], pointer: !!pointer });
+      send({ type: "select", tid: null, path: null, selection: [], pointer: !!pointer, ...point });
       return;
     }
     const all = everyElement();
@@ -252,7 +255,7 @@
       const address = addressOf(element, all);
       return address ? { ...address, tagName: element.localName, rect: boxOf(element) } : null;
     }).filter(Boolean);
-    send({ type: "select", ...described, selection, pointer: !!pointer });
+    send({ type: "select", ...described, selection, pointer: !!pointer, ...point });
   };
   // After a change to a chosen element the app is told its new values, once per frame however many
   // changes arrived (a value being dragged sends one every pointer move).
@@ -325,13 +328,15 @@
     event.preventDefault();
     event.stopPropagation();
   };
-  const choose = (target, add) => {
+  // `at` is where the press landed, in the page's window: a comment is pinned at that spot of the
+  // element (or of the page, when the press was on nothing but the page itself).
+  const choose = (target, add, at) => {
     const element = pick(target);
     if (!element) chosen = [];
     else if (add) chosen = chosen.includes(element) ? chosen.filter((item) => item !== element) : [...chosen, element];
     else chosen = [element];
     draw();
-    report(true);
+    report(true, at);
   };
   // A finger's press is told apart from a drag here, because the browser makes no click of a touch
   // whose pointerdown was refused its default: where it went down, and what the last tap chose.
@@ -365,7 +370,7 @@
       return;
     }
     lastTap = { at: now, element };
-    choose(event.target, false);
+    choose(event.target, false, event);
   }, true);
   addEventListener("pointercancel", () => { touch = null; }, true);
   addEventListener("mouseup", (event) => { if (pointing() && !insideEdit(event.target)) event.stopPropagation(); }, true);
@@ -374,7 +379,7 @@
     quiet(event);
     // A browser that does make a click of that touch has had it answered already.
     if (Date.now() - tapped < 500) return;
-    choose(event.target, event.shiftKey);
+    choose(event.target, mode === "select" && event.shiftKey, event);
   }, true);
   addEventListener("dblclick", (event) => {
     if (mode !== "select" || insideEdit(event.target)) return;
@@ -404,7 +409,7 @@
   // the focus. Only while pointing: a page being viewed or played keeps every key.
   // Letters by their place on the keyboard, so they are the same keys in any layout.
   const EDITOR_KEYS = ["Delete", "Backspace"];
-  const EDITOR_CODES = ["KeyV", "KeyH"];
+  const EDITOR_CODES = ["KeyV", "KeyH", "KeyC"];
   const EDITOR_CHORDS = ["KeyZ", "KeyY", "KeyD", "KeyG", "KeyS"];
   addEventListener("keydown", (event) => {
     if (!pointing()) return;
@@ -458,6 +463,78 @@
   addEventListener("scroll", moved, { capture: true, passive: true });
   addEventListener("resize", moved);
   addEventListener("blur", () => finishEdit(true));
+
+  // The elements the app pins comment threads to, and where each is now: reported when asked, and
+  // again whenever the page scrolls, changes size or is changed by the editor, so a pin follows its
+  // element. An address that names nothing here is reported with no box: the app then draws that
+  // thread as a pin of its own, where the element last was.
+  let pinned = [];
+  let pinning = false;
+  const reportPins = () => {
+    if (!pinned.length || pinning) return;
+    pinning = true;
+    requestAnimationFrame(() => {
+      pinning = false;
+      const all = everyElement();
+      send({
+        type: "pins",
+        scroll: { x: scrollX, y: scrollY },
+        items: pinned.map((item) => {
+          const element = resolve(item.tid, item.path, all);
+          return { tid: item.tid, path: item.path, rect: element ? boxOf(element) : null };
+        }),
+      });
+    });
+  };
+  addEventListener("scroll", reportPins, { capture: true, passive: true });
+  addEventListener("resize", reportPins);
+  if (typeof ResizeObserver === "function") {
+    const watcher = new ResizeObserver(() => reportPins());
+    const watch = () => { watcher.observe(document.documentElement); if (document.body) watcher.observe(document.body); };
+    if (document.body) watch();
+    else document.addEventListener("DOMContentLoaded", watch);
+  }
+
+  // The words the operator highlights in the page, so a message written beside it can say "this".
+  // Said once the selection rests, and only when it changed.
+  let words = "";
+  let wordsTimer = 0;
+  document.addEventListener("selectionchange", () => {
+    if (editing) return;
+    clearTimeout(wordsTimer);
+    wordsTimer = setTimeout(() => {
+      let now = "";
+      try { now = String(getSelection() || "").trim().slice(0, 2000); } catch (_) {}
+      if (now === words) return;
+      words = now;
+      send({ type: "words", text: now });
+    }, 250);
+  });
+
+  // Links between artboards. While the app shows artboards (it says so with `links` in the mode
+  // message), a press on `<a href>` in view or play is the app's to follow: another artboard is
+  // another frame, so the page must not load it into this one. A link to a place in the page
+  // (`#id`) scrolls the page itself, never the app around it. The page's own handler may refuse the
+  // press first (`preventDefault`); that is the page's choice and is kept. A page artifact (no
+  // `links`) keeps the browser's own behaviour, which moves between its files in place.
+  let links = false;
+  addEventListener("click", (event) => {
+    if (!links || pointing() || mode === "capture" || event.defaultPrevented || event.button !== 0) return;
+    const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    if (!anchor || anchor.hasAttribute("download")) return;
+    const href = anchor.getAttribute("href") || "";
+    if (href.startsWith("#")) {
+      event.preventDefault();
+      const id = decodeURIComponent(href.slice(1));
+      const target = id ? document.getElementById(id) || document.getElementsByName(id)[0] : null;
+      const top = target ? target.getBoundingClientRect().top + scrollY : 0;
+      if (!id || target) window.scrollTo({ top, behavior: "smooth" });
+      return;
+    }
+    if (/^(javascript|data|blob):/i.test(href.trim())) return;
+    event.preventDefault();
+    send({ type: "navigate", href: href.slice(0, 2000) });
+  });
 
   const enterMode = (next) => {
     mode = next;
@@ -599,6 +676,7 @@
     } else if (data.type === "mode" && ["view", "select", "comment", "play"].includes(data.mode)) {
       if (typeof data.accent === "string" && /^#[0-9a-fA-F]{3,8}$/.test(data.accent)) accent = data.accent;
       if (Number.isFinite(data.zoom) && data.zoom > 0) zoom = data.zoom;
+      links = data.links === true;
       if (mode === "capture") return;
       enterMode(data.mode);
     } else if (data.type === "preview-style") {
@@ -606,9 +684,14 @@
       if (!element) return;
       setStyle(element, data);
       reportSoon();
+      reportPins();
     } else if (data.type === "dom") {
       changeDocument(data);
       reportSoon();
+      reportPins();
+    } else if (data.type === "pins" && Array.isArray(data.items)) {
+      pinned = data.items.filter((item) => item && Number.isInteger(item.tid) && typeof item.path === "string").slice(0, 500);
+      reportPins();
     } else if (data.type === "select-set" && Array.isArray(data.items)) {
       const all = everyElement();
       chosen = data.items.map((item) => resolve(item.tid, item.path, all)).filter(Boolean);

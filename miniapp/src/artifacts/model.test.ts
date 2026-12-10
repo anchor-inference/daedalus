@@ -157,11 +157,14 @@ describe("the bridge", () => {
     expect(readBridge({ dae: 1, type: "select", ...element, selection: [{ tid: 1, path: "0/1", tagName: "header" }, { tid: 3, path: "0/1/0", tagName: "h1" }, { tid: -1, path: "x" }] })).toEqual({
       type: "select",
       pointer: false,
+      point: null,
       items: [{ tid: 1, path: "0/1", tag: "header" }, { tid: 3, path: "0/1/0", tag: "h1" }],
       live: { tid: 3, path: "0/1/0", tag: "h1", rect: { x: 8, y: 16, w: 320, h: 48 }, computed: { fontSize: "20px" }, parent: { display: "flex", flexDirection: "column", alignItems: "center" }, text: "Cart", editable: true },
     });
     // Nothing chosen is said as a selection of nothing.
-    expect(readBridge({ dae: 1, type: "select", tid: null, path: null, selection: [], pointer: true })).toEqual({ type: "select", items: [], live: null, pointer: true });
+    expect(readBridge({ dae: 1, type: "select", tid: null, path: null, selection: [], pointer: true })).toEqual({ type: "select", items: [], live: null, pointer: true, point: null });
+    // A press says where it landed, for a comment pinned to that spot of the element.
+    expect(readBridge({ dae: 1, type: "select", tid: 3, path: "0/1/0", tagName: "h1", selection: [{ tid: 3, path: "0/1/0", tagName: "h1" }], pointer: true, point: { x: 40, y: 12, sx: 0, sy: "far" } })).toMatchObject({ pointer: true, point: { x: 40, y: 12, sx: 0, sy: 0 } });
     expect(readBridge({ dae: 1, type: "text", tid: 3, path: "0/1/0", text: "Your cart" })).toEqual({ type: "text", tid: 3, path: "0/1/0", text: "Your cart" });
     expect(readBridge({ dae: 1, type: "text", tid: 3, path: "../x", text: "Your cart" })).toBeNull();
     expect(readBridge({ dae: 1, type: "key", key: "z", code: "KeyZ", ctrl: true, shift: false })).toEqual({ type: "key", key: "z", code: "KeyZ", ctrl: true, shift: false, alt: false });

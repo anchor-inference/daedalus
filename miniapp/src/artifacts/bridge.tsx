@@ -1,8 +1,9 @@
 // The app's side of the bridge to an artifact's frames: support.js inside each frame says when the
 // page is ready (with its title, size and the tweaks it offers), reports its errors and, while the
 // canvas is choosing elements, says which element the pointer chose, the words typed into one, and
-// the keys and the wheel it would otherwise keep from the canvas; the app sends it tweak values, the
-// mode and the editor's changes. Messages are `{dae: 1, type, …}` over postMessage, and only a message whose source
+// the keys and the wheel it would otherwise keep from the canvas, where the elements comments are
+// pinned to are, the words highlighted in it and a link to follow; the app sends it tweak values, the
+// mode, the elements to report the place of and the editor's changes. Messages are `{dae: 1, type, …}` over postMessage, and only a message whose source
 // is the very frame this component made is read: the frames run on another origin under a sandbox
 // without `allow-same-origin`, so their origin is the opaque "null" and says nothing about who sent it.
 
@@ -20,16 +21,23 @@ export type TweakValues = Record<string, TweakValue>;
 export type BridgeReady = { type: "ready"; title: string; size: { w: number; h: number } | null; tweaks: TweakSpec | null };
 export type BridgeError = { type: "error"; message: string; source: string; line: number | null };
 /** What the pointer chose in the page: every chosen element, and the page's description of the last. */
-export type BridgeSelect = { type: "select"; items: Address[]; live: LiveElement | null; /** Chosen by a press in the page, not at the app's asking. */ pointer: boolean };
+/** Where a press landed in the page's window, with the page's scroll at that moment. */
+export type BridgePoint = { x: number; y: number; sx: number; sy: number };
+export type BridgeSelect = { type: "select"; items: Address[]; live: LiveElement | null; /** Chosen by a press in the page, not at the app's asking. */ pointer: boolean; point: BridgePoint | null };
 export type BridgeText = { type: "text"; tid: number; path: string; text: string };
 export type BridgeKey = { type: "key"; key: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 /** The wheel over a page being pointed at, in the page's own pixels from its top left corner. */
 export type BridgeWheel = { type: "wheel"; dx: number; dy: number; unit: number; ctrl: boolean; x: number; y: number };
 export type BridgeRect = { type: "rect"; items: { tid: number; path: string; rect: Box }[] };
-export type BridgeEdit = BridgeSelect | BridgeText | BridgeKey | BridgeWheel | BridgeRect;
+/** Where each element the app pins a comment to is now; no box for an address that names nothing. */
+export type BridgePins = { type: "pins"; items: { tid: number; path: string; rect: Box | null }[]; scroll: { x: number; y: number } };
+export type BridgeWords = { type: "words"; text: string };
+/** A link the page did not follow itself: the `href` as written, for the app to resolve. */
+export type BridgeNavigate = { type: "navigate"; href: string };
+export type BridgeEdit = BridgeSelect | BridgeText | BridgeKey | BridgeWheel | BridgeRect | BridgePins | BridgeWords | BridgeNavigate;
 export type BridgeMessage = BridgeReady | BridgeError | BridgeEdit;
 
-type Box = { x: number; y: number; w: number; h: number };
+export type Box = { x: number; y: number; w: number; h: number };
 
 /** The sandbox every artifact frame gets: scripts and forms run, popups open (and leave the sandbox, so
  *  a link the page opens is an ordinary tab), and nothing is same-origin with anything. */
@@ -63,13 +71,17 @@ export function readBridge(data: unknown): BridgeMessage | null {
     const primary = address(message);
     const items = (Array.isArray(message.selection) ? message.selection : []).map(address).filter((item): item is Address => !!item);
     const pointer = message.pointer === true;
-    if (!primary || !items.length) return { type: "select", items: [], live: null, pointer };
+    const at = record(message.point);
+    const n = (key: string) => (at && Number.isFinite(Number(at[key])) ? Number(at[key]) : 0);
+    const point = at ? { x: n("x"), y: n("y"), sx: n("sx"), sy: n("sy") } : null;
+    if (!primary || !items.length) return { type: "select", items: [], live: null, pointer, point };
     const computed = record(message.computed) ?? {};
     const parent = record(message.parent);
     return {
       type: "select",
       items,
       pointer,
+      point,
       live: {
         tid: primary.tid,
         path: primary.path,
@@ -97,6 +109,18 @@ export function readBridge(data: unknown): BridgeMessage | null {
     const items = (Array.isArray(message.items) ? message.items : []).flatMap((item) => { const found = address(item); return found ? [{ tid: found.tid, path: found.path, rect: box(record(item)?.rect) }] : []; });
     return { type: "rect", items };
   }
+  if (message.type === "pins") {
+    const scroll = box(message.scroll);
+    const items = (Array.isArray(message.items) ? message.items : []).flatMap((item) => {
+      const found = address(item);
+      if (!found) return [];
+      const rect = record(item)?.rect;
+      return [{ tid: found.tid, path: found.path, rect: record(rect) ? box(rect) : null }];
+    });
+    return { type: "pins", items, scroll: { x: scroll.x, y: scroll.y } };
+  }
+  if (message.type === "words") return { type: "words", text: typeof message.text === "string" ? message.text.slice(0, 2000) : "" };
+  if (message.type === "navigate") return typeof message.href === "string" && message.href ? { type: "navigate", href: message.href.slice(0, 2000) } : null;
   if (message.type === "ready") {
     const size = record(message.size);
     const w = Number(size?.w);
@@ -179,6 +203,8 @@ type FrameProps = {
   /** The canvas's mode, told to the page when it is ready and whenever it changes; with it the colour
    *  of the outlines the page draws and the scale it is shown at, so they stay thin at any zoom. */
   mode?: "view" | "select" | "comment" | "play";
+  /** The app follows the links between artboards itself (see support.js); told with the mode. */
+  links?: boolean;
   accent?: string;
   zoom?: number;
   onReady?: (message: BridgeReady) => void;
@@ -188,11 +214,11 @@ type FrameProps = {
 };
 
 /** One sandboxed frame of an artifact, with the bridge wired to it. */
-export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function ArtifactFrame({ src, title, width, height, className, style, values, mode, accent, zoom, onReady, onError, onEdit }, handle) {
+export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function ArtifactFrame({ src, title, width, height, className, style, values, mode, links, accent, zoom, onReady, onError, onEdit }, handle) {
   const frame = useRef<HTMLIFrameElement>(null);
   const ready = useRef(false);
-  const latest = useRef({ values, mode, accent, zoom, onReady, onError, onEdit });
-  latest.current = { values, mode, accent, zoom, onReady, onError, onEdit };
+  const latest = useRef({ values, mode, links, accent, zoom, onReady, onError, onEdit });
+  latest.current = { values, mode, links, accent, zoom, onReady, onError, onEdit };
 
   const post = (message: Record<string, unknown>) => {
     // "*": the frame's origin is opaque and cannot be named. The window is the frame's own, which is
@@ -210,7 +236,7 @@ export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function Artifa
       if (message.type === "ready") {
         ready.current = true;
         if (latest.current.values && Object.keys(latest.current.values).length) post({ type: "tweaks", values: latest.current.values });
-        if (latest.current.mode) post({ type: "mode", mode: latest.current.mode, accent: latest.current.accent, zoom: latest.current.zoom });
+        if (latest.current.mode) post({ type: "mode", mode: latest.current.mode, links: latest.current.links === true, accent: latest.current.accent, zoom: latest.current.zoom });
         latest.current.onReady?.(message);
       } else if (message.type === "error") latest.current.onError?.(message);
       else latest.current.onEdit?.(message);
@@ -224,8 +250,8 @@ export const ArtifactFrame = forwardRef<FrameHandle, FrameProps>(function Artifa
   }, [values]);
 
   useEffect(() => {
-    if (ready.current && mode) post({ type: "mode", mode, accent, zoom });
-  }, [mode, accent, zoom]);
+    if (ready.current && mode) post({ type: "mode", mode, links: links === true, accent, zoom });
+  }, [mode, links, accent, zoom]);
 
   return (
     <iframe
