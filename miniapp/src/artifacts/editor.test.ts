@@ -245,11 +245,91 @@ describe("a save the host refuses", () => {
     expect(editor.base).toBe(3);
     expect(notices).toEqual(["merged"]);
     expect(editor.state).toBe("saved");
-    expect(editor.canUndo).toBe(false);
     // The page showed the operator's changes over the old text, so it loads again.
     follow();
     expect(hub.srcFor("Cart.html", `door/Cart.html?h=sha-${host.version}`)).toContain("&r=");
     expect(hub.selection?.items).toEqual([{ tid: 3, path: "0/2", tag: "button" }]);
+  });
+
+  it("undoes the edits it made again, one a step, back to the agent's text and no further", async () => {
+    const { hub, editor, host, follow } = await opened();
+    hub.frameSelected("Cart.html", [at(SOURCE, "button")], null);
+    // One edit the host has, then two it has not when the agent writes.
+    hub.edit((targets) => ({ kind: "style", targets, props: { color: "#fff" } }));
+    await editor.flush();
+    const mine = host.live;
+    hub.edit((targets) => ({ kind: "style", targets, props: { background: "#0a0" } }));
+    hub.apply("Cart.html", { kind: "text", target: at(SOURCE, "h1"), text: "Your cart" });
+    host.agent((text) => text.replace("Three items", "Four items"));
+    const agents = host.live;
+    await editor.flush();
+    follow();
+    const merged = agents.replace("background: #222;", "background: #0a0;").replace(">Cart<", ">Your cart<");
+    expect(host.live).toBe(merged);
+    expect(editor.canUndo).toBe(true);
+    // Back through the two that were made again.
+    hub.undo();
+    expect(editor.doc!.source).toBe(agents.replace("background: #222;", "background: #0a0;"));
+    hub.undo();
+    expect(editor.doc!.source).toBe(agents);
+    // The edit saved before the agent wrote is part of the agent's text now: there is no going
+    // back past it, as the text before it has none of the agent's change.
+    expect(editor.canUndo).toBe(false);
+    expect(hub.undo()).toBe(false);
+    await editor.flush();
+    expect(host.live).toBe(agents);
+    expect(agents).toContain("Four items");
+    expect(agents).toBe(mine.replace("Three items", "Four items"));
+    // And forward again, onto the agent's text.
+    hub.redo();
+    hub.redo();
+    expect(editor.canRedo).toBe(false);
+    await editor.flush();
+    expect(host.live).toBe(merged);
+    expect(editor.state).toBe("saved");
+  });
+
+  it("does not bring back an edit that was undone before the save was refused", async () => {
+    const { hub, editor, host, notices } = await opened();
+    hub.frameSelected("Cart.html", [at(SOURCE, "button")], null);
+    hub.edit((targets) => ({ kind: "style", targets, props: { background: "#0a0" } }));
+    hub.edit((targets) => ({ kind: "style", targets, props: { color: "#fff" } }));
+    hub.undo();
+    host.agent((text) => text.replace("Three items", "Four items"));
+    const agents = host.live;
+    await editor.flush();
+    // The undone colour was never the host's and is not made on the agent's text; nothing was left out.
+    expect(notices).toEqual(["merged"]);
+    expect(host.live).toBe(agents.replace("background: #222;", "background: #0a0;"));
+    expect(host.live).not.toContain("#fff");
+    // Redone before a refusal, it is an edit like any other and is made again.
+    hub.edit((targets) => ({ kind: "style", targets, props: { color: "#fff" } }));
+    hub.undo();
+    hub.redo();
+    host.agent((text) => text.replace("Four items", "Five items"));
+    await editor.flush();
+    expect(host.live).toContain("Five items");
+    expect(host.live).toContain("color: #fff;");
+    expect(notices).toEqual(["merged", "merged"]);
+  });
+
+  it("undoes by the whole text an edit that was on its way to the host", async () => {
+    const { hub, editor, host } = await opened();
+    hub.frameSelected("Cart.html", [at(SOURCE, "button")], null);
+    let open!: () => void;
+    host.gate = new Promise((resolve) => { open = resolve; });
+    hub.edit((targets) => ({ kind: "style", targets, props: { background: "#0a0" } }));
+    const first = editor.flush();
+    await settle();
+    // The save is at the host's door; the edit it carries is undone meanwhile.
+    hub.undo();
+    host.gate = null;
+    open();
+    await first;
+    await editor.flush();
+    expect(host.published.map((item) => item.text)).toEqual([SOURCE.replace("#222", "#0a0"), SOURCE]);
+    expect(host.live).toBe(SOURCE);
+    expect(editor.state).toBe("saved");
   });
 
   it("leaves out a change whose element is gone, and overwrites nothing", async () => {

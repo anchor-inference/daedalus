@@ -49,6 +49,8 @@ type BoardEnv = {
 
 const HISTORY_MAX = 100;
 
+type Step = { source: string; op: Op };
+
 /** One artboard's source under edit. */
 export class BoardEditor {
   doc: SourceDoc | null = null;
@@ -60,10 +62,16 @@ export class BoardEditor {
   sha: string | null = null;
   /** Whether the last save met the agent's change: shown until the next one lands cleanly. */
   conflicted = false;
-  private past: string[] = [];
-  private future: string[] = [];
+  /** Undo's steps: the text before an edit, and the edit that was made on it. Redo's: the text an
+   *  edit led to, and that edit. The edit is kept beside the text so that undoing one the host never
+   *  had takes it out of `unsaved` rather than adding a whole text to it, and redoing puts it back:
+   *  after a refusal only an edit can be made again on the agent's text, a whole text cannot. */
+  private past: Step[] = [];
+  private future: Step[] = [];
   /** The edits made since `saved`, in order: what is made again on the agent's text after a refusal. */
   private unsaved: Op[] = [];
+  /** The edits a save now on its way carries: they are the host's the moment it answers. */
+  private flying: readonly Op[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
   private loading = 0;
@@ -104,34 +112,45 @@ export class BoardEditor {
     if (!this.doc) return { ok: false, reason: "stale" };
     const result = applyOp(this.doc, op);
     if (!result.ok || !result.changed) return result;
-    this.past.push(this.doc.source);
+    this.past.push({ source: this.doc.source, op });
     if (this.past.length > HISTORY_MAX) this.past.shift();
     this.future = [];
-    this.commit(result, op);
+    this.unsaved.push(op);
+    this.commit(result);
     return result;
   }
 
   undo(): Applied | null {
-    return this.step(this.past, this.future);
-  }
-
-  redo(): Applied | null {
-    return this.step(this.future, this.past);
-  }
-
-  private step(from: string[], to: string[]): Applied | null {
-    if (!this.doc || !from.length) return null;
-    const op: Op = { kind: "replace", source: from.pop()! };
-    const result = applyOp(this.doc, op);
+    if (!this.doc || !this.past.length) return null;
+    const step = this.past.pop()!;
+    const back: Op = { kind: "replace", source: step.source };
+    const result = applyOp(this.doc, back);
     if (!result.ok) return result;
-    to.push(this.doc.source);
-    if (result.changed) this.commit(result, op);
+    this.future.push({ source: this.doc.source, op: step.op });
+    // An edit the host never had is simply not made. One it has, or is being sent, is undone by
+    // writing the text before it.
+    const last = this.unsaved.length - 1;
+    if (last >= 0 && this.unsaved[last] === step.op && !this.flying.includes(step.op)) this.unsaved.pop();
+    else this.unsaved.push(back);
+    if (result.changed) this.commit(result);
     return result;
   }
 
-  private commit(result: Extract<Applied, { ok: true }>, op: Op): void {
+  redo(): Applied | null {
+    if (!this.doc || !this.future.length) return null;
+    const step = this.future.pop()!;
+    const result = applyOp(this.doc, { kind: "replace", source: step.source });
+    if (!result.ok) return result;
+    this.past.push({ source: this.doc.source, op: step.op });
+    // The text is the one the edit was first made on, so the edit itself says the same as the
+    // whole text does, and can be made again elsewhere.
+    this.unsaved.push(step.op);
+    if (result.changed) this.commit(result);
+    return result;
+  }
+
+  private commit(result: Extract<Applied, { ok: true }>): void {
     this.doc = result.doc;
-    this.unsaved.push(op);
     this.state = "dirty";
     this.env.frame(result.frame);
     // A page that has to load again waits for the save, so the save goes at once.
@@ -167,15 +186,17 @@ export class BoardEditor {
         this.env.changed();
         return;
       }
-      const sent = this.unsaved.length;
+      const sent = [...this.unsaved];
+      this.flying = sent;
       this.state = "saving";
       this.env.changed();
       try {
         const answer = await this.env.transport.publish(this.base, { [this.path]: text });
+        this.flying = [];
         this.base = answer.version;
         this.saved = text;
         this.sha = answer.files.find((file) => file.path === this.path)?.sha256 ?? this.sha;
-        this.unsaved = this.unsaved.slice(sent);
+        this.unsaved = this.unsaved.filter((op) => !sent.includes(op));
         if (attempt === 0) this.conflicted = false;
         this.env.published(answer, this.doc.source === text);
         // What was typed while the save was on its way goes with the next one.
@@ -186,6 +207,7 @@ export class BoardEditor {
         this.env.changed();
         return;
       } catch (error) {
+        this.flying = [];
         if (!(error instanceof ConflictError)) {
           this.state = "error";
           this.env.notice("failed");
@@ -213,6 +235,7 @@ export class BoardEditor {
     }
     let doc = parseSource(live);
     const kept: Op[] = [];
+    const past: Step[] = [];
     let dropped = 0;
     for (const op of this.unsaved) {
       // A whole text (the Code tab's, an Undo's) was written against the old one: it has no element
@@ -220,6 +243,7 @@ export class BoardEditor {
       const result: Applied = op.kind === "replace" ? { ok: false, reason: "stale" } : applyOp(doc, op);
       if (!result.ok) dropped += 1;
       else if (result.changed) {
+        past.push({ source: doc.source, op });
         doc = result.doc;
         kept.push(op);
       }
@@ -229,7 +253,10 @@ export class BoardEditor {
     this.sha = null;
     this.base = liveVersion;
     this.unsaved = kept;
-    this.past = [];
+    // Undo walks the edits that were made again, back to the agent's text and no further: the
+    // texts it held before were written against the old one, and going back to one of them would
+    // take the agent's change out with the operator's.
+    this.past = past;
     this.future = [];
     this.conflicted = true;
     this.state = kept.length ? "dirty" : "saved";
@@ -252,7 +279,7 @@ export type LiveElement = {
   tag: string;
   rect: { x: number; y: number; w: number; h: number };
   computed: Record<string, string>;
-  parent: { display: string; flexDirection: string } | null;
+  parent: { display: string; flexDirection: string; alignItems: string } | null;
   text: string;
   editable: boolean;
 };
