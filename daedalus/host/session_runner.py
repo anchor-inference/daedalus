@@ -4510,6 +4510,7 @@ class SessionManager:
         visitor: dict[str, str] | None = None,
         translated: dict[str, Any] | None = None,
         background_translation: bool = False,
+        view_context: str = "",
         _provider_resume: tuple[str, str, str] | None = None,
         _outgoing: translation.Outgoing | None = None,
     ) -> str:
@@ -4543,6 +4544,10 @@ class SessionManager:
         delivered across a restart, and handed on once translated, in the order sent
         (:meth:`_translate_then_submit`). It needs a ``client_message_id``, which is what the app matches its
         row by; without one the call waits as before.
+        ``view_context`` is the block that says what the operator had open in an artifact as they wrote
+        (:func:`daedalus.artifacts.view_context.block_for`, checked already). The model reads it before the
+        words; the operator's words, the receipt and the transcript the app draws are without it. An answer
+        to a pending question goes without it: the question is about the run, not the artifact.
         ``guest`` makes this a guest's turn (:mod:`daedalus.host.guest_turns`). It only ever starts a run
         of its own and raises ``GuestTurnBusy`` otherwise: placed in a running turn or a queue it would
         be read by a run with the operator's tools, and a queued item is merged with whatever else waits.
@@ -4578,7 +4583,7 @@ class SessionManager:
                 held = await self._translate_then_submit(
                     state, text, attachments, client_message_id=client_message_id, expected_running=expected_running, reply_to=reply_to,
                     kwargs={"steer": steer, "interrupt": interrupt, "follow_up": follow_up, "as_answer": as_answer, "via": via, "address": address, "reply_to": reply_to,
-                            "secrets": list(secrets), "goal": goal, "visitor": visitor,
+                            "secrets": list(secrets), "goal": goal, "visitor": visitor, "view_context": view_context,
                             "operator_words": None if operator_words is None else list(operator_words)},
                 )
                 if held == "held":
@@ -4609,6 +4614,12 @@ class SessionManager:
             text = f"{text.rstrip()}\n\n{lines}" if text.strip() else lines
             written = f"{written.rstrip()}\n\n{lines}" if written.strip() else lines
             words = {**words, "daedalus.secrets": [{"name": secret.name, "scope": via.get(secret.id, "session")} for secret in handed]}
+        if view_context and not answering and guest is None:
+            if operator_words is None:
+                # Named, so a queued copy (whose words the core takes from the item) and compaction quote the
+                # operator's words and not the app's report of their screen.
+                operator_words = list(words.get(OPERATOR_WORDS_METADATA_KEY) or [])
+            text = f"{view_context}{text}"
         if origin == "operator":
             # Writing to a session is having read it: the unread mark of its last result goes.
             try:
