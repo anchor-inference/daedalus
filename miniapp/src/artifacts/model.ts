@@ -21,11 +21,12 @@ export type Artifact = {
 
 export type VersionFile = { path: string; sha256: string; size: number; content_type: string };
 
-export type Version = { n: number; author: "agent" | "operator" | string; label: string | null; created_at: string; files?: VersionFile[] };
+/** Version 0, before anything was written, has no author and no time. */
+export type Version = { n: number; author: "agent" | "operator" | string | null; label: string | null; session_id?: string | null; created_at?: string | null; files?: VersionFile[] };
 
 export type ArtifactDetail = { artifact: Artifact; version: Version };
 
-export type FrameAnswer = { base: string; expires_at: string | number };
+export type FrameAnswer = { base: string; expires_at: string | number; version?: number };
 
 /** The bridge's envelope (support.js and the app speak it both ways). */
 export const BRIDGE = 1;

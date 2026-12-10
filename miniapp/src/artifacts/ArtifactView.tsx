@@ -38,7 +38,8 @@ export type ArtifactViewProps = {
 
 /** One version of the artifact, ready to draw: its files, the base its frames load from and, for a
  *  design, its index. */
-type Loaded = { version: Version; files: VersionFile[]; base: string; design: DesignIndex | null; missingIndex: boolean };
+/** `base` is empty when the installation has no services address to serve frames from (`noDoor`). */
+type Loaded = { version: Version; files: VersionFile[]; base: string; design: DesignIndex | null; missingIndex: boolean; noDoor: boolean };
 
 /** A frame base the host signed is good until it expires; one asked for again a minute early. */
 const BASE_MARGIN_MS = 60_000;
@@ -61,13 +62,24 @@ function looseDesign(files: readonly VersionFile[]): DesignIndex {
   };
 }
 
-async function loadVersion(id: string, type: string, n: number | null, base: { url: string; until: number } | null): Promise<{ loaded: Loaded; artifact: Artifact; base: { url: string; until: number } }> {
+/** Whether the host refused a frame because it has no services address: a setting to make, not a fault. */
+function needsDoor(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.data.error === "needs_door";
+}
+
+async function loadVersion(id: string, type: string, n: number | null, base: { url: string; until: number } | null): Promise<{ loaded: Loaded; artifact: Artifact; base: { url: string; until: number } | null }> {
   const query = n === null ? "" : `?version=${n}`;
   const detail = await api.get<ArtifactDetail>(`/api/artifacts/${encodeURIComponent(id)}${query}`);
   let frame = base;
   if (!frame || frame.until - BASE_MARGIN_MS < Date.now()) {
-    const answer = await api.get<FrameAnswer>(`/api/artifacts/${encodeURIComponent(id)}/frame${query}`);
-    frame = { url: answer.base.endsWith("/") ? answer.base : `${answer.base}/`, until: expiry(answer.expires_at) };
+    try {
+      const answer = await api.get<FrameAnswer>(`/api/artifacts/${encodeURIComponent(id)}/frame${query}`);
+      frame = { url: answer.base.endsWith("/") ? answer.base : `${answer.base}/`, until: expiry(answer.expires_at) };
+    } catch (error) {
+      if (!needsDoor(error)) throw error;
+      // The artifact is still listed with its versions; only its frames have nowhere to load from.
+      return { loaded: { version: detail.version, files: detail.version.files ?? [], base: "", design: null, missingIndex: false, noDoor: true }, artifact: detail.artifact, base: null };
+    }
   }
   const files = detail.version.files ?? [];
   let design: DesignIndex | null = null;
@@ -85,7 +97,7 @@ async function loadVersion(id: string, type: string, n: number | null, base: { u
       design = looseDesign(files);
     }
   }
-  return { loaded: { version: detail.version, files, base: frame.url, design, missingIndex }, artifact: detail.artifact, base: frame };
+  return { loaded: { version: detail.version, files, base: frame.url, design, missingIndex, noDoor: false }, artifact: detail.artifact, base: frame };
 }
 
 export function ArtifactView({ id, exits, toast, narrow: column = false, tools }: ArtifactViewProps) {
@@ -102,7 +114,8 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
   const [pageErrors, setPageErrors] = useState<BridgeError[]>([]);
   const liveBase = useRef<{ url: string; until: number } | null>(null);
   const loading = useRef(0);
-  const shownVersion = useRef(-1);
+  /** What the viewer shows now: the version and the base its frames load from. */
+  const onScreen = useRef({ n: -1, base: "" });
   const versionsRefresh = useRef<() => void>(() => undefined);
   const registerVersions = useCallback((refresh: () => void) => { versionsRefresh.current = refresh; }, []);
 
@@ -114,10 +127,10 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
       liveBase.current = result.base;
       setArtifact(result.artifact);
       if (document.activeElement?.classList.contains("af-title") !== true) setTitle(result.artifact.title);
-      // The same version answered again (an event for a rename, a stream that came back) keeps the
-      // frames as they are rather than handing the canvas a new object to compare.
-      if (result.loaded.version.n !== shownVersion.current || !live) {
-        shownVersion.current = result.loaded.version.n;
+      // The same version from the same base (an event for a rename, a stream that came back) keeps
+      // the frames as they are rather than handing the canvas a new object to compare.
+      if (result.loaded.version.n !== onScreen.current.n || result.loaded.base !== onScreen.current.base) {
+        onScreen.current = { n: result.loaded.version.n, base: result.loaded.base };
         setLive(result.loaded);
       }
       setFailure("");
@@ -130,7 +143,7 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
       }
       setFailure(errorText(error));
     }
-  }, [artifact, id, live, toast]);
+  }, [artifact, id, toast]);
 
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
@@ -140,20 +153,41 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
     setOlder(null);
     setFailure("");
     liveBase.current = null;
-    shownVersion.current = -1;
+    onScreen.current = { n: -1, base: "" };
     void reloadRef.current();
   }, [id]);
 
   useEvent(["artifact.changed"], (event) => {
-    const payload = event.payload as { id?: string; version?: number; deleted?: boolean };
+    const payload = event.payload as { id?: string; version?: number; change?: string };
     if (payload.id !== id) return;
+    if (payload.change === "deleted") {
+      invalidate("/api/artifacts");
+      toast(t("artifacts.gone"));
+      exitsRef.current.gone();
+      return;
+    }
     invalidate("/api/artifacts");
     void reloadRef.current();
     versionsRefresh.current();
   }, [id]);
-  // The event is live only: a stream that comes back may have missed some.
+  // The event is live only: a stream that comes back may have missed some. Only a return counts; the
+  // stream being up when the viewer opens is the load it already made.
   const up = useStreamUp();
-  useEffect(() => { if (up) void reloadRef.current(); }, [up]);
+  const wasUp = useRef(up);
+  useEffect(() => {
+    if (up && !wasUp.current) void reloadRef.current();
+    wasUp.current = up;
+  }, [up]);
+
+  // The base the host signed expires. A frame already loaded does not care, but one mounted later
+  // (an artboard scrolled into view) would load from a dead address, so a fresh base is asked for a
+  // minute before; the frames move to it once, which is a reload every half a day at most.
+  useEffect(() => {
+    const until = liveBase.current?.until ?? 0;
+    if (!live || !until) return;
+    const timer = window.setTimeout(() => void reloadRef.current(), Math.max(30_000, until - BASE_MARGIN_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [live]);
 
   useEffect(() => setPageErrors([]), [live?.version.n]);
 
@@ -283,6 +317,15 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
 }
 
 function Content({ artifact, loaded, narrow, onPageError }: { artifact: Artifact; loaded: Loaded; narrow: boolean; onPageError?: (error: BridgeError) => void }) {
+  if (loaded.noDoor) {
+    return (
+      <div className="af-empty af-nodoor" role="status">
+        <Icon name="globe" size={20} />
+        <b>{t("artifacts.nodoor.title")}</b>
+        <span>{t("artifacts.nodoor.body")}</span>
+      </div>
+    );
+  }
   if (loaded.design) {
     return (
       <>
@@ -296,7 +339,8 @@ function Content({ artifact, loaded, narrow, onPageError }: { artifact: Artifact
   return <ArtifactFrame src={frameSrc(loaded.base, index, loaded.files)} title={artifact.title} className="af-page-frame" onError={onPageError} />;
 }
 
-function clock(iso: string): string {
+function clock(iso: string | null | undefined): string {
+  if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const today = new Date();
@@ -330,7 +374,7 @@ function Versions({ id, current, selected, sheet, hidden, onSelect, onClose, reg
               {item.n === current && <span className="af-current">{t("artifacts.current")}</span>}
             </span>
             <span className="af-version-meta">
-              <time dateTime={item.created_at} title={relTimeLong(item.created_at)}>{clock(item.created_at)}</time>
+              <time dateTime={item.created_at ?? undefined} title={relTimeLong(item.created_at)}>{clock(item.created_at)}</time>
               {item.label && <span className="af-version-label">{item.label}</span>}
             </span>
           </button>

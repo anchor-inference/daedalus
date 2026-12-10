@@ -6373,6 +6373,8 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "artifacts.older.at": { en: "Version {n}, from {time}. Read only.", ru: "Версия {n}, {time}. Только просмотр." },
   "artifacts.older.back": { en: "Back to current", ru: "К текущей" },
   "artifacts.restore": { en: "Restore", ru: "Восстановить" },
+  "artifacts.nodoor.title": { en: "Artifacts cannot be shown here yet", ru: "Артефакты здесь пока не показать" },
+  "artifacts.nodoor.body": { en: "This installation has no services address, which artifacts are served from apart from the app. Set one, and they open here.", ru: "У этой установки нет адреса сервисов, с которого артефакты отдаются отдельно от приложения. Задайте его, и они откроются здесь." },
   "artifacts.empty.version": { en: "Nothing here yet", ru: "Здесь пока пусто" },
   "artifacts.empty.version.body": { en: "The agent has not written this artifact's files yet.", ru: "Агент ещё не записал файлы этого артефакта." },
   "artifacts.page.noindex": { en: "This page has no HTML file to show", ru: "В этой странице нет HTML-файла, который можно показать" },
