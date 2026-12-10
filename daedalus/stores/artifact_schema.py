@@ -57,4 +57,36 @@ CREATE TABLE IF NOT EXISTS artifact_assets (
 CREATE INDEX IF NOT EXISTS artifact_assets_by_artifact ON artifact_assets(artifact_id, created_at);
 """
 
-__all__ = ["MIGRATION"]
+COMMENTS_MIGRATION = """
+CREATE TABLE IF NOT EXISTS artifact_threads (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    anchor_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifact_threads_by_artifact ON artifact_threads(artifact_id, created_at);
+CREATE TABLE IF NOT EXISTS artifact_comments (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES artifact_threads(id) ON DELETE CASCADE,
+    author TEXT NOT NULL CHECK (author IN ('agent', 'operator')),
+    text TEXT NOT NULL,
+    sent_to_agent INTEGER NOT NULL DEFAULT 0,
+    session_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifact_comments_by_thread ON artifact_comments(thread_id, created_at);
+"""
+"""Comment threads pinned to an artifact, and their messages.
+
+The anchor is kept as the app gave it, JSON with the version it was made on: an element address names
+a node of that version's source, and after newer versions it may name another node or none. The app
+then draws the thread as a free pin where it was; rewriting anchors on every write would need the
+host to follow elements through edits it cannot see the intent of.
+
+A message's ``session_id`` is the chat it went to (an operator's message sent to the agent) or the chat
+whose agent wrote it, without a foreign key for the reason a version's is: the chat may go and the
+thread still says where its words went."""
+
+__all__ = ["COMMENTS_MIGRATION", "MIGRATION"]

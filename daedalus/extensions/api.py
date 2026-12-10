@@ -49,6 +49,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from daedalus import core_version, public_address
+from daedalus.artifacts import view_context
 from daedalus.browser.model import USER as BROWSER_USER
 from daedalus.browser.panel import EXTENSION_ID, hold_in_chrome, mark_panel_session
 from daedalus.config import (
@@ -72,6 +73,7 @@ from daedalus.extensions import (
     api_action_rules,
     api_agent_messages,
     api_agent_talk,
+    api_artifact_comments,
     api_artifacts,
     api_atlas,
     api_atlas_chat,
@@ -441,6 +443,9 @@ class SendMessageBody(BaseModel):
     """What in the chat the message answers: a report, an event line, a reply of the agent's."""
     secrets: list[str] = Field(default_factory=list, max_length=20)
     """Names of the operator's secrets the message carries (stored first through ``POST /api/secrets``)."""
+    artifact_context: Any = None
+    """What the operator had open in an artifact (``daedalus.artifacts.view_context``). Typed loosely on
+    purpose: a context out of shape is dropped by the host, never a reason to refuse the message."""
 
 
 class VoiceSayBody(BaseModel):
@@ -1950,6 +1955,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_canvases.register(api, app, auth)
             # Artifacts: a chat's and its project's typed, versioned files, and the door's answers under /a/.
             api_artifacts.register(api, app, auth)
+            # Their comment threads, and a comment sent on to the chat that works on the artifact.
+            api_artifact_comments.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.
     api_browsers.register(api, app, auth)
     # The operator's own Chrome: its card, a conversation's switch, and a server's pairing and relay.
@@ -3534,12 +3541,14 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             excerpt = " ".join(body.reply_to.excerpt.split())[:300] or " ".join(without_turn_context(message_text(found[0][1])).split())[:300]
             reply = {"seq": body.reply_to.seq, "excerpt": excerpt}
             text = f"[In reply to: «{excerpt}»]\n{body.text}"
+        viewed = await view_context.block_for(manager, session_id, body.artifact_context)
         try:
             await companion_turn(session_id)
             with visit(_):
                 run_id = await manager.submit(
                     session_id,
                     text,
+                    view_context=viewed,
                     steer=body.steer,
                     interrupt=body.interrupt and body.steer,
                     follow_up=body.follow_up,
@@ -3579,10 +3588,12 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         expected_running: bool | None = Form(None),
         files: list[UploadFile] = File(default=[]),
         secret_names: str = Form("", alias="secrets", max_length=1200),
+        artifact_context: str = Form(""),
         _: dict[str, Any] = Depends(auth),
     ) -> dict[str, Any]:
         """Send a message with attachments (or attachments alone) from the Mini App. ``secrets`` is a comma-separated
-        list of the operator's secrets' names the message carries."""
+        list of the operator's secrets' names the message carries; ``artifact_context`` the view context of an
+        open artifact as JSON text, dropped when it is not one."""
         state = await manager.get_state(session_id)
         if state is None:
             raise HTTPException(404, "no such session")
@@ -3613,6 +3624,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             if not text.strip() and not attachments:
                 raise HTTPException(400, "nothing to send")
             body = text.strip() or ("Files attached." if len(attachments) > 1 else "File attached.")
+            viewed = await view_context.block_for(manager, session_id, view_context.loads(artifact_context))
             await companion_turn(session_id)
             with visit(_):
                 run_id = await manager.submit(
@@ -3626,6 +3638,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                     client_message_id=client_message_id or None,
                     secrets=[] if visitor_mark(_) else [name.strip() for name in secret_names.split(",") if name.strip()],
                     visitor=visitor_mark(_),
+                    view_context=viewed,
                     # A translated message keeps its files: the delivery renames them away from the staging below.
                     background_translation=True,
                 )

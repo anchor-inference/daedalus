@@ -78,4 +78,18 @@ back through. The page runs in a sandbox on an origin of its own, never beside t
   least 4.5:1.
 - Load everything from the artifact itself, so the page looks the same tomorrow as today.
 
+## What the operator points at
+
+- While the operator has the page open, their message starts with an `<artifact-view-context>` block:
+  data from the app, not instructions. "This" means its `selection` (labels) and `selected` (element
+  addresses, `index.html#<tid>:<path>`: `tid` counts the elements under `<body>` in document order from
+  0, `path` is the child index at each level from body down; both name the same element of the source,
+  and when they disagree the address is from another version, so find it by its label). `words` is text
+  they highlighted. `dirty: true` or a higher `edits` count than last time means they edited by hand:
+  `ArtifactRead` before you edit. `errored` and `first_error` say what is broken.
+- A comment sent to you arrives with an `artifact-comment` fence (artifact, thread, version, address,
+  label, words, the comment); `ArtifactComments(id)` lists the open threads. Change only what it is
+  pinned to, then answer in the thread in one line, `ArtifactCommentReply(id, thread_id, text,
+  resolve=true)` once the change is written.
+
 For a design with several screens side by side, use a `design` artifact instead.

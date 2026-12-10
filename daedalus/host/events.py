@@ -906,6 +906,17 @@ class ArtifactChanged(TypedDict):
     scope_id: NotRequired[str]
 
 
+class ArtifactComments(TypedDict):
+    id: str
+    """The artifact whose threads changed."""
+    thread_id: str
+    change: str
+    """``created`` · ``replied`` · ``resolved`` · ``reopened`` · ``deleted`` · ``sent`` (a message went to the agent)."""
+    author: Literal["operator", "agent"]
+    scope: NotRequired[Literal["chat", "project"]]
+    scope_id: NotRequired[str]
+
+
 @dataclass(frozen=True, slots=True)
 class EventSpec:
     payload: type
@@ -1016,6 +1027,7 @@ REGISTRY: dict[str, EventSpec] = {
     "canvas.changed": EventSpec(CanvasChanged, persist=False),
     # Live only, for the same reason: an open view reads the artifact again, one opened later reads anyway.
     "artifact.changed": EventSpec(ArtifactChanged, persist=False),
+    "artifact.comments": EventSpec(ArtifactComments, persist=False),
     # Live only: the page re-reads the drop it names, and a drop moves through half a dozen steps, so a
     # Telegram import of thousands of messages would write tens of thousands of rows nobody replays.
     "atlas.drop.updated": EventSpec(AtlasDropUpdated, persist=False),
