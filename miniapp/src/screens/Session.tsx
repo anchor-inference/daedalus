@@ -119,6 +119,8 @@ import { MoveLive, useFolderMove } from "../project/moves";
 import { MoveFolderSheet, movable } from "../project/MoveFolder";
 import { AttachmentsPane, ChangesPane, ContextPane, MemoryPane, UsagePane, changesSummary, spendToday, useChatBoard, useChatChanges } from "../panelpanes";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
+import { ContextChip } from "../artifacts/ContextChip";
+import { takeContext } from "../artifacts/viewcontext";
 import { Overview, type OverviewRow, type OverviewStatus, type OverviewUsage } from "../paneloverview";
 import type { DifferenceTarget } from "../overviewfacts";
 import { providerLabel } from "../details";
@@ -1555,11 +1557,15 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setSendingMessages((current) => [...current, { id: pendingId, text: pendingText, translating, acked: false }]);
     setSuggestion("");
     stick.current = true;
+    // What the artifact open beside the chat shows, read as the message leaves: "this" in the words
+    // is the selection there. The chip's drop is spent on this message.
+    const artifactContext = takeContext(id);
     try {
       if (files.length > 0) {
         const form = new FormData();
         form.append("text", uploadText(text, reply));
         form.append("client_message_id", pendingId);
+        if (artifactContext) form.append("artifact_context", JSON.stringify(artifactContext));
         if (followUp) form.append("follow_up", "true");
         if (interrupt) {
           form.append("steer", "true");
@@ -1570,7 +1576,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
         if (secrets?.length) form.append("secrets", secrets.join(","));
         result = await api.upload<typeof result>(`/api/sessions/${id}/upload`, form, onProgress);
       } else {
-        result = await api.post<typeof result>(`/api/sessions/${id}/messages`, messageBody(text, { followUp, steer: interrupt, interrupt, clientMessageId: pendingId, reply, secrets }));
+        result = await api.post<typeof result>(`/api/sessions/${id}/messages`, { ...messageBody(text, { followUp, steer: interrupt, interrupt, clientMessageId: pendingId, reply, secrets }), ...(artifactContext ? { artifact_context: artifactContext } : {}) });
       }
       // A translated session's send is answered as soon as the host has the words, before the translator
       // is: the bubble stays "translating" until the host's change event says where the message went.
@@ -2420,7 +2426,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           {detail?.id === id && <Composer
             ref={composer}
             above={orchestrating ? <>{showGoalLine && <GoalStrip projectId={focus!.projectId} />}<ReplyChip sessionId={id} /></> : <>{!visit && <ChatGoalStrip sessionId={id} goal={detail?.goal} onChanged={goalChanged} toast={toast} />}<TalkApprovals sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} phone={phone} toast={toast} /></>}
-            beside={chromeApprovalsShown(detail, browsers.user) ? <ApprovalChip key={id} sessionId={id} toast={toast} /> : undefined}
+            beside={<>{chromeApprovalsShown(detail, browsers.user) && <ApprovalChip key={id} sessionId={id} toast={toast} />}<ContextChip sessionId={id} /></>}
             sessionId={id}
             // A turn parked for its computer reads "waiting", the word a question uses, but nothing is
             // asked: the composer would say "Reply to the agent…". A message written now is queued for

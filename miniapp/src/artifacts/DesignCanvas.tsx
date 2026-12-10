@@ -11,7 +11,12 @@
 //
 // The live version can be edited. In Select mode the pages stop taking presses for themselves and
 // say which element the pointer chose instead; the panel beside the canvas edits that element, and
-// every edit is a change to the artboard's source that the editor's hub saves (editor.ts).
+// every edit is a change to the artboard's source that the editor's hub saves (editor.ts). In
+// Comment mode a press pins a comment where it lands instead: on an element of an artboard (by its
+// address, so the pin follows the element) or on the canvas itself.
+//
+// In Play (Present, and a focused artboard) a link between artboards moves to the other artboard,
+// with the way back kept: the page hands the link over and the canvas follows it (links.ts).
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -19,14 +24,19 @@ import { Icon } from "../icons";
 import { plural, t } from "../i18n";
 import { IconButton } from "../ui/primitives";
 import { useLayer } from "../ui/primitives/layers";
-import { ArtifactFrame, useTweakStore, type BridgeEdit, type BridgeError, type BridgeReady, type FrameHandle, type TweakValues } from "./bridge";
+import { ArtifactFrame, useTweakStore, type Box, type BridgeEdit, type BridgeError, type BridgeReady, type FrameHandle, type TweakValues } from "./bridge";
+import { CommentComposer, PinLayer, ThreadCard, type CommentFlow, type PlacedPin } from "./Comments";
+import { elementAddress, parseAddress, placePin, rememberPlaces, rememberedPlaces, type Thread } from "./threads";
 import { EditorHub, type CanvasMode, type HubEnv, type Notice, type Transport } from "./editor";
 import { EditorPanel } from "./EditorPanel";
+import { caption } from "./LayersTab";
+import { pushTrail, resolveLink } from "./links";
 import { WRAP_FLEX } from "./PropertiesTab";
-import { addressOf } from "./source";
+import { addressOf, resolve } from "./source";
+import type { SelectionEntry } from "./viewcontext";
 import "./editor.css";
 import {
-  STICKY_SIZE, STRIP_H, TITLE_SIZE, boardName, bounds, fitScale, fitView, frameSrc, liveBoards, noteBox, zoomAround,
+  STICKY_SIZE, STRIP_H, TITLE_SIZE, boardName, bounds, fitScale, fitView, frameSrc, intersects, liveBoards, noteBox, visibleRect, zoomAround,
   type Artboard, type DesignIndex, type DesignNote, type View, type VersionFile,
 } from "./model";
 
@@ -45,7 +55,28 @@ function typing(target: EventTarget | null): boolean {
 
 /** What the canvas needs to edit the version it shows: how to read and publish an artboard, which
  *  version that is, and whom to tell. Left out for a version that is only looked at. */
-export type Editing = { transport: Transport; version: number; onPublished: () => void; notify: (notice: Notice) => void };
+export type Editing = { transport: Transport; version: number; onPublished: () => void; notify: (notice: Notice) => void; onEdited?: () => void };
+
+/** What the canvas shows, as the view context and the export menu read it. */
+export type CanvasState = {
+  mode: "canvas" | "focused" | "present";
+  /** The design's page on screen, by id and by name. */
+  page: string | null;
+  pageName: string;
+  /** The artboard in hand: presented, focused or chosen. */
+  board: string | null;
+  boardName: string;
+  visible: string[];
+  selected: string[];
+  selection: SelectionEntry[];
+  words: string;
+  dirty: boolean;
+  errors: { path: string; message: string }[];
+};
+
+/** The canvas writes `read` as it draws and calls `touch` after: whoever holds the probe reads the
+ *  state only when it needs it, so a pan costs it nothing. */
+export type CanvasProbe = { read: (() => CanvasState) | null; touch: () => void };
 
 export type DesignCanvasProps = {
   design: DesignIndex;
@@ -55,11 +86,17 @@ export type DesignCanvasProps = {
   /** A phone or a column as narrow as the chat's panel: less margin around the fit. */
   compact?: boolean;
   editing?: Editing;
+  /** The live version's comments; left out for a version that is only looked at. */
+  comments?: CommentFlow;
+  probe?: CanvasProbe;
 };
 
 const NO_TRANSPORT: Transport = { read: () => Promise.reject(new Error("read only")), publish: () => Promise.reject(new Error("read only")) };
 
-export function DesignCanvas({ design, base, files, label, compact = false, editing }: DesignCanvasProps) {
+/** Where a pin or a box over the canvas is drawn: its place in the view, and the room it has. */
+type Room = { width: number; height: number };
+
+export function DesignCanvas({ design, base, files, label, compact = false, editing, comments, probe }: DesignCanvasProps) {
   const root = useRef<HTMLDivElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, zoom: 1 });
@@ -71,7 +108,14 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const [panning, setPanning] = useState(false);
   const [focus, setFocus] = useState<string | null>(() => (design.launch.view === "focused" ? design.launch.file ?? design.boards[0]?.path ?? null : null));
   const [present, setPresent] = useState<number | null>(null);
+  /** The artboards Play left by following links, the last one first back. */
+  const [trail, setTrail] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, BridgeError[]>>({});
+  /** Where each pinned element of each artboard is, as its page last said: by artboard, then by
+   *  `tid:path`; no box for an address the page found nothing at. */
+  const [pinRects, setPinRects] = useState<Record<string, Record<string, Box | null>>>({});
+  /** The words last highlighted in an artboard, by artboard. */
+  const words = useRef<Record<string, string>>({});
   const tweaks = useTweakStore();
   const [panelOpen, setPanelOpen] = useState(true);
   const frames = useRef(new Map<string, FrameHandle>());
@@ -87,6 +131,7 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
     srcOf: (path, list) => frameSrc(base, path, list),
     published: () => editing?.onPublished(),
     notify: (notice) => editing?.notify(notice),
+    edited: () => editing?.onEdited?.(),
   };
   const hubRef = useRef<EditorHub | null>(null);
   if (!hubRef.current) hubRef.current = new EditorHub(hubEnv);
@@ -193,6 +238,7 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
     if (!editing) return false;
     if (!chord && code === "KeyV") { hub.setMode("select"); return true; }
     if (!chord && code === "KeyH") { hub.setMode("view"); return true; }
+    if (!chord && code === "KeyC" && comments) { hub.setMode("comment"); return true; }
     if (hub.mode !== "select") return false;
     if (chord && code === "KeyZ") { if (shift) hub.redo(); else hub.undo(); return true; }
     if (chord && code === "KeyY") { hub.redo(); return true; }
@@ -210,7 +256,7 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
       return true;
     }
     return false;
-  }, [editing, hub]);
+  }, [comments, editing, hub]);
 
   // The canvas's keys, heard on the window while the focus is on the canvas or on nothing in
   // particular: a frame that has the focus keeps its keys to itself, as it must.
@@ -255,7 +301,11 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
     if (mode === "select") hub.activate(selected);
   }, [hub, mode, selected]);
 
+  // What a page says that is not the editor's: a press in Comment mode, where pinned elements are,
+  // highlighted words, a link. Read through a ref so the artboards' handler stays the same function.
+  const pageSaid = useRef<(path: string, message: BridgeEdit) => boolean>(() => false);
   const onEdit = useCallback((path: string, message: BridgeEdit) => {
+    if (pageSaid.current(path, message)) return;
     if (message.type === "select") {
       hub.frameSelected(path, message.items, message.live);
       setSelected(path);
@@ -344,8 +394,13 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
     gesture.current = null;
     setPanning(false);
     // A press that did not move chooses what it was on: an artboard (whose page then takes the
-    // pointer), or nothing.
-    if (!current.moved) setSelected(current.target);
+    // pointer), or nothing. In Comment mode it pins a comment there instead.
+    if (current.moved) return;
+    if (mode === "comment" && comments) {
+      canvasComment(event.clientX, event.clientY, current.target);
+      return;
+    }
+    setSelected(current.target);
   }
 
   function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
@@ -365,9 +420,11 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const live = useMemo(() => liveBoards(boards, view, size.width, size.height), [boards, view, size]);
 
   const learn = tweaks.learn;
+  const askPins = useRef<(path: string) => void>(() => undefined);
   const onReady = useCallback((path: string, message: BridgeReady) => {
     learn(path, message.tweaks);
     hub.frameReady(path);
+    askPins.current(path);
   }, [hub, learn]);
   const onError = useCallback((src: string, message: BridgeError) => {
     setErrors((current) => ({ ...current, [src]: [...(current[src] ?? []), message].slice(-20) }));
@@ -383,13 +440,299 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const focusAt = focusBoard ? focusList.indexOf(focusBoard) : -1;
   const presented = present !== null ? order[present] ?? null : null;
 
+  // -- links between artboards ---------------------------------------------------------------
+
+  const boardPaths = useMemo(() => design.boards.map((board) => board.path), [design.boards]);
+  /** Bring an artboard to the middle of the view at the zoom it has, on its own page. */
+  const centre = useCallback((path: string) => {
+    const board = design.boards.find((item) => item.path === path);
+    const element = root.current;
+    if (!board || !element) return;
+    if (board.page !== page) {
+      fittedFor.current = board.page ?? "";
+      setPage(board.page);
+    }
+    setView((current) => ({ ...current, x: element.clientWidth / 2 - (board.x + board.w / 2) * current.zoom, y: element.clientHeight / 2 - (board.y + board.h / 2) * current.zoom }));
+    setSelected(path);
+  }, [design.boards, page]);
+
+  /** Play moves to another artboard: the one on screen joins the trail Back walks. */
+  const playTo = useCallback((path: string, remember: boolean) => {
+    const board = design.boards.find((item) => item.path === path);
+    if (!board) return;
+    const from = presented?.path ?? focus;
+    if (remember && from) setTrail((current) => pushTrail(current, from));
+    if (present !== null) {
+      const list = design.boards.filter((item) => item.page === board.page);
+      if (board.page !== page) {
+        fittedFor.current = board.page ?? "";
+        setPage(board.page);
+      }
+      setPresent(Math.max(0, list.indexOf(board)));
+    } else setFocus(path);
+  }, [design.boards, focus, page, present, presented]);
+
+  const follow = useCallback((from: string, href: string, played: boolean) => {
+    const target = resolveLink(from, href, boardPaths);
+    if (target.kind === "external") window.open(target.url, "_blank", "noopener,noreferrer");
+    else if (target.kind === "board" && target.path !== from) {
+      if (played) playTo(target.path, true);
+      else centre(target.path);
+    }
+  }, [boardPaths, centre, playTo]);
+
+  const back = useCallback(() => {
+    const last = trail[trail.length - 1];
+    if (!last) return;
+    setTrail(trail.slice(0, -1));
+    playTo(last, false);
+  }, [playTo, trail]);
+  // Leaving Play forgets the way back.
+  useEffect(() => {
+    if (focus === null && present === null) setTrail([]);
+  }, [focus, present]);
+
+  const onStageEdit = useCallback((path: string, message: BridgeEdit) => {
+    if (message.type === "navigate") follow(path, message.href, true);
+    else if (message.type === "words") words.current = { [path]: message.text };
+  }, [follow]);
+
+  // -- comments ------------------------------------------------------------------------------
+
+  const threads = comments?.threads ?? null;
+  /** Which elements of each artboard threads are pinned to, as `tid:path`. */
+  const pinned = useMemo(() => {
+    const out: Record<string, { tid: number; path: string }[]> = {};
+    for (const thread of threads ?? []) {
+      const parsed = thread.anchor.address ? parseAddress(thread.anchor.address) : null;
+      if (!parsed) continue;
+      (out[parsed.file] ??= []).push({ tid: parsed.tid, path: parsed.path });
+    }
+    return out;
+  }, [threads]);
+  const pinnedKey = JSON.stringify(pinned);
+  askPins.current = (path: string) => {
+    const items = pinned[path];
+    if (items?.length) frames.current.get(path)?.post({ type: "pins", items });
+  };
+  useEffect(() => {
+    for (const path of Object.keys(pinned)) askPins.current(path);
+    // The frames that run change with the view; each is asked again once it is ready (onReady).
+  }, [pinnedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // An older thread's address is checked against the live source, which the editor reads.
+  useEffect(() => {
+    if (!editing) return;
+    for (const thread of threads ?? []) {
+      const parsed = thread.anchor.address ? parseAddress(thread.anchor.address) : null;
+      if (parsed && (thread.anchor.version ?? version) < version && design.boards.some((board) => board.path === parsed.file) && !hub.editor(parsed.file)) hub.open(parsed.file);
+    }
+  }, [design.boards, editing, hub, threads, version]);
+
+  const places = useRef<Record<string, { x: number; y: number }> | null>(null);
+  if (comments && places.current === null) places.current = rememberedPlaces(comments.artifactId);
+  const placesDirty = useRef(false);
+
+  /** Each thread's pin in the artboard's (or the canvas's) own units, and the artboard it is on. */
+  const pinPlaces = useMemo(() => {
+    const out: { thread: Thread; board: Artboard | null; x: number; y: number; free: boolean; changed: boolean }[] = [];
+    for (const thread of threads ?? []) {
+      const parsed = thread.anchor.address ? parseAddress(thread.anchor.address) : null;
+      const file = parsed?.file ?? thread.anchor.file ?? null;
+      const board = file ? design.boards.find((item) => item.path === file) ?? null : null;
+      if (file && !board) continue;
+      const doc = parsed ? hub.editor(parsed.file)?.doc ?? null : null;
+      const rect = parsed ? (pinRects[parsed.file] ? pinRects[parsed.file][`${parsed.tid}:${parsed.path}`] : undefined) : undefined;
+      const place = placePin({
+        anchor: thread.anchor,
+        liveVersion: version,
+        inSource: parsed && doc ? resolve(doc, { tid: parsed.tid, path: parsed.path }) !== null : null,
+        rect,
+        remembered: places.current?.[thread.id] ?? null,
+        board: board ? { w: board.w, h: board.h } : null,
+      });
+      if (!place) continue;
+      if (place.space === "board" && !place.free && rect && places.current) {
+        const kept = places.current[thread.id];
+        if (!kept || Math.abs(kept.x - place.x) > 1 || Math.abs(kept.y - place.y) > 1) {
+          places.current[thread.id] = { x: place.x, y: place.y };
+          placesDirty.current = true;
+        }
+      }
+      out.push({ thread, board: place.space === "board" ? board : null, x: place.x, y: place.y, free: place.free, changed: place.changed });
+    }
+    return out;
+    // `hub.revision` moves when a source is read, which is when an older address can be checked.
+  }, [design.boards, hub, hub.revision, pinRects, threads, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!placesDirty.current || !comments || !places.current) return;
+    placesDirty.current = false;
+    const timer = window.setTimeout(() => rememberPlaces(comments.artifactId, places.current ?? {}), 500);
+    return () => window.clearTimeout(timer);
+  });
+
+  const toScreen = (board: Artboard | null, x: number, y: number) => ({ left: view.x + ((board?.x ?? 0) + x) * view.zoom, top: view.y + ((board?.y ?? 0) + y) * view.zoom });
+  const openId = comments?.openId ?? null;
+  const pins: PlacedPin[] = focus !== null || present !== null ? [] : pinPlaces.flatMap((item) => {
+    if (item.thread.status === "resolved" && item.thread.id !== openId) return [];
+    if (item.board && item.board.page !== page) return [];
+    const at = toScreen(item.board, item.x, item.y);
+    if (at.left < -20 || at.top < -20 || at.left > size.width + 20 || at.top > size.height + 20) return [];
+    return [{ thread: item.thread, number: comments?.numbers.get(item.thread.id) ?? 0, ...at, free: item.free, changed: item.changed }];
+  });
+  const openPin = openId ? pinPlaces.find((item) => item.thread.id === openId) ?? null : null;
+  const openThread = openId ? threads?.find((thread) => thread.id === openId) ?? null : null;
+
+  /** What a thread is pinned to, in words: the artboard, and the element's own words when the source has them. */
+  const where = useCallback((thread: Thread): string => {
+    const parsed = thread.anchor.address ? parseAddress(thread.anchor.address) : null;
+    const file = parsed?.file ?? thread.anchor.file ?? null;
+    const board = file ? design.boards.find((item) => item.path === file) : null;
+    if (!board) return file ? file : t("artifacts.comments.canvas");
+    const doc = parsed ? hub.editor(parsed.file)?.doc : null;
+    const node = doc && parsed ? resolve(doc, { tid: parsed.tid, path: parsed.path }) : null;
+    const said = node ? caption(doc!, node) || `<${node.tag}>` : "";
+    return said ? `${boardName(board)} · ${said}` : boardName(board);
+  }, [design.boards, hub]);
+
+  if (comments) {
+    comments.reveal.current = (id: string) => {
+      const item = pinPlaces.find((entry) => entry.thread.id === id);
+      const element = root.current;
+      if (!item || !element) return;
+      if (item.board && item.board.page !== page) {
+        fittedFor.current = item.board.page ?? "";
+        setPage(item.board.page);
+      }
+      setFocus(null);
+      setPresent(null);
+      const x = (item.board?.x ?? 0) + item.x;
+      const y = (item.board?.y ?? 0) + item.y;
+      setView((current) => ({ ...current, x: element.clientWidth / 2 - x * current.zoom, y: element.clientHeight / 2 - y * current.zoom }));
+    };
+  }
+
+  /** A comment pinned to a point of the canvas, or of an artboard whose page is not running. */
+  function canvasComment(clientX: number, clientY: number, target: string | null) {
+    const element = root.current;
+    if (!comments || !element) return;
+    const rect = element.getBoundingClientRect();
+    const left = clientX - rect.left;
+    const top = clientY - rect.top;
+    const x = Math.round((left - view.x) / view.zoom);
+    const y = Math.round((top - view.y) / view.zoom);
+    const board = target ? design.boards.find((item) => item.path === target) ?? null : null;
+    comments.setDraft({ anchor: { ...(board ? { file: board.path } : {}), x, y, version }, left, top, about: board ? boardName(board) : t("artifacts.comments.canvas") });
+  }
+
+  pageSaid.current = (path: string, message: BridgeEdit): boolean => {
+    if (message.type === "pins") {
+      const next: Record<string, Box | null> = {};
+      for (const item of message.items) next[`${item.tid}:${item.path}`] = item.rect;
+      setPinRects((current) => (JSON.stringify(current[path]) === JSON.stringify(next) ? current : { ...current, [path]: next }));
+      return true;
+    }
+    if (message.type === "words") {
+      words.current = { ...words.current, [path]: message.text };
+      return true;
+    }
+    if (message.type === "navigate") {
+      follow(path, message.href, false);
+      return true;
+    }
+    if (message.type !== "select" || mode !== "comment") return false;
+    // In Comment mode a press in a page pins a comment: to the element it chose, at the spot it
+    // landed, or to the spot alone where the grammar cannot name the element.
+    if (!message.pointer || !message.point || !comments) return true;
+    const board = design.boards.find((item) => item.path === path);
+    const element = root.current;
+    if (!board || !element) return true;
+    const point = message.point;
+    const chosen = message.items[message.items.length - 1];
+    const address = chosen ? elementAddress(path, chosen) : null;
+    const box = message.live?.rect;
+    const at = toScreen(board, point.x, point.y);
+    const doc = hub.editor(path)?.doc;
+    const node = doc && chosen ? resolve(doc, chosen) : null;
+    const said = node ? caption(doc!, node) || `<${node.tag}>` : message.live?.text ? message.live.text.slice(0, 60) : "";
+    if (address && box && box.w > 0 && box.h > 0) {
+      const fx = Math.min(1, Math.max(0, (point.x - box.x) / box.w));
+      const fy = Math.min(1, Math.max(0, (point.y - box.y) / box.h));
+      comments.setDraft({ anchor: { file: path, address, x: Number(fx.toFixed(4)), y: Number(fy.toFixed(4)), version }, ...at, about: said ? `${boardName(board)} · ${said}` : boardName(board) });
+    } else {
+      comments.setDraft({ anchor: { file: path, x: Math.round(board.x + point.x), y: Math.round(board.y + point.y), version }, ...at, about: boardName(board) });
+    }
+    return true;
+  };
+
+  // The element a comment is being written about stays outlined in its page; once the box goes, the
+  // outline goes with it.
+  const draftFile = comments?.draft?.anchor.address ? comments.draft.anchor.file ?? null : null;
+  const outlined = useRef<string | null>(null);
+  useEffect(() => {
+    if (outlined.current && outlined.current !== draftFile) frames.current.get(outlined.current)?.post({ type: "select-set", items: [] });
+    outlined.current = draftFile;
+  }, [draftFile]);
+  // Leaving Comment mode lets go of a comment half written.
+  const setDraft = comments?.setDraft;
+  useEffect(() => {
+    if (mode !== "comment" && setDraft) setDraft(null);
+  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // -- what the canvas shows, for the view context and the export menu ----------------------------
+
+  if (probe) {
+    probe.read = (): CanvasState => {
+      const pageName = design.pages.find((item) => item.id === page)?.name ?? "";
+      const stageBoard = presented ?? focusBoard;
+      const shownBoard = stageBoard ?? (selected ? design.boards.find((item) => item.path === selected) ?? null : null) ?? (hub.selection ? design.boards.find((item) => item.path === hub.selection!.board) ?? null : null);
+      const visible = stageBoard ? [stageBoard.path] : (() => {
+        const area = visibleRect(viewRef.current, size.width, size.height);
+        return boardsRef.current.filter((board) => intersects(area, board)).map((board) => board.path);
+      })();
+      const selection: SelectionEntry[] = [];
+      const addresses: string[] = [];
+      if (hub.selection && !stageBoard) {
+        const doc = hub.editor(hub.selection.board)?.doc ?? null;
+        for (const item of hub.selection.items) {
+          const address = elementAddress(hub.selection.board, item);
+          if (!address) continue;
+          addresses.push(address);
+          const node = doc ? resolve(doc, item) : null;
+          selection.push({ id: address, kind: "element", label: node ? caption(doc!, node) || `<${node.tag}>` : `<${item.tag ?? "element"}>` });
+        }
+      }
+      if (!selection.length && shownBoard) selection.push({ id: shownBoard.path, kind: "artboard", label: boardName(shownBoard) });
+      if (openThread) selection.push({ id: openThread.id, kind: "comment", label: openThread.messages[0]?.text ?? "" });
+      const errored = Object.entries(errors).flatMap(([src, list]) => {
+        const path = [...sources.entries()].find(([, address]) => address === src)?.[0];
+        return path && list.length ? [{ path, message: list[0].message }] : [];
+      });
+      const said = Object.entries(words.current).find(([path, text]) => text && (!stageBoard || path === stageBoard.path))?.[1] ?? "";
+      return {
+        mode: present !== null ? "present" : focus !== null ? "focused" : "canvas",
+        page,
+        pageName,
+        board: shownBoard?.path ?? null,
+        boardName: shownBoard ? boardName(shownBoard) : "",
+        visible,
+        selected: addresses,
+        selection,
+        words: said,
+        dirty: hub.dirty(),
+        errors: errored,
+      };
+    };
+  }
+  useEffect(() => { probe?.touch(); });
+
   // A page is not always told that the pointer left it for the app around it, and would go on
   // outlining the element it was last over. The app hears the pointer only while it is outside
   // every page, so that is when it says so: a few times a second at most, to every page.
   const unhovered = useRef(0);
   const onOutside = (event: ReactPointerEvent<HTMLDivElement>) => {
     // Over the layers list the outline is the list's own: the row under the pointer names it.
-    if (mode !== "select" || Date.now() - unhovered.current < 150 || (event.target as HTMLElement).closest?.(".af-ed-layers")) return;
+    if (mode === "view" || Date.now() - unhovered.current < 150 || (event.target as HTMLElement).closest?.(".af-ed-layers")) return;
     unhovered.current = Date.now();
     for (const frame of frames.current.values()) frame.post({ type: "hover", tid: null });
   };
@@ -398,7 +741,7 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
   const activeEditor = hub.editor(hub.active);
   const saveState = hub.saveState();
   const elsewhere = hub.selection?.board ?? null;
-  const showPanel = mode === "select" && panelOpen && focus === null;
+  const showPanel = (mode === "select" || mode === "comment") && panelOpen && focus === null;
   // Under the canvas the panel takes close to half of it. With nothing chosen yet, the artboards are
   // fitted again into what is left, or the sheet opens over the very artboard the operator meant to
   // press. Not once something is chosen: the view is then where they put it. A layout effect, so
@@ -442,7 +785,7 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
                 values={tweaks.values[board.path]}
                 labelSize={live.has(board.path) ? 0 : Math.min(board.h / 4, 14 / view.zoom)}
                 mode={mode}
-                zoom={mode === "select" ? view.zoom : 1}
+                zoom={mode !== "view" ? view.zoom : 1}
                 accent={accent}
                 dim={elsewhere !== null && elsewhere !== board.path}
                 register={register}
@@ -494,7 +837,13 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
         <div className="af-modes" data-ui="" role="toolbar" aria-label={t("artifacts.edit.modes")}>
           <IconButton icon="hand" size={28} pressed={mode === "view"} label={t("artifacts.edit.mode.view")} kbd="H" onClick={() => hub.setMode("view")} />
           <IconButton icon="cursor" size={28} pressed={mode === "select"} label={t("artifacts.edit.mode.select")} kbd="V" onClick={() => hub.setMode("select")} />
-          <IconButton icon="chat" size={28} disabled label={t("artifacts.edit.mode.comment")} />
+          <IconButton icon="chat" size={28} disabled={!comments} pressed={mode === "comment"} label={t("artifacts.edit.mode.comment")} kbd="C" onClick={() => hub.setMode("comment")} />
+          {mode === "comment" && (
+            <>
+              <span className="af-tools-gap" />
+              <IconButton icon="panel" size={28} pressed={panelOpen} label={t("artifacts.edit.panel")} onClick={() => setPanelOpen((open) => !open)} />
+            </>
+          )}
           {mode === "select" && (
             <>
               <span className="af-tools-gap" />
@@ -517,6 +866,12 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
           )}
         </div>
       )}
+      {comments && pins.length > 0 && <PinLayer pins={pins} openId={openId} onOpen={(id) => comments.open(openId === id ? null : id)} />}
+      {comments?.draft && mode === "comment" && focus === null && present === null && <CommentComposer key={`${comments.draft.left}:${comments.draft.top}`} flow={comments} room={size} />}
+      {comments && openThread && focus === null && present === null && (() => {
+        const at = openPin ? toScreen(openPin.board, openPin.x, openPin.y) : { left: size.width / 2 - 150, top: 48 };
+        return <ThreadCard key={openThread.id} flow={comments} thread={openThread} left={at.left} top={at.top} room={size} about={where(openThread)} />;
+      })()}
       {focusBoard && (
         <Stage
           variant="focus"
@@ -529,8 +884,10 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
           onMove={(by) => { const next = focusList[focusAt + by]; if (next) setFocus(next.path); }}
           onClose={() => { setSelected(focusBoard.path); setFocus(null); root.current?.focus({ preventScroll: true }); }}
           onPresent={() => startPresent(focusBoard.path)}
+          onBack={trail.length ? back : undefined}
           onReady={onReady}
           onError={onError}
+          onEdit={onStageEdit}
         />
       )}
       {presented && present !== null && createPortal(
@@ -544,13 +901,15 @@ export function DesignCanvas({ design, base, files, label, compact = false, edit
           count={order.length}
           onMove={(by) => setPresent((current) => (current === null ? current : Math.min(order.length - 1, Math.max(0, current + by))))}
           onClose={() => { setSelected(presented.path); setPresent(null); root.current?.focus({ preventScroll: true }); }}
+          onBack={trail.length ? back : undefined}
           onReady={onReady}
           onError={onError}
+          onEdit={onStageEdit}
         />,
         document.body,
       )}
      </div>
-      {showPanel && <EditorPanel hub={hub} store={tweaks} sheet={compact} readOnlyCode={compact} onClose={() => setPanelOpen(false)} />}
+      {showPanel && <EditorPanel hub={hub} store={tweaks} sheet={compact} readOnlyCode={compact} onClose={() => setPanelOpen(false)} comments={comments} where={where} commenting={mode === "comment"} />}
     </div>
   );
 }
@@ -599,6 +958,7 @@ const Board = memo(function Board({ board, src, selected, values, labelSize, mod
         <ArtifactFrame
           ref={handle}
           mode={mode}
+          links
           zoom={zoom}
           accent={accent}
           onEdit={(message) => onEdit(board.path, message)}
@@ -614,7 +974,7 @@ const Board = memo(function Board({ board, src, selected, values, labelSize, mod
       ) : (
         <div className="af-board-wait" style={{ fontSize: labelSize || undefined }}><span>{boardName(board)}</span></div>
       )}
-      {!open && !(mode === "select" && src) && <div className="af-board-shield" />}
+      {!open && !(mode !== "view" && src) && <div className="af-board-shield" />}
     </div>
   );
 });
@@ -643,8 +1003,11 @@ type StageProps = {
   onMove: (by: number) => void;
   onClose: () => void;
   onPresent?: () => void;
+  /** Back along the links Play followed; absent while there is no way back. */
+  onBack?: () => void;
   onReady: (path: string, message: BridgeReady) => void;
   onError: (src: string, message: BridgeError) => void;
+  onEdit: (path: string, message: BridgeEdit) => void;
 };
 
 /**
@@ -653,7 +1016,7 @@ type StageProps = {
  * never up; a fluid one (`expand: "fill"`) takes the room as it is. Escape leaves and the arrows step
  * through the artboards; both are heard on the window, as the stage has the screen to itself.
  */
-function Stage({ variant, board, src, values, errors, at, count, onMove, onClose, onPresent, onReady, onError }: StageProps) {
+function Stage({ variant, board, src, values, errors, at, count, onMove, onClose, onPresent, onBack, onReady, onError, onEdit }: StageProps) {
   const room = useRef<HTMLDivElement>(null);
   const [space, setSpace] = useState({ width: 0, height: 0 });
   useLayer(onClose);
@@ -694,6 +1057,7 @@ function Stage({ variant, board, src, values, errors, at, count, onMove, onClose
       {variant === "focus" && (
         <div className="af-stage-bar">
           <IconButton icon="close" label={t("artifacts.focus.leave")} onClick={onClose} />
+          {onBack && <button type="button" className="btn ghost small af-stage-back" onClick={onBack}><Icon name="back" size={14} />{t("artifacts.play.back")}</button>}
           <strong className="af-stage-name">{boardName(board)}</strong>
           {errors.length > 0 && <span className="af-stage-error" title={errors.map((item) => item.message).join("\n")}><Icon name="alert" size={14} />{errors[errors.length - 1].message}</span>}
           <span className="af-stage-gap" />
@@ -713,14 +1077,18 @@ function Stage({ variant, board, src, values, errors, at, count, onMove, onClose
               className="af-stage-frame"
               style={frame}
               values={values}
+              mode="play"
+              links
               onReady={(message) => onReady(board.path, message)}
               onError={(message) => onError(src, message)}
+              onEdit={(message) => onEdit(board.path, message)}
             />
           </div>
         )}
       </div>
       {variant === "present" && (
         <div className="af-present-bar" data-ui="">
+          {onBack && <button type="button" className="btn ghost small af-stage-back" onClick={onBack}><Icon name="undo" size={14} />{t("artifacts.play.back")}</button>}
           <IconButton icon="back" label={t("artifacts.previous")} disabled={at <= 0} onClick={() => onMove(-1)} />
           <span className="af-stage-count">{counter}</span>
           <IconButton icon="forward" label={t("artifacts.next")} disabled={at >= count - 1} onClick={() => onMove(1)} />

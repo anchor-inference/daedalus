@@ -270,7 +270,8 @@ export class BoardEditor {
 
 // -- the hub ---------------------------------------------------------------------------------------
 
-export type CanvasMode = "view" | "select";
+/** `comment`: a press pins a comment where it lands instead of choosing what to edit. */
+export type CanvasMode = "view" | "select" | "comment";
 
 /** An element as its page describes it: where it is and the resolved value of what the panel edits. */
 export type LiveElement = {
@@ -317,6 +318,8 @@ export type HubEnv = {
   /** One of the editor's saves landed: the view should take the new version in. */
   published: () => void;
   notify: (notice: Notice) => void;
+  /** An edit of the operator's changed a source (undo and redo among them). */
+  edited?: () => void;
   delay?: number;
 };
 
@@ -455,7 +458,7 @@ export class EditorHub {
   setMode(mode: CanvasMode): void {
     if (mode === this.mode) return;
     this.mode = mode;
-    if (mode === "view") this.selection = null;
+    if (mode !== "select") this.selection = null;
     this.changed();
   }
 
@@ -561,8 +564,15 @@ export class EditorHub {
       this.selection = { board: path, items: result.selection, live: null };
       if (!this.stale(path)) this.env.post(path, { type: "select-set", items: result.selection });
     }
+    if (result.changed) this.env.edited?.();
     this.changed();
     return result.changed;
+  }
+
+  /** Whether anything is waiting to be saved, or failed to be. */
+  dirty(): boolean {
+    for (const { editor } of this.boards.values()) if (editor.state === "dirty" || editor.state === "saving" || editor.state === "error") return true;
+    return false;
   }
 
   undo(): boolean {

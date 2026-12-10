@@ -46,7 +46,7 @@ SHIPPING_FRAME = "[data-board='Shipping.html'] iframe"
 
 WORDS = {
     "en": {
-        "select": "Select elements to edit", "view": "Hand: pan and try the pages", "comment": "Comment (coming later)", "undo": "Undo", "redo": "Redo",
+        "select": "Select elements to edit", "view": "Hand: pan and try the pages", "comment": "Comment", "undo": "Undo", "redo": "Redo",
         "fill": "Fill", "size": "Font size", "layers": "Layers", "tweaks": "Tweaks", "code": "Code", "properties": "Properties",
         "hide": "Hide the element", "show": "Show the element", "save_default": "Save as default", "merged": "Your changes were made again",
         "accent": "Accent", "width": "Width", "duplicate": "Duplicate", "fit": "Show everything",
@@ -55,7 +55,7 @@ WORDS = {
         "place_middle": "Middle, centre", "tracks": "Column tracks as written", "retry": "Not saved. Press to save again",
     },
     "ru": {
-        "select": "Выбирать элементы для правки", "view": "Рука: двигать холст и пробовать страницы", "comment": "Комментарии (появятся позже)", "undo": "Отменить", "redo": "Вернуть",
+        "select": "Выбирать элементы для правки", "view": "Рука: двигать холст и пробовать страницы", "comment": "Комментировать", "undo": "Отменить", "redo": "Вернуть",
         "fill": "Заливка", "size": "Размер шрифта", "layers": "Слои", "tweaks": "Настройки", "code": "Код", "properties": "Свойства",
         "hide": "Скрыть элемент", "show": "Показать элемент", "save_default": "Сохранить как исходные", "merged": "Ваши правки перенесены",
         "accent": "Accent", "width": "Ширина", "duplicate": "Дублировать", "fit": "Показать всё",
@@ -162,9 +162,9 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         open_design(page, lang)
         cart = page.frame_locator(CART_FRAME)
 
-        # Viewing: no panel, every artboard under its shield, and the Comment mode waits for later.
+        # Viewing: no panel, every artboard under its shield, and the Comment mode ready to be chosen.
         assert page.locator(".af-ed").count() == 0
-        expect(page.get_by_role("button", name=words["comment"])).to_be_disabled()
+        expect(page.get_by_role("button", name=words["comment"])).to_be_enabled()
         assert page.locator(".af-board-shield").count() == 4
 
         # Select: the pages answer the pointer themselves, and the panel stands beside the canvas.

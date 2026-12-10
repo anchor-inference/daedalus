@@ -36,6 +36,9 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 .af-ed-head .tabs { flex: 1; min-width: 0; }
 .af-ed-head .tabs-list { gap: 0; }
 .af-ed-head .tabs .tab { height: var(--ctl-h-sm); padding: 0 var(--space-2); }
+/* Five words do not fit the panel's width: the comments tab is its mark and count, its name kept for
+   a screen reader, so the four editing tabs are not scrolled out of sight when it is chosen. */
+.af-ed-head .tab[data-tab='comments'] .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .af-ed-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 .af-ed-body.code { display: flex; overflow: hidden; }
 .af-ed-empty { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-4) var(--space-3); color: var(--fg-3); font-size: var(--fs-13); line-height: 1.45; }
@@ -173,3 +176,90 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 }
 .af-canvas-wrap.stacked .af-save-word { display: none; }
 .af-canvas-wrap.stacked .af-modes { left: auto; right: var(--space-2); bottom: calc(var(--space-2) + var(--ctl-h) + var(--space-3) + env(safe-area-inset-bottom)); }
+
+/* -- comments ------------------------------------------------------------------------------------ */
+/* A pin is a numbered drop with its point at the spot it was pinned to, drawn in screen pixels over
+   the canvas (or the page) so it reads the same at any zoom. A pin left where its element was is
+   dashed; one whose element is gone from the live version is greyed with a mark. */
+.af-cm-pins { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.af-cm-pin {
+  position: absolute; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; box-sizing: border-box;
+  padding: 0 6px; transform: translate(-2px, -100%); border: 2px solid var(--bg); border-radius: 12px 12px 12px 2px;
+  background: var(--primary); color: #fff; font-family: inherit; font-size: var(--fs-12); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 4px rgb(0 0 0 / .3); cursor: pointer; pointer-events: auto;
+}
+.af-cm-pin:hover, .af-cm-pin.on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 35%, transparent), 0 1px 4px rgb(0 0 0 / .3); }
+.af-cm-pin:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.af-cm-pin.resolved { background: var(--fg-3); }
+.af-cm-pin.free { border-style: dashed; }
+.af-cm-pin.changed { background: var(--surface-2); color: var(--fg-2); border-color: var(--fg-3); }
+.af-cm-pin.changed::after { content: "!"; margin-left: 3px; color: var(--attention); }
+
+/* The boxes over the view: a new comment, and a thread. A card of the app's own popover look. */
+.af-cm-card {
+  position: absolute; z-index: 4; display: flex; flex-direction: column; gap: var(--space-2); box-sizing: border-box; max-height: calc(100% - 16px);
+  padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); color: var(--fg);
+  font-size: var(--fs-13); box-shadow: var(--shadow-md); cursor: auto;
+}
+.af-cm-head, .af-cm-row { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.af-cm-gap { flex: 1; }
+.af-cm-about { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); white-space: nowrap; text-overflow: ellipsis; }
+.af-cm-about span { overflow: hidden; text-overflow: ellipsis; }
+.af-cm-num { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px; background: var(--primary); color: #fff; font-size: var(--fs-12); font-weight: 600; font-variant-numeric: tabular-nums; }
+.af-cm-num.resolved { background: var(--fg-3); }
+.af-cm-field { box-sizing: border-box; width: 100%; min-height: var(--ctl-h-lg); max-height: 160px; padding: 6px var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-1); color: var(--fg); font: inherit; font-size: var(--fs-13); resize: vertical; }
+.af-cm-field:focus { outline: none; border-color: var(--ring); }
+.af-cm-agent { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--fg-2); font-size: var(--fs-12); cursor: pointer; }
+.af-cm-agent input { margin: 0; accent-color: var(--primary); }
+.af-cm-agent.mentioned { color: var(--fg); }
+.af-cm-mention { padding: 1px 6px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--fg); white-space: nowrap; }
+.af-cm-messages { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
+.af-cm-message { display: flex; flex-direction: column; gap: 2px; padding: 6px var(--space-2); border-radius: var(--radius-sm); background: var(--surface-1); }
+.af-cm-message.agent { background: color-mix(in srgb, var(--primary) 10%, var(--surface-1)); }
+.af-cm-meta { display: flex; align-items: center; gap: 6px; color: var(--fg-3); font-size: var(--fs-12); }
+.af-cm-who { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-2); font-weight: 600; }
+.af-cm-sent { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--fg-3); }
+.af-cm-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.af-cm-resend { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; height: var(--ctl-h-sm); padding: 0 var(--space-1); border: 0; border-radius: var(--radius-xs); background: none; color: var(--primary); font: inherit; font-size: var(--fs-12); cursor: pointer; }
+.af-cm-resend:hover { background: var(--hover); }
+.af-cm-delivery { display: flex; align-items: flex-start; gap: 4px; color: var(--fg-3); font-size: var(--fs-12); line-height: 1.4; }
+.af-cm-delivery svg { flex: none; margin-top: 2px; }
+.af-cm-delivery.sent { color: var(--live); }
+.af-cm-delivery.refused { color: var(--attention); }
+
+/* The list in the panel: open and resolved, a thread to a row. */
+.af-cm-list { display: flex; flex-direction: column; min-height: 0; }
+.af-cm-filter { display: flex; gap: 2px; padding: var(--space-2) var(--space-2) var(--space-1); }
+.af-cm-filter button { display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-xs); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-13); cursor: pointer; }
+.af-cm-filter button span { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.af-cm-filter button.on { background: var(--selected); color: var(--fg); }
+.af-cm-rows { display: flex; flex-direction: column; padding: 0 var(--space-1) var(--space-2); }
+.af-cm-rowitem { display: flex; align-items: flex-start; gap: var(--space-2); min-height: var(--row-h); box-sizing: border-box; padding: 6px var(--space-2); border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.af-cm-rowitem:hover { background: var(--hover); }
+.af-cm-rowitem.on { background: var(--selected); }
+.af-cm-rowmain { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.af-cm-rowtext { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: var(--fs-13); line-height: 1.4; overflow-wrap: anywhere; }
+.af-cm-rowmeta { overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); white-space: nowrap; text-overflow: ellipsis; }
+
+/* A page artifact: its frame with the pins over it, and the list beside it while commenting. */
+.af-page-view { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+.af-page-wrap { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.af-cm-aside-title { padding: 0 var(--space-2); font-size: var(--fs-13); font-weight: 600; }
+
+/* Back along the links Play followed. */
+.af-stage-back { flex: none; }
+.af-present-bar .af-stage-back { color: #f2f2f2; }
+
+/* -- export -------------------------------------------------------------------------------------- */
+.af-export-anchor { display: inline-flex; }
+.af-export-scope { padding: var(--space-1) var(--space-1) var(--space-2); }
+/* The scopes share the popover's width: an artboard's long name is cut rather than pushing the others out. */
+.af-export-scope .segmented { display: flex; width: 100%; box-sizing: border-box; margin: 0; }
+.af-export-scope .segmented button { flex: 1 1 0; width: auto; min-width: 0; padding: 0 6px; }
+.af-export-scope .segmented-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.af-export-status { display: flex; align-items: flex-start; gap: 6px; margin: var(--space-1) var(--space-1) 2px; padding: var(--space-2); border-radius: var(--radius-sm); background: var(--surface-1); color: var(--fg-2); font-size: var(--fs-12); line-height: 1.4; }
+.af-export-status svg, .af-export-status .spinner { flex: none; margin-top: 1px; }
+.af-export-status.failed { color: var(--bad); }
+.af-export-done { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.af-export-name { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--fg); }
+.af-export-notes { margin: 0; padding-left: 18px; }

@@ -29,7 +29,7 @@ export function ArtifactsScreen({ toast, selected }: { toast: (message: string) 
   const projectId = route.query.get("project");
   const listPath = pathFor("artifacts", null, { session: sessionId, project: projectId });
   const exits = useMemo(() => ({ back: () => back(listPath), gone: () => navigate(listPath, { replace: true }) }), [listPath]);
-  if (selected) return <ArtifactView key={selected} id={selected} exits={exits} toast={toast} />;
+  if (selected) return <ArtifactView key={selected} id={selected} exits={exits} toast={toast} sessionId={sessionId} />;
   return <ArtifactList toast={toast} sessionId={sessionId} projectId={projectId} />;
 }
 

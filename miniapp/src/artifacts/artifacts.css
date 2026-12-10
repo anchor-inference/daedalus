@@ -151,3 +151,11 @@
   .af-stage-bar .iconbtn { width: var(--row-h-touch); height: var(--row-h-touch); }
   .af-present-bar { opacity: 1; }
 }
+
+/* The composer's chip while an artifact is open beside the chat: what the next message tells the
+   agent the operator is looking at. Pressed, it is struck through and the message goes without it. */
+.af-context-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 260px; min-height: var(--ctl-h-sm); padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-1); color: var(--fg-2); font: inherit; font-size: var(--fs-12); cursor: pointer; }
+.af-context-chip:hover { background: var(--hover); color: var(--fg); }
+.af-context-words { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.af-context-chip.dropped { color: var(--fg-3); border-style: dashed; }
+.af-context-chip.dropped .af-context-words { text-decoration: line-through; }

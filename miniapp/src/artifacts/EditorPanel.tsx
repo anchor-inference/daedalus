@@ -1,12 +1,14 @@
 // The editor's panel beside the canvas: the chosen element's properties, the artboard's layers, its
-// tweaks and its source, as four tabs. A column on the right of a desktop's canvas; under the canvas
+// tweaks and its source, as four tabs, and the artifact's comment threads as a fifth. A column on the right of a desktop's canvas; under the canvas
 // on a phone and in a column as narrow as the chat's panel, where the canvas keeps the upper part of
 // the view so the element being changed stays in sight.
 
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { t } from "../i18n";
 import { IconButton, Tabs } from "../ui/primitives";
 import type { TweakSpec, TweakStore } from "./bridge";
+import { CommentsList, type CommentFlow } from "./Comments";
+import type { Thread } from "./threads";
 import { paletteOf } from "./cssvalues";
 import type { EditorHub } from "./editor";
 import { LayersTab, caption } from "./LayersTab";
@@ -15,7 +17,7 @@ import { TweaksTab } from "./TweaksTab";
 
 const CodeTab = lazy(() => import("./CodeTab"));
 
-type Tab = "properties" | "layers" | "tweaks" | "code";
+type Tab = "properties" | "layers" | "tweaks" | "code" | "comments";
 
 export type EditorPanelProps = {
   hub: EditorHub;
@@ -25,6 +27,12 @@ export type EditorPanelProps = {
   /** The source is shown and not typed into: a phone's keyboard over half a screen of code edits nothing well. */
   readOnlyCode: boolean;
   onClose: () => void;
+  /** The artifact's comments, for their tab; absent for a version only looked at. */
+  comments?: CommentFlow;
+  where?: (thread: Thread) => string;
+  /** The canvas is in Comment mode: the panel opens on the comments, and goes back to the
+   *  properties when the canvas goes back to choosing elements. */
+  commenting?: boolean;
 };
 
 const GENERIC = ["system-ui, sans-serif", "Georgia, serif", "ui-monospace, monospace"];
@@ -39,8 +47,12 @@ function fontsOf(source: string): string[] {
   return [...found, ...GENERIC.filter((value) => !found.has(value))].slice(0, 12);
 }
 
-export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose }: EditorPanelProps) {
-  const [tab, setTab] = useState<Tab>("properties");
+export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments, where, commenting = false }: EditorPanelProps) {
+  const [tab, setTab] = useState<Tab>(commenting && comments ? "comments" : "properties");
+  useEffect(() => {
+    if (commenting && comments) setTab("comments");
+    else setTab((current) => (current === "comments" ? "properties" : current));
+  }, [commenting]); // eslint-disable-line react-hooks/exhaustive-deps
   const board = hub.active;
   const editor = hub.editor(board);
   const doc = editor?.doc ?? null;
@@ -55,7 +67,8 @@ export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose }: Editor
   const nothing = <div className="af-ed-empty"><b>{t("artifacts.edit.none.element")}</b><span>{t("artifacts.edit.none.hint")}</span></div>;
   // A press on an element of any artboard chooses the artboard with it, so the properties never
   // ask for an artboard first; the tabs that are about one artboard do.
-  if (!board) body = tab === "properties" ? nothing : <div className="af-ed-empty">{t("artifacts.edit.none.board")}</div>;
+  if (tab === "comments" && comments) body = <CommentsList flow={comments} where={where ?? (() => "")} empty={<div className="af-ed-empty"><b>{t("artifacts.comments.none")}</b><span>{t("artifacts.comments.hint")}</span></div>} />;
+  else if (!board) body = tab === "properties" ? nothing : <div className="af-ed-empty">{t("artifacts.edit.none.board")}</div>;
   else if (!doc) body = <div className="af-ed-empty" role="status">{editor?.state === "error" ? t("artifacts.edit.notice.load") : t("common.loading")}</div>;
   else if (tab === "properties") {
     body = node
@@ -93,6 +106,7 @@ export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose }: Editor
             { id: "layers", label: t("artifacts.edit.tab.layers") },
             { id: "tweaks", label: t("artifacts.edit.tab.tweaks") },
             { id: "code", label: t("artifacts.edit.tab.code") },
+            ...(comments ? [{ id: "comments", icon: "chat" as const, label: t("artifacts.edit.tab.comments"), count: comments.threads?.filter((thread) => thread.status === "open").length || undefined }] : []),
           ]}
         />
         <IconButton icon={sheet ? "chevron" : "close"} size={28} label={t("artifacts.edit.panel.hide")} onClick={onClose} />

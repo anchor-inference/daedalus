@@ -32,6 +32,13 @@ const SAME_IN_BOTH = [
   // Two of the tunnels of the public address, by their own names.
   "address.provider.ngrok",
   "address.provider.tailscale",
+  // The export formats an artifact is saved in, by the names of the formats, and the paper sizes.
+  "artifacts.export.html",
+  "artifacts.export.pdf.a4",
+  "artifacts.export.pdf.letter",
+  "artifacts.export.png",
+  "artifacts.export.svg",
+  "artifacts.export.zip",
   // Sources' tab for the messenger, by its own name.
   "atlas.sources.telegram",
   // The kind under an attached file's name: a PDF is called a PDF in Russian too.

@@ -38,6 +38,8 @@ export function ArtifactPane({ artifacts, open, onOpen, sessionId, projectId, to
             id={open}
             narrow
             toast={toast}
+            sessionId={sessionId}
+            context
             exits={{ back: () => onOpen(null), gone: () => onOpen(null) }}
             tools={<IconButton icon="expand" label={t("artifacts.page.open")} href={page} />}
           />

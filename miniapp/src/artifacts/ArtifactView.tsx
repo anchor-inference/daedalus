@@ -5,7 +5,8 @@
 // only over it from the versions drawer, with Restore.
 //
 // What holds the viewer is the artifacts page or the chat's Artifacts tab; it knows neither, only the
-// exits it is given.
+// exits it is given. Beside a chat it also tells the chat's composer what is on screen (the view
+// context, viewcontext.ts), and a comment sent to the agent from it goes to that chat.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
@@ -17,9 +18,13 @@ import { errorText } from "../ui";
 import { Sheet, useMedia } from "../ui/index";
 import { Button, IconButton } from "../ui/primitives";
 import { relTimeLong } from "../format";
-import { ArtifactFrame, type BridgeError } from "./bridge";
-import { DesignCanvas, type Editing } from "./DesignCanvas";
+import { type BridgeError } from "./bridge";
+import { useCommentFlow, type CommentFlow } from "./Comments";
+import { DesignCanvas, type CanvasProbe, type Editing } from "./DesignCanvas";
 import { ConflictError, type Notice, type Transport } from "./editor";
+import { ExportMenu, type ExportWhere } from "./ExportMenu";
+import { PageView } from "./PageView";
+import { ViewTracker, attachTracker, countEdit, editsOf, type ContextParts } from "./viewcontext";
 import { fileName, frameSrc, parseDesign, typeIcon, type Artifact, type ArtifactDetail, type DesignIndex, type FrameAnswer, type Version, type VersionFile } from "./model";
 import { kindName } from "./parts";
 import { Whiteboard } from "./whiteboard/Whiteboard";
@@ -36,6 +41,10 @@ export type ArtifactViewProps = {
   narrow?: boolean;
   /** More at the end of the bar: the holder's own controls. */
   tools?: ReactNode;
+  /** The chat the viewer is open beside (or was opened from): a comment sent to the agent goes there. */
+  sessionId?: string | null;
+  /** The viewer stands beside that chat's composer, which then sends what it shows with each message. */
+  context?: boolean;
 };
 
 /** One version of the artifact, ready to draw: its files, the base its frames load from and, for a
@@ -102,7 +111,12 @@ async function loadVersion(id: string, type: string, n: number | null, base: { u
   return { loaded: { version: detail.version, files, base: frame.url, design, missingIndex, noDoor: false }, artifact: detail.artifact, base: frame };
 }
 
-export function ArtifactView({ id, exits, toast, narrow: column = false, tools }: ArtifactViewProps) {
+/** The chip's words for what is on screen: the artboard in hand, else the artifact. */
+function summarize(parts: ContextParts) {
+  return { title: parts.label || "", count: parts.selected?.length ?? 0 };
+}
+
+export function ArtifactView({ id, exits, toast, narrow: column = false, tools, sessionId = null, context = false }: ArtifactViewProps) {
   const phone = useMedia("(max-width: 1023px)");
   const narrow = phone || column;
   const exitsRef = useRef(exits);
@@ -259,7 +273,43 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
   }, []);
   const notify = useCallback((notice: Notice) => toast(t(`artifacts.edit.notice.${notice}`)), [toast]);
   const liveVersion = live?.version.n ?? 0;
-  const editing = useMemo<Editing>(() => ({ transport, version: liveVersion, onPublished, notify }), [liveVersion, notify, onPublished, transport]);
+  const onEdited = useCallback(() => countEdit(id), [id]);
+  const editing = useMemo<Editing>(() => ({ transport, version: liveVersion, onPublished, notify, onEdited }), [liveVersion, notify, onEdited, onPublished, transport]);
+
+  // Comments live on the live version of a page or a design; a whiteboard has none.
+  const commentable = artifact?.type === "design" || artifact?.type === "page";
+  const comments = useCommentFlow(id, sessionId, toast, commentable);
+  const [pageCommenting, setPageCommenting] = useState(false);
+  useEffect(() => setPageCommenting(false), [id]);
+
+  // What is on screen, read when a message goes and when the export menu opens.
+  const probe = useMemo<CanvasProbe>(() => ({ read: null, touch: () => undefined }), []);
+  const pageSaid = useRef({ words: "" });
+  const tracker = useMemo(() => new ViewTracker(summarize), []);
+  probe.touch = () => tracker.touch();
+  const shownRef = useRef({ artifact, live, pageErrors });
+  shownRef.current = { artifact, live, pageErrors };
+  useEffect(() => {
+    tracker.setReader(() => {
+      const { artifact: now, live: loaded, pageErrors: failed } = shownRef.current;
+      if (!now || !loaded || now.type === "whiteboard" || loaded.version.n === 0) return null;
+      const base = { artifactId: now.id, version: loaded.version.n, edits: editsOf(now.id) };
+      if (now.type === "design") {
+        const state = probe.read?.();
+        if (!state) return null;
+        return { ...base, mode: state.mode, page: state.page, visible: state.visible, selected: state.selected, selection: state.selection, words: state.words, dirty: state.dirty, errors: state.errors, label: state.boardName || now.title };
+      }
+      const file = loaded.files.find((item) => item.path === "index.html")?.path ?? loaded.files.find((item) => /\.html?$/i.test(item.path))?.path ?? "index.html";
+      return { ...base, mode: "page", visible: [file], words: pageSaid.current.words, dirty: false, errors: failed.map((item) => ({ path: file, message: item.message })), label: now.title };
+    });
+    return () => tracker.setReader(null);
+  }, [probe, tracker]);
+  useEffect(() => { tracker.touch(); });
+  useEffect(() => (context && sessionId ? attachTracker(sessionId, tracker) : undefined), [context, sessionId, tracker]);
+  const exportWhere = useCallback((): ExportWhere => {
+    const state = probe.read?.();
+    return { board: state?.board ?? null, boardName: state?.boardName ?? "", page: state?.page ?? null };
+  }, [probe]);
 
   if (!artifact || !live) {
     return (
@@ -298,6 +348,12 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
           </span>
         )}
         <span className="af-bar-gap" />
+        {artifact.type === "page" && live.version.n > 0 && !live.noDoor && (
+          <Button variant="quiet" icon="chat" aria-pressed={pageCommenting} aria-label={t("artifacts.comments.mode")} title={t("artifacts.comments.mode")} onClick={() => setPageCommenting((on) => !on)} data-action="page-comments">
+            <span className="af-bar-word">{t("artifacts.comments")}</span>
+          </Button>
+        )}
+        {live.version.n > 0 && <ExportMenu artifactId={artifact.id} type={artifact.type} title={artifact.title} where={exportWhere} narrow={narrow} />}
         <Button variant="quiet" icon="clock" aria-pressed={versionsOpen} aria-label={t("artifacts.versions")} onClick={() => setVersionsOpen((open) => !open)}>
           <span className="af-bar-word">{t("artifacts.versions")}</span>
         </Button>
@@ -312,7 +368,7 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
               <span>{t("artifacts.empty.version.body")}</span>
             </div>
           ) : (
-            <Content artifact={artifact} loaded={live} narrow={narrow} column={column} toast={toast} editing={editing} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
+            <Content artifact={artifact} loaded={live} narrow={narrow} column={column} toast={toast} editing={editing} comments={commentable ? comments : undefined} probe={probe} pageCommenting={pageCommenting} onPageWords={(text) => { pageSaid.current.words = text; }} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
           )}
           {older && (
             <div className="af-older" aria-label={t("artifacts.older.label", { n: older.n })}>
@@ -343,8 +399,24 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
   );
 }
 
-/** `editing` is handed in for the live version only: an older one is looked at, never written. */
-function Content({ artifact, loaded, narrow, column, toast, older = false, editing, onPageError }: { artifact: Artifact; loaded: Loaded; narrow: boolean; column: boolean; toast: (message: string) => void; older?: boolean; editing?: Editing; onPageError?: (error: BridgeError) => void }) {
+type ContentProps = {
+  artifact: Artifact;
+  loaded: Loaded;
+  narrow: boolean;
+  column: boolean;
+  toast: (message: string) => void;
+  older?: boolean;
+  editing?: Editing;
+  comments?: CommentFlow;
+  probe?: CanvasProbe;
+  pageCommenting?: boolean;
+  onPageWords?: (text: string) => void;
+  onPageError?: (error: BridgeError) => void;
+};
+
+/** `editing`, `comments` and `probe` are handed in for the live version only: an older one is looked
+ *  at, never written, commented on or reported to the chat. */
+function Content({ artifact, loaded, narrow, column, toast, older = false, editing, comments, probe, pageCommenting = false, onPageWords, onPageError }: ContentProps) {
   // A whiteboard draws its board.json itself and needs no frame of its own (only the artifacts it
   // embeds do, each asking for its own), so it is drawn even where the door is missing.
   if (artifact.type === "whiteboard") return <Whiteboard id={artifact.id} title={artifact.title} version={loaded.version.n} readOnly={older} column={column} toast={toast} />;
@@ -361,13 +433,13 @@ function Content({ artifact, loaded, narrow, column, toast, older = false, editi
     return (
       <>
         {loaded.missingIndex && <div className="af-banner warn" role="status"><Icon name="alert" size={16} /><span>{t("artifacts.design.noindex")}</span></div>}
-        <DesignCanvas design={loaded.design} base={loaded.base} files={loaded.files} label={artifact.title} compact={narrow} editing={editing} />
+        <DesignCanvas design={loaded.design} base={loaded.base} files={loaded.files} label={artifact.title} compact={narrow} editing={editing} comments={comments} probe={probe} />
       </>
     );
   }
   const index = loaded.files.find((file) => file.path === "index.html")?.path ?? loaded.files.find((file) => /\.html?$/i.test(file.path))?.path;
   if (!index) return <div className="af-empty"><Icon name="file" size={20} /><b>{t("artifacts.page.noindex")}</b></div>;
-  return <ArtifactFrame src={frameSrc(loaded.base, index, loaded.files)} title={artifact.title} className="af-page-frame" onError={onPageError} />;
+  return <PageView src={frameSrc(loaded.base, index, loaded.files)} title={artifact.title} file={index} version={loaded.version.n} comments={comments} commenting={pageCommenting && !!comments} wide={!narrow} onError={onPageError} onWords={onPageWords} />;
 }
 
 function clock(iso: string | null | undefined): string {
