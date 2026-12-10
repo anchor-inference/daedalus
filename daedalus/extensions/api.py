@@ -87,7 +87,6 @@ from daedalus.extensions import (
     api_browsers,
     api_btw,
     api_calendar,
-    api_canvases,
     api_capacity,
     api_card_image,
     api_ci,
@@ -1951,9 +1950,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_atlas_today.register(api, app, auth)
             # A set of pages and sources proposed for removal, carried out only by the operator's press.
             api_atlas_removal.register(api, app, auth)
-            # Canvases: a chat's and its project's boards, their history, files and public links.
-            api_canvases.register(api, app, auth)
-            # Artifacts: a chat's and its project's typed, versioned files, and the door's answers under /a/.
+            # Artifacts: a chat's and its project's typed, versioned files (pages, designs, whiteboards), and
+            # the door's answers under /a/.
             api_artifacts.register(api, app, auth)
             # Their comment threads, and a comment sent on to the chat that works on the artifact.
             api_artifact_comments.register(api, app, auth)

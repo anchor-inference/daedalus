@@ -232,7 +232,6 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("WS", rf"/ws/browsers/(?P<gid>{_PART})", BROWSER),
         # The app's whole-app reads, each narrowed by this door to the session.
         ("GET", "/api/events", NARROW),
-        ("GET", "/api/canvases", NARROW),
         ("GET", "/api/questions", NARROW),
         # What the composer and the model picker read: no address, no key, nothing of anyone's.
         # The slash commands are not: most of them act on the whole installation (/delete, /rebuild,
@@ -251,7 +250,6 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
 NARROWED: dict[str, Callable[[str], dict[str, str]]] = {
     "/api/terminals": lambda sid: {"owner_kind": "session", "owner_id": sid},
     "/api/browsers": lambda sid: {"session": sid},
-    "/api/canvases": lambda sid: {"session_id": sid},
     "/api/questions": lambda sid: {"session": sid},
     "/api/events": lambda sid: {"session": sid},
 }

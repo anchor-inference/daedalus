@@ -38,7 +38,7 @@ WITHHELD = {
     "pages": ("PageCreate", "PagePublish"),
 }
 KEPT = ("Read", "Write", "Edit", "Exec", "Find", "Search", "WebSearch", "WebFetch", "SubAgent", "SubAgentSend",
-        "BoardAdd", "BoardList", "NoteWrite", "NotesList", "HistorySearch", "AskUser", "ToolSearch", "ServiceStop", "ServiceStart", "LoopNext", "LoopResume", "CanvasCreate", "Skill", "BrowserReplay")
+        "BoardAdd", "BoardList", "NoteWrite", "NotesList", "HistorySearch", "AskUser", "ToolSearch", "ServiceStop", "ServiceStart", "LoopNext", "LoopResume", "WhiteboardEdit", "Skill", "BrowserReplay")
 
 
 async def _link(db: Database, session_id: str, *, expires: datetime | None = None) -> str:

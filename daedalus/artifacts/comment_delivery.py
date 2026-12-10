@@ -11,8 +11,8 @@ the artifact's own chat; else, for a project's artifact, the project's chat whos
 version. A project's artifact that no agent has written yet has no such chat, and the comment is kept
 without being sent; the answer says so and the operator can name one.
 
-The message is the operator's, sent as the canvas comment bar sends one (``SessionManager.submit`` with
-``follow_up``): it starts a run when the chat is idle and waits for the turn to end when one is under way.
+The message is the operator's, sent through ``SessionManager.submit`` with ``follow_up``: it starts a
+run when the chat is idle and waits for the turn to end when one is under way.
 What it says sits in one fence the text cannot close: the artifact and the thread, the anchor and the
 element's label, which are the page's own words and so data, then the comment.
 """

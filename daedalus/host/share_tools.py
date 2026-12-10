@@ -129,15 +129,14 @@ STAYS: frozenset[str] = frozenset({
     "HistorySearch", "HistoryExpand", "BoardAdd", "BoardGet", "BoardList", "BoardUpdate",
     "NoteAttach", "NoteDelete", "NoteRead", "NoteWrite", "NotesList",
     "LoopStatus", "LoopPause", "LoopStop", "LoopNext", "LoopResume",
-    # A service the conversation starts is its own preview server, and the canvases it draws are shown in
-    # it. Both were withheld at first and handed back: a shared conversation that can build a thing but
-    # not run or show it is of little use to the person it was shared with.
+    # A service the conversation starts is its own preview server. It was withheld at first and handed
+    # back: a shared conversation that can build a thing but not run it is of little use to the person it
+    # was shared with.
     "ServiceStart", "ServiceList", "ServiceLogs", "ServiceStop",
-    "CanvasCreate", "CanvasEdit", "CanvasInspect", "CanvasList", "CanvasRead", "CanvasShow",
-    # Artifacts are the chat's and its project's, as canvases are, and the person the chat is shared with
-    # works on them the way they work on a canvas.
+    # Artifacts (pages, designs, whiteboards) are the chat's and its project's, and the person the chat is
+    # shared with works on them as the operator's agent does, for the same reason.
     "ArtifactCreate", "ArtifactEdit", "ArtifactList", "ArtifactRead", "ArtifactUpload", "ArtifactWrite", "ArtifactCheck", "ArtifactExport",
-    "ArtifactComments", "ArtifactCommentReply",
+    "ArtifactComments", "ArtifactCommentReply", "WhiteboardEdit",
     # Reading a skill and replaying a recorded browser task change nothing of the installation's.
     "Skill", "BrowserReplay",
     "AskUser", "SideQuestion", "DropSideQuestion", "WithdrawQuestions", "Decide", "StaySilent",

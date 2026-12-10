@@ -165,7 +165,7 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
             "schedule_proposals", "schedule_proposal_receipts",
             "attempt_disk_preflights", "attempt_disk_entry_observations",
             "writer_attempt_bindings", "writer_attempt_observations",
-        "calendar_accounts", "calendar_events", "diagrams", "diagram_revisions", "calendars",
+        "calendar_accounts", "calendar_events", "calendars",
         "calendar_remote_instances", "calendar_reminders_sent", "planner_lists", "planner_tasks",
         "operator_secrets", "operator_secret_grants", "session_imports", "project_pins", "page_storage",
         "calendar_types", "calendar_groups", "calendar_event_history", "calendar_hooks", "action_reviews",
@@ -178,7 +178,6 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
         "operator_secret_audit", "operator_secret_access", "guest_links", "phone_passes", "agent_talks", "agent_talk_messages", "link_files", "link_tasks", "link_contacts",
         "link_polls", "link_poll_entries", "link_cards", "link_subscriptions", "link_actions", "workspace_limits",
         "subscription_accounts", "subscription_upstreams",
-        "canvases", "canvas_revisions", "canvas_files", "canvas_frames", "canvas_snapshots", "canvas_origins",
         "session_shares", "session_share_visitors", "translating_inputs", "project_approval_rules",
         "board_task_history",
         "atlas_raw_items", "atlas_clusters", "atlas_nodes", "atlas_embeddings", "atlas_edges", "atlas_drops",
@@ -187,6 +186,7 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
         "atlas_nudge_mutes", "atlas_dismissals", "atlas_tombstones", "atlas_removals", "atlas_strikes",
         "sidebar_groups", "sidebar_group_items",
         "artifacts", "artifact_versions", "artifact_blobs", "artifact_assets", "artifact_threads", "artifact_comments",
+        "artifact_canvas_links",
     })
     assert new - later == {"project_folders", "project_briefs", "project_journal", "staff", "staff_sessions", "staff_messages", "asks", "watches"}
     assert after["project_folders"] == counts["projects"]

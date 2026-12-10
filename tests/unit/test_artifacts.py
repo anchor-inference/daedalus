@@ -256,7 +256,8 @@ async def test_a_broken_index_refuses_the_write_and_a_restore_skips_the_rules(db
 def test_the_guide_is_the_skill_without_its_front_matter() -> None:
     guide = artifact_types.guide("design", REPO / "skills")
     assert guide.startswith("# Design artifacts") and "canvas.json" in guide and "requires:" not in guide
-    assert artifact_types.guide("whiteboard", REPO / "skills") == ""
+    assert artifact_types.guide("whiteboard", REPO / "skills").startswith("# Whiteboard artifacts")
+    assert artifact_types.guide("deck", REPO / "skills") == ""
 
 
 # -- the routes and the door -----------------------------------------------------------------------
