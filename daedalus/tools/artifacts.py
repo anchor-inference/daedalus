@@ -418,6 +418,14 @@ async def whiteboard_edit(
             raise ArtifactError(f"base_version {base_version} is not a version of this whiteboard (the live one is {artifact['version']})")
         if not (nodes or edges or delete_ids or layout_graph) and title is None:
             raise ArtifactError("nothing to change: give nodes, edges, delete_ids, layout_graph or title")
+        for spec in nodes or []:
+            shown = spec.get("artifact") if isinstance(spec, dict) else None
+            if shown:
+                # Only a page or a design is drawn live on a card; anything else, or one this chat cannot
+                # see, would be an empty frame the operator has to ask about.
+                found = await _visible(store, context, str(shown))
+                if found["type"] not in ("page", "design"):
+                    raise ArtifactError(f"{shown} is a {found['type']}; a whiteboard shows pages and designs on its cards")
         base = await _board(store, id, base_version)
         written = None
         count = 0

@@ -186,6 +186,9 @@ async def test_the_agent_draws_a_board_and_edits_it_beside_the_operator(manager:
     assert not shown.is_error and (await store.require(board_id))["title"] == "Checkout"
     assert f"shows artifact {page['id']} \"Menu\"" in (await call(artifact_tools.artifact_read, id=board_id)).content
     assert (await call(artifact_tools.whiteboard_edit, id=page["id"], base_version=0, nodes=[{"id": "x"}])).is_error
+    assert (await call(artifact_tools.whiteboard_edit, id=board_id, base_version=4, nodes=[{"type": "artifact", "artifact": "nowhere123"}])).is_error
+    inside = await call(artifact_tools.whiteboard_edit, id=board_id, base_version=4, nodes=[{"type": "artifact", "artifact": board_id}])
+    assert inside.is_error and "shows pages and designs" in inside.content
     assert (await call(artifact_tools.whiteboard_edit, id=board_id, base_version=4)).is_error, "an edit that names nothing is refused"
     nothing = await call(artifact_tools.whiteboard_edit, id=board_id, base_version=4, nodes=[{"id": "cart", "color": "4"}])
     assert "nothing changed" in nothing.content
