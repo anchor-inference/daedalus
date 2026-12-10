@@ -9,12 +9,17 @@ edited in place with a double click. The layers list chooses, hides and reorders
 Ctrl+G remove, copy and wrap; a tweak is turned live and saved as the default; the Code tab saves the
 whole text with Ctrl+S. The panel's layout, padding, size, shadow and colour picker each write the
 inline style the design skill teaches. A save that meets the agent's own change to the same artboard is made again
-on the agent's text, and neither side's change is lost. On a phone the panel is a sheet under the
-canvas. With SHOTS set, the pictures go there.
+on the agent's text, and neither side's change is lost; Undo then takes the operator's change off the
+agent's text and leaves the agent's. A save that did not reach the host is tried again from the bar.
+A real browser numbers the elements of a document full of what trips a count exactly as the list
+written beside it says, which is the list the source's parser is held to, and an edit of one of three
+identical cards lands on that one. On a phone the panel is a sheet under the canvas, and the artboards
+are fitted into what it leaves. With SHOTS set, the pictures go there.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -34,6 +39,10 @@ APP_ORIGIN = BASE.split("/app")[0]
 DESIGN = ArtifactStub.DESIGN
 CART_FRAME = "[data-board='Cart.html'] iframe"
 H1 = '<h1 style="margin:0 0 24px;font-size:40px;letter-spacing:-.02em">Your cart</h1>'
+# One document with what trips a count of elements, and the numbering the source's parser gives it.
+NUMBERING = (Path(__file__).resolve().parent / "artboard_numbering.html").read_text(encoding="utf-8")
+NUMBERED = json.loads((Path(__file__).resolve().parent / "artboard_numbering.json").read_text(encoding="utf-8"))
+SHIPPING_FRAME = "[data-board='Shipping.html'] iframe"
 
 WORDS = {
     "en": {
@@ -42,7 +51,8 @@ WORDS = {
         "hide": "Hide the element", "show": "Show the element", "save_default": "Save as default", "merged": "Your changes were made again",
         "accent": "Accent", "width": "Width", "duplicate": "Duplicate", "fit": "Show everything",
         "grid": "Grid", "flex": "Flex", "column": "Down", "columns": "Columns", "gap": "Gap between items", "padding": "Padding", "padding_link": "One padding for all sides",
-        "padding_top": "Padding at the top", "width_mode": "How the width is set", "fill_size": "Fill", "shadow_add": "Add a shadow", "shadow_blur": "Shadow blur", "pick_fill": "Pick: Fill",
+        "padding_top": "Padding at the top", "width_mode": "How the width is set", "fill_size": "Fill", "hug_size": "Hug", "shadow_add": "Add a shadow", "shadow_blur": "Shadow blur", "pick_fill": "Pick: Fill",
+        "place_middle": "Middle, centre", "tracks": "Column tracks as written", "retry": "Not saved. Press to save again",
     },
     "ru": {
         "select": "Выбирать элементы для правки", "view": "Рука: двигать холст и пробовать страницы", "comment": "Комментарии (появятся позже)", "undo": "Отменить", "redo": "Вернуть",
@@ -50,7 +60,8 @@ WORDS = {
         "hide": "Скрыть элемент", "show": "Показать элемент", "save_default": "Сохранить как исходные", "merged": "Ваши правки перенесены",
         "accent": "Accent", "width": "Ширина", "duplicate": "Дублировать", "fit": "Показать всё",
         "grid": "Сетка", "flex": "Ряд", "column": "В столбец", "columns": "Число колонок", "gap": "Зазор между элементами", "padding": "Внутренние поля", "padding_link": "Одно поле для всех сторон",
-        "padding_top": "Поле сверху", "width_mode": "Как задана ширина", "fill_size": "Заполнить", "shadow_add": "Добавить тень", "shadow_blur": "Размытие тени", "pick_fill": "Выбрать: Заливка",
+        "padding_top": "Поле сверху", "width_mode": "Как задана ширина", "fill_size": "Заполнить", "hug_size": "По содержимому", "shadow_add": "Добавить тень", "shadow_blur": "Размытие тени", "pick_fill": "Выбрать: Заливка",
+        "place_middle": "Посередине, по центру", "tracks": "Дорожки колонок, как записаны", "retry": "Не сохранено. Нажмите, чтобы сохранить ещё раз",
     },
 }
 
@@ -364,6 +375,23 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         assert "Qty 2" in merged and "background-color:#e6f4ea" in merged, "one side's change was lost in the merge"
         refused = [body for body in publishes(stub) if body["files"]["Cart.html"].count("Qty 2") == 0 and "#e6f4ea" in body["files"]["Cart.html"]]
         assert len(refused) == 1, "the refused save is not among the calls"
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "conflict")
+
+        # Undo after the merge takes the operator's change off the agent's text and leaves the
+        # agent's; there is nothing further back, as every earlier text is without the agent's change.
+        undo = page.get_by_role("button", name=words["undo"], exact=True)
+        expect(undo).to_be_enabled()
+        page.locator(".af-canvas").focus()
+        page.keyboard.press("Control+z")
+        expect(cart.locator("aside h3")).to_have_css("background-color", "rgba(0, 0, 0, 0)", timeout=10000)
+        expect(undo).to_be_disabled()
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        assert live_text(stub) == merged.replace(";background-color:#e6f4ea", ""), "the undo after the merge did not give the agent's text back"
+        assert "Qty 2" in live_text(stub)
+        page.keyboard.press("Control+Shift+z")
+        expect(cart.locator("aside h3")).to_have_css("background-color", "rgb(230, 244, 234)")
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        assert live_text(stub) == merged
 
         # Back to viewing: the shields return, the panel goes, the pages are themselves again.
         page.locator(".af-canvas").focus()
@@ -385,7 +413,8 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
     stub.start(APP_ORIGIN)
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
-    watch(page, stub, errors)
+    # The one save this run cuts off on its way is a request the browser logs as failed.
+    watch(page, stub, errors, allow=("ERR_FAILED",))
     route(page, stub)
 
     def style_of(selector: str) -> str:
@@ -399,7 +428,47 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         panel = page.locator(".af-ed")
         expect(panel).to_be_visible()
 
-        # A grid's columns are a count, written in the one shape the panel reads back.
+        # A heading with no width of its own is as wide as its column, and the panel says so. Told to
+        # hug, it is given the one width that does; told to fill again, it is given none.
+        press(page, "h1")
+        expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
+        width_mode = panel.locator(".dropdown-btn[aria-label^='" + words["width_mode"] + "']")
+        expect(width_mode).to_contain_text(words["fill_size"])
+        width_mode.click()
+        page.get_by_role("option", name=words["hug_size"], exact=True).click()
+        assert "width:fit-content" in style_of("h1"), style_of("h1")
+        expect(width_mode).to_contain_text(words["hug_size"])
+        width_mode.click()
+        page.get_by_role("option", name=words["fill_size"], exact=True).click()
+        assert "width" not in style_of("h1"), style_of("h1")
+        expect(width_mode).to_contain_text(words["fill_size"])
+
+        # A fill written as the artboard's variable is drawn in the artboard's colour, not in the
+        # colour the same name has in the app around it.
+        press(page, "aside button")
+        expect(panel.locator(".af-ed-tag")).to_have_text("button", timeout=10000)
+        expect(panel.get_by_role("textbox", name=words["fill"], exact=True)).to_have_value("var(--accent)")
+        expect(panel.get_by_role("button", name=words["pick_fill"]).locator("span")).to_have_css("background-color", "rgb(232, 37, 26)")
+
+        # A save cut off on its way says so on the bar, and a press there sends it again.
+        page.route("**/api/artifacts/*/publish", lambda cut: cut.abort(), times=1)
+        writes = len(publishes(stub))
+        fill = panel.get_by_role("textbox", name=words["fill"], exact=True)
+        fill.fill("#1f6feb")
+        fill.press("Enter")
+        retry = page.get_by_role("button", name=words["retry"])
+        expect(retry).to_be_visible(timeout=10000)
+        assert len(publishes(stub)) == writes and "#1f6feb" not in live_text(stub)
+        retry.click()
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        assert "background:#1f6feb" in live_text(stub), "the save tried again did not carry the change"
+        page.locator(".af-canvas").focus()
+        page.keyboard.press("Control+z")
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        assert live_text(stub) == CART
+
+        # A grid's columns are a count, written in the one shape the panel reads back. Tracks the
+        # agent wrote its own way are shown as written until the count replaces them.
         press(page, "h1")
         expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
         page.keyboard.press("Escape")
@@ -409,10 +478,17 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         expect(panel.get_by_role("radio", name=words["grid"], exact=True)).to_have_attribute("aria-checked", "true")
         columns = panel.get_by_role("textbox", name=words["columns"], exact=True)
         expect(columns).to_have_value("2")
+        expect(panel.get_by_role("textbox", name=words["tracks"], exact=True)).to_have_value("1fr 360px")
         columns.focus()
         columns.press("ArrowUp")
         expect(cart.locator("main")).to_have_attribute("style", "flex:1;padding:48px;display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:48px")
         expect(columns).to_have_value("3")
+        expect(panel.get_by_role("textbox", name=words["tracks"], exact=True)).to_have_count(0)
+        # The page reports the tracks resolved into lengths; the count is still read from the source.
+        columns.press("ArrowUp")
+        columns.press("ArrowDown")
+        expect(columns).to_have_value("3")
+        assert "grid-template-columns:repeat(3, minmax(0, 1fr))" in style_of("main"), style_of("main")
         # Flex: the direction and the gap are the element's own.
         panel.get_by_role("radio", name=words["flex"], exact=True).click()
         expect(cart.locator("main")).to_have_css("display", "flex")
@@ -423,6 +499,16 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         gap.press("Enter")
         assert "gap:1.5rem" in style_of("main"), style_of("main")
         expect(gap).to_have_value("1.5rem")
+        # The nine places: one press sets where the items sit both ways.
+        place = panel.get_by_role("radio", name=words["place_middle"], exact=True)
+        expect(place).to_have_attribute("aria-checked", "false")
+        place.click()
+        assert "justify-content:center" in style_of("main") and "align-items:center" in style_of("main"), style_of("main")
+        expect(place).to_have_attribute("aria-checked", "true")
+        shot(page, f"editor-layout-{lang}-{SCHEME}")
+        page.locator(".af-canvas").focus()
+        page.keyboard.press("Control+z")
+        expect(cart.locator("main")).not_to_have_attribute("style", "justify-content")
 
         # Padding, one value or four.
         press(page, "aside h3")
@@ -491,6 +577,71 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         stub.close()
 
 
+def numbering(browser, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """A real browser's count of a document's elements against the list the source's parser is held
+    to, and an edit that has to land on one of several identical elements."""
+    stub = ArtifactStub(shots.S1)
+    stub.start(APP_ORIGIN)
+    stub.commit(DESIGN, {"Shipping.html": NUMBERING}, label="Numbering")
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    watch(page, stub, errors)
+    route(page, stub)
+    try:
+        open_design(page, "en")
+        board = page.frame_locator(SHIPPING_FRAME)
+        expect(board.locator("h1")).to_have_text("Numbering & nesting", timeout=10000)
+        live = board.locator("body").evaluate(
+            """body => Array.from(body.querySelectorAll('*')).map((element) => {
+                const found = window.__daeAddress.of(element);
+                const back = found && window.__daeAddress.resolve(found.tid, found.path) === element;
+                return found && back ? `${found.tid}:${found.path}:${element.localName}` : `? ${element.localName}`;
+            })"""
+        )
+        assert live == NUMBERED, [pair for pair in zip(live, NUMBERED, strict=False) if pair[0] != pair[1]][:6] or (len(live), len(NUMBERED))
+
+        page.locator(".af-canvas").focus()
+        page.keyboard.press("v")
+        panel = page.locator(".af-ed")
+        expect(panel).to_be_visible()
+        # The second of three cards written alike: the change is in the second, and only there.
+        price = '<b class="price" style="font-size:20px">$9</b>'
+        press(page, ".card:nth-child(2) .price", SHIPPING_FRAME)
+        expect(panel.locator(".af-ed-tag")).to_have_text("b", timeout=10000)
+        fill = panel.get_by_role("textbox", name=WORDS["en"]["fill"], exact=True)
+        fill.fill("#ffe066")
+        fill.press("Enter")
+        expect(board.locator(".card:nth-child(2) .price")).to_have_css("background-color", "rgb(255, 224, 102)")
+        expect(board.locator(".card:nth-child(1) .price")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        second = NUMBERING.index(price, NUMBERING.index(price) + 1)
+        changed = '<b class="price" style="font-size:20px;background-color:#ffe066">$9</b>'
+        assert live_text(stub, "Shipping.html") == NUMBERING[:second] + changed + NUMBERING[second + len(price) :], "the edit did not land on the second card alone"
+        # A list item nobody closed, three lists deep, behind a head that ended early.
+        press(page, "ul ul li:first-child", SHIPPING_FRAME)
+        expect(panel.locator(".af-ed-tag")).to_have_text("li", timeout=10000)
+        fill = panel.get_by_role("textbox", name=WORDS["en"]["fill"], exact=True)
+        fill.fill("#e6f4ea")
+        fill.press("Enter")
+        expect(board.locator("ul ul li").first).to_have_css("background-color", "rgb(230, 244, 234)")
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+        assert '<ul><li style="background-color: #e6f4ea;">Deep<li>Deeper</ul>' in live_text(stub, "Shipping.html")
+        shot(page, f"editor-numbering-{SCHEME}")
+        # The element the parser opened by itself has no place in the source, and the panel says so
+        # rather than writing into its neighbour's tag.
+        press(page, "p > i", SHIPPING_FRAME)
+        expect(panel.locator(".af-ed-tag")).to_have_text("i", timeout=10000)
+        before = live_text(stub, "Shipping.html")
+        fill = panel.get_by_role("textbox", name=WORDS["en"]["fill"], exact=True)
+        fill.fill("#ffe066")
+        fill.press("Enter")
+        expect(page.locator(".toast, [role='status']").filter(has_text="cannot be changed here").first).to_be_visible(timeout=10000)
+        assert live_text(stub, "Shipping.html") == before
+    finally:
+        context.close()
+        stub.close()
+
+
 def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
     words = WORDS[lang]
     stub = ArtifactStub(shots.S1)
@@ -512,8 +663,15 @@ def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-unt
         canvas_box, sheet_box = page.locator(".af-canvas").bounding_box(), sheet.bounding_box()
         assert canvas_box and sheet_box and canvas_box["y"] + canvas_box["height"] <= sheet_box["y"] + 1, (canvas_box, sheet_box)
         assert sheet_box["width"] >= 389 and sheet_box["y"] + sheet_box["height"] <= 844 + 1, sheet_box
-        # The canvas has less room now; fitted again, every artboard is above the sheet.
-        page.get_by_role("button", name=words["fit"]).tap()
+        # The canvas has less room now, and fitted itself into it: every artboard is above the sheet.
+        page.wait_for_function(
+            """() => {
+                const canvas = document.querySelector('.af-canvas').getBoundingClientRect();
+                const boards = Array.from(document.querySelectorAll('.af-board'));
+                return boards.length > 0 && boards.every((board) => { const box = board.getBoundingClientRect(); return box.top >= canvas.top && box.bottom <= canvas.bottom + 1 && box.left >= canvas.left - 1 && box.right <= canvas.right + 1; });
+            }""",
+            timeout=10000,
+        )
         cart = page.frame_locator(CART_FRAME)
         expect(cart.locator("h1")).to_have_text("Your cart", timeout=10000)
         page.touchscreen.tap(*point(page, "h1"))
@@ -548,6 +706,7 @@ def run() -> int:
     errors: list[str] = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=CHROMIUM)
+        numbering(browser, errors)
         for lang in os.environ.get("LANGS", "en,ru").split(","):
             desktop(browser, lang, errors)
             controls(browser, lang, errors)
