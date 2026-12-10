@@ -140,7 +140,7 @@ async def artifact_create(context: ToolContext, type: str, title: str, scope: st
 
 
 @tool_group("artifacts")
-@search_hint("list artifacts pages designs mockups which artifacts список артефактов какие есть макеты дизайны страницы")
+@search_hint("list artifacts pages designs mockups which artifacts список артефактов какие есть макеты дизайны страницы прототипы покажи")
 @tool(name="ArtifactList", description="List the artifacts of this chat and of its project: id, type, title, scope, live version, last change, link.")
 async def artifact_list(context: ToolContext) -> ToolResult:
     store = _store(context)
@@ -159,7 +159,7 @@ async def artifact_list(context: ToolContext) -> ToolResult:
 
 
 @tool_group("artifacts")
-@search_hint("read artifact files version source html canvas.json прочитать артефакт файлы версия исходник")
+@search_hint("read artifact files version source html canvas.json прочитать артефакт файлы версия исходник посмотреть код макета открыть")
 @tool(
     name="ArtifactRead",
     description=(
@@ -217,7 +217,7 @@ async def artifact_read(
 
 
 @tool_group("artifacts")
-@search_hint("write artifact files save publish html page artboard записать артефакт сохранить файлы опубликовать страницу артборд")
+@search_hint("write artifact files save publish html page artboard записать артефакт сохранить файлы опубликовать страницу артборд новую версию")
 @tool(
     name="ArtifactWrite",
     description=(
@@ -260,7 +260,7 @@ async def artifact_write(
 
 
 @tool_group("artifacts")
-@search_hint("edit artifact replace text change file fix artboard изменить артефакт заменить текст поправить файл артборд")
+@search_hint("edit artifact replace text change file fix artboard изменить артефакт заменить текст поправить файл артборд исправить правка")
 @tool(
     name="ArtifactEdit",
     description=(
@@ -282,7 +282,7 @@ async def artifact_edit(context: ToolContext, id: str, base_version: int, path: 
 
 
 @tool_group("artifacts")
-@search_hint("upload image picture font logo asset to artifact загрузить картинку изображение шрифт логотип в артефакт")
+@search_hint("upload image picture font logo asset to artifact загрузить картинку изображение шрифт логотип в артефакт иконку фото файл")
 @tool(
     name="ArtifactUpload",
     description=(
