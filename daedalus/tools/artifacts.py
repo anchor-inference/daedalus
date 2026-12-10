@@ -7,6 +7,11 @@ different files, and refuses it, naming the files, only when one the write touch
 The answer then says which files to read again; nothing else the agent wrote is lost, because nothing
 was written.
 
+``ArtifactCheck`` and ``ArtifactExport`` render through the same door and browser as the app's
+download (``daedalus.artifacts.export``): the check says what a look at each board would show the
+agent (errors, refused requests, content spilling out of the frame) without the agent having to
+open a browser of its own, and an export lands in the workspace, where SendFile hands it on.
+
 ``ArtifactCreate`` hands back the type's guide, the text of its skill: the format an artboard follows
 is specific enough that an agent writing from memory gets it wrong, and the first write is where that
 costs the most.
@@ -14,7 +19,9 @@ costs the most.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +29,10 @@ from protocore.contracts.tools import ToolContext
 from protocore.contracts.types import ToolResult
 from protocore.tools.decorator import tool
 
+from daedalus.artifacts import bundle, render
+from daedalus.artifacts import export as artifact_export
 from daedalus.artifacts import types as artifact_types
+from daedalus.host.filesystem import ShellFS
 from daedalus.stores.artifacts import (
     FILE_MAX_BYTES,
     ArtifactError,
@@ -313,6 +323,150 @@ async def artifact_upload(context: ToolContext, id: str, workspace_path: str) ->
     )
 
 
-TOOLS = [artifact_create, artifact_list, artifact_read, artifact_write, artifact_edit, artifact_upload]
+CHECK_FOLDER = ".artifact-check"
+EXPORT_FOLDER = "exports"
+
+
+async def _put(services: Any, relative: str, data: bytes) -> str:
+    """``data`` at ``relative`` in the workspace, replacing what was there; the path as given back."""
+    target = services.resolve(relative, write=True)
+    if isinstance(services.fs, ShellFS):
+        await services.fs.write_bytes(target, data)
+    else:
+        await asyncio.to_thread(_write, Path(target), data)
+    return relative
+
+
+def _write(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.part")
+    partial.write_bytes(data)
+    partial.replace(target)
+
+
+@tool_group("artifacts")
+@search_hint(
+    "export artifact png pdf svg html zip download save picture image of design artboard file send экспорт артефакта "
+    "скачать сохранить картинку пдф макет файл отправить выгрузить"
+)
+@tool(
+    name="ArtifactExport",
+    description=(
+        "Export an artifact to a file in your workspace (then SendFile it when the operator asked for the file). format: png "
+        "(each artboard, or the page, at scale 1 or 2; whole_canvas=true lays a design's canvas out with its names and notes), "
+        "pdf (vector with selectable text, one page per artboard at its size, or paper a4/letter), svg (vector), html (one "
+        "self-contained file that opens offline) or zip (the source files and assets, to hand to a developer). paths: which "
+        "artboards or HTML files (default: all artboards in order, or index.html); several in png, svg or html come as one zip. "
+        "to: the workspace path to write (default exports/<name>). Export when the operator asks for a file, not to look at "
+        "your own work: ArtifactCheck does that."
+    ),
+)
+async def artifact_export_tool(
+    context: ToolContext, id: str, format: str, paths: list[str] | None = None, scale: float = 2, paper: str | None = None,
+    to: str | None = None, version: int | None = None, whole_canvas: bool = False,
+) -> ToolResult:
+    store = _store(context)
+    services = services_for(context)
+    try:
+        artifact = await _visible(store, context, id)
+        if not 1 <= float(scale) <= 2:
+            raise bundle.ExportError("scale is 1 or 2")
+        request = artifact_export.Request(str(format).lower(), version, list(paths) if paths else None, float(scale),
+                                          str(paper).lower() if paper else None, bool(whole_canvas))
+        made = await artifact_export.exporter_for(services.extra["manager"]).export(id, request)
+    except NotFound as exc:
+        return _failure(context, exc)
+    except (bundle.ExportError, render.Unavailable, render.RenderFailed) as exc:
+        return error(context, f"cannot export {id}: {exc}")
+    except TimeoutError:
+        return error(context, f"exporting {id} took too long; export fewer artboards at a time")
+    relative = to or f"{EXPORT_FOLDER}/{made.filename}"
+    try:
+        target = services.resolve(relative, write=True)
+        if refusal := refuse_protected(context, services, target, "written"):
+            return refusal
+        await _put(services, relative, made.data)
+    except (OSError, PermissionError, RuntimeError, ValueError) as exc:
+        return error(context, f"the export is made but cannot be written to {relative}: {exc}")
+    size = f"{len(made.data) / 1024:.0f} KiB" if len(made.data) < 1 << 20 else f"{len(made.data) / (1 << 20):.1f} MiB"
+    lines = [f"exported version {made.version} of {link(artifact)} as {format} to {relative} ({size}, {made.content_type})"]
+    if made.notes:
+        lines.append("notes:")
+        lines.extend(f"- {note}" for note in made.notes)
+    return ok(context, "\n".join(lines), artifact_id=id, path=relative, version=made.version)
+
+
+@tool_group("artifacts")
+@search_hint(
+    "check artifact render errors overflow screenshot look at design artboard page broken console проверить артефакт "
+    "ошибки переполнение скриншот посмотреть макет артборд консоль сломано"
+)
+@tool(
+    name="ArtifactCheck",
+    description=(
+        "Render an artifact's artboards (or its page) headless, as the app shows them, and report per board: console errors, "
+        "failed requests and files it asked for that the version lacks, requests the sandbox refused (other sites, storage, "
+        "frames), and whether content spills past the frame (wider or taller than the board's w and h; for a page, wider than "
+        "the window). screenshot=true also saves a PNG of each in your workspace under .artifact-check/ for ImageView. "
+        "Run it once after a large build or when the operator says something looks broken; paths limits it to some boards."
+    ),
+)
+async def artifact_check(context: ToolContext, id: str, paths: list[str] | None = None, screenshot: bool = False) -> ToolResult:
+    store = _store(context)
+    services = services_for(context)
+    try:
+        artifact = await _visible(store, context, id)
+        checked = await artifact_export.exporter_for(services.extra["manager"]).check(id, list(paths) if paths else None, screenshot=bool(screenshot))
+    except NotFound as exc:
+        return _failure(context, exc)
+    except (bundle.ExportError, render.Unavailable, render.RenderFailed) as exc:
+        return error(context, f"cannot check {id}: {exc}")
+    except TimeoutError:
+        return error(context, f"checking {id} took too long; check fewer artboards at a time with paths")
+    lines = [f"checked version {checked.version} of {link(artifact)}: {len(checked.looks)} {'artboards' if artifact['type'] == 'design' else 'pages'}"]
+    clean = 0
+    saved: list[str] = []
+    for target, look in zip(checked.targets, checked.looks, strict=True):
+        problems = []
+        if look.report and not look.report.get("runtime", True):
+            problems.append("support.js did not run, so tweaks and errors do not reach the app")
+        spill = artifact_export.overflow(target, look)
+        if spill:
+            problems.append(f"content spills out of the frame: {spill}")
+        broken = look.report.get("broken_images") or []
+        if broken:
+            problems.append(f"pictures that did not load: {', '.join(str(each)[-120:] for each in broken[:5])}")
+        problems += [f"console: {line}" for line in look.console[:8]]
+        problems += [f"failed: {_short(line)}" for line in look.failed[:8]]
+        problems += [f"refused: {_short(line)}" for line in look.blocked[:8]]
+        problems += look.notes
+        shot = ""
+        if look.shot:
+            name = re.sub(r"[^A-Za-z0-9._-]+", "_", target.path.rsplit(".", 1)[0])
+            try:
+                shot = await _put(services, f"{CHECK_FOLDER}/{id}/{name}.png", look.shot)
+                saved.append(shot)
+            except (OSError, PermissionError, RuntimeError, ValueError) as exc:
+                problems.append(f"the screenshot could not be saved: {exc}")
+        size = f"{target.width}x{target.height}" + ("" if target.fixed else " window")
+        head = f"- {target.path} ({size})" + (f", screenshot {shot}" if shot else "")
+        if not problems:
+            clean += 1
+            lines.append(f"{head}: fine")
+        else:
+            lines.append(f"{head}:")
+            lines.extend(f"    {problem}" for problem in problems)
+    if clean == len(checked.looks):
+        lines.append("nothing wrong found" + ("; look at the screenshots with ImageView to judge the design itself" if saved else ""))
+    return ok(context, "\n".join(lines), artifact_id=id, version=checked.version, screenshots=saved)
+
+
+def _short(line: str) -> str:
+    """A request line without the signed part of the door's address, which means nothing to the
+    reader and must not be copied anywhere."""
+    return re.sub(r"https?://[^/\s]+/a/[^/\s]+/", "", line)
+
+
+TOOLS = [artifact_create, artifact_list, artifact_read, artifact_write, artifact_edit, artifact_upload, artifact_export_tool, artifact_check]
 
 __all__ = ["TOOLS", "link"]

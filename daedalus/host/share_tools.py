@@ -136,7 +136,7 @@ STAYS: frozenset[str] = frozenset({
     "CanvasCreate", "CanvasEdit", "CanvasInspect", "CanvasList", "CanvasRead", "CanvasShow",
     # Artifacts are the chat's and its project's, as canvases are, and the person the chat is shared with
     # works on them the way they work on a canvas.
-    "ArtifactCreate", "ArtifactEdit", "ArtifactList", "ArtifactRead", "ArtifactUpload", "ArtifactWrite",
+    "ArtifactCreate", "ArtifactEdit", "ArtifactList", "ArtifactRead", "ArtifactUpload", "ArtifactWrite", "ArtifactCheck", "ArtifactExport",
     # Reading a skill and replaying a recorded browser task change nothing of the installation's.
     "Skill", "BrowserReplay",
     "AskUser", "SideQuestion", "DropSideQuestion", "WithdrawQuestions", "Decide", "StaySilent",
@@ -177,9 +177,10 @@ SHELLS = ("all", "container", "none")
 FILE_READ_TOOLS: frozenset[str] = frozenset({"Read", "Find", "Search", "DocView", "ImageView", "AttachMedia", "NoteAttach"})
 """The tools that read the session's folder: what a link's ``files: none`` takes away with the writing ones."""
 
-FILE_WRITE_TOOLS: frozenset[str] = frozenset({"Write", "AppendFile", "FinalizeFile", "Edit", "BrowserDownload"})
+FILE_WRITE_TOOLS: frozenset[str] = frozenset({"Write", "AppendFile", "FinalizeFile", "Edit", "BrowserDownload", "ArtifactExport"})
 """The tools that change the session's folder: what ``files: read`` takes away. ``BrowserDownload`` is here
-because it copies what the browser fetched into the folder, which is writing a file there by another name."""
+because it copies what the browser fetched into the folder, which is writing a file there by another name;
+``ArtifactExport`` for the same reason, writing the file it made at a path the agent names."""
 
 FILES = ("all", "read", "none")
 """A link's ``files``: every file tool, the reading ones alone, none."""

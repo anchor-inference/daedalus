@@ -6,6 +6,10 @@ their reason as fields beside ``detail``: ``{"error": "conflict", "live_version"
 when a file the write touches changed since its base version, ``{"error": "edit", "index",
 "reason"}`` (422) when an edit's text is not found once.
 
+``POST /api/artifacts/{id}/export`` answers the exported file itself as a download (see
+``daedalus.artifacts.export``); a format that needs the headless Chromium where there is none is
+refused 503 ``{"error": "no_browser"}`` with the reason, and html and zip still work there.
+
 A file read through the API comes from the app's origin, so an active document (HTML, SVG, XML) is
 answered under a sandbox policy that makes it inert there even when opened directly; the page runs
 only at the door, on another origin, under ``/a/``. On the app's origin those paths do not exist.
@@ -26,7 +30,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from daedalus import public_address
-from daedalus.artifacts import serving
+from daedalus.artifacts import bundle, render, serving
+from daedalus.artifacts import export as artifact_export
 from daedalus.extensions.api_services_door import SCOPE_KEY
 from daedalus.extensions.artifact_headers import artifact_headers
 from daedalus.stores.artifacts import (
@@ -80,6 +85,16 @@ class EditBody(BaseModel):
 
 class RestoreBody(BaseModel):
     version: int = Field(ge=0)
+
+
+class ExportBody(BaseModel):
+    format: Literal["png", "pdf", "svg", "html", "zip"]
+    version: int | None = Field(default=None, ge=1)
+    paths: list[str] | None = Field(default=None, min_length=1, max_length=artifact_export.TARGETS_MAX)
+    scale: float = Field(default=2.0, ge=1.0, le=2.0)
+    paper: Literal["a4", "letter", "A4", "Letter"] | None = None
+    whole_canvas: bool = False
+    page: str | None = Field(default=None, max_length=200)
 
 
 def refused(exc: Exception) -> Exception:
@@ -238,6 +253,33 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             return await store().add_asset(artifact_id, data, file.filename or "asset", file.content_type)
         except (ArtifactError, NotFound) as exc:
             raise refused(exc) from exc
+
+    @api.post("/api/artifacts/{artifact_id}/export")
+    async def artifact_export_file(artifact_id: str, body: ExportBody, _: dict[str, Any] = Depends(auth)) -> Response:
+        """The artifact as a file to save: ``{format, version?, paths?, scale?, paper?, whole_canvas?,
+        page?}``. Answered as an attachment under a readable name; what the export could not carry
+        along (a missing file, a scale lowered to fit) is in ``X-Export-Notes`` as a JSON list."""
+        request = artifact_export.Request(body.format, body.version, body.paths, body.scale, body.paper.lower() if body.paper else None,
+                                          body.whole_canvas, body.page)
+        try:
+            made = await artifact_export.exporter_for(app.manager).export(artifact_id, request)
+        except NotFound as exc:
+            raise refused(exc) from exc
+        except bundle.ExportError as exc:
+            raise Refusal(400, {"error": "export", "detail": str(exc)}) from None
+        except render.Unavailable as exc:
+            raise Refusal(503, {"error": "no_browser", "detail": str(exc)}) from None
+        except (render.RenderFailed, TimeoutError) as exc:
+            raise Refusal(502, {"error": "render", "detail": str(exc) or "the render took too long"}) from None
+        headers = {
+            **artifact_headers(made.content_type),
+            "Content-Disposition": bundle.content_disposition(made.filename, made.readable),
+            "Cache-Control": "no-store",
+            "X-Artifact-Version": str(made.version),
+        }
+        if made.notes:
+            headers["X-Export-Notes"] = bundle.notes_header(made.notes)
+        return Response(made.data, media_type=_mime(made.content_type), headers=headers)
 
     @api.get("/api/artifacts/{artifact_id}/frame")
     async def artifact_frame(artifact_id: str, request: Request, version: int | None = Query(default=None, ge=0), _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

@@ -149,8 +149,9 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
     "artifacts": ToolGroupSpec(
         "Artifacts the operator opens in the app, whenever they ask for a page, a mockup, a design, a prototype, screens or "
         "'макет': an HTML page with its files, or a design canvas of artboards; create one with its format guide, list, read, "
-        "write files as versions, edit text in place, upload a picture or a font (ArtifactCreate, ArtifactList, ArtifactRead, "
-        "ArtifactWrite, ArtifactEdit, ArtifactUpload). Not an HTML file left in the workspace, not a Canvas board",
+        "write files as versions, edit text in place, upload a picture or a font, check how it renders, export it as png, pdf, svg, "
+        "html or zip (ArtifactCreate, ArtifactList, ArtifactRead, ArtifactWrite, ArtifactEdit, ArtifactUpload, ArtifactCheck, "
+        "ArtifactExport). Not an HTML file left in the workspace, not a Canvas board",
         "lazy",
     ),
     "board": ToolGroupSpec(

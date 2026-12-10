@@ -18,12 +18,19 @@ back, so the format below is not a suggestion.
 3. Write `canvas.json` **and** every artboard in **one** `ArtifactWrite(files={…})`.
 4. Read the answer's warnings and fix each with another write. A warning means something the canvas
    or the editor cannot do with the board as written.
-5. Check by reasoning, not screenshots: for each board, add up the rows of content (line count ×
-   line height + padding + gaps) and make sure it fits the board's `w`×`h`. Nothing may spill.
+5. Plan the fit by reasoning: for each board, add up the rows of content (line count × line height +
+   padding + gaps) and make sure it fits the board's `w`×`h`. Nothing may spill. After a large build,
+   run `ArtifactCheck(id)` once: it renders every board as the app does and names errors, refused
+   requests and boards whose content spills out of the frame; `screenshot=true` saves pictures for
+   `ImageView`. Do not run it after every small edit.
 6. Change a detail with `ArtifactEdit` (`old` must occur once), a whole board with `ArtifactWrite` of
    that one file. Pass the version you last read; a refusal names files the operator changed since:
    `ArtifactRead` them and redo your change on what is there.
 7. Link it: `[Checkout flow](/app/artifacts/<id>)`.
+8. When the operator asks for a file, `ArtifactExport(id, format)` writes it into the workspace:
+   `png` (each board, or `whole_canvas=true` for the canvas as laid out), `pdf` (one page per board),
+   `svg`, `html` (one board as a file that opens offline) or `zip` (the source to hand on); then
+   `SendFile` it.
 
 ## canvas.json
 
@@ -164,6 +171,8 @@ declares the same tweaks with the same defaults.
   relative to the artifact root (`src="_blob/…"` from a board at the top, `../_blob/…` one folder down).
   Always with a real `alt`.
 - Fonts: any Google Font by `<link>` in head; or an uploaded font file in an `@font-face` in head.
+- Content that arrives late (a chart drawn after a `fetch`) can hold an export or a check until it is
+  drawn: `window.daeReady = drawChart();` (a promise), waited for up to ten seconds.
 - Placeholders for pictures you do not have: a flat tinted block with a short caption of what goes
   there (`Product photo, 4:5`), never a broken image or a stock-photo URL.
 

@@ -23,6 +23,11 @@ back through. The page runs in a sandbox on an origin of its own, never beside t
    meanwhile, the write is refused and names the files: `ArtifactRead` them, redo your change on what
    is there, write again. Changes to other files never conflict.
 6. Link it: `[Quarterly report](/app/artifacts/<id>)`.
+7. After a large build, `ArtifactCheck(id)` once renders the page as the app does and names console
+   errors, missing files, refused requests and horizontal overflow (`screenshot=true` for a picture to
+   `ImageView`). When the operator asks for a file, `ArtifactExport(id, format)` writes `png`, `pdf`
+   (`paper="a4"` for sheets), `svg`, `html` (one file that opens offline) or `zip` into the workspace
+   for `SendFile`.
 
 ## The file
 

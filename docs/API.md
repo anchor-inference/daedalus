@@ -129,10 +129,19 @@ version. An edit whose old text is not found exactly once is **422** with `{"err
 "reason": "not_found" | "ambiguous"}`. `POST …/assets` (multipart `file`) keeps a picture or a font
 beside the artifact, served as `_blob/<id>`. `GET …/frame?version=` answers `{"base", "expires_at"}`, a
 signed address on the services door under `/a/<token>/`, where the artifact is served in a sandbox of its
-own (**409** `{"error": "needs_door"}` when there is no services address). Each change is announced live
+own (**409** `{"error": "needs_door"}` when there is no services address). `POST …/export` with
+`{"format": "png" | "pdf" | "svg" | "html" | "zip", "version"?, "paths"?, "scale"?: 1–2, "paper"?: "a4" |
+"letter", "whole_canvas"?, "page"?}` answers the file itself as an attachment (`Content-Disposition` with an
+ASCII `filename` and a UTF-8 `filename*`), the version it shows in `X-Artifact-Version` and what it could not
+carry along as a JSON list in `X-Export-Notes`. PNG, PDF and SVG are rendered in a headless Chromium through
+the same door; several artboards come as a zip of one file each (PDF merges them in order), and
+`whole_canvas` lays a design's page out with its names and notes. Where no headless Chromium is installed
+those three answer **503** `{"error": "no_browser", "detail"}`; html and zip need none. A request the
+artifact cannot answer is **400** `{"error": "export"}`, a render that failed **502** `{"error": "render"}`.
+Each change is announced live
 as `artifact.changed` with `{"id", "version", "author", "paths"}`. The agent works on the same artifacts
 through its on-demand `artifacts` tool group (`ArtifactCreate`, `ArtifactList`, `ArtifactRead`,
-`ArtifactWrite`, `ArtifactEdit`, `ArtifactUpload`).
+`ArtifactWrite`, `ArtifactEdit`, `ArtifactUpload`, `ArtifactCheck`, `ArtifactExport`).
 
 **Everything that happens, as one stream.** `GET /api/events` is a server-sent event stream of what
 happens to sessions, terminals, staff and notifications. It opens with a `hello` frame carrying
