@@ -888,7 +888,7 @@ const NodeBody = memo(function NodeBody({ node, asset }: { node: CanvasNode; ass
 /** An asset is read from the app's own authenticated route, so it is fetched with the app's
  *  credentials and shown from memory; any other address is an ordinary picture. */
 function FileImage({ src, name }: { src: string; name: string }) {
-  const authed = src.startsWith("/api/") && !src.startsWith("/api/public/");
+  const authed = src.startsWith("/api/");
   const [url, setUrl] = useState<string | null>(authed ? null : src);
   useEffect(() => {
     if (!authed) return;
@@ -905,7 +905,7 @@ function FileImage({ src, name }: { src: string; name: string }) {
 }
 
 async function saveFile(src: string, name: string): Promise<void> {
-  const authed = src.startsWith("/api/") && !src.startsWith("/api/public/");
+  const authed = src.startsWith("/api/");
   const response = authed ? await api.fetch(src) : await fetch(src);
   if (!response.ok) return;
   const url = URL.createObjectURL(await response.blob());
