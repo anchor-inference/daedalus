@@ -30,6 +30,7 @@ from typing import Any
 import clients
 import hashing
 import httpx
+import tool_changes
 from subscriptions import (
     KEEPALIVE,
     TOOL_IMAGES_CARRIER_HEADER,
@@ -360,7 +361,9 @@ def _filtered_betas(payload: dict[str, Any] | None = None) -> list[str]:
     model = str(payload.get("model") or "")
     tools = payload.get("tools") or []
     tool_search = any(isinstance(tool, dict) and (tool.get("name") in ("ToolSearch", "DeferredToolPlaceholder") or tool.get("defer_loading")) for tool in tools)
-    mid_system = any(isinstance(message, dict) and message.get("role") == "system" for message in payload.get("messages") or [])
+    # A system message that only adds or removes tools is the inline-tools beta's body (added below),
+    # not the clear-at one's.
+    mid_system = any(isinstance(message, dict) and message.get("role") == "system" and not tool_changes.only_changes(message) for message in payload.get("messages") or [])
     effort = isinstance(payload.get("output_config"), dict) and "effort" in payload["output_config"]
     diagnostics = "diagnostics" in payload
     out: list[str] = []
@@ -374,9 +377,10 @@ def _filtered_betas(payload: dict[str, Any] | None = None) -> list[str]:
         if beta == _BETA_EFFORT and not effort:
             continue
         # These describe features this proxy does not put on the wire: per-turn control, a tool set
-        # changed in the middle of a conversation, and provenance on a tool call. A profile measured
-        # from the CLI's own agent loop carries them because that loop uses the features; sending them
-        # without the body fields would be the same impossible combination as a new UA with old betas.
+        # changed by reference to tools declared deferred up front (the proxy changes it by value, under
+        # tool_changes.BETA), and provenance on a tool call. A profile measured from the CLI's own agent
+        # loop carries them because that loop uses the features; sending them without the body fields
+        # would be the same impossible combination as a new UA with old betas.
         if beta in (_BETA_PER_TURN, _BETA_MID_TOOL_CHANGES):
             continue
         if beta == _BETA_TOOL_PROVENANCE and not tools:
@@ -389,6 +393,8 @@ def _filtered_betas(payload: dict[str, Any] | None = None) -> list[str]:
         out.insert(before, _BETA_EFFORT)
     if diagnostics and _BETA_CACHE_DIAGNOSIS not in out:
         out.append(_BETA_CACHE_DIAGNOSIS)
+    if tool_changes.carries_changes(payload) and tool_changes.BETA not in out:
+        out.append(tool_changes.BETA)
     return out
 
 
@@ -529,7 +535,8 @@ names a beta the API does not grant it is refused outright."""
 def key_betas(payload: dict[str, Any]) -> str:
     """The ``anthropic-beta`` value for one keyed ``/v1/messages`` body, effort named only when it is on the wire."""
     effort = isinstance(payload.get("output_config"), dict) and "effort" in payload["output_config"]
-    return f"{KEY_BETAS},{_BETA_EFFORT},{_BETA_CACHE_TTL}" if effort else f"{KEY_BETAS},{_BETA_CACHE_TTL}"
+    betas = f"{KEY_BETAS},{_BETA_EFFORT},{_BETA_CACHE_TTL}" if effort else f"{KEY_BETAS},{_BETA_CACHE_TTL}"
+    return f"{betas},{tool_changes.BETA}" if tool_changes.carries_changes(payload) else betas
 
 
 def request_betas(payload: dict[str, Any]) -> str:
