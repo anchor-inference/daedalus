@@ -167,6 +167,13 @@ export function gridCount(value: string | null | undefined): number {
   return count;
 }
 
+/** Whether a template is a count of equal tracks, which is all the panel's count field can say:
+ *  `repeat(N, minmax(0, 1fr))` as the panel writes it, or `repeat(N, 1fr)`. Anything else
+ *  (`1fr 360px`, `repeat(auto-fit, …)`) is the author's own, and is shown as it is written. */
+export function gridUniform(value: string | null | undefined): boolean {
+  return /^repeat\(\s*\d+\s*,\s*(?:minmax\(\s*0(?:px)?\s*,\s*1fr\s*\)|1fr)\s*\)$/.test((value ?? "").trim());
+}
+
 /** The one shape the panel writes a count in, so it reads the count back from what it wrote. */
 export function gridTemplate(count: number): string {
   return `repeat(${Math.max(1, Math.round(count))}, minmax(0, 1fr))`;

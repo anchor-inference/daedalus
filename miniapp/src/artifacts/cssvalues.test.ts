@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blurOf, formatColor, formatShadow, fromHsv, gridCount, gridTemplate, paletteOf, parseColor, parseShadow, readQuantity, shownValue, toHsv, typedValue, withBlur } from "./cssvalues";
+import { blurOf, formatColor, formatShadow, fromHsv, gridCount, gridTemplate, gridUniform, paletteOf, parseColor, parseShadow, readQuantity, shownValue, toHsv, typedValue, withBlur } from "./cssvalues";
 
 describe("a number field's value", () => {
   it("takes the field's unit for a bare number and keeps one that was typed", () => {
@@ -56,6 +56,24 @@ describe("a grid", () => {
     expect(gridCount("repeat(2, 1fr) minmax(0, 2fr)")).toBe(3);
     expect(gridCount("none")).toBe(0);
     expect(gridTemplate(0)).toBe("repeat(1, minmax(0, 1fr))");
+  });
+
+  it("round trips every count through the shape, however the shape is spaced", () => {
+    for (let count = 1; count <= 24; count += 1) {
+      expect(gridCount(gridTemplate(count))).toBe(count);
+      expect(gridUniform(gridTemplate(count))).toBe(true);
+    }
+    expect(gridCount("repeat(3,minmax(0,1fr))")).toBe(3);
+    expect(gridCount("repeat( 4 , minmax( 0px , 1fr ) )")).toBe(4);
+    expect(gridUniform("repeat(3,minmax(0,1fr))")).toBe(true);
+    expect(gridUniform("repeat(2, 1fr)")).toBe(true);
+  });
+
+  it("tells a count of equal tracks from a template of the author's own", () => {
+    for (const own of ["1fr 360px", "repeat(auto-fit, minmax(220px, 1fr))", "repeat(2, 1fr) 360px", "repeat(3, minmax(120px, 1fr))", "none", "", "var(--cols)"]) expect(gridUniform(own)).toBe(false);
+    // A page reports a template resolved into lengths: counted, and never mistaken for the shape.
+    expect(gridCount("584px 584px")).toBe(2);
+    expect(gridUniform("584px 584px")).toBe(false);
   });
 });
 

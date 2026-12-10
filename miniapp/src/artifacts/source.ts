@@ -29,8 +29,12 @@ export type ElementNode = {
   depth: number;
   /** How many elements the subtree holds, itself included. */
   size: number;
-  /** An element the parser made up (a <tbody> nobody wrote): it has no text of its own to edit. */
+  /** An element the parser made up: a <tbody> nobody wrote, or the second <i> it opens after
+   *  `<b><i></b>` to carry the italics on. It has no text of its own to edit. */
   implied: boolean;
+  /** Its start tag also opened an element the parser made up after it (the first <i> of that
+   *  `<b><i></b>`): what is written into the tag lands on both, so the page has to load again. */
+  twin: boolean;
   /** Whether its span sits cleanly inside its parent's, after its elder sibling's. Markup the parser
    *  had to move (a <div> straight inside a <table>) does not, and is not moved, removed or copied. */
   sound: boolean;
@@ -71,10 +75,16 @@ export function parseSource(source: string): SourceDoc {
   const body = html ? find(html, "body") : null;
   const elements: ElementNode[] = [];
   const roots: number[] = [];
+  // Which element each start tag opened first. A formatting element the parser reopens after a
+  // misnested end tag is given the place of the tag it was copied from; taken for a written one, an
+  // edit of the copy would be spliced into the original's tag and change both.
+  const opened = new Map<number, ElementNode>();
 
   const walk = (node: RawNode, parent: ElementNode | null, index: number, low: number, high: number, parentSound: boolean): ElementNode => {
     const loc = node.sourceCodeLocation ?? null;
-    const implied = !loc || !loc.startTag;
+    const first = loc?.startTag ? opened.get(loc.startTag.startOffset) : undefined;
+    if (first) first.twin = true;
+    const implied = !loc || !loc.startTag || !!first;
     const start = loc ? loc.startOffset : -1;
     const end = loc ? loc.endOffset : -1;
     const sound = !implied && parentSound && start >= low && end <= high && end >= start;
@@ -93,6 +103,7 @@ export function parseSource(source: string): SourceDoc {
       depth: parent ? parent.depth + 1 : 0,
       size: 1,
       implied,
+      twin: false,
       sound,
       start,
       end,
@@ -102,6 +113,7 @@ export function parseSource(source: string): SourceDoc {
       text: null,
     };
     elements.push(element);
+    if (loc?.startTag && !first) opened.set(loc.startTag.startOffset, element);
     const kids = node.childNodes ?? [];
     // A made-up element has no span of its own: what it holds answers to the span around it.
     const innerLow = implied ? low : element.openEnd;
@@ -551,7 +563,7 @@ export function applyOp(doc: SourceDoc, op: Op): Applied {
   if (op.kind === "replace") {
     if (op.source === source) return unchanged;
     const next = parseSource(op.source);
-    return { ok: true, changed: true, doc: next, selection: null, frame: styleDiff(doc, next) ?? "reload" };
+    return { ok: true, changed: true, doc: next, selection: null, frame: liveDiff(doc, next) ?? "reload" };
   }
 
   if (op.kind === "tweaks") {
@@ -569,8 +581,10 @@ export function applyOp(doc: SourceDoc, op: Op): Applied {
     if (!elements) return refuse("stale");
     const splices: Splice[] = [];
     const frame: FrameStep[] = [];
+    let twins = false;
     for (const element of elements) {
       if (element.implied) return refuse("fixed");
+      twins ||= element.twin;
       if (op.kind === "style") {
         const { splice, css } = styleSplice(doc, element, op.props);
         if (splice) {
@@ -588,7 +602,7 @@ export function applyOp(doc: SourceDoc, op: Op): Applied {
     if (!splices.length) return unchanged;
     const next = parseSource(applySplices(source, splices));
     if (!sameTags(doc, next)) return refuse("reparse");
-    return { ok: true, changed: true, doc: next, selection: null, frame };
+    return { ok: true, changed: true, doc: next, selection: null, frame: twins ? "reload" : frame };
   }
 
   if (op.kind === "hide") {
@@ -698,31 +712,51 @@ export function applyOp(doc: SourceDoc, op: Op): Applied {
   return { ok: true, changed: true, doc: next, selection: [addressOf(moved)], frame: [{ type: "dom", op: "move", tid: element.tid, path: element.path, index: to }] };
 }
 
-/** The source with every style attribute of <body>'s elements cut out: two sources with the same
- *  skeleton differ in inline styles and in nothing else. */
+/** Elements whose attributes mean something only when the page loads: setting them on the live one
+ *  would not run the script again or fetch the frame anew. */
+const LOADED = new Set(["script", "link", "style", "iframe", "object", "embed", "base", "meta"]);
+
+/** The source with what a live page can be told cut out: every attribute of <body>'s elements and
+ *  the words of every element that holds words alone. Two sources with the same skeleton differ in
+ *  those and in nothing else. */
 function skeleton(doc: SourceDoc): string {
   const splices: Splice[] = [];
   for (const element of doc.elements) {
-    const style = element.attrs.find((attr) => attr.name === "style");
-    if (!style || style.start < 0) continue;
-    let start = style.start;
-    while (start > element.start && /\s/.test(doc.source[start - 1])) start -= 1;
-    splices.push({ start, end: style.end, text: "" });
+    if (element.implied) continue;
+    for (const attr of element.attrs) {
+      if (attr.start < 0) continue;
+      let start = attr.start;
+      while (start > element.start && /\s/.test(doc.source[start - 1])) start -= 1;
+      splices.push({ start, end: attr.end, text: "" });
+    }
+    if (element.text !== null && element.closeStart !== null) splices.push({ start: element.openEnd, end: element.closeStart, text: "" });
   }
   return applySplices(doc.source, splices);
 }
 
 /**
- * What to tell a page that shows `before` so it shows `after`, when the two differ only in inline
- * styles: the new style of each element that changed. `null` when they differ in anything else, and
- * the page has to load again.
+ * What to tell a page that shows `before` so it shows `after`, when the two differ only in the
+ * attributes of <body>'s elements (the inline style among them) and in the words of elements that
+ * hold words alone: each element's new style, each attribute set or taken off, each element's new
+ * words. `null` when they differ in anything else (an element added, a rule in the head, a script),
+ * and the page has to load again. Undo walks whole texts, and this is what lets an undone colour or
+ * an undone word show without the page blinking.
  */
-export function styleDiff(before: SourceDoc, after: SourceDoc): FrameStep[] | null {
+export function liveDiff(before: SourceDoc, after: SourceDoc): FrameStep[] | null {
   if (!sameTags(before, after) || skeleton(before) !== skeleton(after)) return null;
   const steps: FrameStep[] = [];
-  after.elements.forEach((element, index) => {
-    const css = attrOf(element, "style") ?? "";
-    if (css !== (attrOf(before.elements[index], "style") ?? "")) steps.push({ type: "preview-style", tid: element.tid, path: element.path, css });
-  });
+  for (let index = 0; index < after.elements.length; index += 1) {
+    const element = after.elements[index];
+    const was = before.elements[index];
+    const names = new Set([...was.attrs, ...element.attrs].map((attr) => attr.name));
+    for (const name of names) {
+      const value = attrOf(element, name);
+      if (value === attrOf(was, name)) continue;
+      if (LOADED.has(element.tag)) return null;
+      if (name === "style") steps.push({ type: "preview-style", tid: element.tid, path: element.path, css: value ?? "" });
+      else steps.push({ type: "dom", op: "attr", tid: element.tid, path: element.path, name, value });
+    }
+    if (element.text !== null && was.text !== null && element.text !== was.text) steps.push({ type: "dom", op: "text", tid: element.tid, path: element.path, text: element.text });
+  }
   return steps;
 }

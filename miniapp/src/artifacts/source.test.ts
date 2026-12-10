@@ -2,7 +2,10 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
 import runtime from "../../../daedalus/artifacts/runtime/support.js?raw";
-import { addressOf, addressText, applyOp, editDeclarations, inlineValue, parseDeclarations, parseSource, resolve, styleDiff, tweakDefaults, type Address, type Applied, type Op, type SourceDoc } from "./source";
+import numbering from "../../../tests/browser/artboard_numbering.html?raw";
+import numbered from "../../../tests/browser/artboard_numbering.json";
+import { gridCount, gridTemplate, gridUniform } from "./cssvalues";
+import { addressOf, addressText, applyOp, editDeclarations, inlineValue, parseDeclarations, parseSource, resolve, liveDiff, tweakDefaults, type Address, type Applied, type Op, type SourceDoc } from "./source";
 
 const HEAD = '<!doctype html>\n<html>\n<head>\n<script src="./support.js"></script>\n<meta charset="utf-8">\n<title>Cart</title>\n<script type="application/json" id="tweaks">\n{"--accent": {"editor": "color", "default": "#1f6feb", "label": "Accent"},\n "--dense": {"editor": "boolean"},\n "--gap": {}}\n</script>\n<style>\n  body { margin: 0; }\n  main > p { color: red; }\n</style>\n</head>\n';
 const BODY = [
@@ -94,7 +97,7 @@ describe("the element index", () => {
   });
 
   it("numbers the live document the way the runtime does", () => {
-    for (const html of [SOURCE, "<p>one<p>two<div><svg viewBox='0 0 1 1'><path d='M0 0'/></svg><template><b>not counted</b></template></div><table><td>x", "plain text, no elements", "<body><section><article></article></section></body><p>after the body</p>"]) {
+    for (const html of [SOURCE, numbering, "<p>one<p>two<div><svg viewBox='0 0 1 1'><path d='M0 0'/></svg><template><b>not counted</b></template></div><table><td>x", "plain text, no elements", "<body><section><article></article></section></body><p>after the body</p>"]) {
       document.open();
       document.write(html);
       document.close();
@@ -108,6 +111,117 @@ describe("the element index", () => {
       });
       expect(live).toEqual(tags(parseSource(html)));
     }
+  });
+});
+
+// One document with what trips a count: something that is not head content inside <head> (the
+// parser ends the head there, and the rest of it lands in <body>), void elements, lists whose items
+// nobody closed, a paragraph a block ends, a table without its <tbody>, misnested formatting, a
+// drawing, a <template>, a form and markup after </html>. Its numbering is written down beside it,
+// and the browser check holds a real browser's live document to the same list, so the parser here
+// and the one that draws the page are held to one answer.
+describe("the numbering fixture", () => {
+  const doc = parseSource(numbering);
+
+  it("is numbered as written down", () => {
+    expect(tags(doc)).toEqual(numbered);
+    // The head ended at <helmet>: it, what it holds and the <style> after it are the body's.
+    expect(tags(doc).slice(0, 7)).toEqual(["0:0:helmet", "1:0/0:meta", "2:0/1:link", "3:0/2:style", "4:0/3:title", "5:1:style", "6:2:main"]);
+    expect(doc.roots.map((tid) => doc.elements[tid].tag)).toEqual(["helmet", "style", "main", "script", "footer"]);
+  });
+
+  it("knows the two elements nobody wrote", () => {
+    expect(doc.elements.filter((element) => element.implied).map((element) => `${element.tid}:${element.tag}`)).toEqual(["41:tbody", "51:i"]);
+    // The second <i> is the parser's, opened to carry on the italics that `</b>` cut short. It has
+    // no tag of its own, so it is not written to; the first one's tag is, and the page loads again
+    // because what is written there lands on both.
+    const copy = doc.elements[51];
+    expect(applyOp(doc, { kind: "style", targets: [addressOf(copy)], props: { color: "red" } })).toEqual({ ok: false, reason: "fixed" });
+    expect(applyOp(doc, { kind: "text", target: addressOf(copy), text: "x" })).toEqual({ ok: false, reason: "text" });
+    const original = run(doc, { kind: "style", targets: [addressOf(doc.elements[50])], props: { color: "red" } });
+    expect(original.doc.source).toContain('<p><b>bold <i style="color: red;">both</b> italic</i> plain</p>');
+    expect(original.frame).toBe("reload");
+    expect(tags(original.doc)).toEqual(numbered);
+  });
+
+  it("edits one of a repeated block and leaves the others byte for byte", () => {
+    const card = '<div class="card" style="padding:16px;border:1px solid #ddd">';
+    const price = '<b class="price" style="font-size:20px">$9</b>';
+    expect(numbering.split(card)).toHaveLength(4);
+    const second = at(doc, "b", 1);
+    expect(second).toEqual({ tid: 34, path: "2/6/1/2", tag: "b" });
+    const styled = run(doc, { kind: "style", targets: [second], props: { color: "#c00" } });
+    const parts = styled.doc.source.split(card);
+    expect(parts).toHaveLength(4);
+    expect(parts[1]).toContain(price);
+    expect(parts[2]).toContain('<b class="price" style="font-size:20px;color:#c00">$9</b>');
+    expect(parts[3]).toContain(price);
+    const where = numbering.indexOf(price, numbering.indexOf(price) + 1);
+    expect(styled.doc.source).toBe(`${numbering.slice(0, where)}<b class="price" style="font-size:20px;color:#c00">$9</b>${numbering.slice(where + price.length)}`);
+    expect(styled.frame).toEqual([{ type: "preview-style", tid: 34, path: "2/6/1/2", css: "font-size:20px;color:#c00" }]);
+    // Words of the third one's label, and the third one's self-closing picture.
+    const worded = run(styled.doc, { kind: "text", target: at(doc, "span", 2), text: "Studio" });
+    expect(worded.doc.source.split("<span>Plan</span>")).toHaveLength(3);
+    expect(worded.doc.source.split(card)[3]).toContain("<span>Studio</span>");
+    const pictured = run(worded.doc, { kind: "style", targets: [at(doc, "img", 2)], props: { width: "64px" } });
+    expect(pictured.doc.source.split(card)[3]).toContain('style="width:64px;height:48px"/>');
+    expect(pictured.doc.source.split(card)[1]).toContain('style="width:48px;height:48px">');
+    // A copy of the middle one stands after it; the one after that is pushed on by its four elements.
+    const copied = run(doc, { kind: "duplicate", targets: [at(doc, "div", 3)] });
+    expect(copied.selection).toEqual([{ tid: 35, path: "2/6/2", tag: "div" }]);
+    expect(copied.doc.source.split(card)).toHaveLength(5);
+    expect(copied.doc.elements).toHaveLength(doc.elements.length + 4);
+    expect(tags(copied.doc)[39]).toBe("39:2/6/3:div");
+  });
+
+  it("edits a list item nobody closed, inside a list inside one", () => {
+    const deep = at(doc, "li", 3);
+    expect(deep).toEqual({ tid: 20, path: "2/5/0/0/1/1/0", tag: "li" });
+    const styled = run(doc, { kind: "style", targets: [deep], props: { color: "#c00" } });
+    expect(styled.doc.source).toBe(numbering.replace("<ul><li>Deep<li>Deeper</ul>", '<ul><li style="color: #c00;">Deep<li>Deeper</ul>'));
+    expect(tags(styled.doc)).toEqual(numbered);
+    // Removed, it goes with the words it ran to, and the next item is the list's first.
+    const removed = run(doc, { kind: "remove", targets: [deep] });
+    expect(removed.doc.source).toBe(numbering.replace("<ul><li>Deep<li>Deeper</ul>", "<ul><li>Deeper</ul>"));
+    // The outer item moves with the whole list it holds.
+    const moved = run(doc, { kind: "move", target: at(doc, "li", 0), index: 1 });
+    expect(moved.doc.elements[13].children.map((tid) => moved.doc.elements[tid].path)).toEqual(["2/5/0", "2/5/1", "2/5/2"]);
+    expect(moved.selection).toEqual([{ tid: 16, path: "2/5/1", tag: "li" }]);
+    expect(moved.doc.elements[16].size).toBe(8);
+  });
+
+  it("writes to what the head's end left in the body, and to what follows </html>", () => {
+    const helmet = run(doc, { kind: "attr", targets: [at(doc, "helmet")], name: "data-seen", value: "1" });
+    expect(helmet.doc.source).toContain('<helmet data-seen="1">\n  <meta name="theme-color"');
+    const footer = run(doc, { kind: "style", targets: [at(doc, "footer")], props: { padding: "16px 32px" } });
+    expect(footer.doc.source.endsWith('<footer style="padding:16px 32px">after the end of the body</footer>\n')).toBe(true);
+    expect(tags(footer.doc)).toEqual(numbered);
+  });
+});
+
+describe("a grid's tracks", () => {
+  const grid = parseSource('<body><div style="display:grid;gap:8px"><i></i><i></i></div></body>');
+  const box = at(grid, "div");
+
+  it("go into the source in the one shape, and come back as the count", () => {
+    let doc = grid;
+    for (const count of [1, 2, 3, 12, 24]) {
+      doc = run(doc, { kind: "style", targets: [box], props: { "grid-template-columns": gridTemplate(count), "grid-template-rows": gridTemplate(count + 1) } }).doc;
+      expect(inlineValue(resolve(doc, box), "grid-template-columns")).toBe(`repeat(${count}, minmax(0, 1fr))`);
+      expect(gridCount(inlineValue(resolve(doc, box), "grid-template-columns"))).toBe(count);
+      expect(gridCount(inlineValue(resolve(doc, box), "grid-template-rows"))).toBe(count + 1);
+      expect(gridUniform(inlineValue(resolve(doc, box), "grid-template-rows"))).toBe(true);
+    }
+    expect(doc.source).toBe('<body><div style="display:grid;gap:8px;grid-template-columns:repeat(24, minmax(0, 1fr));grid-template-rows:repeat(25, minmax(0, 1fr))"><i></i><i></i></div></body>');
+    // Taken out again, the style is the one it was.
+    expect(run(doc, { kind: "style", targets: [box], props: { "grid-template-columns": null, "grid-template-rows": null } }).doc.source).toBe(grid.source);
+  });
+
+  it("are counted, and known not to be the panel's shape, when the agent wrote them another way", () => {
+    const written = run(grid, { kind: "style", targets: [box], props: { "grid-template-columns": "1fr 360px" } }).doc;
+    const value = inlineValue(resolve(written, box), "grid-template-columns");
+    expect(gridCount(value)).toBe(2);
+    expect(gridUniform(value)).toBe(false);
   });
 });
 
@@ -312,25 +426,52 @@ describe("edits as splices of the source", () => {
 });
 
 describe("what the page is told", () => {
-  it("is each changed style when two sources differ in styles only", () => {
+  it("is each changed style, attribute and word when two sources differ in those only", () => {
     const before = parseSource(SOURCE);
     const after = parseSource(SOURCE.replace("margin:0;font-size:20px", "margin:0;font-size:28px").replace("<span>3 items</span>", '<span style="color: red">3 items</span>'));
-    expect(styleDiff(before, after)).toEqual([
+    expect(liveDiff(before, after)).toEqual([
       { type: "preview-style", tid: 2, path: "0/0/0", css: "margin:0;font-size:28px" },
       { type: "preview-style", tid: 3, path: "0/0/1", css: "color: red" },
     ]);
-    expect(styleDiff(after, before)).toEqual([
+    expect(liveDiff(after, before)).toEqual([
       { type: "preview-style", tid: 2, path: "0/0/0", css: "margin:0;font-size:20px" },
       { type: "preview-style", tid: 3, path: "0/0/1", css: "" },
     ]);
+    // Words, as the page shows them and not as the source escapes them; an attribute set and taken off.
+    expect(liveDiff(before, parseSource(SOURCE.replace("3 items", "4 &amp; more")))).toEqual([{ type: "dom", op: "text", tid: 3, path: "0/0/1", text: "4 & more" }]);
+    expect(liveDiff(before, parseSource(SOURCE.replace('class="top"', 'class="bar" hidden')))).toEqual([
+      { type: "dom", op: "attr", tid: 1, path: "0/0", name: "class", value: "bar" },
+      { type: "dom", op: "attr", tid: 1, path: "0/0", name: "hidden", value: "" },
+    ]);
+    expect(liveDiff(before, parseSource(SOURCE.replace(" data-x", "")))).toEqual([{ type: "dom", op: "attr", tid: 14, path: "0/5", name: "data-x", value: null }]);
+    // The same page written another way is nothing to tell.
+    expect(liveDiff(before, parseSource(SOURCE.replace("style=color:red", 'style="color:red"')))).toEqual([]);
+  });
+
+  it("undoes a hidden element, a word and a style without loading the page again", () => {
+    const doc = parseSource(SOURCE);
+    for (const op of [
+      { kind: "hide", target: at(doc, "ul"), hidden: true },
+      { kind: "text", target: at(doc, "span"), text: "4 items" },
+      { kind: "style", targets: [at(doc, "h1")], props: { color: "red" } },
+      { kind: "attr", targets: [at(doc, "a")], name: "href", value: "done.html" },
+    ] as Op[]) {
+      const made = run(doc, op);
+      const back = run(made.doc, { kind: "replace", source: SOURCE });
+      expect(back.frame).not.toBe("reload");
+      expect(back.frame).toHaveLength(made.frame.length);
+    }
   });
 
   it("is a reload when anything else differs", () => {
     const before = parseSource(SOURCE);
-    expect(styleDiff(before, parseSource(SOURCE.replace("3 items", "4 items")))).toBeNull();
-    expect(styleDiff(before, parseSource(SOURCE.replace("color: red; }", "color: blue; }")))).toBeNull();
-    expect(styleDiff(before, parseSource(SOURCE.replace("<span>3 items</span>", "")))).toBeNull();
-    const replaced = run(before, { kind: "replace", source: SOURCE.replace('class="top"', 'class="bar"') });
-    expect(replaced.frame).toBe("reload");
+    // A rule in the head, an element gone, words beside an element, a script's address.
+    expect(liveDiff(before, parseSource(SOURCE.replace("color: red; }", "color: blue; }")))).toBeNull();
+    expect(liveDiff(before, parseSource(SOURCE.replace("<span>3 items</span>", "")))).toBeNull();
+    expect(liveDiff(before, parseSource(SOURCE.replace("Two <b>", "Three <b>")))).toBeNull();
+    const scripted = parseSource('<body><p>a</p><script src="a.js"></script></body>');
+    expect(liveDiff(scripted, parseSource('<body><p>a</p><script src="b.js"></script></body>'))).toBeNull();
+    const removed = run(before, { kind: "remove", targets: [at(before, "span")] });
+    expect(run(removed.doc, { kind: "replace", source: SOURCE }).frame).toBe("reload");
   });
 });
