@@ -141,7 +141,34 @@ artifact cannot answer is **400** `{"error": "export"}`, a render that failed **
 Each change is announced live
 as `artifact.changed` with `{"id", "version", "author", "paths"}`. The agent works on the same artifacts
 through its on-demand `artifacts` tool group (`ArtifactCreate`, `ArtifactList`, `ArtifactRead`,
-`ArtifactWrite`, `ArtifactEdit`, `ArtifactUpload`, `ArtifactCheck`, `ArtifactExport`).
+`ArtifactWrite`, `ArtifactEdit`, `ArtifactUpload`, `ArtifactCheck`, `ArtifactExport`, `ArtifactComments`,
+`ArtifactCommentReply`).
+
+**Artifact comments.** A thread is pinned to an artifact by an `anchor` `{"file"?, "address"?, "words"?,
+"x"?, "y"?, "version"?}`: `address` is an element's `<file>#<tid>:<path>`, `x` and `y` are fractions of
+that element's box (canvas coordinates when there is no address), `version` the one the operator saw
+(default the live one), and the anchor is kept as given, so a later version may no longer have that
+element. `GET /api/artifacts/{id}/comments?status=open|resolved|all` answers `{"threads": [{"id",
+"artifact_id", "anchor", "status", "created_at", "updated_at", "messages": [{"id", "author", "text",
+"created_at", "sent_to_agent", "session_id"}]}]}`. `POST …/comments` with `{"anchor", "text",
+"send_to_agent"?, "session_id"?}` opens a thread, `POST …/comments/{thread}/messages` with `{"text",
+"send_to_agent"?, "session_id"?}` replies (an operator's reply opens a resolved thread again), `PATCH
+…/comments/{thread}` with `{"status": "open" | "resolved"}` resolves or reopens, `DELETE` deletes. Those
+three writes answer `{"thread", "delivery"}`. A message goes on to the agent when `send_to_agent` is true
+or its text names `@agent` or `@агент`: into the chat named by `session_id`, else the chat the thread
+went to before, else the artifact's chat, else the project's chat whose agent wrote its latest version,
+as the operator's message (a run starts, or it waits for the turn under way). `delivery` is then
+`{"sent": true, "session_id", "run_id"}` or `{"sent": false, "error": "no_chat" | "refused", "detail"}`,
+the comment kept either way; `POST …/comments/{thread}/send` with `{"message_id"?, "session_id"?}` sends
+it later. Changes are announced as `artifact.comments` with `{"id", "thread_id", "change", "author"}`.
+
+**What is open in an artifact.** `POST /api/sessions/{id}/messages` (and `/upload`, as a JSON form field)
+takes `artifact_context`: `{"artifact_id", "version", "mode": "canvas" | "focused" | "present" | "page",
+"page"?, "visible": [file ≤20], "selected": [address ≤20], "selection": [{"id", "kind", "label"} ≤5],
+"words"?, "dirty", "edits", "errored": [file ≤10], "first_error"?}`, the app's view of an open artifact
+as the message was written. It reaches the model before the words as an `<artifact-view-context>` block
+and is never shown as the operator's text. A context out of shape, too long, for an artifact the chat
+cannot see or for a version it never had is dropped whole; the message goes regardless.
 
 **Everything that happens, as one stream.** `GET /api/events` is a server-sent event stream of what
 happens to sessions, terminals, staff and notifications. It opens with a `hello` frame carrying
