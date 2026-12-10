@@ -138,13 +138,49 @@ The rules the canvas and the editor rely on:
   (margins, the font family, smoothing), `:hover` and `:focus-visible` rules, and selectors on tweak
   attributes. The properties panel edits inline styles: a value in a class rule is a value the operator
   cannot change.
-- Grids are written `grid-template-columns: repeat(N, minmax(0, 1fr))` so the panel can read and write N.
+- Grids are written `grid-template-columns: repeat(N, minmax(0, 1fr))` (and `grid-template-rows` the
+  same way) so the panel can read and write N.
 - One element per visible thing; do not wrap everything in anonymous `div`s. The editor addresses an
   element by its position in the source, so stable, plain markup makes every later edit precise.
 - Interactivity: an ordinary `<script>` at the end of `<body>`, only on boards marked `is_interactive`.
 - Navigation between boards: `<a href="Shipping.html">` (a path relative to this board). In Play and
   Present it moves to that board, so a flow made of links is a clickable prototype.
 - No `<iframe>`, `<object>` or `<embed>`; no network except Google Fonts and the artifact's own files.
+
+### Written for the editor
+
+The operator selects an element on the board and changes it in a panel (size, layout, fill, radius,
+border, type, shadow), edits its words in place, reorders, duplicates, wraps and deletes elements in a
+layers list. Each change is a splice of **your source text** at that element, saved as a new version
+by the operator. Write so that those edits land well:
+
+- **Every element the operator might restyle carries its own `style`**: its size, padding, background,
+  radius, border, colour and type. A value that reaches an element only through a head rule or by
+  inheritance shows in the panel, but changing it there adds a new inline declaration instead of
+  editing yours.
+- **Space siblings with `gap`** on a flex or grid parent, never with margins between them. The panel has
+  one Gap field per container, and a reordered, duplicated or wrapped child keeps the rhythm; margins
+  travel with the element and leave holes.
+- **Flex for rows and columns, grid in the `repeat(N, minmax(0, 1fr))` shape** for anything with
+  columns. A hand-tuned `1fr 360px` works, but the panel replaces it with equal columns the moment the
+  operator changes the count.
+- **Words live in an element of their own**: `<p>`, `<span>`, `<h2>`, `<button>` holding text only.
+  That is what a double click edits. Text mixed with inline elements (`Total <b>€49</b>`) cannot be
+  edited in place; give each part its element (`<span>Total</span> <b>€49</b>`).
+- **The source is the page.** Do not build or rearrange elements from a script: an element a script
+  made has no place in the source, and the editor refuses to touch it. Scripts on interactive boards
+  toggle state (a class, an attribute, `hidden`), they do not write markup.
+- **Valid nesting, every tag closed.** No `<div>` inside `<p>`, no bare text inside `<table>` or `<ul>`.
+  The browser moves such markup when it reads the page; the editor then refuses to move, wrap or delete
+  those elements, because the numbers it addresses them by would shift.
+- The panel writes the shorthands `padding`, `border-radius` and `border`, and `background-color` (or
+  `background` when you wrote a plain colour there). Prefer the same forms.
+- An element hidden from the layers list gets `display: none` and a `data-dae-display` attribute that
+  remembers what it was; leave both as you find them.
+- An element is addressed as `Cart.html#<tid>:<path>`: `tid` is its number in a depth-first walk of
+  `<body>`'s elements from 0, `path` the child indices from `<body>` down (`Cart.html#4:0/1/0`). The
+  operator's messages and comments use these; count in the source as it is **now**, after an
+  `ArtifactRead`, since the operator's own edits are versions too.
 
 ### Tweaks
 
