@@ -822,6 +822,9 @@ GATES: dict[str, object] = {
     # No canvas anywhere: the chat header shows no canvas button. `canvas_stub.py` answers every
     # canvas route for a harness that opens one.
     "/api/canvases": {"scopes": [], "items": []},
+    # No artifact anywhere: a chat offers no Artifacts tab. `artifacts_stub.py` answers every artifact
+    # route, and serves the frames, for a harness that opens one.
+    "/api/artifacts": {"artifacts": []},
     # The board as a host with no task answers it: the chat panel's Overview reads one chat's tasks
     # (`?session=`) under every conversation, and a harness without a board of its own lists none.
     "/api/board": [],
