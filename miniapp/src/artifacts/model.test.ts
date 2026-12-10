@@ -144,7 +144,7 @@ describe("the bridge", () => {
   it("reads only the app's envelope", () => {
     expect(readBridge({ type: "ready" })).toBeNull();
     expect(readBridge("text")).toBeNull();
-    expect(readBridge({ dae: 1, type: "select" })).toBeNull();
+    expect(readBridge({ dae: 1, type: "navigate" })).toBeNull();
     expect(readBridge({ dae: 1, type: "ready", title: "Landing", size: { w: 1280, h: 800 }, tweaks: { "--accent": { editor: "color", default: "#e8251a" }, bad: 3 } })).toEqual({
       type: "ready", title: "Landing", size: { w: 1280, h: 800 }, tweaks: { "--accent": { editor: "color", default: "#e8251a" } },
     });
@@ -152,8 +152,26 @@ describe("the bridge", () => {
     expect(readBridge({ dae: 1, type: "error", message: "boom" })).toEqual({ type: "error", message: "boom", source: "", line: null });
   });
 
+  it("reads what a page says while elements are chosen in it", () => {
+    const element = { tid: 3, path: "0/1/0", tagName: "h1", rect: { x: 8, y: 16, w: 320, h: 48 }, computed: { fontSize: "20px", bad: 3 }, parent: { display: "flex", flexDirection: "column" }, text: "Cart", editable: true };
+    expect(readBridge({ dae: 1, type: "select", ...element, selection: [{ tid: 1, path: "0/1", tagName: "header" }, { tid: 3, path: "0/1/0", tagName: "h1" }, { tid: -1, path: "x" }] })).toEqual({
+      type: "select",
+      pointer: false,
+      items: [{ tid: 1, path: "0/1", tag: "header" }, { tid: 3, path: "0/1/0", tag: "h1" }],
+      live: { tid: 3, path: "0/1/0", tag: "h1", rect: { x: 8, y: 16, w: 320, h: 48 }, computed: { fontSize: "20px" }, parent: { display: "flex", flexDirection: "column" }, text: "Cart", editable: true },
+    });
+    // Nothing chosen is said as a selection of nothing.
+    expect(readBridge({ dae: 1, type: "select", tid: null, path: null, selection: [], pointer: true })).toEqual({ type: "select", items: [], live: null, pointer: true });
+    expect(readBridge({ dae: 1, type: "text", tid: 3, path: "0/1/0", text: "Your cart" })).toEqual({ type: "text", tid: 3, path: "0/1/0", text: "Your cart" });
+    expect(readBridge({ dae: 1, type: "text", tid: 3, path: "../x", text: "Your cart" })).toBeNull();
+    expect(readBridge({ dae: 1, type: "key", key: "z", code: "KeyZ", ctrl: true, shift: false })).toEqual({ type: "key", key: "z", code: "KeyZ", ctrl: true, shift: false, alt: false });
+    expect(readBridge({ dae: 1, type: "wheel", dx: 0, dy: -120, unit: 0, ctrl: true, x: 40, y: "nine" })).toEqual({ type: "wheel", dx: 0, dy: -120, unit: 0, ctrl: true, x: 40, y: 0 });
+  });
+
   it("starts a frame's tweaks at their defaults, under the values set since", () => {
     expect(tweakValues({ "--accent": { editor: "color", default: "#e8251a" }, "--density": { editor: "enum", default: "cozy" } }, { "--density": "compact" })).toEqual({ "--accent": "#e8251a", "--density": "compact" });
+    // A number and a boolean stay what they are: the page gives a range its unit only for a number.
+    expect(tweakValues({ "--radius": { editor: "range", default: 12, unit: "px" }, "--promo": { editor: "boolean", default: true } }, undefined)).toEqual({ "--radius": 12, "--promo": true });
     expect(tweakValues(null, undefined)).toEqual({});
   });
 });

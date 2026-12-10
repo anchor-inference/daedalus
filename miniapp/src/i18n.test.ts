@@ -251,6 +251,12 @@ describe("the keys the code asks for", () => {
       ["memory.history.action.", ["merge", "replace", "edit", "recategorise", "topic"]],
       ["settings.memory.subject.", ["health", "finances", "intimate", "identity_documents", "precise_location"]],
       ["svc.access.", ["local", "key", "public"]],
+      // The design editor names a refused edit, a save's state and a font weight from their values.
+      ["artifacts.edit.notice.", ["merged", "dropped", "failed", "foreign", "load", "stale", "fixed", "reparse", "text", "siblings", "tweaks"]],
+      ["artifacts.edit.save.", ["saved", "saving", "conflict", "error"]],
+      ["artifacts.edit.weight.", ["100", "200", "300", "400", "500", "600", "700", "800", "900"]],
+      ["artifacts.edit.padding.", ["top", "right", "bottom", "left"]],
+      ["artifacts.edit.radius.", ["top-left", "top-right", "bottom-right", "bottom-left"]],
       // An agent link names its state, mode and tools from what the door reports; the state is its
       // conversation's once the invite is spent.
       ["guest.state.", ["waiting", "used", "pending", "open", "closed", "revoked", "expired"]],

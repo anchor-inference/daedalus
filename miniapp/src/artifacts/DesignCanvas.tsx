@@ -8,14 +8,23 @@
 // forty documents to draw specks, so the rest are a plain card with their name until the view comes
 // near. One artboard can be focused to fill the view, and Present walks through them in order over
 // the whole window.
+//
+// The live version can be edited. In Select mode the pages stop taking presses for themselves and
+// say which element the pointer chose instead; the panel beside the canvas edits that element, and
+// every edit is a change to the artboard's source that the editor's hub saves (editor.ts).
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../icons";
 import { plural, t } from "../i18n";
 import { IconButton } from "../ui/primitives";
 import { useLayer } from "../ui/primitives/layers";
-import { ArtifactFrame, useTweakStore, type BridgeError, type BridgeReady, type TweakValues } from "./bridge";
+import { ArtifactFrame, useTweakStore, type BridgeEdit, type BridgeError, type BridgeReady, type FrameHandle, type TweakValues } from "./bridge";
+import { EditorHub, type CanvasMode, type HubEnv, type Notice, type Transport } from "./editor";
+import { EditorPanel } from "./EditorPanel";
+import { WRAP_FLEX } from "./PropertiesTab";
+import { addressOf } from "./source";
+import "./editor.css";
 import {
   STICKY_SIZE, STRIP_H, TITLE_SIZE, boardName, bounds, fitScale, fitView, frameSrc, liveBoards, noteBox, zoomAround,
   type Artboard, type DesignIndex, type DesignNote, type View, type VersionFile,
@@ -34,6 +43,10 @@ function typing(target: EventTarget | null): boolean {
   return !!element && (element.tagName === "INPUT" || element.tagName === "TEXTAREA" || element.tagName === "SELECT" || element.isContentEditable);
 }
 
+/** What the canvas needs to edit the version it shows: how to read and publish an artboard, which
+ *  version that is, and whom to tell. Left out for a version that is only looked at. */
+export type Editing = { transport: Transport; version: number; onPublished: () => void; notify: (notice: Notice) => void };
+
 export type DesignCanvasProps = {
   design: DesignIndex;
   base: string;
@@ -41,10 +54,14 @@ export type DesignCanvasProps = {
   label: string;
   /** A phone or a column as narrow as the chat's panel: less margin around the fit. */
   compact?: boolean;
+  editing?: Editing;
 };
 
-export function DesignCanvas({ design, base, files, label, compact = false }: DesignCanvasProps) {
+const NO_TRANSPORT: Transport = { read: () => Promise.reject(new Error("read only")), publish: () => Promise.reject(new Error("read only")) };
+
+export function DesignCanvas({ design, base, files, label, compact = false, editing }: DesignCanvasProps) {
   const root = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, zoom: 1 });
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -56,6 +73,31 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
   const [present, setPresent] = useState<number | null>(null);
   const [errors, setErrors] = useState<Record<string, BridgeError[]>>({});
   const tweaks = useTweakStore();
+  const [panelOpen, setPanelOpen] = useState(true);
+  const frames = useRef(new Map<string, FrameHandle>());
+  const register = useCallback((path: string, handle: FrameHandle | null) => {
+    if (handle) frames.current.set(path, handle);
+    else frames.current.delete(path);
+  }, []);
+  // The editor's state outlives every render and is not React's: the hub is made once and handed
+  // this render's closures each time.
+  const hubEnv: HubEnv = {
+    transport: editing?.transport ?? NO_TRANSPORT,
+    post: (path, message) => frames.current.get(path)?.post(message),
+    srcOf: (path, list) => frameSrc(base, path, list),
+    published: () => editing?.onPublished(),
+    notify: (notice) => editing?.notify(notice),
+  };
+  const hubRef = useRef<EditorHub | null>(null);
+  if (!hubRef.current) hubRef.current = new EditorHub(hubEnv);
+  else hubRef.current.setEnv(hubEnv);
+  const hub = hubRef.current;
+  useSyncExternalStore(hub.subscribe, hub.snapshot);
+  const mode: CanvasMode = editing ? hub.mode : "view";
+  const version = editing?.version ?? 0;
+  useEffect(() => hub.sync(files, version), [files, hub, version]);
+  // What is unsaved when the view goes is saved on the way out.
+  useEffect(() => () => { void hub.flush(); }, [hub]);
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, Point>());
   const fittedFor = useRef<string | null>(null);
@@ -115,6 +157,14 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
     setView((current) => zoomAround(current, factor, px, py));
   }, []);
 
+  // A mouse wheel arrives in whole notches with nothing sideways and zooms; a trackpad's two
+  // fingers arrive as small mixed deltas and pan, and its pinch arrives with ctrlKey and zooms.
+  const wheel = useCallback((deltaX: number, deltaY: number, unit: number, chord: boolean, clientX: number, clientY: number) => {
+    const notch = unit === 1 || (Math.abs(deltaX) < 0.5 && Math.abs(deltaY) >= 50 && Number.isInteger(deltaY));
+    if (chord || notch) zoomBy(Math.exp(-deltaY * (unit === 1 ? 0.05 : 0.0022)), clientX, clientY);
+    else setView((current) => ({ ...current, x: current.x - deltaX, y: current.y - deltaY }));
+  }, [zoomBy]);
+
   // Our own wheel listener, not React's passive one: a zoom that also scrolled the page behind would jump.
   useEffect(() => {
     const element = root.current;
@@ -122,19 +172,11 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
     const onWheel = (event: WheelEvent) => {
       if ((event.target as HTMLElement).closest?.("[data-ui]")) return;
       event.preventDefault();
-      // A mouse wheel arrives in whole notches with nothing sideways and zooms; a trackpad's two
-      // fingers arrive as small mixed deltas and pan, and its pinch arrives with ctrlKey and zooms.
-      const notch = event.deltaMode === 1 || (Math.abs(event.deltaX) < 0.5 && Math.abs(event.deltaY) >= 50 && Number.isInteger(event.deltaY));
-      if (event.ctrlKey || event.metaKey || notch) {
-        const scale = event.deltaMode === 1 ? 0.05 : 0.0022;
-        zoomBy(Math.exp(-event.deltaY * scale), event.clientX, event.clientY);
-      } else {
-        setView((current) => ({ ...current, x: current.x - event.deltaX, y: current.y - event.deltaY }));
-      }
+      wheel(event.deltaX, event.deltaY, event.deltaMode, event.ctrlKey || event.metaKey, event.clientX, event.clientY);
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, [zoomBy]);
+  }, [wheel]);
 
   const order = boards;
   const startPresent = useCallback((from?: string | null) => {
@@ -143,6 +185,32 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
     setFocus(null);
     setPresent(Math.max(0, at));
   }, []);
+
+  // The editor's keys, by the key's place on the keyboard so they are the same in any layout. They
+  // come from the window and, while a page being pointed at has the focus, from that page, which
+  // hands them over. True when the key was the editor's.
+  const editorKey = useCallback((key: string, code: string, chord: boolean, shift: boolean): boolean => {
+    if (!editing) return false;
+    if (!chord && code === "KeyV") { hub.setMode("select"); return true; }
+    if (!chord && code === "KeyH") { hub.setMode("view"); return true; }
+    if (hub.mode !== "select") return false;
+    if (chord && code === "KeyZ") { if (shift) hub.redo(); else hub.undo(); return true; }
+    if (chord && code === "KeyY") { hub.redo(); return true; }
+    if (chord && code === "KeyS") { void hub.flush(); return true; }
+    if (!hub.selection) return false;
+    if (key === "Delete" || key === "Backspace") { hub.edit((targets) => ({ kind: "remove", targets })); return true; }
+    if (chord && code === "KeyD") { hub.edit((targets) => ({ kind: "duplicate", targets })); return true; }
+    if (chord && code === "KeyG") { hub.edit((targets) => ({ kind: "wrap", targets, css: WRAP_FLEX })); return true; }
+    if (key === "Escape") {
+      // Out one level: the element around the chosen one, and nothing once there is none.
+      const chosen = hub.chosen();
+      const last = chosen[chosen.length - 1];
+      const above = last && last.parent !== null ? hub.editor(hub.selection.board)?.doc?.elements[last.parent] : null;
+      hub.select(hub.selection.board, above ? [addressOf(above)] : []);
+      return true;
+    }
+    return false;
+  }, [editing, hub]);
 
   // The canvas's keys, heard on the window while the focus is on the canvas or on nothing in
   // particular: a frame that has the focus keeps its keys to itself, as it must.
@@ -153,6 +221,12 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
       // canvas's again, and the same Escape went on to clear the artboard the layer had just chosen.
       if (event.defaultPrevented || focus !== null || present !== null || typing(event.target)) return;
       const active = document.activeElement;
+      // The panel's buttons are the canvas's too: Undo right after a press on one of them must work.
+      if (active && active !== document.body && !wrap.current?.contains(active)) return;
+      if (editorKey(event.key, event.code, event.ctrlKey || event.metaKey, event.shiftKey)) {
+        event.preventDefault();
+        return;
+      }
       if (active && active !== document.body && !root.current?.contains(active)) return;
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
@@ -174,7 +248,36 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fit, focus, present, selected, startPresent, zoomBy]);
+  }, [editorKey, fit, focus, present, selected, startPresent, zoomBy]);
+
+  // In Select mode the panel is about the artboard that is chosen; choosing none lets its elements go.
+  useEffect(() => {
+    if (mode === "select") hub.activate(selected);
+  }, [hub, mode, selected]);
+
+  const onEdit = useCallback((path: string, message: BridgeEdit) => {
+    if (message.type === "select") {
+      hub.frameSelected(path, message.items, message.live);
+      setSelected(path);
+      if (message.items.length) setPanelOpen(true);
+      // The press landed in the page, which does not take the focus while it is being pointed at: the
+      // canvas takes it, so a field of the panel that was being typed into is finished and the
+      // editor's keys (Delete, Undo) are heard next. Not from a page that has the focus already: it
+      // took it to edit words in place (the second press of that double click is this message), and
+      // taking it back would end the edit before a letter was typed; its keys are handed over anyway.
+      if (message.pointer && !(document.activeElement instanceof HTMLIFrameElement)) root.current?.focus({ preventScroll: true });
+    } else if (message.type === "text") {
+      hub.apply(path, { kind: "text", target: { tid: message.tid, path: message.path }, text: message.text });
+    } else if (message.type === "key") {
+      editorKey(message.key, message.code, message.ctrl, message.shift);
+    } else if (message.type === "wheel") {
+      const board = boardsRef.current.find((item) => item.path === path);
+      const rect = root.current?.getBoundingClientRect();
+      if (!board || !rect) return;
+      const at = viewRef.current;
+      wheel(message.dx, message.dy, message.unit, message.ctrl, rect.left + at.x + (board.x + message.x) * at.zoom, rect.top + at.y + (board.y + message.y) * at.zoom);
+    }
+  }, [editorKey, hub, wheel]);
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
@@ -262,7 +365,10 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
   const live = useMemo(() => liveBoards(boards, view, size.width, size.height), [boards, view, size]);
 
   const learn = tweaks.learn;
-  const onReady = useCallback((path: string, message: BridgeReady) => learn(path, message.tweaks), [learn]);
+  const onReady = useCallback((path: string, message: BridgeReady) => {
+    learn(path, message.tweaks);
+    hub.frameReady(path);
+  }, [hub, learn]);
   const onError = useCallback((src: string, message: BridgeError) => {
     setErrors((current) => ({ ...current, [src]: [...(current[src] ?? []), message].slice(-20) }));
   }, []);
@@ -277,11 +383,18 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
   const focusAt = focusBoard ? focusList.indexOf(focusBoard) : -1;
   const presented = present !== null ? order[present] ?? null : null;
 
+  const accent = useMemo(() => (typeof window === "undefined" ? "" : getComputedStyle(document.documentElement).getPropertyValue("--primary").trim()), []);
+  const activeEditor = hub.editor(hub.active);
+  const saveState = hub.saveState();
+  const elsewhere = hub.selection?.board ?? null;
+  const showPanel = mode === "select" && panelOpen && focus === null;
+
   return (
-    <div className="af-canvas-wrap">
+    <div ref={wrap} className={`af-canvas-wrap ${compact ? "stacked" : ""}`}>
+     <div className="af-canvas-area">
       <div
         ref={root}
-        className={`af-canvas ${panning ? "panning" : ""}`}
+        className={`af-canvas ${panning ? "panning" : ""} mode-${mode}`}
         style={surface}
         tabIndex={0}
         role="application"
@@ -296,7 +409,9 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
         <div className="af-world" style={world}>
           {notes.map((note) => <Note key={note.id} note={note} />)}
           {boards.map((board) => {
-            const src = sources.get(board.path) ?? "";
+            // The frame's address is the hub's to say while the artboard is being edited: a page that
+            // already shows the operator's change does not load again for the version that saved it.
+            const src = hub.srcFor(board.path, sources.get(board.path) ?? "");
             return (
               <Board
                 key={board.path}
@@ -305,8 +420,14 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
                 selected={selected === board.path}
                 values={tweaks.values[board.path]}
                 labelSize={live.has(board.path) ? 0 : Math.min(board.h / 4, 14 / view.zoom)}
+                mode={mode}
+                zoom={mode === "select" ? view.zoom : 1}
+                accent={accent}
+                dim={elsewhere !== null && elsewhere !== board.path}
+                register={register}
                 onReady={onReady}
                 onError={onError}
+                onEdit={onEdit}
               />
             );
           })}
@@ -320,7 +441,7 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
             const src = sources.get(board.path) ?? "";
             const failed = errors[src] ?? [];
             return (
-              <div key={board.path} className={`af-strip ${selected === board.path ? "selected" : ""}`} data-board={board.path} style={{ left, top, width }}>
+              <div key={board.path} className={`af-strip ${selected === board.path ? "selected" : ""} ${elsewhere !== null && elsewhere !== board.path ? "dim" : ""}`} data-board={board.path} style={{ left, top, width }}>
                 <span className="af-strip-name">{boardName(board)}</span>
                 {failed.length > 0 && (
                   <span className="af-strip-error" role="img" aria-label={plural("artifacts.errors", failed.length)} title={failed.map((item) => item.message).join("\n")}>
@@ -348,6 +469,27 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
         <span className="af-tools-gap" />
         <IconButton icon="play" size={28} label={t("artifacts.present")} kbd="Ctrl+Enter" onClick={() => startPresent(selected)} disabled={!boards.length} />
       </div>
+      {editing && (
+        <div className="af-modes" data-ui="" role="toolbar" aria-label={t("artifacts.edit.modes")}>
+          <IconButton icon="hand" size={28} pressed={mode === "view"} label={t("artifacts.edit.mode.view")} kbd="H" onClick={() => hub.setMode("view")} />
+          <IconButton icon="cursor" size={28} pressed={mode === "select"} label={t("artifacts.edit.mode.select")} kbd="V" onClick={() => hub.setMode("select")} />
+          <IconButton icon="chat" size={28} disabled label={t("artifacts.edit.mode.comment")} />
+          {mode === "select" && (
+            <>
+              <span className="af-tools-gap" />
+              <IconButton icon="undo" size={28} disabled={!activeEditor?.canUndo} label={t("artifacts.edit.undo")} kbd="Ctrl+Z" onClick={() => hub.undo()} />
+              <IconButton icon="redo" size={28} disabled={!activeEditor?.canRedo} label={t("artifacts.edit.redo")} kbd="Ctrl+Shift+Z" onClick={() => hub.redo()} />
+              <IconButton icon="panel" size={28} pressed={panelOpen} label={t("artifacts.edit.panel")} onClick={() => setPanelOpen((open) => !open)} />
+              {activeEditor && (
+                <span className={`af-save ${saveState}`} role="status" data-state={saveState}>
+                  <span className="af-save-dot" aria-hidden="true" />
+                  <span className="af-save-word">{t(`artifacts.edit.save.${saveState}`)}</span>
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {focusBoard && (
         <Stage
           variant="focus"
@@ -380,6 +522,8 @@ export function DesignCanvas({ design, base, files, label, compact = false }: De
         />,
         document.body,
       )}
+     </div>
+      {showPanel && <EditorPanel hub={hub} store={tweaks} sheet={compact} readOnlyCode={compact} onClose={() => setPanelOpen(false)} />}
     </div>
   );
 }
@@ -392,8 +536,15 @@ type BoardProps = {
   values: TweakValues | undefined;
   /** The placeholder's name size in canvas units, so it reads at about the same size at any zoom. */
   labelSize: number;
+  mode: CanvasMode;
+  zoom: number;
+  accent: string;
+  /** An element of another artboard is chosen: this one steps back. */
+  dim: boolean;
+  register: (path: string, handle: FrameHandle | null) => void;
   onReady: (path: string, message: BridgeReady) => void;
   onError: (src: string, message: BridgeError) => void;
+  onEdit: (path: string, message: BridgeEdit) => void;
 };
 
 /** How long a chosen artboard keeps its shield: the second press of a double click lands on the
@@ -401,9 +552,11 @@ type BoardProps = {
 const SHIELD_LINGER_MS = 400;
 
 /** One artboard. Until it is chosen, a clear shield lies over its page, so a drag across it pans the
- *  canvas and a double click focuses it; once chosen, the page takes the pointer. */
-const Board = memo(function Board({ board, src, selected, values, labelSize, onReady, onError }: BoardProps) {
+ *  canvas and a double click focuses it; once chosen, the page takes the pointer. In Select mode
+ *  no artboard has a shield: every page answers the pointer by saying which element it is on. */
+const Board = memo(function Board({ board, src, selected, values, labelSize, mode, zoom, accent, dim, register, onReady, onError, onEdit }: BoardProps) {
   const [open, setOpen] = useState(false);
+  const handle = useCallback((frame: FrameHandle | null) => register(board.path, frame), [board.path, register]);
   useEffect(() => {
     if (!selected) {
       setOpen(false);
@@ -414,9 +567,14 @@ const Board = memo(function Board({ board, src, selected, values, labelSize, onR
   }, [selected]);
   const style: CSSProperties = { left: board.x, top: board.y, width: board.w, height: board.h, borderRadius: board.radius || undefined };
   return (
-    <div className={`af-board ${selected ? "selected" : ""} ${src ? "live" : "waiting"}`} data-board={board.path} style={style}>
+    <div className={`af-board ${selected ? "selected" : ""} ${src ? "live" : "waiting"} ${dim ? "dim" : ""}`} data-board={board.path} style={style}>
       {src ? (
         <ArtifactFrame
+          ref={handle}
+          mode={mode}
+          zoom={zoom}
+          accent={accent}
+          onEdit={(message) => onEdit(board.path, message)}
           src={src}
           title={boardName(board)}
           width={board.w}
@@ -429,7 +587,7 @@ const Board = memo(function Board({ board, src, selected, values, labelSize, onR
       ) : (
         <div className="af-board-wait" style={{ fontSize: labelSize || undefined }}><span>{boardName(board)}</span></div>
       )}
-      {!open && <div className="af-board-shield" />}
+      {!open && !(mode === "select" && src) && <div className="af-board-shield" />}
     </div>
   );
 });
