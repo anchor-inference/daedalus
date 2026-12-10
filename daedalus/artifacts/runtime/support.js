@@ -4,9 +4,10 @@
 //
 // It runs inside the page's sandbox (an opaque origin, no cookies) and talks to the app around it
 // by postMessage, in envelopes of `{dae: 1, type, ...}`. It says only what the page itself shows:
-// that it is ready (its title, size and declared tweaks), and what it threw. It takes from the app
-// only tweak values, the viewing mode and a request to get ready for a capture, and only from the
-// frame's own parent window.
+// that it is ready (its title, size and declared tweaks), what it threw and, while the app is in a
+// mode that points at elements, which element the pointer chose. It takes from the app tweak
+// values, the viewing mode, a request to get ready for a capture and the editor's changes to the
+// elements it chose, and only from the frame's own parent window.
 //
 // Messages are posted to any origin: the page cannot know the app's origin from inside an opaque
 // one, and nothing sent here is a secret. The app trusts a message only when its source is the
@@ -88,9 +89,439 @@
     }
   };
 
-  // The viewing mode the app is in. This first runtime only records it; selection and comments
-  // build on it.
+  // The viewing mode the app is in. `view` and `play` leave the page entirely to itself. In `select`
+  // (and `comment`, which points at elements the same way) the pointer chooses elements instead of
+  // pressing them; everything below that listens for a pointer or a key asks `pointing()` first, so
+  // a page being viewed or played keeps every key and click it has.
   let mode = "view";
+  const pointing = () => mode === "select" || mode === "comment";
+
+  // Element addresses. The app reads the page's source with an HTML parser and numbers the elements
+  // under <body> depth first, elements only: `tid` is that number and `path` the child indices from
+  // <body> down. The same numbers are counted here on the live document, so both sides name the
+  // same element as long as the page's own script has not rebuilt it; the app checks that the two
+  // agree with the tag it finds there and treats a mismatch as a stale copy. What this runtime draws
+  // over the page lives outside <body>, so it is never counted.
+  const everyElement = () => (document.body ? Array.from(document.body.querySelectorAll("*")) : []);
+  const pathOf = (element) => {
+    const parts = [];
+    let node = element;
+    while (node && node !== document.body) {
+      const above = node.parentElement;
+      if (!above) return null;
+      parts.unshift(Array.prototype.indexOf.call(above.children, node));
+      node = above;
+    }
+    return node === document.body ? parts.join("/") : null;
+  };
+  const addressOf = (element, all) => {
+    const path = pathOf(element);
+    if (path === null) return null;
+    const tid = (all || everyElement()).indexOf(element);
+    return tid < 0 ? null : { tid, path };
+  };
+  const resolve = (tid, path, all) => {
+    const element = (all || everyElement())[tid];
+    return element && pathOf(element) === path ? element : null;
+  };
+  window.__daeAddress = { of: (element) => addressOf(element), resolve: (tid, path) => resolve(tid, path) };
+
+  // What the properties panel shows of an element: the resolved value of each property it edits.
+  const COMPUTED = [
+    "display", "position", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight", "left", "top", "right", "bottom",
+    "flexDirection", "flexWrap", "flexGrow", "alignSelf", "rowGap", "columnGap", "alignItems", "justifyContent",
+    "gridTemplateColumns", "gridTemplateRows", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+    "marginTop", "marginRight", "marginBottom", "marginLeft", "backgroundColor", "backgroundImage", "opacity",
+    "borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius",
+    "borderTopWidth", "borderTopStyle", "borderTopColor", "fontFamily", "fontWeight", "fontSize", "lineHeight",
+    "letterSpacing", "color", "textAlign", "boxShadow", "filter", "overflow",
+  ];
+  const boxOf = (element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+  };
+  const describe = (element, all) => {
+    const address = addressOf(element, all);
+    if (!address) return null;
+    const style = getComputedStyle(element);
+    const computed = {};
+    for (const name of COMPUTED) computed[name] = style[name];
+    const above = element.parentElement;
+    const aboveStyle = above ? getComputedStyle(above) : null;
+    return {
+      ...address,
+      tagName: element.localName,
+      rect: boxOf(element),
+      computed,
+      parent: aboveStyle ? { display: aboveStyle.display, flexDirection: aboveStyle.flexDirection } : null,
+      text: (element.textContent || "").trim().slice(0, 200),
+      editable: canEdit(element),
+    };
+  };
+
+  // The chosen elements (the one chosen last is the one the panel shows), the one under the
+  // pointer, and the one whose words are being typed.
+  let chosen = [];
+  let hovered = null;
+  let editing = null;
+  let accent = "#6d5efc";
+  let zoom = 1;
+
+  // The outlines are drawn here, inside the page, because only the page knows where its elements
+  // are; they sit in one layer beside <body>, marked as the editor's so a capture leaves them out.
+  let layer = null;
+  let hoverBox = null;
+  let tag = null;
+  const TAG_H = 17;
+  const chosenBoxes = [];
+  const outline = () => {
+    const box = document.createElement("div");
+    box.style.cssText = "position:fixed;box-sizing:border-box;pointer-events:none;display:none";
+    layer.appendChild(box);
+    return box;
+  };
+  const ensureLayer = () => {
+    if (layer && layer.isConnected) return;
+    layer = document.createElement("div");
+    layer.setAttribute("data-dae-chrome", "");
+    layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden";
+    document.documentElement.appendChild(layer);
+    hoverBox = outline();
+    tag = document.createElement("div");
+    tag.style.cssText = `position:fixed;pointer-events:none;display:none;white-space:nowrap;color:#fff;font:500 11px system-ui,sans-serif;height:${TAG_H}px;line-height:${TAG_H}px;padding:0 5px;border-radius:3px;transform-origin:0 100%`;
+    layer.appendChild(tag);
+    chosenBoxes.length = 0;
+  };
+  const place = (box, element, width, soft) => {
+    const rect = element.getBoundingClientRect();
+    box.style.display = "block";
+    box.style.left = `${rect.left}px`;
+    box.style.top = `${rect.top}px`;
+    box.style.width = `${rect.width}px`;
+    box.style.height = `${rect.height}px`;
+    box.style.outline = `${width}px solid ${accent}`;
+    box.style.outlineOffset = `${-width}px`;
+    box.style.opacity = soft ? "0.55" : "1";
+    return rect;
+  };
+  const draw = () => {
+    if (!layer && !pointing()) return;
+    ensureLayer();
+    chosen = chosen.filter((element) => element.isConnected);
+    if (hovered && !hovered.isConnected) hovered = null;
+    // The canvas shows the page under a scale; the lines are drawn that much thicker so they stay
+    // about two pixels on the screen at any zoom.
+    const unit = 1 / Math.max(0.05, zoom);
+    const showHover = pointing() && hovered && !editing && !chosen.includes(hovered);
+    if (showHover) place(hoverBox, hovered, Math.max(1, unit), true);
+    else hoverBox.style.display = "none";
+    while (chosenBoxes.length < chosen.length) chosenBoxes.push(outline());
+    chosenBoxes.forEach((box, index) => {
+      if (pointing() && chosen[index]) place(box, chosen[index], Math.max(1, 2 * unit), false);
+      else box.style.display = "none";
+    });
+    const named = showHover ? hovered : pointing() && !editing ? chosen[chosen.length - 1] : null;
+    if (named) {
+      const rect = named.getBoundingClientRect();
+      tag.textContent = `${named.localName} ${Math.round(rect.width)}×${Math.round(rect.height)}`;
+      tag.style.display = "block";
+      tag.style.background = accent;
+      tag.style.transform = `scale(${unit})`;
+      tag.style.left = `${Math.max(0, rect.left)}px`;
+      // Above the element, or just inside its top when there is no room above.
+      const above = rect.top - TAG_H * unit >= 0;
+      tag.style.top = `${above ? rect.top - TAG_H : rect.top - TAG_H + TAG_H * unit}px`;
+      tag.style.opacity = showHover ? "0.75" : "1";
+    } else tag.style.display = "none";
+  };
+
+  let reporting = false;
+  // `pointer` marks a choice the operator made here, in the page, apart from one the app asked for
+  // or an echo after a change: the app takes the keyboard to its canvas only for the first.
+  const report = (pointer) => {
+    chosen = chosen.filter((element) => element.isConnected);
+    const primary = chosen[chosen.length - 1];
+    if (!primary) {
+      send({ type: "select", tid: null, path: null, selection: [], pointer: !!pointer });
+      return;
+    }
+    const all = everyElement();
+    const described = describe(primary, all);
+    if (!described) return;
+    const selection = chosen.map((element) => {
+      const address = addressOf(element, all);
+      return address ? { ...address, tagName: element.localName, rect: boxOf(element) } : null;
+    }).filter(Boolean);
+    send({ type: "select", ...described, selection, pointer: !!pointer });
+  };
+  // After a change to a chosen element the app is told its new values, once per frame however many
+  // changes arrived (a value being dragged sends one every pointer move).
+  const reportSoon = () => {
+    if (reporting) return;
+    reporting = true;
+    requestAnimationFrame(() => {
+      reporting = false;
+      draw();
+      if (chosen.length) report();
+    });
+  };
+
+  // Which element a press means: the deepest one under the pointer, with a drawing taken whole (a
+  // press on one stroke of an icon means the icon).
+  const pick = (target) => {
+    let element = target instanceof Element ? target : null;
+    if (!element || !document.body || element === document.body || !document.body.contains(element)) return null;
+    while (element.ownerSVGElement) element = element.ownerSVGElement;
+    return element;
+  };
+
+  // Words are edited where they stand: only in an element that holds nothing but text, since that
+  // is what the app can write back as one span of the source.
+  const NO_TEXT = ["script", "style", "textarea", "select", "option", "input", "img", "svg", "br", "hr", "iframe", "video", "audio", "canvas"];
+  const canEdit = (element) => element.children.length === 0 && !NO_TEXT.includes(element.localName) && !(element instanceof SVGElement);
+  const finishEdit = (keep) => {
+    const current = editing;
+    if (!current) return;
+    editing = null;
+    const { element, before, attribute } = current;
+    element.removeEventListener("blur", current.onBlur);
+    const text = (element.textContent || "").replace(/\n+$/, "");
+    if (attribute === null) element.removeAttribute("contenteditable");
+    else element.setAttribute("contenteditable", attribute);
+    document.documentElement.removeAttribute("data-dae-editing");
+    if (!keep || text === before) element.textContent = before;
+    else {
+      // The browser may have left a <br> of its own in the element; the source gets text only.
+      element.textContent = text;
+      const address = addressOf(element);
+      if (address) send({ type: "text", ...address, text });
+    }
+    try { getSelection().removeAllRanges(); } catch (_) {}
+    draw();
+    report();
+  };
+  const startEdit = (element) => {
+    if (editing || !canEdit(element)) return;
+    const onBlur = () => finishEdit(true);
+    editing = { element, before: element.textContent || "", attribute: element.getAttribute("contenteditable"), onBlur };
+    element.setAttribute("contenteditable", "plaintext-only");
+    if (element.contentEditable !== "plaintext-only") element.setAttribute("contenteditable", "true");
+    document.documentElement.setAttribute("data-dae-editing", "");
+    element.addEventListener("blur", onBlur);
+    element.focus();
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch (_) {}
+    chosen = [element];
+    draw();
+  };
+
+  const insideEdit = (target) => !!editing && target instanceof Node && editing.element.contains(target);
+  const quiet = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const choose = (target, add) => {
+    const element = pick(target);
+    if (!element) chosen = [];
+    else if (add) chosen = chosen.includes(element) ? chosen.filter((item) => item !== element) : [...chosen, element];
+    else chosen = [element];
+    draw();
+    report(true);
+  };
+  // A finger's press is told apart from a drag here, because the browser makes no click of a touch
+  // whose pointerdown was refused its default: where it went down, and what the last tap chose.
+  let touch = null;
+  let lastTap = { at: 0, element: null };
+  let tapped = 0;
+  const onPress = (event) => {
+    if (!pointing()) return;
+    if (insideEdit(event.target)) return;
+    // The page's own handlers do not hear a press that chooses; without the default there is no
+    // focus, no text selection and no drag either.
+    quiet(event);
+    if (editing) finishEdit(true);
+    if (event.type === "pointerdown" && event.pointerType !== "mouse") touch = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  };
+  addEventListener("pointerdown", onPress, true);
+  addEventListener("mousedown", onPress, true);
+  addEventListener("pointerup", (event) => {
+    if (!pointing() || insideEdit(event.target)) return;
+    event.stopPropagation();
+    const down = touch;
+    touch = null;
+    if (!down || down.id !== event.pointerId || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 8) return;
+    const element = pick(event.target);
+    const now = Date.now();
+    tapped = now;
+    // A second tap on the same element soon after the first is a finger's double click.
+    if (mode === "select" && element && lastTap.element === element && now - lastTap.at < 400) {
+      lastTap = { at: 0, element: null };
+      startEdit(element);
+      return;
+    }
+    lastTap = { at: now, element };
+    choose(event.target, false);
+  }, true);
+  addEventListener("pointercancel", () => { touch = null; }, true);
+  addEventListener("mouseup", (event) => { if (pointing() && !insideEdit(event.target)) event.stopPropagation(); }, true);
+  addEventListener("click", (event) => {
+    if (!pointing() || insideEdit(event.target)) return;
+    quiet(event);
+    // A browser that does make a click of that touch has had it answered already.
+    if (Date.now() - tapped < 500) return;
+    choose(event.target, event.shiftKey);
+  }, true);
+  addEventListener("dblclick", (event) => {
+    if (mode !== "select" || insideEdit(event.target)) return;
+    quiet(event);
+    const element = pick(event.target);
+    if (element) startEdit(element);
+  }, true);
+  for (const name of ["auxclick", "submit", "dragstart"]) {
+    addEventListener(name, (event) => { if (pointing() && !insideEdit(event.target)) quiet(event); }, true);
+  }
+  addEventListener("pointermove", (event) => {
+    if (!pointing() || editing) return;
+    const element = pick(event.target);
+    if (element === hovered) return;
+    hovered = element;
+    draw();
+  }, true);
+  document.documentElement.addEventListener("mouseleave", () => {
+    if (!hovered) return;
+    hovered = null;
+    draw();
+  });
+  // The keys an editor needs reach the app, which has no other way to hear them while the frame has
+  // the focus. Only while pointing: a page being viewed or played keeps every key.
+  // Letters by their place on the keyboard, so they are the same keys in any layout.
+  const EDITOR_KEYS = ["Delete", "Backspace"];
+  const EDITOR_CODES = ["KeyV", "KeyH"];
+  const EDITOR_CHORDS = ["KeyZ", "KeyY", "KeyD", "KeyG", "KeyS"];
+  addEventListener("keydown", (event) => {
+    if (!pointing()) return;
+    if (editing) {
+      event.stopPropagation();
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        finishEdit(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finishEdit(false);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      quiet(event);
+      const primary = chosen[chosen.length - 1];
+      const above = primary ? primary.parentElement : null;
+      chosen = above && above !== document.body && document.body.contains(above) ? [above] : [];
+      draw();
+      report(true);
+      return;
+    }
+    const chord = event.ctrlKey || event.metaKey;
+    const ours = chord ? EDITOR_CHORDS.includes(event.code) : !event.altKey && (EDITOR_KEYS.includes(event.key) || EDITOR_CODES.includes(event.code));
+    if (!ours) return;
+    quiet(event);
+    send({ type: "key", key: event.key, code: event.code, ctrl: chord, shift: event.shiftKey, alt: event.altKey });
+  }, true);
+  // The wheel over a page being pointed at is the canvas's: it pans and zooms the canvas, as it
+  // does everywhere else on it.
+  addEventListener("wheel", (event) => {
+    if (!pointing()) return;
+    event.preventDefault();
+    send({ type: "wheel", dx: event.deltaX, dy: event.deltaY, unit: event.deltaMode, ctrl: event.ctrlKey || event.metaKey, x: event.clientX, y: event.clientY });
+  }, { capture: true, passive: false });
+  // Where the chosen elements are now, after the page scrolled or changed size, so whatever the app
+  // draws for them can follow.
+  let moving = false;
+  const moved = () => {
+    if (!layer || moving) return;
+    moving = true;
+    requestAnimationFrame(() => {
+      moving = false;
+      draw();
+      if (!pointing() || !chosen.length) return;
+      const all = everyElement();
+      send({ type: "rect", items: chosen.map((element) => ({ ...addressOf(element, all), rect: boxOf(element) })).filter((item) => item.path !== undefined) });
+    });
+  };
+  addEventListener("scroll", moved, { capture: true, passive: true });
+  addEventListener("resize", moved);
+  addEventListener("blur", () => finishEdit(true));
+
+  const enterMode = (next) => {
+    mode = next;
+    const root = document.documentElement;
+    root.setAttribute("data-dae-mode", mode);
+    if (pointing() && !document.getElementById("dae-mode-style")) {
+      const style = document.createElement("style");
+      style.id = "dae-mode-style";
+      style.textContent = "html[data-dae-mode=select] *,html[data-dae-mode=comment] *{cursor:default!important;-webkit-user-select:none!important;user-select:none!important}"
+        + "html[data-dae-editing] [contenteditable]{cursor:text!important;-webkit-user-select:text!important;user-select:text!important;outline:none!important}";
+      (document.head || root).appendChild(style);
+    }
+    if (!pointing()) {
+      finishEdit(true);
+      chosen = [];
+      hovered = null;
+    }
+    draw();
+  };
+
+  // The editor's changes, made to the live document so the page shows them at once. The app makes
+  // the same change to the source; every element is found by its address before anything moves, so
+  // the numbers mean what they meant when the app wrote them.
+  const setStyle = (element, data) => {
+    if (typeof data.css === "string") {
+      if (data.css) element.setAttribute("style", data.css);
+      else element.removeAttribute("style");
+      return;
+    }
+    for (const [name, value] of Object.entries(data.style || {})) {
+      if (value === null || value === "") element.style.removeProperty(name);
+      else {
+        const text = String(value);
+        const important = /\s*!\s*important\s*$/i.test(text);
+        element.style.setProperty(name, text.replace(/\s*!\s*important\s*$/i, ""), important ? "important" : "");
+      }
+    }
+  };
+  const changeDocument = (data) => {
+    const all = everyElement();
+    const found = (item) => resolve(item.tid, item.path, all);
+    if (data.op === "attr" || data.op === "text" || data.op === "move") {
+      const element = found(data);
+      if (!element) return;
+      if (data.op === "attr") {
+        if (data.value === null || data.value === undefined) element.removeAttribute(data.name);
+        else element.setAttribute(data.name, String(data.value));
+      } else if (data.op === "text") {
+        if (element.textContent !== data.text) element.textContent = String(data.text);
+      } else {
+        const above = element.parentElement;
+        if (!above) return;
+        above.removeChild(element);
+        above.insertBefore(element, above.children[data.index] || null);
+      }
+      return;
+    }
+    const elements = (data.items || []).map(found).filter(Boolean);
+    if (data.op === "remove") for (const element of elements) element.remove();
+    else if (data.op === "duplicate") for (const element of elements) element.after(element.cloneNode(true));
+    else if (data.op === "wrap" && elements.length) {
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("style", String(data.css || ""));
+      elements[0].before(wrapper);
+      for (const element of elements) wrapper.appendChild(element);
+    }
+  };
 
   // Capture: the page is about to become a picture, a PDF or an SVG. Whatever the editor draws over
   // it (anything marked `data-dae-chrome`, and the caret and scroll bars, which are the browser's)
@@ -163,8 +594,27 @@
       for (const [name, value] of Object.entries(data.values)) live[name] = value;
       apply();
     } else if (data.type === "mode" && ["view", "select", "comment", "play"].includes(data.mode)) {
-      mode = data.mode;
-      document.documentElement.setAttribute("data-dae-mode", mode);
+      if (typeof data.accent === "string" && /^#[0-9a-fA-F]{3,8}$/.test(data.accent)) accent = data.accent;
+      if (Number.isFinite(data.zoom) && data.zoom > 0) zoom = data.zoom;
+      if (mode === "capture") return;
+      enterMode(data.mode);
+    } else if (data.type === "preview-style") {
+      const element = resolve(data.tid, data.path);
+      if (!element) return;
+      setStyle(element, data);
+      reportSoon();
+    } else if (data.type === "dom") {
+      changeDocument(data);
+      reportSoon();
+    } else if (data.type === "select-set" && Array.isArray(data.items)) {
+      const all = everyElement();
+      chosen = data.items.map((item) => resolve(item.tid, item.path, all)).filter(Boolean);
+      if (data.reveal && chosen.length && chosen[chosen.length - 1].scrollIntoView) chosen[chosen.length - 1].scrollIntoView({ block: "nearest", inline: "nearest" });
+      draw();
+      report();
+    } else if (data.type === "hover") {
+      hovered = data.tid === null || data.tid === undefined ? null : resolve(data.tid, data.path);
+      draw();
     } else if (data.type === "capture") {
       capture().then((report) => send({ type: "captured", ...report }), (failure) => send({ type: "captured", ready: false, message: text(failure) }));
     }
