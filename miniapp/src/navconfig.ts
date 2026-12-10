@@ -14,7 +14,7 @@ import type { Screen } from "./router";
 
 export type Counts = { inbox?: number; changes?: number; services?: number; agents?: number };
 
-export const ICONS: Record<Screen, IconName> = { agents: "bots", companion: "mic", inbox: "inbox", board: "board", terminals: "terminal", harnesses: "wrench", changes: "changes", schedules: "clock", calendar: "calendar", canvas: "grid", services: "globe", memory: "bulb", usage: "chart", health: "check", settings: "settings", orchestration: "compass", atlas: "atlas", browser: "globe", page: "file", primitives: "apps" };
+export const ICONS: Record<Screen, IconName> = { agents: "bots", companion: "mic", inbox: "inbox", board: "board", terminals: "terminal", harnesses: "wrench", changes: "changes", schedules: "clock", calendar: "calendar", canvas: "grid", artifacts: "shapes", services: "globe", memory: "bulb", usage: "chart", health: "check", settings: "settings", orchestration: "compass", atlas: "atlas", browser: "globe", page: "file", primitives: "apps" };
 
 /** A destination's name, in the reader's language. */
 export function screenTitle(s: Screen): string {
@@ -36,7 +36,7 @@ export const PINNED: Screen[] = ["inbox", "board", "calendar", "changes", "termi
 /** Every destination the operator may place, grouped as the More launcher heads them (`nav.group.*`).
  *  The two modes and Settings are not here: they are the sidebar's frame, its head and its foot. */
 export const MENU_GROUPS: { key: string; items: Screen[] }[] = [
-  { key: "work", items: ["companion", "inbox", "board", "calendar", "canvas", "terminals", "harnesses"] },
+  { key: "work", items: ["companion", "inbox", "board", "calendar", "canvas", "artifacts", "terminals", "harnesses"] },
   { key: "autonomy", items: ["changes", "schedules", "services"] },
   { key: "knowledge", items: ["memory"] },
   { key: "observe", items: ["usage", "health"] },

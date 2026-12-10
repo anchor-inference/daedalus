@@ -7,9 +7,9 @@ import { anchorHash, parseAnchor } from "./anchor";
 
 export const BASE = "/app";
 
-export type Screen = "agents" | "companion" | "inbox" | "board" | "terminals" | "harnesses" | "changes" | "schedules" | "calendar" | "canvas" | "services" | "memory" | "usage" | "health" | "settings" | "orchestration" | "atlas" | "browser" | "page" | "primitives";
+export type Screen = "agents" | "companion" | "inbox" | "board" | "terminals" | "harnesses" | "changes" | "schedules" | "calendar" | "canvas" | "artifacts" | "services" | "memory" | "usage" | "health" | "settings" | "orchestration" | "atlas" | "browser" | "page" | "primitives";
 
-export const SCREENS: Screen[] = ["agents", "companion", "inbox", "board", "terminals", "harnesses", "changes", "schedules", "calendar", "canvas", "services", "memory", "usage", "health", "settings"];
+export const SCREENS: Screen[] = ["agents", "companion", "inbox", "board", "terminals", "harnesses", "changes", "schedules", "calendar", "canvas", "artifacts", "services", "memory", "usage", "health", "settings"];
 /** Orchestration is a mode of its own rather than a destination of the menu: the sidebar's mode
  *  menu (the drawer's on a phone) goes there, and so does everything that belongs to it. The primitives page
  *  is reached by its address only: it shows the parts the screens are drawn from. */

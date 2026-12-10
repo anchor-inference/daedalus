@@ -27,6 +27,8 @@ import { KeptFiles, LineFigures, TurnFiles } from "../artifact";
 import { MessageAttachments } from "../attachcards";
 import { lineChange, placeOf, sumLines, turnFiles, turnPages } from "../turnfiles";
 import { PageCards } from "../pagecard";
+import { ArtifactCards } from "../artifacts/ArtifactCard";
+import { listKey as artifactListKey, turnArtifacts, type Artifact } from "../artifacts/model";
 import { ScheduleCard, scheduleCardIds } from "../schedulecard";
 import { openSchedules } from "../schedules/host";
 import type { CanvasItem } from "../canvas/model";
@@ -97,7 +99,7 @@ import { needWords, pipGroup } from "../browser/model";
 import { orchestrationPathOf } from "../mode";
 import { FullResult, ToolResultView } from "../toolresult";
 import { SettingsChangeCard, settingsChangeIds } from "../settingschange";
-import { useQuery } from "../store";
+import { invalidate, useQuery } from "../store";
 import { sentMessageReachedTranscript } from "../pending-message";
 import { Banner } from "../ui/primitives";
 import { IconButton } from "../ui/primitives";
@@ -118,6 +120,7 @@ import { MoveLive, useFolderMove } from "../project/moves";
 import { MoveFolderSheet, movable } from "../project/MoveFolder";
 import { AttachmentsPane, ChangesPane, ContextPane, MemoryPane, UsagePane, changesSummary, spendToday, useChatBoard, useChatChanges } from "../panelpanes";
 import { CanvasPane } from "../canvas/CanvasPane";
+import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { Overview, type OverviewRow, type OverviewStatus, type OverviewUsage } from "../paneloverview";
 import type { DifferenceTarget } from "../overviewfacts";
 import { providerLabel } from "../details";
@@ -237,6 +240,11 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   usePresenceScope({ session: id || undefined });
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const sessionCanvases = useQuery<{ items: CanvasItem[] }>(`/api/canvases?session_id=${encodeURIComponent(id)}`, { pollMs: 15000, staleMs: 0 }).data?.items;
+  // A live link's visitor is not shown the chat's artifacts: they are the operator's, as its canvases are.
+  const artifactsKey = visit ? null : artifactListKey({ session: id });
+  const artifactsAnswer = useQuery<{ artifacts: Artifact[] }>(artifactsKey, { pollMs: 30000, staleMs: 0 }).data;
+  const sessionArtifacts = Array.isArray(artifactsAnswer?.artifacts) ? artifactsAnswer.artifacts : artifactsAnswer ? [] : undefined;
+  useEvent(["artifact.changed"], () => { if (artifactsKey) invalidate(artifactsKey); }, [artifactsKey]);
   // `translating` is the agent's language while the words are with the translator, "" once they are not;
   // `acked` once the host said it has them, after which only its own list keeps them "translating".
   const [sendingMessages, setSendingMessages] = useState<SendingMessage[]>([]);
@@ -372,7 +380,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   // The chat's own board is a tab of an ordinary chat and the main chat; an orchestrator's and a member's
   // Board tab is their project's. A guest's visit, a prompt coach's and a side question's chat have none.
   const boardOffered = !visit && !bare && !embedded && panelContext !== "orchestrator" && panelContext !== "member";
-  const panelTabs = tabsNow.current = tabsFor(panelContext, { approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents" });
+  const panelTabs = tabsNow.current = tabsFor(panelContext, { approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents", artifacts: !!sessionArtifacts?.length || panel.state.tab === "artifacts" });
   // A conversation with another agent that starts, a reply that comes, a message that waits for the operator:
   // the Agents tab opens on that change, once. A phone opens no sheet over the chat for it, as it opens none
   // for a subagent; the approval sits over the composer there and the tab is a tile.
@@ -1973,6 +1981,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(panelTabs.includes("agents") ? [{ id: "agents", icon: "bots" as IconName, label: t("panel.tab.agents"), count: talksWaiting || undefined, attn: guestHeld.length > 0 || agentTalks.some((talk) => talk.held > 0), onSelect: openAgents }] : []),
     ...(hasDetails ? [{ id: "mcp", icon: "plug" as IconName, label: t("session.mcp"), onSelect: () => { setDetailsFocus("mcp"); panel.open("details"); } }] : []),
     ...(sessionCanvases?.length && !visit ? [{ id: "canvas", icon: "grid" as IconName, label: t("session.phone.canvas"), count: sessionCanvases.length, onSelect: () => panel.open("canvas") }] : []),
+    ...(sessionArtifacts?.length ? [{ id: "artifacts", icon: "shapes" as IconName, label: t("panel.tab.artifacts"), count: sessionArtifacts.length, onSelect: () => panel.openArtifact(null) }] : []),
   ] : [];
   const contextPct = detail?.context?.window ? Math.round((100 * detail.context.tokens) / detail.context.window) : null;
   // A chat that is still alone in a project of its own can become a project from its own menu too.
@@ -2128,6 +2137,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(panelTabs.includes("files") ? [{ tab: "files" as PanelTab, name: t("panel.tab.files"), text: detail.workspace_name || detail.project?.name || detail.workspace }] : []),
     ...(panelTabs.includes("notes") ? [{ tab: "notes" as PanelTab, name: t("panel.tab.notes"), text: notesCount ? plural("panel.ov.notes", notesCount) : t("panel.ov.notes.none"), tag: notesCount ? String(notesCount) : undefined }] : []),
     ...(sessionCanvases?.length ? [{ tab: "canvas" as PanelTab, name: t("panel.tab.canvas"), text: sessionCanvases[0].title || t("panel.canvas.untitled"), tag: String(sessionCanvases.length) }] : []),
+    ...(sessionArtifacts?.length ? [{ tab: "artifacts" as PanelTab, name: t("panel.tab.artifacts"), text: sessionArtifacts[0].title || t("artifacts.untitled"), tag: String(sessionArtifacts.length) }] : []),
     ...(detail.context ? [{ tab: "context" as PanelTab, name: t("panel.tab.context"), text: detail.context.window > 0 ? t("strip.context.of", { used: fmtTok(detail.context.tokens), window: fmtTok(detail.context.window) }) : fmtTok(detail.context.tokens), tag: contextPct !== null ? `${contextPct}%` : undefined, tone: contextPct !== null && contextPct >= 80 ? "attn" as const : undefined }] : []),
     ...(usageRow ? [usageRow] : []),
   ].filter((row) => panelTabs.includes(row.tab));
@@ -2138,6 +2148,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(boardOffered && boardFigures.all > 0 ? { board: boardTag } : {}),
     ...(notesCount ? { notes: String(notesCount) } : {}),
     ...(sessionCanvases?.length ? { canvas: String(sessionCanvases.length) } : {}),
+    ...(sessionArtifacts?.length ? { artifacts: String(sessionArtifacts.length) } : {}),
     ...(questionsShown && waiting ? { questions: String(waiting) } : {}),
   };
   // A remote chat names its computer and folder, and says when the computer is not there; a turn held
@@ -2512,6 +2523,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             usage: <UsagePane sessionId={id} detail={detail} provider={provider} providerUsage={providerUsage} />,
             memory: <MemoryPane sessionId={id} />,
             canvas: <CanvasPane canvases={sessionCanvases} open={panel.state.canvas} onOpen={panel.openCanvas} toast={toast} />,
+            artifacts: <ArtifactPane artifacts={sessionArtifacts} open={panel.state.artifact ?? null} onOpen={panel.openArtifact} sessionId={id} projectId={detail.project?.id ?? null} toast={toast} />,
             attachments: <AttachmentsPane sessionId={id} onJump={openMessage} />,
             ...(focus ? {
               board: <ProjectBoard projectId={focus.projectId} toast={toast} embedded />,
@@ -3071,6 +3083,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
       {/* A page the agent showed is drawn as soon as the call returns, not when the turn ends: the
           point of showing it is that the operator can open it while the agent goes on. */}
       <PageCards pages={turnPages(turn.activity)} />
+      <ArtifactCards ids={turnArtifacts(turn.activity)} />
       <SavedToMemory activity={turn.activity} />
       {turn.answer && !live && <MessageActions shown={latest} text={mediaCopyText(answer, turn.media ?? [])} actions={answerActions(answer, turn.answerSeq, asked.action)} more={turnMenu} trail={answeredStamp} />}
       </div>

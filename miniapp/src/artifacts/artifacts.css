@@ -1,0 +1,153 @@
+/* Artifacts: the list, the viewer's bar and versions, the page's frame and the design canvas around
+   its artboards. What the canvas draws in its own units (an artboard, a note's words) is sized inline
+   from the index, so it scales with the zoom; everything here is the interface around it. */
+
+/* -- the list ---------------------------------------------------------------------------------- */
+.af-search { display: flex; align-items: center; gap: var(--space-2); width: 200px; height: var(--ctl-h); padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--card); color: var(--fg-3); }
+.af-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--fg); font: inherit; font-size: var(--fs-13); }
+.af-search:focus-within { border-color: var(--fg-3); }
+.af-filters { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.af-list { display: flex; flex-direction: column; gap: 2px; }
+.af-glyph { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--fg-2); }
+.af-glyph.design { color: var(--accent); }
+
+/* -- the chat's tab ------------------------------------------------------------------------------ */
+/* The tab holds a viewer that fills it, not a page that scrolls: a frame given no height of its own
+   was the browser's default 150 px. */
+.panel-body.tab-artifacts { display: flex; flex-direction: column; overflow: hidden; }
+.af-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.af-pane-head { display: flex; justify-content: flex-end; flex: none; padding: var(--space-2) var(--space-3) 0; }
+.af-pane-list { flex: 1; min-height: 0; overflow-y: auto; }
+
+/* -- the viewer -------------------------------------------------------------------------------- */
+.af-viewer { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--bg); }
+/* The bar is a page's header, one --head-h row with the rule under it; with the sidebar folded the
+   corner's unfold button stands where its first control is, so it makes room as a page header does. */
+.af-bar { display: flex; align-items: center; gap: var(--space-2); flex: none; min-height: var(--head-h); box-sizing: border-box; padding: 0 var(--space-3) 0 var(--space-4); padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--line); background: var(--bg); }
+.app.sidebar-folded .af-bar { padding-left: calc(var(--space-3) + var(--ctl-h) + var(--space-3)); }
+.af-bar-gap { flex: 1; }
+.af-title { flex: 0 1 auto; field-sizing: content; min-width: 120px; max-width: min(520px, 40vw); height: var(--ctl-h); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit; font-size: var(--fs-15); font-weight: 600; text-overflow: ellipsis; }
+.af-title:hover { border-color: var(--line); }
+.af-title:focus { border-color: var(--fg-3); background: var(--card); outline: none; }
+.af-kind { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; height: 20px; padding: 0 var(--space-2); border-radius: var(--radius-xs); background: color-mix(in srgb, currentColor 12%, transparent); color: var(--fg-2); font-size: var(--fs-12); font-weight: 500; white-space: nowrap; }
+.af-version { flex: none; color: var(--fg-3); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.af-bar-error { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--bad); font-size: var(--fs-12); white-space: nowrap; }
+.af-bar .btn.ghost[aria-pressed="true"], .af-bar .btn.quiet[aria-pressed="true"] { background: var(--selected); color: var(--fg); }
+.af-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); flex: 1; padding: var(--space-4); color: var(--fg-3); text-align: center; }
+
+.af-stage-wrap { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; isolation: isolate; z-index: 0; }
+.af-body { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.af-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); flex: 1; padding: var(--space-5); color: var(--fg-3); font-size: var(--fs-13); text-align: center; }
+.af-empty b { color: var(--fg); font-size: var(--fs-14); font-weight: 500; }
+/* A page's frame is the page: white under it, as a browser's would be, whatever the app's theme. */
+.af-page-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
+
+.af-banner { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; flex: none; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--line); background: var(--surface-2); font-size: var(--fs-13); }
+.af-banner > span { flex: 1 1 200px; min-width: 0; }
+.af-banner > .ic { color: var(--fg-2); }
+.af-banner.warn > .ic { color: var(--attention); }
+.af-older { position: absolute; inset: 0; z-index: 7; display: flex; flex-direction: column; background: var(--bg); }
+
+.af-versions { position: relative; z-index: 6; flex: none; display: flex; flex-direction: column; width: 300px; max-width: 45%; border-left: 1px solid var(--line); background: var(--bg); animation: af-drawer var(--t-base) var(--ease-out); }
+@keyframes af-drawer { from { transform: translateX(24px); opacity: 0; } }
+[data-motion="reduce"] .af-versions { animation: none; }
+.af-versions-head { display: flex; align-items: center; justify-content: space-between; flex: none; min-height: var(--head-h); box-sizing: border-box; padding: 0 var(--space-3) 0 var(--space-4); border-bottom: 1px solid var(--line); font-size: var(--fs-14); }
+.af-versions-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); }
+.af-versions-list { display: flex; flex-direction: column; gap: 2px; }
+.af-version-row { display: grid; gap: 2px; width: 100%; padding: 6px var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
+.af-version-row:hover { background: var(--hover); }
+.af-version-row.active { background: var(--selected); }
+.af-version-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.af-version-top { display: flex; align-items: center; gap: 6px; font-size: var(--fs-13); }
+.af-version-top strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.af-version-meta { display: flex; gap: 6px; min-width: 0; color: var(--fg-3); font-size: var(--fs-12); }
+.af-version-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
+.af-who { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: var(--radius-xs); background: var(--surface-2); color: var(--fg-2); font-size: var(--fs-12); }
+.af-who.agent { color: var(--live); background: color-mix(in srgb, var(--live) 12%, transparent); }
+.af-current { margin-left: auto; color: var(--live); font-size: var(--fs-12); }
+
+/* A column as narrow as the chat's panel keeps the bar's icons and drops its words. */
+.af-viewer.narrow .af-bar, .app.sidebar-folded .af-viewer.narrow .af-bar { gap: var(--space-1); padding: 0 var(--space-2); }
+.af-viewer.narrow .af-title { flex: 1 1 auto; field-sizing: fixed; min-width: 0; max-width: none; }
+.af-viewer.narrow .af-bar-word, .af-viewer.narrow .af-kind, .af-viewer.narrow .af-version { display: none; }
+.af-viewer.narrow .af-bar .btn { width: var(--ctl-h); padding: 0; justify-content: center; }
+
+/* -- the design canvas -------------------------------------------------------------------------- */
+.af-canvas-wrap { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.af-canvas {
+  position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; outline: none; touch-action: none; user-select: none; cursor: grab;
+  background-color: var(--surface-1);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--fg-3) 30%, transparent) 1px, transparent 1.2px);
+}
+.af-canvas.panning { cursor: grabbing; }
+.af-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
+.af-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+/* While the view moves, no frame takes the pointer: a drag that crossed a page would end in it. */
+.af-canvas.panning iframe { pointer-events: none; }
+
+.af-board { position: absolute; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .18), 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent); }
+.af-board.selected { outline: calc(2px / var(--af-zoom, 1)) solid var(--primary); outline-offset: calc(2px / var(--af-zoom, 1)); cursor: auto; }
+.af-board-frame { display: block; border: 0; background: #fff; }
+.af-board-shield { position: absolute; inset: 0; }
+.af-board-wait { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 8%; box-sizing: border-box; background: var(--surface-2); color: var(--fg-3); text-align: center; overflow: hidden; }
+.af-board-wait span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.af-note-title { position: absolute; overflow: hidden; color: var(--fg); font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
+/* A sticky is paper: its own light colour and dark ink in either theme. */
+.af-sticky { position: absolute; box-sizing: border-box; padding: 0.9em; border-radius: 6px; color: #1d1d1f; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 2px 6px rgb(0 0 0 / .16); pointer-events: none; }
+
+/* The name strips are drawn over the world in screen units: the same size at any zoom. */
+.af-strips { position: absolute; inset: 0; pointer-events: none; }
+.af-strip { position: absolute; display: flex; align-items: center; gap: 6px; height: 24px; box-sizing: border-box; padding: 0 2px; color: var(--fg-2); font-size: var(--fs-12); white-space: nowrap; pointer-events: auto; cursor: default; }
+.af-strip.selected { color: var(--primary); font-weight: 500; }
+.af-strip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.af-strip-error { display: inline-flex; align-items: center; gap: 2px; flex: none; padding: 0 5px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); font-size: var(--fs-12); font-weight: 600; font-variant-numeric: tabular-nums; }
+.af-canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg-3); font-size: var(--fs-13); pointer-events: none; }
+
+.af-pages { position: absolute; left: var(--space-3); top: var(--space-3); z-index: 2; display: flex; gap: 2px; max-width: calc(100% - 24px); overflow-x: auto; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); box-shadow: var(--shadow-xs); }
+.af-page { flex: none; height: var(--ctl-h-sm); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-2); font: inherit; font-size: var(--fs-13); cursor: pointer; white-space: nowrap; }
+.af-page:hover { background: var(--hover); }
+.af-page.on { background: var(--selected); color: var(--fg); font-weight: 500; }
+.af-page:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+.af-tools { position: absolute; right: var(--space-3); bottom: calc(var(--space-3) + env(safe-area-inset-bottom)); z-index: 2; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); box-shadow: var(--shadow-xs); }
+.af-tools-gap { width: 1px; height: 18px; margin: 0 4px; background: var(--line); }
+.af-zoom { min-width: 48px; height: var(--ctl-h-sm); padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-2); font: inherit; font-size: var(--fs-12); font-variant-numeric: tabular-nums; cursor: pointer; }
+.af-zoom:hover { background: var(--hover); color: var(--fg); }
+
+/* -- one artboard: focused over the canvas, or presented over the window ----------------------- */
+.af-stage { display: flex; flex-direction: column; outline: none; }
+.af-stage.focus { position: absolute; inset: 0; z-index: 5; background: var(--surface-1); }
+.af-stage.present { position: fixed; inset: 0; z-index: var(--z-overlay, 1000); background: #111; }
+.af-stage-bar { display: flex; align-items: center; gap: var(--space-2); flex: none; min-height: var(--ctl-h-lg); box-sizing: border-box; padding: 0 var(--space-2); border-bottom: 1px solid var(--line); background: var(--bg); }
+.af-stage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-14); font-weight: 600; }
+.af-stage-error { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; color: var(--bad); font-size: var(--fs-12); white-space: nowrap; text-overflow: ellipsis; }
+.af-stage-gap { flex: 1; }
+.af-stage-count { min-width: 44px; color: var(--fg-3); font-size: var(--fs-12); font-variant-numeric: tabular-nums; text-align: center; }
+.af-stage-room { position: relative; display: flex; align-items: center; justify-content: center; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.af-stage.focus .af-stage-room { margin: var(--space-3); }
+/* Room under a presented artboard for the bar that steps through them, so it never covers the page. */
+.af-stage.present .af-stage-room { margin: var(--space-5) var(--space-5) 64px; }
+.af-stage-fit { position: relative; flex: none; overflow: hidden; background: #fff; box-shadow: var(--shadow-md); }
+.af-stage-frame { display: block; border: 0; background: #fff; transform-origin: 0 0; }
+.af-present-bar { position: absolute; left: 50%; bottom: calc(var(--space-4) + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--radius-pill); background: rgb(20 20 22 / .86); color: #f2f2f2; opacity: .35; transition: opacity var(--t-fast); }
+.af-present-bar:hover, .af-present-bar:focus-within { opacity: 1; }
+.af-present-bar .iconbtn { color: #f2f2f2; }
+.af-present-bar .af-stage-count { color: #c8c8cc; }
+
+/* -- a phone ------------------------------------------------------------------------------------ */
+@media (max-width: 1023px) {
+  .af-search { width: 100%; }
+  .af-search input { font-size: var(--fs-16); }
+  .af-bar { gap: var(--space-1); padding-left: var(--space-1); padding-right: var(--space-1); }
+  .af-bar .btn { width: var(--row-h-touch); min-height: var(--row-h-touch); padding: 0; justify-content: center; }
+  .af-bar .iconbtn { width: var(--row-h-touch); height: var(--row-h-touch); }
+  .af-title { flex: 1 1 auto; field-sizing: fixed; min-width: 0; max-width: none; height: var(--row-h-touch); font-size: var(--fs-16); padding: 0 6px; }
+  .af-bar-word, .af-kind { display: none; }
+  .af-tools { right: var(--space-2); bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); }
+  .af-tools .iconbtn { width: var(--ctl-h); height: var(--ctl-h); }
+  .af-pages { left: var(--space-2); top: var(--space-2); max-width: calc(100% - 16px); }
+  .af-page { height: var(--ctl-h); }
+  .af-stage-bar .iconbtn { width: var(--row-h-touch); height: var(--row-h-touch); }
+  .af-present-bar { opacity: 1; }
+}

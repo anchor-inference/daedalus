@@ -12,6 +12,7 @@ import {
   clampPanelPx,
   closeTool,
   groupTools,
+  toolGroup,
   parseStoredPanel,
   readPanelState,
   storedPanel,
@@ -41,6 +42,7 @@ import {
   openTab,
   openTask,
   openCanvas,
+  openArtifact,
   panelQuery,
   panelShortcut,
   readPanelPx,
@@ -156,10 +158,10 @@ describe("the route", () => {
   });
 
   it("writes the tab and, on Preview, the path", () => {
-    expect(panelQuery(PANEL_CLOSED)).toEqual({ panel: null, path: null, lines: null, sub: null, task: null, canvas: null, tab: null });
-    expect(panelQuery(openTab(PANEL_CLOSED, "files"))).toEqual({ panel: "files", path: null, lines: null, sub: null, task: null, canvas: null, tab: null });
+    expect(panelQuery(PANEL_CLOSED)).toEqual({ panel: null, path: null, lines: null, sub: null, task: null, canvas: null, artifact: null, tab: null });
+    expect(panelQuery(openTab(PANEL_CLOSED, "files"))).toEqual({ panel: "files", path: null, lines: null, sub: null, task: null, canvas: null, artifact: null, tab: null });
     const s = openFile(PANEL_CLOSED, { base, path: "reports/menu-check.md" });
-    expect(panelQuery(s)).toEqual({ panel: "preview", path: "reports/menu-check.md", lines: null, sub: null, task: null, canvas: null, tab: null });
+    expect(panelQuery(s)).toEqual({ panel: "preview", path: "reports/menu-check.md", lines: null, sub: null, task: null, canvas: null, artifact: null, tab: null });
     expect(panelQuery(openTab(s, "details")).path).toBeNull();
   });
 
@@ -319,6 +321,8 @@ describe("the Agents tab", () => {
   it("is there only for a chat that talks to another agent, before Notes, and a link to it always opens it", () => {
     expect(tabsFor("session")).not.toContain("agents");
     expect(tabsFor("session", { agents: true })).toEqual(["overview", "files", "preview", "jobs", "agents", "context", "memory", "notes", "canvas", "attachments", "details", "usage"]);
+    expect(tabsFor("session", { artifacts: true })).toContain("artifacts");
+    expect(routeTabsFor("session")).toContain("artifacts");
     expect(tabsFor("session", { subagents: true, agents: true })).toContain("subagents");
     expect(routeTabsFor("session")).toContain("agents");
   });
@@ -342,7 +346,7 @@ describe("the Browser tab", () => {
     const q = readPanelQuery(new URLSearchParams("panel=browser"), routeTabsFor("session"));
     expect(q).toEqual({ tab: "browser", path: null });
     expect(applyPanelQuery(PANEL_CLOSED, q, base).tab).toBe("browser");
-    expect(panelQuery(openTab(PANEL_CLOSED, "browser"))).toEqual({ panel: "browser", path: null, lines: null, sub: null, task: null, canvas: null, tab: null });
+    expect(panelQuery(openTab(PANEL_CLOSED, "browser"))).toEqual({ panel: "browser", path: null, lines: null, sub: null, task: null, canvas: null, artifact: null, tab: null });
   });
 
   it("is never where a session opens by itself: the next session may have no browser", () => {
@@ -368,7 +372,7 @@ describe("the Subagents tab", () => {
   });
   it("writes the helper it shows, and drops it on any other tab", () => {
     const s = openSubagent(PANEL_CLOSED, "child1");
-    expect(panelQuery(s)).toEqual({ panel: "subagents", path: null, lines: null, sub: "child1", task: null, canvas: null, tab: null });
+    expect(panelQuery(s)).toEqual({ panel: "subagents", path: null, lines: null, sub: "child1", task: null, canvas: null, artifact: null, tab: null });
     expect(panelQuery(openSubagent(s, null)).sub).toBeNull();
     expect(panelQuery(openTab(s, "files")).sub).toBeNull();
   });
@@ -482,7 +486,7 @@ describe("the chat's Board tab", () => {
   it("writes the task it shows, reads it back from a link, and drops it on any other tab", () => {
     const s = openTask(PANEL_CLOSED, "7f2a1c");
     expect(s.tab).toBe("board");
-    expect(panelQuery(s)).toEqual({ panel: "board", path: null, lines: null, sub: null, task: "7f2a1c", canvas: null, tab: null });
+    expect(panelQuery(s)).toEqual({ panel: "board", path: null, lines: null, sub: null, task: "7f2a1c", canvas: null, artifact: null, tab: null });
     const q = readPanelQuery(new URLSearchParams("panel=board&task=7f2a1c"), routeTabsFor("session"));
     expect(q).toEqual({ tab: "board", path: null, task: "7f2a1c" });
     expect(applyPanelQuery(PANEL_CLOSED, q, base).task).toBe("7f2a1c");
@@ -495,12 +499,27 @@ describe("the chat's Board tab", () => {
   });
 });
 
+describe("an artifact open in the Artifacts tab", () => {
+  it("writes the artifact it shows, reads it back from a link, and drops it on any other tab", () => {
+    const s = openArtifact(PANEL_CLOSED, "a7");
+    expect(s.tab).toBe("artifacts");
+    expect(panelQuery(s)).toEqual({ panel: "artifacts", path: null, lines: null, sub: null, task: null, canvas: null, artifact: "a7", tab: null });
+    const q = readPanelQuery(new URLSearchParams("panel=artifacts&artifact=a7"), routeTabsFor("session"));
+    expect(q).toEqual({ tab: "artifacts", path: null, artifact: "a7" });
+    expect(applyPanelQuery(PANEL_CLOSED, q, base).artifact).toBe("a7");
+    expect(panelQuery(openArtifact(s, null)).artifact).toBeNull();
+    expect(panelQuery(openTab(s, "files")).artifact).toBeNull();
+    expect(closeTool(s, "artifacts").artifact).toBeNull();
+    expect(toolGroup("artifacts", "session")).toBe("materials");
+  });
+});
+
 describe("a canvas open in the Canvas tab", () => {
   const base = "/api/sessions/s1/files";
   it("writes the canvas it shows, reads it back from a link, and drops it on any other tab", () => {
     const s = openCanvas(PANEL_CLOSED, "c9");
     expect(s.tab).toBe("canvas");
-    expect(panelQuery(s)).toEqual({ panel: "canvas", path: null, lines: null, sub: null, task: null, canvas: "c9", tab: null });
+    expect(panelQuery(s)).toEqual({ panel: "canvas", path: null, lines: null, sub: null, task: null, canvas: "c9", artifact: null, tab: null });
     const q = readPanelQuery(new URLSearchParams("panel=canvas&canvas=c9"), routeTabsFor("session"));
     expect(q).toEqual({ tab: "canvas", path: null, canvas: "c9" });
     expect(applyPanelQuery(PANEL_CLOSED, q, base).canvas).toBe("c9");
