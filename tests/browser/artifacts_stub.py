@@ -15,7 +15,19 @@ changes nothing makes no version.
 With ``whiteboard=True`` a third artifact joins them: a whiteboard whose ``board.json`` holds cards in a
 group, edges, a picture asset (``_blob/<id>``, read through ``GET /api/artifacts/{id}/assets/{asset}``)
 and a node that shows the pricing page live. ``/api/canvas-links/<old id>`` answers which whiteboard an
-old canvas became. ``WHITEBOARD_BOARDS``, a comma list of JSON files, adds more whiteboards: each file is
+old canvas became.
+
+Comment threads are kept in memory by the host's rules as far as the app can see them: a thread is
+opened with its anchor and first message, a reply of the operator's reopens a resolved one, and a
+message goes "to the agent" when it is asked to or names ``@agent``/``@агент``. ``delivery`` says what
+that send comes to (``sent``, ``no_chat`` or ``refused``), so a check can show each answer. Every write
+also records an ``artifact.comments`` event payload in ``comment_events`` for a check to replay.
+
+``POST …/export`` answers a small real file of the format asked for (a PNG, a PDF, an SVG, an HTML
+page or a zip) with the host's headers, ``Content-Disposition`` and ``X-Export-Notes``, so the app's
+download path runs end to end; ``export_refusal`` makes it refuse instead, as an installation with no
+browser does. The messages the app sends to a chat are recorded in ``sent`` with their
+``artifact_context``, the upload's form fields among them. ``WHITEBOARD_BOARDS``, a comma list of JSON files, adds more whiteboards: each file is
 a board (``{nodes, edges}``) or ``{"title", "board", "assets": [{"id", "name", "content_type",
 "base64"}]}``, so a board exported from a database copy can be looked at here. Such files are for a
 scratch run and never belong in the tree.
@@ -25,10 +37,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
+import re
+import struct
 import sys
 import threading
+import zipfile
+import zlib
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -128,7 +145,10 @@ DONE = phone(
     "Done",
     '<div style="text-align:center;padding-top:96px"><div style="width:96px;height:96px;margin:0 auto 24px;border-radius:50%;background:var(--accent);'
     'display:grid;place-items:center;color:#fff;font-size:48px">✓</div><h1 style="margin:0 0 8px;font-size:28px">Thank you, Alex</h1>'
-    '<p style="color:#6b6b70;margin:0">Order NW-20418 is on its way.</p></div>',
+    '<p style="color:#6b6b70;margin:0">Order NW-20418 is on its way.</p>'
+    # Links for Play: to another artboard, and out of the artifact.
+    '<p style="margin:24px 0 0"><a id="again" href="Cart.html" style="color:var(--accent)">Back to the cart</a></p>'
+    '<p style="margin:8px 0 0"><a id="help" href="https://example.org/help" style="color:#6b6b70">Delivery help</a></p></div>',
 )
 
 OLD_CART = desktop("Old cart", 0, '<section><h1 style="margin:0;font-size:40px">Cart (first draft)</h1></section>' + summary("Checkout"))
@@ -207,6 +227,31 @@ BOARD = {
 
 OLD_CANVAS = "0123456789abcdef0123456789abcdef"
 """The id an old canvas had, which ``/api/canvas-links`` maps to the seeded whiteboard."""
+
+
+def tiny_png() -> bytes:
+    """A real 2×2 PNG, so the downloaded file is a picture a viewer opens."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + bytes([232, 37, 26, 255] * 2) for _ in range(2))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def tiny_pdf() -> bytes:
+    """A real one-page PDF with its cross-reference table counted out."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>"]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode() + b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+    return out + f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+MENTION = re.compile(r"(?<![\w@])@(?:agent|агент)(?!\w)", re.IGNORECASE)
+"""The host's rule for a message that names the agent (``comment_delivery``)."""
 
 
 def stamp(minutes: float) -> str:
@@ -320,6 +365,15 @@ class ArtifactStub:
         # Which whiteboard each old canvas became.
         self.canvas_links: dict[str, str] = {}
         self.publishes: list[dict[str, Any]] = []
+        # Comment threads by artifact, oldest first, and what a send to the agent comes to.
+        self.threads: dict[str, list[dict[str, Any]]] = {}
+        self.delivery = "sent"
+        self.comment_events: list[dict[str, Any]] = []
+        self.exports: list[dict[str, Any]] = []
+        # ``(status, body)`` to refuse every rendered export with, as an installation without a browser does.
+        self.export_refusal: tuple[int, dict[str, Any]] | None = None
+        # What the app sent to a chat: ``(session id, body)``; an upload's form fields as a dict.
+        self.sent: list[tuple[str, dict[str, Any]]] = []
         self.seed()
         if whiteboard:
             self.seed_whiteboards()
@@ -411,8 +465,12 @@ class ArtifactStub:
         if self.door:
             self.door.close()
 
-    def answer(self, method: str, url: str, body: Any) -> tuple[int, Any, str] | None:
+    def answer(self, method: str, url: str, body: Any) -> tuple[int, Any, str] | tuple[int, Any, str, dict[str, str]] | None:
         parts = urlsplit(url)
+        sending = re.fullmatch(r"/api/sessions/([^/]+)/(messages|upload)", parts.path)
+        if sending and method == "POST":
+            self.sent.append((unquote(sending.group(1)), dict(body or {})))
+            return 200, {"receipt": {"status": "consumed"}}, "application/json"
         if parts.path.startswith("/api/canvas-links/") and method == "GET":
             old = unquote(parts.path.rsplit("/", 1)[-1])
             if old not in self.canvas_links:
@@ -492,6 +550,10 @@ class ArtifactStub:
             if item is None:
                 return 404, {"error": "not_found", "detail": "no such asset"}, "application/json"
             return 200, item[2], item[1]
+        if len(rest) >= 2 and rest[1] == "comments":
+            return self.comments(id_, method, rest[2:], query, body or {})
+        if rest[1:] == ["export"] and method == "POST":
+            return self.export(found, body or {})
         if rest[1:] == ["restore"] and method == "POST":
             n = int((body or {}).get("version", 0))
             files = self.files_of(id_, n)
@@ -504,18 +566,185 @@ class ArtifactStub:
             return 200, {"version": self.version_view(id_, self.versions[id_][-1], True)}, "application/json"
         return 404, {"error": "not_found", "detail": "Not Found"}, "application/json"
 
+    # -- comments -------------------------------------------------------------------------------
+
+    def comment_event(self, id_: str, thread: str, change: str, author: str = "operator") -> None:
+        self.comment_events.append({"id": id_, "thread_id": thread, "change": change, "author": author, "scope": "chat", "scope_id": self.session_id})
+
+    def deliver(self, id_: str, thread: dict[str, Any], message: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+        if self.delivery == "no_chat":
+            return {"sent": False, "error": "no_chat", "detail": "this artifact has no chat to send the comment to; name one"}
+        if self.delivery == "refused":
+            return {"sent": False, "error": "refused", "detail": "the chat is archived"}
+        message["sent_to_agent"] = True
+        message["session_id"] = session_id or self.session_id
+        self.comment_event(id_, thread["id"], "sent")
+        return {"sent": True, "session_id": message["session_id"], "run_id": "run-1"}
+
+    def agent_replies(self, id_: str, thread_id: str, text: str, resolve: bool = False) -> dict[str, Any]:
+        """The agent answering a thread, as ArtifactCommentReply does."""
+        thread = next(item for item in self.threads[id_] if item["id"] == thread_id)
+        thread["messages"].append({"id": f"m{sum(len(item['messages']) for item in self.threads[id_]) + 1}", "author": "agent", "text": text, "created_at": stamp(0), "sent_to_agent": False, "session_id": self.session_id})
+        if resolve:
+            thread["status"] = "resolved"
+        thread["updated_at"] = stamp(0)
+        self.comment_event(id_, thread_id, "replied", "agent")
+        return thread
+
+    def comments(self, id_: str, method: str, rest: list[str], query: dict[str, str], data: dict[str, Any]) -> tuple[int, Any, str]:
+        threads = self.threads.setdefault(id_, [])
+        live = self.artifacts[id_]["version"]
+
+        def message(text: str) -> dict[str, Any]:
+            return {"id": f"m{sum(len(item['messages']) for item in threads) + 1}", "author": "operator", "text": text.strip(), "created_at": stamp(0), "sent_to_agent": False, "session_id": None}
+
+        def send(thread: dict[str, Any], said: dict[str, Any], wanted: bool) -> tuple[int, Any, str]:
+            delivery = self.deliver(id_, thread, said, data.get("session_id")) if wanted else None
+            return 200, {"thread": thread, "delivery": delivery}, "application/json"
+
+        if not rest:
+            if method == "GET":
+                status = query.get("status", "all")
+                return 200, {"threads": [item for item in threads if status == "all" or item["status"] == status]}, "application/json"
+            if method == "POST":
+                text = str(data.get("text") or "")
+                if not text.strip():
+                    return 400, {"detail": "a comment needs some text"}, "application/json"
+                anchor = dict(data.get("anchor") or {})
+                unknown = set(anchor) - {"file", "address", "words", "x", "y", "version"}
+                if unknown:
+                    return 422, {"detail": f"unknown anchor keys {sorted(unknown)}"}, "application/json"
+                if anchor.get("address"):
+                    if not re.fullmatch(r"[A-Za-z0-9_.~()!*'%-]{1,200}\.html#\d{1,4}:\d{1,2}(?:/\d{1,2}){0,8}", anchor["address"]):
+                        return 400, {"detail": "the address is not of the form <file>#<tid>:<path>"}, "application/json"
+                    anchor["file"] = unquote(anchor["address"].split("#", 1)[0])
+                    if not (0 <= anchor.get("x", 0) <= 1 and 0 <= anchor.get("y", 0) <= 1):
+                        return 400, {"detail": "with an address, x and y are fractions of the element's box"}, "application/json"
+                anchor["version"] = int(anchor.get("version", live))
+                if anchor["version"] > live:
+                    return 400, {"detail": "the anchor's version is one the artifact has had"}, "application/json"
+                said = message(text)
+                thread = {"id": f"t{len(threads) + 1}", "artifact_id": id_, "anchor": anchor, "status": "open", "created_at": stamp(0), "updated_at": stamp(0), "messages": [said]}
+                threads.append(thread)
+                self.comment_event(id_, thread["id"], "created")
+                return send(thread, said, bool(data.get("send_to_agent")) or bool(MENTION.search(text)))
+            return 405, {"detail": "Method Not Allowed"}, "application/json"
+        thread = next((item for item in threads if item["id"] == rest[0]), None)
+        if thread is None:
+            return 404, {"detail": "no such artifact or thread"}, "application/json"
+        if rest[1:] == ["messages"] and method == "POST":
+            text = str(data.get("text") or "")
+            said = message(text)
+            thread["messages"].append(said)
+            thread["status"] = "open"
+            thread["updated_at"] = stamp(0)
+            self.comment_event(id_, thread["id"], "replied")
+            return send(thread, said, bool(data.get("send_to_agent")) or bool(MENTION.search(text)))
+        if rest[1:] == ["send"] and method == "POST":
+            mine = [item for item in thread["messages"] if item["author"] == "operator"]
+            said = next((item for item in mine if item["id"] == data.get("message_id")), None) if data.get("message_id") else (mine[-1] if mine else None)
+            if said is None:
+                return 404, {"detail": "no such message of the operator's in this thread"}, "application/json"
+            if said["sent_to_agent"]:
+                return 409, {"detail": "that message has gone to the agent already"}, "application/json"
+            return send(thread, said, True)
+        if not rest[1:] and method == "PATCH":
+            status = data.get("status")
+            if status not in ("open", "resolved"):
+                return 422, {"detail": "status is open or resolved"}, "application/json"
+            thread["status"] = status
+            thread["updated_at"] = stamp(0)
+            self.comment_event(id_, thread["id"], "resolved" if status == "resolved" else "reopened")
+            return 200, {"thread": thread}, "application/json"
+        if not rest[1:] and method == "DELETE":
+            threads.remove(thread)
+            self.comment_event(id_, thread["id"], "deleted")
+            return 200, {"ok": True}, "application/json"
+        return 404, {"detail": "Not Found"}, "application/json"
+
+    # -- export ---------------------------------------------------------------------------------
+
+    def export(self, found: dict[str, Any], data: dict[str, Any]) -> tuple[int, Any, str] | tuple[int, Any, str, dict[str, str]]:
+        self.exports.append(data)
+        kind = data.get("format")
+        if kind not in ("png", "pdf", "svg", "html", "zip"):
+            return 422, {"detail": "format is one of png, pdf, svg, html, zip"}, "application/json"
+        if found["type"] == "whiteboard" and kind != "zip":
+            return 400, {"error": "export", "detail": "a whiteboard is exported as zip"}, "application/json"
+        if self.export_refusal and kind in ("png", "pdf", "svg"):
+            return self.export_refusal[0], self.export_refusal[1], "application/json"
+        if data.get("whole_canvas") and kind != "png":
+            return 400, {"error": "export", "detail": "the whole canvas is exported as png"}, "application/json"
+        files = self.files_of(found["id"], "live") or {}
+        name = re.sub(r"[^a-z0-9]+", "-", found["title"].lower()).strip("-") or "artifact"
+        version = found["version"]
+        paths = data.get("paths") or []
+        part = f"-{paths[0].rsplit('/', 1)[-1].removesuffix('.html').lower()}" if len(paths) == 1 else ""
+        notes: list[str] = []
+        several = found["type"] == "design" and not paths and not data.get("whole_canvas") and kind in ("png", "svg", "html")
+        if kind == "zip" or several:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                if kind == "zip":
+                    for path, sha in files.items():
+                        archive.writestr(f"{name}/{path}", self.blobs[sha])
+                else:
+                    for path in files:
+                        if path.endswith(".html"):
+                            archive.writestr(path.replace(".html", f".{kind}"), tiny_png() if kind == "png" else b"<svg/>" if kind == "svg" else self.blobs[files[path]])
+            payload, mime, filename = buffer.getvalue(), "application/zip", f"{name}-v{version}.zip"
+        elif kind == "png":
+            payload, mime, filename = tiny_png(), "image/png", f"{name}{part}-v{version}.png"
+            if float(data.get("scale", 2)) > 1:
+                notes.append("Cart.html was drawn at scale 1.5, the most a picture of its size can take")
+        elif kind == "pdf":
+            payload, mime, filename = tiny_pdf(), "application/pdf", f"{name}{part}-v{version}.pdf"
+        elif kind == "svg":
+            payload, mime, filename = b'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>', "image/svg+xml", f"{name}{part}-v{version}.svg"
+        else:
+            source = next((self.blobs[sha] for path, sha in files.items() if path.endswith(".html")), b"<!doctype html>")
+            payload, mime, filename = source, "text/html", f"{name}{part}-v{version}.html"
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"', "X-Artifact-Version": str(version), "Cache-Control": "no-store"}
+        if notes:
+            headers["X-Export-Notes"] = json.dumps(notes)
+        return 200, payload, mime, headers
+
     def handle(self, route) -> bool:  # type: ignore[no-untyped-def]
         """Answer a Playwright route when it is an artifact route; ``False`` leaves it to the caller."""
         request = route.request
-        body = None
+        body: Any = None
         if request.method in ("POST", "PUT", "PATCH") and request.post_data:
-            body = json.loads(request.post_data)
+            kind = request.headers.get("content-type", "")
+            if kind.startswith("multipart/form-data"):
+                body = form_fields(request.post_data_buffer or b"", kind)
+            else:
+                try:
+                    body = json.loads(request.post_data)
+                except ValueError:
+                    body = None
         answered = self.answer(request.method, request.url, body)
         if answered is None:
             return False
-        status, value, mime = answered
-        route.fulfill(status=status, content_type=mime, body=value if isinstance(value, (str, bytes)) else json.dumps(value))
+        status, value, mime = answered[:3]
+        headers = answered[3] if len(answered) > 3 else None
+        route.fulfill(status=status, content_type=mime, headers=headers, body=value if isinstance(value, (str, bytes)) else json.dumps(value))
         return True
+
+
+def form_fields(data: bytes, content_type: str) -> dict[str, Any]:
+    """The text fields of a multipart form, by name; a file field by its file name only."""
+    match = re.search(r"boundary=([^;]+)", content_type)
+    if not match:
+        return {}
+    out: dict[str, Any] = {}
+    for part in data.split(b"--" + match.group(1).strip('"').encode()):
+        head, _, rest = part.partition(b"\r\n\r\n")
+        named = re.search(rb'name="([^"]+)"(?:; filename="([^"]*)")?', head)
+        if not named:
+            continue
+        value = rest.rsplit(b"\r\n", 1)[0]
+        out[named.group(1).decode()] = named.group(2).decode() if named.group(2) is not None else value.decode("utf-8", "replace")
+    return out
 
 
 def board_text(board: dict[str, Any]) -> str:
