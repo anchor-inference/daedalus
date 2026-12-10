@@ -142,16 +142,10 @@ def runtime() -> bytes:
     return RUNTIME.read_bytes()
 
 
-def inject(html: bytes, token: str) -> bytes:
-    """A page that does not load the runtime itself gets it first, so the viewer still hears that it
-    is ready and what it threw. Put after the doctype, past a byte order mark, white space and
-    comments, since anything before the doctype throws the page into quirks mode. A page that names
-    ``support.js`` anywhere is left exactly as written: an artboard's source offsets are what the
-    editor's element addresses count from."""
-    if b"support.js" in html:
-        return html
-    tag = f'<script src="{PREFIX}{token}/{RUNTIME_NAME}"></script>'.encode()
-    lowered = html[:65536].lower()
+def place_first(document: bytes, tag: bytes) -> bytes:
+    """``tag`` as the first thing of the document after its doctype: past a byte order mark, white
+    space and comments, since anything before the doctype throws the page into quirks mode."""
+    lowered = document[:65536].lower()
     at = 3 if lowered.startswith(b"\xef\xbb\xbf") else 0
     lead = at
     while True:
@@ -164,10 +158,20 @@ def inject(html: bytes, token: str) -> bytes:
             break
         at = close + 3
     if lowered.startswith(b"<!doctype", at):
-        end = html.find(b">", at)
+        end = document.find(b">", at)
         if end >= 0:
-            return html[: end + 1] + tag + html[end + 1:]
-    return html[:lead] + tag + html[lead:]
+            return document[: end + 1] + tag + document[end + 1:]
+    return document[:lead] + tag + document[lead:]
 
 
-__all__ = ["ADDRESS_HOURS", "PREFIX", "RUNTIME_NAME", "SANDBOX", "Address", "Signer", "inject", "policy", "runtime", "signer_for"]
+def inject(html: bytes, token: str) -> bytes:
+    """A page that does not load the runtime itself gets it first (:func:`place_first`), so the
+    viewer still hears that it is ready and what it threw. A page that names ``support.js`` anywhere
+    is left exactly as written: an artboard's source offsets are what the editor's element addresses
+    count from."""
+    if b"support.js" in html:
+        return html
+    return place_first(html, f'<script src="{PREFIX}{token}/{RUNTIME_NAME}"></script>'.encode())
+
+
+__all__ = ["ADDRESS_HOURS", "PREFIX", "RUNTIME_NAME", "SANDBOX", "Address", "Signer", "inject", "place_first", "policy", "runtime", "signer_for"]

@@ -5,7 +5,8 @@
 // It runs inside the page's sandbox (an opaque origin, no cookies) and talks to the app around it
 // by postMessage, in envelopes of `{dae: 1, type, ...}`. It says only what the page itself shows:
 // that it is ready (its title, size and declared tweaks), and what it threw. It takes from the app
-// only tweak values and the viewing mode, and only from the frame's own parent window.
+// only tweak values, the viewing mode and a request to get ready for a capture, and only from the
+// frame's own parent window.
 //
 // Messages are posted to any origin: the page cannot know the app's origin from inside an opaque
 // one, and nothing sent here is a secret. The app trusts a message only when its source is the
@@ -90,6 +91,70 @@
   // The viewing mode the app is in. This first runtime only records it; selection and comments
   // build on it.
   let mode = "view";
+
+  // Capture: the page is about to become a picture, a PDF or an SVG. Whatever the editor draws over
+  // it (anything marked `data-dae-chrome`, and the caret and scroll bars, which are the browser's)
+  // goes, and the capture waits until the page has the look it will keep: loaded, its fonts in,
+  // its pictures decoded, anything the page itself holds back with `window.daeReady` (a promise,
+  // for a chart drawn after a fetch) settled, finite animations at their end state. Without the
+  // waits an export catches the fallback font or a chart's first frame, which the app never shows
+  // for longer than a blink. Asked for by `?dae-capture` on the address, by `{type: "capture"}`
+  // from the parent (answered `{type: "captured", ...}`), or by the renderer calling
+  // `window.__daeCapture()`.
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const within = (promise, ms) => Promise.race([Promise.resolve(promise).catch(() => null), pause(ms)]);
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  const enterCapture = () => {
+    mode = "capture";
+    const root = document.documentElement;
+    root.setAttribute("data-dae-mode", "capture");
+    if (document.getElementById("dae-capture-style")) return;
+    const style = document.createElement("style");
+    style.id = "dae-capture-style";
+    style.textContent = "[data-dae-chrome]{display:none!important}"
+      + "html[data-dae-mode=capture],html[data-dae-mode=capture] *{caret-color:transparent!important;scrollbar-width:none!important}"
+      + "html[data-dae-mode=capture] ::-webkit-scrollbar{display:none!important}";
+    (document.head || root).appendChild(style);
+  };
+  const capture = async () => {
+    enterCapture();
+    const started = Date.now();
+    if (document.readyState !== "complete") await within(new Promise((resolve) => addEventListener("load", resolve, { once: true })), 15000);
+    if (document.fonts) await within(document.fonts.ready, 8000);
+    const images = Array.from(document.images);
+    await within(Promise.all(images.map((image) => (image.decode ? image.decode() : null))), 8000);
+    if (window.daeReady && typeof window.daeReady.then === "function") await within(window.daeReady, 10000);
+    if (document.getAnimations) {
+      for (const animation of document.getAnimations()) {
+        try {
+          const timing = animation.effect && animation.effect.getComputedTiming();
+          if (timing && Number.isFinite(timing.endTime)) animation.finish();
+        } catch (_) {}
+      }
+    }
+    if (document.fonts) await within(document.fonts.ready, 2000);
+    await frame();
+    await frame();
+    const root = document.documentElement;
+    const body = document.body;
+    return {
+      ready: true,
+      title: document.title.slice(0, 200),
+      w: root.clientWidth,
+      h: root.clientHeight,
+      scroll_w: Math.max(root.scrollWidth, body ? body.scrollWidth : 0),
+      scroll_h: Math.max(root.scrollHeight, body ? body.scrollHeight : 0),
+      fonts: document.fonts ? document.fonts.status : "",
+      broken_images: images.filter((image) => image.complete && image.naturalWidth === 0).map((image) => image.currentSrc || image.src).slice(0, 20),
+      errors,
+      ms: Date.now() - started,
+    };
+  };
+  window.__daeCapture = capture;
+  try {
+    if (new URLSearchParams(location.search).has("dae-capture")) enterCapture();
+  } catch (_) {}
+
   addEventListener("message", (event) => {
     if (!parent || event.source !== parent) return;
     const data = event.data;
@@ -100,6 +165,8 @@
     } else if (data.type === "mode" && ["view", "select", "comment", "play"].includes(data.mode)) {
       mode = data.mode;
       document.documentElement.setAttribute("data-dae-mode", mode);
+    } else if (data.type === "capture") {
+      capture().then((report) => send({ type: "captured", ...report }), (failure) => send({ type: "captured", ready: false, message: text(failure) }));
     }
   });
 
