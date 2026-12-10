@@ -1,4 +1,4 @@
-"""The services door: a listener of its own that answers ``/s/`` (shared services), ``/f/`` (canvas frames) and ``/v/`` (live links to a session) and nothing else.
+"""The services door: a listener of its own that answers ``/s/`` (shared services), ``/f/`` (canvas frames), ``/a/`` (artifacts) and ``/v/`` (live links to a session) and nothing else.
 
 A shared service runs pages an agent wrote. On the app's origin such a page holds everything the
 operator's browser holds there: its script reads the API with the session cookie, however carefully
@@ -50,7 +50,7 @@ LAN_MINUTES = 60
 
 
 class ServicesDoor:
-    """The whole application of the door's listener: ``/s/``, ``/f/`` and ``/v/`` reach the API's routes, nothing else does.
+    """The whole application of the door's listener: ``/s/``, ``/f/``, ``/a/`` and ``/v/`` reach the API's routes, nothing else does.
 
     A WebSocket under ``/s/`` goes the same way: a hot reload and a live app need it, and its route holds
     it to the same rules as a page. So does one under ``/v/``, a live link's terminal or browser, which its
@@ -68,8 +68,8 @@ class ServicesDoor:
         if scope["type"] == "websocket" and not path.startswith(("/s/", "/v/")):
             await WebSocketClose(code=1008)(scope, receive, send)
             return
-        if path.startswith(("/s/", "/f/", "/v/")):
-            # /f/ is a canvas's live frame, which runs a page the agent wrote for the same reason.
+        if path.startswith(("/s/", "/f/", "/a/", "/v/")):
+            # /f/ is a canvas's live frame and /a/ an artifact: both run pages the agent wrote, for the same reason.
             scope[SCOPE_KEY] = True
             await self.api(scope, receive, send)
         elif path == "/robots.txt":

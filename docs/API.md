@@ -110,6 +110,30 @@ workspace: `POST …/frames/{node}/address` answers its signed address on the se
 other sites frames may load from, and `POST …/message` with `{"text", "picks"}` sends the comment bar's
 words, and the elements the operator pointed at, into the canvas's chat.
 
+**Artifacts.** An artifact is a typed, versioned set of files that belongs to a chat or a project:
+a `page` (`index.html` and the files beside it) or a `design` (a `canvas.json` index and one HTML file
+per artboard). `GET /api/artifacts?session_id=` lists the chat's artifacts and its project's,
+`?project_id=` one project's, and no query all of them, as `{"artifacts": [...]}` newest first, each
+`{"id", "type", "title", "session_id", "project_id", "version", "created_at", "updated_at", "link"}`.
+`POST /api/artifacts` with `{"type", "title", "session_id" | "project_id"}` makes one at version 0 (no
+files); `GET /api/artifacts/{id}?version=` answers `{"artifact", "version"}`, a version being `{"n",
+"author", "label", "created_at", "files": [{"path", "sha256", "size", "content_type"}]}`. `PATCH` renames,
+`DELETE` puts it in the trash for a day, `GET …/versions` lists the versions without their files and `GET
+…/file/{path}?version=` answers one file's bytes. Every write is a new version: `POST …/publish` with
+`{"base_version", "files": {path: text | null}, "encoding"?: "utf8" | "base64", "label"?}` puts and
+removes files, `POST …/edit` with `{"base_version", "path", "edits": [{"old", "new"}]}` replaces text in
+one file, `POST …/restore` with `{"version"}` brings an earlier one back. A write is refused only when a
+file it touches changed after its base version: **409** with `{"error": "conflict", "live_version",
+"files"}`; otherwise it lands on top of the live version, and a write that changes nothing makes no
+version. An edit whose old text is not found exactly once is **422** with `{"error": "edit", "index",
+"reason": "not_found" | "ambiguous"}`. `POST …/assets` (multipart `file`) keeps a picture or a font
+beside the artifact, served as `_blob/<id>`. `GET …/frame?version=` answers `{"base", "expires_at"}`, a
+signed address on the services door under `/a/<token>/`, where the artifact is served in a sandbox of its
+own (**409** `{"error": "needs_door"}` when there is no services address). Each change is announced live
+as `artifact.changed` with `{"id", "version", "author", "paths"}`. The agent works on the same artifacts
+through its on-demand `artifacts` tool group (`ArtifactCreate`, `ArtifactList`, `ArtifactRead`,
+`ArtifactWrite`, `ArtifactEdit`, `ArtifactUpload`).
+
 **Everything that happens, as one stream.** `GET /api/events` is a server-sent event stream of what
 happens to sessions, terminals, staff and notifications. It opens with a `hello` frame carrying
 `head` (the newest event number) and `oldest` (the oldest one still kept), then sends each event
