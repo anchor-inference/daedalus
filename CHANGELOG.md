@@ -4,6 +4,7 @@ Notable changes, newest first. The repository's `main` is the released version.
 
 ## Unreleased
 
+- **Loading a tool group no longer throws away a Claude conversation's cache.** The tool list is the very head of a Claude prompt, so the request after a lazy group was loaded (a skill that needs the canvas, a ToolSearch) carried a longer list and the whole conversation was written to the cache again: 729k tokens read from scratch in the case that found it, 47 seconds after a request that had read 737k from the cache. The key proxy now keeps the tool list a conversation started with and adds a new tool as a message at the point it arrived (Anthropic's inline-tools beta), so everything before that point is read from the cache; a tool that goes away is removed the same way. A model that refuses the beta is asked again with the whole list once and not offered it after that. A group that carries rules still changes the system prompt when it loads, and that request still misses.
 - **The app builds on Windows again.** The board's GitHub-issues sheet (`IssueImport.tsx`) and its model (`issueimport.ts`) had names that differ only in case, which Windows does not tell apart, so the Beta channel's build of main failed there and was rolled back. The model is `issuemodel.ts` now, and a test refuses two modules whose names differ only in case.
 
 ## 2026-12-10 — desktop-v1.0.0-rc.4.2

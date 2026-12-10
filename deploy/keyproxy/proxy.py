@@ -55,6 +55,7 @@ from urllib.parse import urlsplit
 import accounts
 import clients
 import httpx
+import tool_changes
 from accounts import ACCOUNT_HEADER, AccountRefused, account_id
 from aiohttp import web
 from claude import (
@@ -1049,13 +1050,19 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
             turn_index=turn_index,
         )
 
+    changes_key = tool_changes.conversation_key(name, account, body)
+    changing = tool_changes.supported(name, model)
+
     def translated(identity_value: ClaudeIdentity | None) -> tuple[dict[str, Any], dict[str, str]]:
-        return chat_to_messages(
+        payload, names = chat_to_messages(
             body,
             login=login,
             identity=identity_value,
             previous_message_id=previous_message_id,
         )
+        if changing:
+            payload = tool_changes.place(changes_key, payload)
+        return payload, names
 
     payload, names = translated(identity(str(uuid.uuid4())) if login else None)
     steered = steers_tool_choice(body)
@@ -1063,6 +1070,7 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
     meter = not login and bool(AGENT_API) and METERED_HEADER not in request.headers
     started = time.monotonic()
     healed = False
+    unchanged_tools = False
     attempt = 0
     stream_state: dict[str, Any] = {}
     while True:
@@ -1116,7 +1124,19 @@ async def serve_messages(request: web.Request, name: str, headers: dict[str, str
                 healed = True
                 attempt += 1
                 continue
+        if response.status_code == 400 and changing and tool_changes.carries_changes(payload):
+            # The tool changes are the newest thing on this request and the likeliest cause of a 400 the
+            # two checks above did not claim: asked once more with today's whole tool list, as before
+            # the changes existed. Only a retry that is then served says the model refused them.
+            changing = False
+            unchanged_tools = True
+            tool_changes.forget(changes_key)
+            payload, names = translated(identity(str(uuid.uuid4())) if login else None)
+            attempt += 1
+            continue
         break
+    if unchanged_tools and response.status_code < 400 and tool_changes.learn_refused(name, model):
+        logger.warning("%s refused tool changes inside the conversation for %s (%s); sending the whole tool list instead from now on", name, model, raw[:200])
     if response.status_code >= 400:
         if login:
             await clients.verify("claude", response.status_code, raw)
