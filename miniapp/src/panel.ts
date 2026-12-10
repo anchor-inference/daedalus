@@ -4,10 +4,10 @@
 // last open tab, and the component in panel.tsx is the only thing that turns either into pixels.
 
 import { inShare, visitFiles } from "./visit";
-export type PanelTab = "overview" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "canvas" | "attachments" | "approvals";
+export type PanelTab = "overview" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "canvas" | "artifacts" | "attachments" | "approvals";
 
 /** Every tool a panel can hold, for a route or a stored state to be read against. */
-export const ALL_TABS: readonly PanelTab[] = ["overview", "details", "files", "preview", "jobs", "notes", "subagents", "board", "brief", "wakeups", "folders", "questions", "browser", "sources", "agents", "changes", "context", "usage", "memory", "canvas", "attachments", "approvals"];
+export const ALL_TABS: readonly PanelTab[] = ["overview", "details", "files", "preview", "jobs", "notes", "subagents", "board", "brief", "wakeups", "folders", "questions", "browser", "sources", "agents", "changes", "context", "usage", "memory", "canvas", "artifacts", "attachments", "approvals"];
 
 /** A session's own tools: what the agent works on and with, what it was given and kept, and what it
  *  is and cost. The Overview is the panel's front page and is always there; the rest are opened as
@@ -21,7 +21,7 @@ export const PROJECT_TABS: PanelTab[] = ["board", "brief", "wakeups", "folders"]
  *  project's focus mode (a staff member, or anyone else working in the project), or the main chat. */
 export type PanelContext = "session" | "orchestrator" | "member" | "main";
 
-export type ToolOffer = { approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean };
+export type ToolOffer = { approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean; artifacts?: boolean };
 
 /**
  * The tools a panel offers, in the order the "+" menu and the Overview list them. The panel used to
@@ -39,14 +39,15 @@ export type ToolOffer = { approvals?: boolean; browser?: boolean; preview?: bool
  *
  * The orchestrator runs no job, so it has no Terminal; it writes no file, yet it has Files to read
  * the project and the staff's worktrees by. A session inside a project gains the project's tools.
- * The chat's own board (`board`) is offered where a page for it is mounted.
+ * The chat's own board (`board`) is offered where a page for it is mounted. Artifacts are offered once
+ * the chat has one (`artifacts`): until the agent makes a page or a design there is nothing to open.
  */
 // A live link's visitor has no Memory tab: the installation-wide memory is withheld from a shared
 // session, and the tab's own request answers 404 behind the link.
 export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[] {
   const work: PanelTab[] = [...(opts.changes ? (["changes"] as PanelTab[]) : []), "files", "preview", "jobs", ...(opts.browser ? (["browser"] as PanelTab[]) : [])];
   const agent: PanelTab[] = [...(opts.board && context !== "member" ? (["board"] as PanelTab[]) : []), ...(opts.subagents ? (["subagents"] as PanelTab[]) : []), ...(opts.agents ? (["agents"] as PanelTab[]) : []), "context", ...(inShare() ? [] : (["memory"] as PanelTab[])), ...(opts.sources ? (["sources"] as PanelTab[]) : [])];
-  const materials: PanelTab[] = ["notes", "canvas", "attachments"];
+  const materials: PanelTab[] = ["notes", "canvas", ...(opts.artifacts ? (["artifacts"] as PanelTab[]) : []), "attachments"];
   const info: PanelTab[] = ["details", "usage"];
   // Approvals while anything waits on the operator here or in a helper under this chat: first after the
   // Overview, as what wants them is everywhere else.
@@ -69,7 +70,7 @@ export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[]
  *  moment — the first click fetched the file and showed nothing, and only a second click, landing
  *  on an address that no longer changed, kept it open. */
 export function routeTabsFor(context: PanelContext): PanelTab[] {
-  return tabsFor(context, { approvals: true, browser: true, preview: true, subagents: true, questions: true, sources: true, agents: true, changes: true, board: true });
+  return tabsFor(context, { approvals: true, browser: true, preview: true, subagents: true, questions: true, sources: true, agents: true, changes: true, board: true, artifacts: true });
 }
 
 /** The tab a panel opens on by itself: the Overview, except beside a project's orchestrator and the
@@ -88,7 +89,7 @@ export function toolGroup(tab: PanelTab, context: PanelContext): ToolGroup | nul
     case "changes": case "files": case "preview": case "jobs": case "browser": return "work";
     case "approvals": case "questions": case "subagents": case "agents": case "context": case "memory": case "sources": return "agent";
     case "board": return context === "orchestrator" || context === "member" ? "project" : "agent";
-    case "notes": case "canvas": case "attachments": return "materials";
+    case "notes": case "canvas": case "artifacts": case "attachments": return "materials";
     case "brief": case "wakeups": case "folders": return "project";
     case "details": case "usage": return "info";
     default: return null;
@@ -120,6 +121,9 @@ export type PanelState = {
   task: string | null;
   /** The canvas the Canvas tab has open in place of its list, or null for the list. */
   canvas: string | null;
+  /** The artifact the Artifacts tab has open in place of its list, or null for the list. Optional: a
+   *  state stored before the tab existed has none. */
+  artifact?: string | null;
   /** The open file that is only being looked at: a single click in the Files tab opens it here, and
    *  the next single click replaces it rather than adding a tab. Opening it on purpose (a double
    *  click, Enter, a link) keeps it. Without this every file glanced at stayed a tab, and a minute of
@@ -148,7 +152,7 @@ export function closeTool(s: PanelState, tab: PanelTab): PanelState {
   if (at < 0) return s;
   const open = s.open.filter((other) => other !== tab);
   const next = s.tab === tab ? (open[at - 1] ?? "overview") : s.tab;
-  return { ...s, open, tab: next, ...(tab === "preview" ? { stack: [], at: -1 } : {}), ...(tab === "subagents" ? { sub: null } : {}), ...(tab === "board" ? { task: null } : {}), ...(tab === "canvas" ? { canvas: null } : {}) };
+  return { ...s, open, tab: next, ...(tab === "preview" ? { stack: [], at: -1 } : {}), ...(tab === "subagents" ? { sub: null } : {}), ...(tab === "board" ? { task: null } : {}), ...(tab === "canvas" ? { canvas: null } : {}), ...(tab === "artifacts" ? { artifact: null } : {}) };
 }
 
 export function closePanel(s: PanelState): PanelState {
@@ -174,6 +178,11 @@ export function openTask(s: PanelState, task: string | null): PanelState {
  *  back to the tab's list. */
 export function openCanvas(s: PanelState, canvas: string | null): PanelState {
   return s.tab === "canvas" && s.canvas === canvas ? s : { ...openTab(s, "canvas"), canvas };
+}
+
+/** An artifact opened inside the Artifacts tab, beside the chat; null goes back to the tab's list. */
+export function openArtifact(s: PanelState, artifact: string | null): PanelState {
+  return s.tab === "artifacts" && (s.artifact ?? null) === artifact ? s : { ...openTab(s, "artifacts"), artifact };
 }
 
 export function toggleExpanded(s: PanelState): PanelState {
@@ -301,10 +310,10 @@ function sameEntry(a: PanelEntry, b: PanelEntry): boolean {
 
 // ── the route ────────────────────────────────────────────────────────────────────────────────
 
-export type PanelQuery = { tab: PanelTab; path: string | null; dir?: boolean; lines?: string; sub?: string | null; task?: string | null; canvas?: string | null };
+export type PanelQuery = { tab: PanelTab; path: string | null; dir?: boolean; lines?: string; sub?: string | null; task?: string | null; canvas?: string | null; artifact?: string | null };
 
 /** What a link carries: the open tab, the previewed file, the subagent the Subagents tab shows, the
- *  task the Board tab has open, the canvas the Canvas tab has open.
+ *  task the Board tab has open, the canvas the Canvas tab has open, the artifact the Artifacts tab has open.
  *  `tab=` is read as the tab too, so a link written as `?panel=files&tab=preview&path=…` opens
  *  Preview on that path. */
 export function readPanelQuery(query: URLSearchParams, tabs: readonly PanelTab[] = ALL_TABS): PanelQuery | null {
@@ -321,20 +330,21 @@ export function readPanelQuery(query: URLSearchParams, tabs: readonly PanelTab[]
   const sub = which === "subagents" ? query.get("sub") || null : null;
   const task = which === "board" ? query.get("task") || null : null;
   const canvas = which === "canvas" ? query.get("canvas") || null : null;
-  return { tab: which, path: dir ? path ?? "" : path || null, ...(dir ? { dir } : {}), ...(/^\d+(?:-\d+)?$/.test(lines) ? { lines } : {}), ...(which === "subagents" ? { sub } : {}), ...(which === "board" ? { task } : {}), ...(which === "canvas" ? { canvas } : {}) };
+  const artifact = which === "artifacts" ? query.get("artifact") || null : null;
+  return { tab: which, path: dir ? path ?? "" : path || null, ...(dir ? { dir } : {}), ...(/^\d+(?:-\d+)?$/.test(lines) ? { lines } : {}), ...(which === "subagents" ? { sub } : {}), ...(which === "board" ? { task } : {}), ...(which === "canvas" ? { canvas } : {}), ...(which === "artifacts" ? { artifact } : {}) };
 }
 
 /** The query parameters the state writes; null for the ones to drop. */
 export function panelQuery(s: PanelState): Record<string, string | null> {
   const current = currentEntry(s);
-  return { panel: s.tab, path: s.tab === "preview" && current ? (current.dir ? `${current.path}/` : current.path) : null, lines: s.tab === "preview" ? current?.lines ?? null : null, sub: s.tab === "subagents" ? s.sub : null, task: s.tab === "board" ? s.task : null, canvas: s.tab === "canvas" ? s.canvas : null, tab: null };
+  return { panel: s.tab, path: s.tab === "preview" && current ? (current.dir ? `${current.path}/` : current.path) : null, lines: s.tab === "preview" ? current?.lines ?? null : null, sub: s.tab === "subagents" ? s.sub : null, task: s.tab === "board" ? s.task : null, canvas: s.tab === "canvas" ? s.canvas : null, artifact: s.tab === "artifacts" ? s.artifact ?? null : null, tab: null };
 }
 
 /** The state a route describes, over what the pane already holds: the tab from the link, the file
  *  on top of the history when the link names one the pane is not already showing. */
 export function applyPanelQuery(s: PanelState, q: PanelQuery | null, base: string): PanelState {
   if (!q) return closePanel(s);
-  let next = q.tab === "subagents" ? openSubagent(s, q.sub ?? null) : q.tab === "board" ? openTask(s, q.task ?? null) : q.tab === "canvas" ? openCanvas(s, q.canvas ?? null) : openTab(s, q.tab);
+  let next = q.tab === "subagents" ? openSubagent(s, q.sub ?? null) : q.tab === "board" ? openTask(s, q.task ?? null) : q.tab === "canvas" ? openCanvas(s, q.canvas ?? null) : q.tab === "artifacts" ? openArtifact(s, q.artifact ?? null) : openTab(s, q.tab);
   if (q.path !== null && (q.path || q.dir) && (q.tab === "preview" || !currentEntry(next))) {
     const current = currentEntry(next);
     if (!current || current.path !== q.path || current.lines !== q.lines || !!current.dir !== !!q.dir) next = openFile(next, { base, path: q.path, ...(q.dir ? { dir: true } : {}), ...(q.lines ? { lines: q.lines } : {}) });

@@ -67,6 +67,7 @@ const ProposalsScreen = lazy(retried(() => import("./screens/Proposals"), (m) =>
 const SchedulesScreen = lazy(retried(() => import("./screens/Schedules"), (m) => ({ default: m.SchedulesScreen })));
 const CalendarScreen = lazy(retried(() => import("./calendar/Calendar"), (m) => ({ default: m.CalendarScreen })));
 const CanvasScreen = lazy(retried(() => import("./canvas/CanvasList"), (m) => ({ default: m.CanvasScreen })));
+const ArtifactsScreen = lazy(retried(() => import("./artifacts/ArtifactsScreen"), (m) => ({ default: m.ArtifactsScreen })));
 const UsageScreen = lazy(retried(() => import("./screens/Usage"), (m) => ({ default: m.UsageScreen })));
 const SettingsScreen = lazy(retried(() => import("./screens/Settings"), (m) => ({ default: m.SettingsScreen })));
 const HealthScreen = lazy(retried(() => import("./screens/Health"), (m) => ({ default: m.HealthScreen })));
@@ -222,10 +223,10 @@ export function App() {
     }
     flipSidebar();
   }, [folded, flipSidebar]);
-  // An open canvas is a focus mode. The editor needs the width, and the column beside it was a second
-  // left menu next to the canvas's own tools. The corner's unfold button shows the column for this
-  // visit only, so the folding the operator chose for every other page is left alone.
-  const canvasOpen = route.screen === "canvas" && !!route.detail;
+  // An open canvas or artifact is a focus mode. The editor needs the width, and the column beside it
+  // was a second left menu next to the canvas's own tools. The corner's unfold button shows the column
+  // for this visit only, so the folding the operator chose for every other page is left alone.
+  const canvasOpen = (route.screen === "canvas" || route.screen === "artifacts") && !!route.detail;
   const [columnShown, setColumnShown] = useState(false);
   useEffect(() => {
     if (!canvasOpen) setColumnShown(false);
@@ -669,6 +670,7 @@ export function App() {
         {route.screen === "schedules" && <SchedulesScreen toast={showToast} onOpen={open} selected={route.detail} />}
         {route.screen === "calendar" && <CalendarScreen toast={showToast} query={route.query} />}
         {route.screen === "canvas" && <CanvasScreen toast={showToast} selected={route.detail} />}
+        {route.screen === "artifacts" && <ArtifactsScreen toast={showToast} selected={route.detail} />}
         {route.screen === "terminals" && <TerminalsScreen detail={route.detail} query={route.query} toast={showToast} project={project} projects={projectList} />}
         {route.screen === "browser" && route.detail && <BrowserFullScreen id={route.detail} toast={showToast} />}
         {route.screen === "services" && <ServicesScreen onOpen={open} toast={showToast} />}

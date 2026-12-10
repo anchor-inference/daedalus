@@ -37,7 +37,7 @@
 .panel-tools-none { padding: 8px 10px; color: var(--fg-3); font-size: var(--fs-13); }
 
 /* The bodies that lay themselves out. */
-.panel-body.tab-overview, .panel-body.tab-changes, .panel-body.tab-details, .panel-body.tab-context, .panel-body.tab-usage, .panel-body.tab-memory, .panel-body.tab-canvas, .panel-body.tab-attachments { padding: 0; }
+.panel-body.tab-overview, .panel-body.tab-changes, .panel-body.tab-details, .panel-body.tab-context, .panel-body.tab-usage, .panel-body.tab-memory, .panel-body.tab-canvas, .panel-body.tab-artifacts, .panel-body.tab-attachments { padding: 0; }
 .panel-body.tab-changes { display: flex; flex-direction: column; overflow: hidden; }
 
 /* The Overview: the state in its colour, the title, what the chat runs on, then a 48 px row a tool. */

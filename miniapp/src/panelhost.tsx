@@ -50,6 +50,7 @@ import {
   openSubagent,
   openTask,
   openCanvas,
+  openArtifact,
   openTab,
   panelQuery,
   readPanelPx,
@@ -279,7 +280,7 @@ function LowerPart({ full, slot }: { full: boolean; slot: (element: HTMLDivEleme
 
 export const TAB_ICON: Record<PanelTab, IconName> = {
   overview: "grid", details: "info", files: "folder", preview: "eye", jobs: "activity", notes: "note", subagents: "spawn", board: "board", brief: "pen", wakeups: "clock", folders: "folder",
-  questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", canvas: "pen", attachments: "attach", approvals: "shield",
+  questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", canvas: "pen", artifacts: "shapes", attachments: "attach", approvals: "shield",
 };
 
 /** The tabs drawn: the Overview, the tools that want the operator, then the ones opened and the ones
@@ -672,6 +673,7 @@ export type PanelControls = {
   openTask: (task: string | null) => void;
   /** The Canvas tab on one canvas, or on its list with null. */
   openCanvas: (canvas: string | null) => void;
+  openArtifact: (artifact: string | null) => void;
   /** A file opened beside the one on screen, as a tab of its own. */
   openBeside: (entry: PanelEntry) => void;
   showEntry: (entry: PanelEntry) => void;
@@ -846,6 +848,14 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
         const s = stateRef.current;
         // As with a task: a canvas opened is a step Back undoes, the way back to the list is not.
         commit(openCanvas(s, canvas), s.tab === null || (canvas !== null && s.canvas !== canvas));
+      },
+      [commit],
+    ),
+    openArtifact: useCallback(
+      (artifact: string | null) => {
+        const s = stateRef.current;
+        // As with a canvas: an artifact opened is a step Back undoes, the way back to the list is not.
+        commit(openArtifact(s, artifact), s.tab === null || (artifact !== null && (s.artifact ?? null) !== artifact));
       },
       [commit],
     ),

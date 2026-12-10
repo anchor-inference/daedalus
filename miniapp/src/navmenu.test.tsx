@@ -58,7 +58,7 @@ describe("the groups", () => {
   it("lists every destination under its group, in the menu's order, the page last", async () => {
     await open();
     expect([...host.querySelectorAll(".launch-sec[data-group] .launch-label")].map((el) => el.textContent)).toEqual(["Work", "Autonomy", "Knowledge", "Observe", "Pages"]);
-    expect(items()).toEqual(["companion", "inbox", "board", "calendar", "canvas", "terminals", "harnesses", "changes", "schedules", "services", "memory", "usage", "health", "page:dosing"]);
+    expect(items()).toEqual(["companion", "inbox", "board", "calendar", "canvas", "artifacts", "terminals", "harnesses", "changes", "schedules", "services", "memory", "usage", "health", "page:dosing"]);
   });
 
   it("says what each one is under its name", async () => {
@@ -66,12 +66,12 @@ describe("the groups", () => {
     const board = host.querySelector("[data-nav-item='board']")!;
     expect(board.querySelector(".launch-name")?.textContent).toBe("Board");
     expect(board.querySelector(".launch-desc")?.textContent).toBe("Tasks and their statuses");
-    expect(host.querySelectorAll(".launch-desc")).toHaveLength(14);
+    expect(host.querySelectorAll(".launch-desc")).toHaveLength(15);
   });
 
   it("offers four chips from what the sidebar does not show, and marks the current screen", async () => {
     await open();
-    expect([...host.querySelectorAll<HTMLElement>(".launch-chip")].map((el) => el.dataset.chip)).toEqual(["companion", "canvas", "harnesses", "schedules"]);
+    expect([...host.querySelectorAll<HTMLElement>(".launch-chip")].map((el) => el.dataset.chip)).toEqual(["companion", "canvas", "artifacts", "harnesses"]);
     expect(host.querySelector("[data-nav-item='board']")?.getAttribute("aria-current")).toBe("page");
   });
 });
