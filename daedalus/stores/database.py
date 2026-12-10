@@ -40,6 +40,7 @@ from daedalus.memory.taxonomy import (
     normalise_topics,
     sensitive_subjects,
 )
+from daedalus.stores.artifact_schema import MIGRATION as ARTIFACT_MIGRATION
 from daedalus.stores.attempt_fault_schema import MIGRATION as ATTEMPT_FAULT_MIGRATION
 from daedalus.stores.calendar_diagram_schema import migration as CALENDAR_DIAGRAM_MIGRATION
 from daedalus.stores.canvas_schema import SQL as CANVAS_SQL
@@ -5338,6 +5339,10 @@ async def _pin_positions(conn: aiosqlite.Connection) -> None:
 
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _pin_positions))
+
+# Artifacts (stores/artifacts.py): typed, versioned sets of files a chat's agent and the operator both
+# write, served from the services door. New tables only; nothing existing is read or changed.
+MIGRATIONS.append(ARTIFACT_MIGRATION)
 
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
