@@ -18,7 +18,7 @@ describe("with nothing configured", () => {
 
   it("puts the rest under More, in their groups", () => {
     expect(nav.more.map((g) => [g.key, ids(g.items)])).toEqual([
-      ["work", ["companion", "canvas", "artifacts", "harnesses"]],
+      ["work", ["companion", "artifacts", "harnesses"]],
       ["autonomy", ["schedules", "services"]],
       ["knowledge", ["memory"]],
       ["observe", ["usage", "health"]],
@@ -60,7 +60,7 @@ describe("the operator's layout", () => {
   it("moves a shipped pinned place under More, into its group, in the listed order", () => {
     const nav = resolveNav({ config: { more: ["health", "board", "usage"] }, selfdev: "server" });
     expect(ids(nav.pinned)).not.toContain("board");
-    expect(ids(nav.more.find((g) => g.key === "work")!.items)).toEqual(["board", "companion", "canvas", "artifacts", "harnesses"]);
+    expect(ids(nav.more.find((g) => g.key === "work")!.items)).toEqual(["board", "companion", "artifacts", "harnesses"]);
     expect(ids(nav.more.find((g) => g.key === "observe")!.items)).toEqual(["health", "usage"]);
   });
 
@@ -155,12 +155,12 @@ describe("the More launcher", () => {
   it("marks what the surface already shows, and never offers what is hidden", () => {
     const desk = launcherLayout(nav, nav.pinned);
     expect([...desk.placed]).toEqual(ids(nav.pinned));
-    expect(ids(nav.shown)).toEqual(["companion", "inbox", "board", "calendar", "canvas", "artifacts", "terminals", "harnesses", "changes", "schedules", "services", "memory", "usage", "page:dosing"]);
+    expect(ids(nav.shown)).toEqual(["companion", "inbox", "board", "calendar", "artifacts", "terminals", "harnesses", "changes", "schedules", "services", "memory", "usage", "page:dosing"]);
     expect(desk.fallback).not.toContain("health");
   });
 
   it("offers what the surface does not show while Frequent has learned nothing", () => {
-    expect(launcherLayout(nav, nav.pinned).fallback).toEqual(["companion", "canvas", "artifacts", "harnesses", "schedules", "services", "memory", "usage", "page:dosing"]);
+    expect(launcherLayout(nav, nav.pinned).fallback).toEqual(["companion", "artifacts", "harnesses", "schedules", "services", "memory", "usage", "page:dosing"]);
     expect(launcherLayout(nav, nav.pinned).fallback).not.toContain("inbox");
   });
 });

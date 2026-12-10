@@ -19,7 +19,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-TYPES = ("page", "design")
+from daedalus.artifacts import whiteboard
+
+TYPES = ("page", "design", "whiteboard")
 INDEX = "canvas.json"
 BOARD_SIZE = (40, 8000)
 NOTE_FILLS = ("gray", "yellow", "red", "orange", "green", "teal", "blue", "purple", "pink")
@@ -159,6 +161,16 @@ def check(kind: str, paths: set[str], changed: dict[str, bytes]) -> list[str]:
     if kind == "page":
         if "index.html" not in paths:
             warnings.append("there is no index.html yet; the viewer opens index.html")
+    elif kind == "whiteboard":
+        # The board is refused whole when it is not one the viewer can draw; a write that reaches it
+        # through ArtifactWrite rather than WhiteboardEdit is held to the same rules.
+        if whiteboard.BOARD in changed:
+            try:
+                whiteboard.parse(changed[whiteboard.BOARD])
+            except (UnicodeDecodeError, whiteboard.WhiteboardError) as exc:
+                raise TypeRuleError(f"{whiteboard.BOARD}: {exc}") from None
+        elif whiteboard.BOARD not in paths and paths:
+            warnings.append(f"there is no {whiteboard.BOARD} yet; the whiteboard draws only what it holds")
     else:
         index = check_index(changed[INDEX]) if INDEX in changed else None
         if index is None and INDEX not in paths and paths:

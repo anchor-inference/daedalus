@@ -42,6 +42,7 @@ from daedalus.stores.artifacts import (
     EditFailed,
     NotFound,
     TooLarge,
+    link_of,
     store_for,
 )
 from daedalus.stores.notes import Scope
@@ -253,6 +254,38 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
             return await store().add_asset(artifact_id, data, file.filename or "asset", file.content_type)
         except (ArtifactError, NotFound) as exc:
             raise refused(exc) from exc
+
+    @api.get("/api/artifacts/{artifact_id}/assets")
+    async def artifact_assets(artifact_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        try:
+            await store().require(artifact_id)
+            return {"assets": await store().assets(artifact_id)}
+        except NotFound as exc:
+            raise refused(exc) from exc
+
+    @api.get("/api/artifacts/{artifact_id}/assets/{asset_id}")
+    async def artifact_asset_bytes(artifact_id: str, asset_id: str, _: dict[str, Any] = Depends(auth)) -> Response:
+        """An asset from the app's origin, for the app's own drawing (a picture on a whiteboard) and a
+        download. Inert like a file read here: an SVG opened by itself runs nothing."""
+        if await store().get(artifact_id) is None:
+            raise HTTPException(404, "no such artifact")
+        found = await store().asset(artifact_id, asset_id)
+        if found is None:
+            raise HTTPException(404, "no such asset")
+        data, content_type = found
+        return Response(data, media_type=_mime(content_type), headers={**artifact_headers(content_type), "Cache-Control": "private, max-age=3600"})
+
+    @api.get("/api/canvas-links/{canvas_id}")
+    async def canvas_link(canvas_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The artifact an old canvas became. Chat messages written before the canvases were converted
+        carry ``/app/canvas/<id>`` links, and the app follows them here; nothing else of the old
+        addresses is kept."""
+        row = await app.manager.db.fetchone(
+            "SELECT l.artifact_id FROM artifact_canvas_links l JOIN artifacts a ON a.id=l.artifact_id WHERE l.canvas_id=? AND a.deleted_at IS NULL", (canvas_id,),
+        )
+        if row is None:
+            raise HTTPException(404, "no artifact was made from that canvas, or it was deleted")
+        return {"id": row["artifact_id"], "link": link_of(str(row["artifact_id"]))}
 
     @api.post("/api/artifacts/{artifact_id}/export")
     async def artifact_export_file(artifact_id: str, body: ExportBody, _: dict[str, Any] = Depends(auth)) -> Response:

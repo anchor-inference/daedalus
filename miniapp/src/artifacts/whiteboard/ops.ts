@@ -1,9 +1,10 @@
-// Changes to a canvas travel as operations on single items, never as the whole document. That is what
-// lets the host merge: a save made on an older version is still applied when nobody else touched the
-// same cards, so the operator dragging one card and the agent rewriting another do not refuse each
-// other the way whole-file saves did.
+// What the operator does on a whiteboard is kept as operations on single items, although the save
+// writes board.json whole. The host refuses a save whose base version is no longer the live one (the
+// agent wrote the board meanwhile); the viewer then reads the newer board and puts the operations it
+// has not saved back on top of it (`rebase`), so the agent's new cards and the operator's drag both
+// stay, instead of one side's whole file replacing the other's.
 //
-// The board says what the operator did as a batch of operations; the editor applies the batch here,
+// The board says what the operator did as a batch of operations; the viewer applies the batch here,
 // remembers its inverse for Undo, and queues it for the next save.
 
 import type { CanvasDoc, CanvasEdge, CanvasNode } from "./model";
@@ -124,6 +125,13 @@ export function diffDocs(before: CanvasDoc, after: CanvasDoc): Op[] {
     if (!old || JSON.stringify(old) !== JSON.stringify(edge)) ops.push({ op: "put", kind: "edge", item: edge });
   }
   return ops;
+}
+
+/** The board after a refused save: the newer board someone else wrote, with this window's unsaved
+ *  operations applied over it. An item both sides changed ends as this side made it; an edge whose
+ *  node the other side deleted is dropped, as `applyOps` drops it. */
+export function rebase(theirs: CanvasDoc, ours: readonly Op[]): CanvasDoc {
+  return applyOps(theirs, compact(ours));
 }
 
 type Entry = { forward: Op[]; backward: Op[] };

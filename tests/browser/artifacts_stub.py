@@ -7,6 +7,15 @@ port of 127.0.0.1, as the host's services listener serves ``/a/<token>/<path>``:
 content security policy headers, the frame base from ``GET /api/artifacts/{id}/frame``, and a small
 ``support.js`` for any folder that has none, which speaks the bridge (``ready``, ``error``, ``tweaks``).
 The token is the stub's own plain encoding, not a signature: what is under test is the app's side.
+
+With ``whiteboard=True`` a third artifact joins them: a whiteboard whose ``board.json`` holds cards in a
+group, edges, a picture asset (``_blob/<id>``, read through ``GET /api/artifacts/{id}/assets/{asset}``)
+and a node that shows the pricing page live. Saving it goes through ``publish`` with the per-file
+conflict rule (409 when ``board.json`` changed since the base), and ``/api/canvas-links/<old id>``
+answers which whiteboard an old canvas became. ``WHITEBOARD_BOARDS``, a comma list of JSON files, adds
+more whiteboards: each file is a board (``{nodes, edges}``) or ``{"title", "board", "assets": [{"id",
+"name", "content_type", "base64"}]}``, so a board exported from a database copy can be looked at here.
+Such files are for a scratch run and never belong in the tree.
 """
 
 from __future__ import annotations
@@ -14,6 +23,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import sys
 import threading
 from datetime import UTC, datetime, timedelta
@@ -186,6 +196,32 @@ PRICING_V2 = pricing([("Starter", "$9", "For one person"), ("Team", "$29", "Up t
 PRICING_V3 = pricing([("Starter", "$9", "For one person"), ("Team", "$29", "Up to ten people"), ("Studio", "$79", "Unlimited seats")], "Simple, honest pricing")
 
 
+PICTURE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" rx="14" fill="#fdf1e2"/>'
+    '<circle cx="80" cy="90" r="44" fill="#e8251a"/><rect x="150" y="56" width="130" height="18" rx="9" fill="#3a2a1c"/>'
+    '<rect x="150" y="96" width="96" height="14" rx="7" fill="#8a5a2b"/></svg>'
+)
+"""The picture an asset node of the seeded whiteboard shows."""
+
+BOARD = {
+    "nodes": [
+        {"id": "grp", "type": "group", "label": "Launch plan", "x": -40, "y": -60, "width": 760, "height": 300, "color": "5"},
+        {"id": "idea", "type": "text", "text": "## Idea\nA pricing page for the team plan", "x": 0, "y": 0, "width": 280, "height": 120},
+        {"id": "draft", "type": "text", "text": "**Draft** the page", "x": 400, "y": 0, "width": 280, "height": 120, "color": "4"},
+        {"id": "pic", "type": "file", "file": "_blob/as7mock", "x": 0, "y": 320, "width": 320, "height": 180},
+        {"id": "live", "type": "artifact", "artifact": "pg7k2m", "x": 820, "y": -60, "width": 640, "height": 420},
+    ],
+    "edges": [
+        {"id": "e1", "fromNode": "idea", "fromSide": "right", "toNode": "draft", "toSide": "left", "label": "then"},
+        {"id": "e2", "fromNode": "draft", "fromSide": "right", "toNode": "live", "toSide": "left"},
+    ],
+}
+"""The seeded whiteboard: a group round two cards, a picture, and the pricing page live beside them."""
+
+OLD_CANVAS = "0123456789abcdef0123456789abcdef"
+"""The id an old canvas had, which ``/api/canvas-links`` maps to the seeded whiteboard."""
+
+
 def stamp(minutes: float) -> str:
     return (NOW - timedelta(minutes=minutes)).isoformat()
 
@@ -278,8 +314,10 @@ class ArtifactStub:
 
     PAGE = "pg7k2m"
     DESIGN = "dz4q8n"
+    WHITEBOARD = "wb5r3t"
+    ASSET = "as7mock"
 
-    def __init__(self, session_id: str, project_id: str = "proj-1", *, door: bool = True) -> None:
+    def __init__(self, session_id: str, project_id: str = "proj-1", *, door: bool = True, whiteboard: bool = False) -> None:
         self.session_id = session_id
         # Without a door the host has no services address: every frame is refused with ``needs_door``.
         self.has_door = door
@@ -290,7 +328,14 @@ class ArtifactStub:
         self.calls: list[tuple[str, str, Any]] = []
         self.door_hits: list[str] = []
         self.door: Door | None = None
+        # Uploaded pictures and files by artifact: asset id to (name, content type, bytes).
+        self.assets: dict[str, dict[str, tuple[str, str, bytes]]] = {}
+        # Which whiteboard each old canvas became.
+        self.canvas_links: dict[str, str] = {}
+        self.publishes: list[dict[str, Any]] = []
         self.seed()
+        if whiteboard:
+            self.seed_whiteboards()
 
     # -- the data -----------------------------------------------------------------------------
 
@@ -325,6 +370,29 @@ class ArtifactStub:
         self.commit(self.DESIGN, {"canvas.json": json.dumps(DESIGN_INDEX_V1), "Cart.html": CART, "Shipping.html": SHIPPING}, minutes=55, label="Desktop steps")
         self.commit(self.DESIGN, {"canvas.json": json.dumps(DESIGN_INDEX_V2), "Payment.html": PAYMENT, "Done.html": DONE, "archive/OldCart.html": OLD_CART}, minutes=12, label="Phone frames")
 
+    def seed_whiteboards(self) -> None:
+        self.create(self.WHITEBOARD, "whiteboard", "Launch board", 30)
+        self.assets[self.WHITEBOARD] = {self.ASSET: ("preview.svg", "image/svg+xml", PICTURE.encode())}
+        self.commit(self.WHITEBOARD, {"board.json": board_text(BOARD)}, minutes=5)
+        self.canvas_links[OLD_CANVAS] = self.WHITEBOARD
+        for number, path in enumerate(filter(None, os.environ.get("WHITEBOARD_BOARDS", "").split(",")), start=1):
+            loaded = json.loads(open(path, encoding="utf-8").read())
+            board = loaded if "nodes" in loaded else loaded.get("board", {"nodes": [], "edges": []})
+            id_ = f"wbextra{number}"
+            self.create(id_, "whiteboard", str(loaded.get("title") or os.path.basename(path)), 1)
+            self.assets[id_] = {str(item["id"]): (str(item["name"]), str(item["content_type"]), base64.b64decode(item["base64"])) for item in loaded.get("assets", [])}
+            self.commit(id_, {"board.json": board_text(board)}, minutes=1)
+
+    def agent_writes_board(self, change) -> int:  # type: ignore[no-untyped-def]
+        """The agent saving the seeded whiteboard: ``change`` takes the live board and returns the new one."""
+        files = self.files_of(self.WHITEBOARD, "live") or {}
+        board = json.loads(self.blobs[files["board.json"]])
+        return self.commit(self.WHITEBOARD, {"board.json": board_text(change(board))}, author="agent")
+
+    def board(self, id_: str | None = None) -> dict[str, Any]:
+        files = self.files_of(id_ or self.WHITEBOARD, "live") or {}
+        return json.loads(self.blobs[files["board.json"]]) if "board.json" in files else {"nodes": [], "edges": []}
+
     def files_of(self, id_: str, version: int | str) -> dict[str, str] | None:
         rows = self.versions.get(id_)
         if rows is None:
@@ -358,6 +426,12 @@ class ArtifactStub:
 
     def answer(self, method: str, url: str, body: Any) -> tuple[int, Any, str] | None:
         parts = urlsplit(url)
+        if parts.path.startswith("/api/canvas-links/") and method == "GET":
+            old = unquote(parts.path.rsplit("/", 1)[-1])
+            if old not in self.canvas_links:
+                return 404, {"detail": "no whiteboard was made from that canvas"}, "application/json"
+            made = self.canvas_links[old]
+            return 200, {"id": made, "link": f"/app/artifacts/{made}"}, "application/json"
         if not parts.path.startswith("/api/artifacts"):
             return None
         query = {key: values[0] for key, values in parse_qs(parts.query).items()}
@@ -369,6 +443,13 @@ class ArtifactStub:
                 rows = [found for found in self.artifacts.values() if (not query.get("session_id") or found["session_id"] == query["session_id"] or found["project_id"] == self.project_id) and (not query.get("project_id") or found["project_id"] == query["project_id"])]
                 rows.sort(key=lambda found: found["updated_at"], reverse=True)
                 return 200, {"artifacts": [self.view(found) for found in rows]}, "application/json"
+            if method == "POST":
+                data = body or {}
+                made = f"new{len(self.artifacts) + 1}"
+                self.create(made, str(data.get("type", "page")), str(data.get("title", "Untitled")), 0)
+                if data.get("project_id"):
+                    self.artifacts[made].update(session_id=None, project_id=data["project_id"])
+                return 200, self.view(self.artifacts[made]), "application/json"
             return 405, {"error": "method", "detail": "Method Not Allowed"}, "application/json"
         found = self.artifacts.get(rest[0])
         if found is None:
@@ -401,6 +482,26 @@ class ArtifactStub:
             if path not in files:
                 return 404, {"error": "not_found", "detail": "no such file"}, "application/json"
             return 200, self.blobs[files[path]].decode(), content_type(path)
+        if rest[1:] == ["publish"] and method == "POST":
+            data = body or {}
+            self.publishes.append(data)
+            base = int(data.get("base_version", -1))
+            live = self.files_of(id_, "live") or {}
+            before = self.files_of(id_, base) if base else {}
+            if before is None or base > found["version"]:
+                return 400, {"detail": f"base_version {base} is not a version of this artifact"}, "application/json"
+            changed = sorted(path for path in data.get("files", {}) if live.get(path) != before.get(path))
+            if changed:
+                return 409, {"error": "conflict", "live_version": found["version"], "files": changed, "detail": f"changed since your version: {', '.join(changed)}"}, "application/json"
+            self.commit(id_, data.get("files", {}), author="operator", label=data.get("label"))
+            return 200, {"version": self.version_view(id_, self.versions[id_][-1], True), "warnings": []}, "application/json"
+        if rest[1:] == ["assets"] and method == "GET":
+            return 200, {"assets": [{"id": key, "name": name, "content_type": mime, "size": len(data), "created_at": found["created_at"], "url": f"_blob/{key}"} for key, (name, mime, data) in self.assets.get(id_, {}).items()]}, "application/json"
+        if len(rest) == 3 and rest[1] == "assets" and method == "GET":
+            item = self.assets.get(id_, {}).get(rest[2])
+            if item is None:
+                return 404, {"error": "not_found", "detail": "no such asset"}, "application/json"
+            return 200, item[2], item[1]
         if rest[1:] == ["restore"] and method == "POST":
             n = int((body or {}).get("version", 0))
             files = self.files_of(id_, n)
@@ -423,8 +524,19 @@ class ArtifactStub:
         if answered is None:
             return False
         status, value, mime = answered
-        route.fulfill(status=status, content_type=mime, body=value if isinstance(value, str) else json.dumps(value))
+        route.fulfill(status=status, content_type=mime, body=value if isinstance(value, (str, bytes)) else json.dumps(value))
         return True
 
 
-__all__ = ["ArtifactStub", "SUPPORT_JS"]
+def board_text(board: dict[str, Any]) -> str:
+    """board.json as the host and the app write it: one item per line, tabs, no newline at the end."""
+    def item(entry: dict[str, Any]) -> str:
+        if not any(isinstance(value, (dict, list)) for value in entry.values()):
+            return "\t\t" + json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+        inner = ",\n".join(f"\t\t\t{json.dumps(key)}:{json.dumps(value, ensure_ascii=False, separators=(',', ':'))}" for key, value in entry.items())
+        return "\t\t{\n" + inner + "\n\t\t}"
+    lines = [f'\t"{key}":[\n' + ",\n".join(item(entry) for entry in board.get(key, [])) + "\n\t]" if board.get(key) else f'\t"{key}":[]' for key in ("nodes", "edges")]
+    return "{\n" + ",\n".join(lines) + "\n}"
+
+
+__all__ = ["ArtifactStub", "OLD_CANVAS", "SUPPORT_JS", "board_text"]

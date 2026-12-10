@@ -5,16 +5,16 @@ for 1 subagent", and then the subagents button, a wide "Chat canvases (2)" butto
 the panel and the menu. The state's words ran on under the translucent buttons at the right and were
 overprinted by them. Now the left group gives way in a fixed order (the state first, then the crumb, then
 the title; the chips stay whole) and clips what is left, the right group stands on the header's own ground,
-and the canvases are an icon button with a count like the subagents.
+and the chat's artifacts (which took the canvases' place) are an icon button with a count like the subagents.
 
 With a long title, a project crumb, both chips, a long state and every optional button (helpers,
-canvases, the computer, a public share), this walks 1280, 1366 and 1920 px, with the panel open and closed,
+artifacts, the computer, a public share), this walks 1280, 1366 and 1920 px, with the panel open and closed,
 in English and in Russian, and refuses:
 
 - a part of the left group drawn past the start of the right group without the left group clipping it;
 - a right group whose ground is not opaque, or whose buttons are missing;
 - the crumb or the title cut while the state still shows, or a chip cut or pushed out of view;
-- a canvases button wider than an icon button, or one with no count or no name in its tooltip.
+- an artifacts button wider than an icon button, or one with no count or no name in its tooltip.
 
     APP_URL=http://127.0.0.1:<port>/app python tests/browser/check_chat_head_fit.py
 
@@ -43,7 +43,7 @@ TITLE = "Move the whole order flow onto the new payment provider and keep the ol
 PROJECT = "Workshop and bakery operations"
 SIZES = ((1280, 800), (1366, 768), (1920, 1080))
 # The optional buttons, then the three every header has: search, the panel and the menu.
-WANTED = ("chip", "subagents-trigger", "canvases-trigger", "computer-button", "term-button", "chat-search-btn")
+WANTED = ("chip", "subagents-trigger", "artifacts-trigger", "computer-button", "term-button", "chat-search-btn")
 
 FACTS = """() => {
   const head = document.querySelector('.chat-head');
@@ -62,7 +62,7 @@ FACTS = """() => {
   const crumb = left.querySelector('.chat-crumb');
   const title = left.querySelector('.chat-title');
   const chips = [...left.querySelectorAll('.host-mark, .bypass-mark')].map((e) => ({ name: e.className, ...r(e), cut: cut(e) }));
-  const canvases = right.querySelector('.canvases-trigger');
+  const artifacts = right.querySelector('.artifacts-trigger');
   const ground = getComputedStyle(right).backgroundColor;
   return {
     left: L, right: R, clips, reach,
@@ -71,7 +71,7 @@ FACTS = """() => {
     title: title ? { width: r(title).width, cut: cut(title) } : null,
     chips,
     buttons: [...right.children].map((e) => (typeof e.className === 'string' ? e.className : '') + ' ' + (e.getAttribute('aria-label') || '')),
-    canvases: canvases ? { width: r(canvases).width, label: canvases.getAttribute('title') || '', count: canvases.querySelector('.canvases-count')?.textContent || '' } : null,
+    artifacts: artifacts ? { width: r(artifacts).width, label: artifacts.getAttribute('title') || '', count: artifacts.querySelector('.artifacts-count')?.textContent || '' } : null,
     ground,
     doc: document.documentElement.scrollWidth - window.innerWidth,
   };
@@ -88,10 +88,10 @@ def serve(page) -> None:  # type: ignore[no-untyped-def]
                           share={"mode": "public", "url": "http://127.0.0.1/s/x"},
                           project={**detail["project"], "name": PROJECT})
             return shots.respond(r, detail)
-        if r.request.method == "GET" and path == "/api/canvases":
-            items = [{"id": f"c{n}", "title": f"Receipts {n}", "version": 1, "created_at": shots.ago(hours=n), "updated_at": shots.ago(hours=n),
-                      "updated_by": {"kind": "agent", "name": "Daedalus"}} for n in (1, 2)]
-            return shots.respond(r, {"scopes": [], "items": items})
+        if r.request.method == "GET" and path == "/api/artifacts":
+            items = [{"id": f"a{n}", "type": "whiteboard", "title": f"Receipts {n}", "session_id": shots.S1, "project_id": None, "version": 1,
+                      "created_at": shots.ago(hours=n), "updated_at": shots.ago(hours=n), "link": f"/app/artifacts/a{n}"} for n in (1, 2)]
+            return shots.respond(r, {"artifacts": items})
         if r.request.method == "GET" and path == "/api/computer":
             return shots.respond(r, {"native": True, "available": True, "lease": {"active": False}})
         return shots.stub(r)
@@ -127,9 +127,9 @@ def judge(facts: dict, where: str) -> list[str]:
     for chip in facts["chips"]:
         if chip["cut"] or chip["width"] < 8 or chip["right"] > facts["left"]["right"] + 0.5:
             problems.append(f"{where}: the chip {chip['name']} is cut or out of view ({chip})")
-    canvases = facts["canvases"]
-    if not canvases or canvases["width"] > 40 or canvases["count"] != "2" or "(2)" not in canvases["label"]:
-        problems.append(f"{where}: the canvases button is not an icon button with its count and name ({canvases})")
+    artifacts = facts["artifacts"]
+    if not artifacts or artifacts["width"] > 40 or artifacts["count"] != "2" or "(2)" not in artifacts["label"]:
+        problems.append(f"{where}: the artifacts button is not an icon button with its count and name ({artifacts})")
     if facts["doc"] > 0:
         problems.append(f"{where}: the page scrolls sideways by {facts['doc']}px")
     return problems
@@ -142,12 +142,12 @@ def walk(browser, lang: str, width: int, height: int, panel: bool) -> list[str]:
     page = context.new_page()
     serve(page)
     page.goto(f"{BASE}/agents/{shots.S1}?token=t&scheme=dark&lang={lang}")
-    page.wait_for_selector(".chat-head .canvases-trigger", timeout=15000)
+    page.wait_for_selector(".chat-head .artifacts-trigger", timeout=15000)
     page.wait_for_selector(".chat-head .jobs-pending", state="attached", timeout=15000)
     page.wait_for_selector(".chat-head .computer-button", timeout=15000)
     page.wait_for_timeout(300)
     facts = page.evaluate(FACTS)
-    print(where, json.dumps({k: facts[k] for k in ("state", "crumb", "title", "canvases")}, ensure_ascii=False))
+    print(where, json.dumps({k: facts[k] for k in ("state", "crumb", "title", "artifacts")}, ensure_ascii=False))
     problems = judge(facts, where)
     if SHOTS is not None:
         SHOTS.mkdir(parents=True, exist_ok=True)

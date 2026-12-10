@@ -10,7 +10,7 @@ The token is an HMAC over the artifact, the version it shows (a number, or ``liv
 current when each file is fetched), an expiry and the app's origin, the one page allowed to frame it.
 Every file of the artifact sits under the token's prefix, so relative links between artboards, the
 runtime and the uploaded assets just work, and the policy can name that prefix rather than the whole
-door, which also serves other artifacts, canvas frames and shared services. The key is its own
+door, which also serves other artifacts and shared services. The key is its own
 (``artifact_frame_key``) and signs nothing else.
 
 What a page may load besides its own files is Google Fonts, for a design needs real type, and

@@ -8,7 +8,7 @@ import { typeIcon, type Artifact } from "./model";
 
 /** An artifact's kind in the reader's words; a kind this app does not know yet by its own name. */
 export function kindName(type: string): string {
-  return type === "design" ? t("artifacts.type.design") : type === "page" ? t("artifacts.type.page") : type;
+  return type === "design" ? t("artifacts.type.design") : type === "page" ? t("artifacts.type.page") : type === "whiteboard" ? t("artifacts.type.whiteboard") : type;
 }
 
 /** How a row says what an artifact is: its kind, its version and when it last changed. */

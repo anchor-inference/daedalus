@@ -44,8 +44,6 @@ from daedalus.stores.artifact_schema import COMMENTS_MIGRATION as ARTIFACT_COMME
 from daedalus.stores.artifact_schema import MIGRATION as ARTIFACT_MIGRATION
 from daedalus.stores.attempt_fault_schema import MIGRATION as ATTEMPT_FAULT_MIGRATION
 from daedalus.stores.calendar_diagram_schema import migration as CALENDAR_DIAGRAM_MIGRATION
-from daedalus.stores.canvas_schema import SQL as CANVAS_SQL
-from daedalus.stores.canvas_schema import convert_diagrams
 from daedalus.stores.capacity_schema import MIGRATION as CAPACITY_MIGRATION
 from daedalus.stores.ci_schema import MIGRATION as CI_MIGRATION
 from daedalus.stores.companion_schema import MIGRATION as COMPANION_MIGRATION
@@ -94,6 +92,8 @@ from daedalus.stores.task_history import backfill as backfill_task_history
 from daedalus.stores.update_drain_schema import MIGRATION as UPDATE_DRAIN_MIGRATION
 from daedalus.stores.watch_authority_schema import MIGRATION as WATCH_AUTHORITY_MIGRATION
 from daedalus.stores.watch_delivery_schema import WATCH_DELIVERY_MIGRATION
+from daedalus.stores.whiteboard_migration import LINKS_SQL as WHITEBOARD_LINKS_SQL
+from daedalus.stores.whiteboard_migration import canvases_to_whiteboards
 from daedalus.stores.workflow_scope_schema import MIGRATION as WORKFLOW_SCOPE_MIGRATION
 from daedalus.stores.workspace_archive_schema import MIGRATION as WORKSPACE_ARCHIVE_MIGRATION
 from daedalus.stores.writer_containment_schema import MIGRATION as WRITER_CONTAINMENT_MIGRATION
@@ -1982,8 +1982,8 @@ CREATE INDEX planner_tasks_scheduled ON planner_tasks(scheduled_start) WHERE sch
 
 async def _diagram_history(conn: aiosqlite.Connection) -> None:
     """Once repaired the labels and sources of the Excalidraw diagrams written before revisions had
-    them. Diagrams are now converted into canvases by the last migration, and the repair went with
-    the Excalidraw code; a database that never ran it holds no diagram that needed it."""
+    them. The repair went with the Excalidraw code; a database that never ran it holds no diagram that
+    needed it."""
 
 
 MIGRATIONS.append(DataMigration("""
@@ -3723,8 +3723,14 @@ CREATE TABLE IF NOT EXISTS agent_talk_messages (
 CREATE INDEX IF NOT EXISTS agent_talk_messages_by_talk ON agent_talk_messages(talk_id, id);
 """)
 
-# Canvases replace the Excalidraw diagrams, which this converts and drops (see canvas_schema).
-MIGRATIONS.append(DataMigration(CANVAS_SQL, convert_diagrams))
+# Here the Excalidraw diagrams were once converted into canvases and their tables dropped. The canvases
+# have since become whiteboard artifacts (the last migrations) and the conversion went with the canvas
+# code: every installation ran it long ago, and a database that had not would lose its diagrams here.
+# What is left drops the diagram tables a database made from scratch still creates above.
+MIGRATIONS.append("""
+DROP TABLE IF EXISTS diagram_revisions;
+DROP TABLE IF EXISTS diagrams;
+""")
 
 # The operator's "Allow anyway" on a call the auto-review blocked goes into the review log beside the
 # block it lifted, as the verdict ``override``. SQLite cannot widen a CHECK in place, so the table is
@@ -5347,6 +5353,11 @@ MIGRATIONS.append(ARTIFACT_MIGRATION)
 
 # Comment threads on artifacts (stores/artifact_comments.py): new tables only, as the artifacts' were.
 MIGRATIONS.append(ARTIFACT_COMMENTS_MIGRATION)
+
+# The canvases become whiteboard artifacts, their attachments assets, their live frames page artifacts,
+# and every canvas table goes (stores/whiteboard_migration.py). ``artifact_canvas_links`` keeps which
+# artifact each canvas became, for the old links in chat messages.
+MIGRATIONS.append(DataMigration(WHITEBOARD_LINKS_SQL, canvases_to_whiteboards))
 
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session

@@ -110,8 +110,8 @@ A conversation is an ordinary chat, a computer chat or a browser chat. Tabs over
 <tr>
 <td valign="top">
 
-**🗺️ Canvas**<br/>
-A board of cards, arrows and groups in the JSON Canvas format, owned by a chat or by a project, that you and the agent edit together: each edit is saved item by item, so two hands on different cards never clash. The agent can put a page from its workspace on the board as a live frame, served from an origin of its own in a sandbox, and a site the page loads from is asked about first. Point at an element in the page or at a card, add a note, and the agent gets the selector, the markup and your words.
+**🗺️ Whiteboards**<br/>
+A board of cards, arrows and groups in the JSON Canvas format, an artifact of a chat or of a project that you and the agent edit together, with every version kept: the agent's edits are merged item by item, so two hands on different cards never clash. The agent lays a graph out for you and can put one of its pages or designs on the board, live, in the same sandbox as the artifact viewer. Its export carries `board.json`, a JSON Canvas file Obsidian opens.
 
 </td>
 <td valign="top">
@@ -176,11 +176,11 @@ account and can never write. Sensitive pages never leave the mode. See [ATLAS.md
 <td align="center"><sub>Projects — a folder you add is where its agents work, and the only place they can reach</sub></td>
 </tr>
 <tr>
-<td><img src="screenshots/canvas.png" alt="A canvas: the agent's menu page live in a frame beside the cards that plan it, the operator pointing at its heading with a note for the agent" /></td>
+<td><img src="screenshots/whiteboard.png" alt="A whiteboard: cards in a group planning a pricing page, a picture beside them, and the page itself live on the board" /></td>
 <td><img src="screenshots/session-mcp.png" alt="A chat's side panel: the model, context and spend over its tabs, and the inspector opened on MCP servers, with a button that allows all of a server's tools for six hours, and a pasted command tried on the host machine before it is added" /></td>
 </tr>
 <tr>
-<td align="center"><sub>Canvas — the agent's page live on a board; point at what to change and say how</sub></td>
+<td align="center"><sub>Whiteboard — the plan and the agent's page, live, on one board</sub></td>
 <td align="center"><sub>The side panel — what a chat runs on and what it costs, over every tab; each part opens in place</sub></td>
 </tr>
 <tr>
@@ -307,7 +307,7 @@ What makes them survive: runs resume from snapshots after a restart; a run the p
 | Time | `ScheduleCreate`, `LoopNext`, `IntentCreate` — cron, self-paced loops, standing intents on inbound events |
 | Hosting | `ServiceStart` / `ServiceStop` / `ServiceLogs` — processes that outlive the turn, on ports you can reach and share; `TerminalRead` — the screen, output and commands of the session's own terminals, read-only |
 | Pages | `PageCreate`, `PageWrite`, `PageImport`, `PageCheck`, `PagePublish`, `PageShow`, … — screens of your own inside the app, at `/app/p/<slug>` and pinned in the sidebar: built from a template or with any toolchain and imported, looked at on a phone and a desktop in both schemes before you see them, published and rolled back without a restart; a page may have an agent of its own beside it (`PageBind`, `PageEmit`, `PageStorage`) ([`docs/PAGES.md`](PAGES.md)) |
-| Canvas | `CanvasCreate`, `CanvasEdit`, `CanvasRead`, `CanvasList`, `CanvasShow`, `CanvasInspect` — boards in the JSON Canvas format, the one Obsidian uses, that belong to a chat or a project; the agent lays out cards and arrows, puts a page of its workspace on the board as a live frame on an origin of its own, and reads what you pointed at |
+| Artifacts | `ArtifactCreate`, `ArtifactWrite`, `ArtifactEdit`, `WhiteboardEdit`, `ArtifactCheck`, `ArtifactExport`, … — pages, designs of artboards and whiteboards that belong to a chat or a project, each write a version; a whiteboard is a JSON Canvas board, the format Obsidian uses, laid out for the agent and changed item by item beside you, with the chat's pages live on it |
 | Widgets | `Widget` — an interactive element inside the answer (a calculator, sliders, a small chart, a checklist): one HTML document drawn in a sandboxed frame with no network, following the theme, keeping what you enter, and one click from becoming a page ([`docs/PAGES.md`](PAGES.md#widgets-in-an-answer)) |
 | Memory | `Remember`, `Recall`, `Forget`, `HistorySearch` and `HistoryExpand` (this chat's full transcript), `ChatSearch` and `RecentChats` (your other chats, by topic and by time: inside a project its chats, elsewhere the chats outside projects; private chats and agents' sessions never) |
 | Quality | `Verify` — a check with a criterion, recorded as a receipt; `LearningReport` |

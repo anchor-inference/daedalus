@@ -18,6 +18,13 @@ pins to an artifact in the app: read what is asked where, answer in the thread, 
 ``ArtifactCreate`` hands back the type's guide, the text of its skill: the format an artboard follows
 is specific enough that an agent writing from memory gets it wrong, and the first write is where that
 costs the most.
+
+A whiteboard is one file, ``board.json``, and the operator may be dragging a card on it right now. So
+the agent changes it with ``WhiteboardEdit`` in cards, groups and edges rather than by rewriting the
+file: the edit is applied to the live board and still lands when the operator moved other items since
+the agent's version, and is refused, naming the items, only when one it touches changed
+(``whiteboard.merge``). Given text and connections, a new card is sized for its words and put where
+it covers nothing; ``ArtifactCreate`` with nodes and edges lays a whole graph out.
 """
 
 from __future__ import annotations
@@ -32,7 +39,7 @@ from protocore.contracts.tools import ToolContext
 from protocore.contracts.types import ToolResult
 from protocore.tools.decorator import tool
 
-from daedalus.artifacts import bundle, comment_delivery, render
+from daedalus.artifacts import bundle, comment_delivery, render, whiteboard
 from daedalus.artifacts import export as artifact_export
 from daedalus.artifacts import types as artifact_types
 from daedalus.host.filesystem import ShellFS
@@ -118,39 +125,65 @@ def _written(artifact: dict[str, Any], written: Written) -> str:
 
 @tool_group("artifacts")
 @search_hint(
-    "create artifact page design mockup prototype artboard landing screen html document создать артефакт страницу дизайн макет "
-    "прототип экран артборд лендинг"
+    "create artifact page design mockup whiteboard board diagram flowchart создать артефакт страницу дизайн макет доску схему "
+    "диаграмму блок-схему холст прототип"
 )
 @tool(
     name="ArtifactCreate",
     description=(
-        "Create an artifact the operator opens in the app: type page (an HTML page with its files, index.html first) or design "
-        "(a canvas of artboards: canvas.json plus one HTML file per artboard). scope: chat (default) or project, for one every chat "
-        "of the project should see. Returns the id, the link and the type's guide: read the guide before the first ArtifactWrite, "
-        "which starts from base_version 0."
+        "Create an artifact the operator opens in the app: type page (an HTML page with its files, index.html first), design "
+        "(a canvas of artboards: canvas.json plus one HTML file per artboard) or whiteboard (a board of cards, groups and "
+        "arrows, Obsidian's JSON Canvas; nodes: [{id, text, color?}] and edges: [{from, to, label?}] are laid out for you, "
+        "direction right|down). scope: chat (default) or project, for one every chat of the project should see. Returns the "
+        "id, the link and the type's guide: read the guide before the first write (base_version 0 for a page or a design; a "
+        "whiteboard starts at version 1, changed with WhiteboardEdit)."
     ),
 )
-async def artifact_create(context: ToolContext, type: str, title: str, scope: str = "chat") -> ToolResult:
+async def artifact_create(
+    context: ToolContext, type: str, title: str, scope: str = "chat", nodes: list[dict[str, Any]] | None = None,
+    edges: list[dict[str, Any]] | None = None, direction: str = "right",
+) -> ToolResult:
     store = _store(context)
     try:
         if type not in artifact_types.TYPES:
             raise ArtifactError(f"type is one of {', '.join(artifact_types.TYPES)}")
         if scope not in ("chat", "project"):
             raise ArtifactError("scope is chat or project")
+        if (nodes or edges) and type != "whiteboard":
+            raise ArtifactError("nodes and edges lay out a whiteboard; a page or a design is written with ArtifactWrite")
+        if edges and not nodes:
+            raise ArtifactError("edges need nodes to connect")
+        board = None
+        if type == "whiteboard":
+            cards, lines = whiteboard.laid_out(nodes or [], edges or [], direction) if nodes else ([], [])
+            board = whiteboard.check({"nodes": cards, "edges": lines})
         chat, project = await _scopes(store, context)
         if scope == "project" and project is None:
             raise ArtifactError("this chat is in no project, so its artifacts are the chat's own")
         made = await store.create(type, title, project if scope == "project" and project else chat, author="agent")
-    except (ArtifactError, NotFound) as exc:
+        if board is not None:
+            # A whiteboard has its board from the start, empty or laid out, so WhiteboardEdit always has
+            # a file to work on and the operator's first card is a change, not a creation.
+            written = await store.publish_files(made["id"], 0, {whiteboard.BOARD: whiteboard.encode(board)}, author="agent", session_id=context.session_id)
+            made = {**made, "version": written.version["n"]}
+    except (ArtifactError, NotFound, whiteboard.WhiteboardError) as exc:
         return _failure(context, exc)
     guide = artifact_types.guide(type, _skills_dir(context))
-    text = (
-        f"created {type} artifact {made['id']} {json.dumps(made['title'], ensure_ascii=False)} in this {scope}, at version 0 (no files yet). "
-        f"Link the operator to it as {link(made)}. Write its files with ArtifactWrite(id={made['id']!r}, base_version=0, files={{…}})."
-    )
+    if board is not None:
+        drawn = f"{len(board['nodes'])} cards and {len(board['edges'])} edges" if board["nodes"] else "an empty board"
+        text = (
+            f"created whiteboard {made['id']} {json.dumps(made['title'], ensure_ascii=False)} in this {scope} with {drawn}, at version "
+            f"{made['version']}. Link the operator to it as {link(made)}. Change it with WhiteboardEdit(id={made['id']!r}, "
+            f"base_version={made['version']}, …)."
+        )
+    else:
+        text = (
+            f"created {type} artifact {made['id']} {json.dumps(made['title'], ensure_ascii=False)} in this {scope}, at version 0 (no files yet). "
+            f"Link the operator to it as {link(made)}. Write its files with ArtifactWrite(id={made['id']!r}, base_version=0, files={{…}})."
+        )
     if guide:
         text += f"\n\nThe {type} guide follows; write to it.\n\n{guide}"
-    return ok(context, text, artifact_id=made["id"], link=made["link"])
+    return ok(context, text, artifact_id=made["id"], link=made["link"], version=made["version"])
 
 
 @tool_group("artifacts")
@@ -178,8 +211,9 @@ async def artifact_list(context: ToolContext) -> ToolResult:
     name="ArtifactRead",
     description=(
         "Read an artifact: its live version (or version=n), every file with its size and the uploaded assets. With paths, also "
-        "those files' text as numbered lines; offset (1-based line) and limit page through a long file. Read before you write: "
-        "the version shown is the base_version of your next write."
+        "those files' text as numbered lines; offset (1-based line) and limit page through a long file. A whiteboard is shown as "
+        "its nodes (id, kind, place, size, words, what each group holds) and edges. Read before you write: the version shown is "
+        "the base_version of your next write."
     ),
 )
 async def artifact_read(
@@ -203,6 +237,8 @@ async def artifact_read(
     if assets:
         lines.append("assets (served at the artifact root as _blob/<id>):")
         lines.extend(f"  {asset['url']}  {asset['name']}  {asset['content_type']}  {asset['size']} bytes" for asset in assets)
+    if artifact["type"] == "whiteboard" and not paths:
+        lines.append(await _board_summary(store, context, id, shown["n"], assets))
     start = max(offset, 1) - 1
     count = max(1, min(limit, 2000))
     for path in paths or []:
@@ -325,6 +361,111 @@ async def artifact_upload(context: ToolContext, id: str, workspace_path: str) ->
         f"uploaded {asset['name']} ({asset['content_type']}, {asset['size']} bytes) to {id}: use it as {asset['url']} from the artifact root; link {link(artifact)}",
         artifact_id=id, asset_id=asset["id"], url=asset["url"],
     )
+
+
+async def _board(store: ArtifactStore, artifact_id: str, n: int) -> dict[str, Any]:
+    """The board of version ``n``; an empty one before the first write or when the file is gone."""
+    if n == 0:
+        return whiteboard.empty()
+    found = await store.read(artifact_id, whiteboard.BOARD, n)
+    return whiteboard.parse(found[0]) if found else whiteboard.empty()
+
+
+async def _board_summary(store: ArtifactStore, context: ToolContext, artifact_id: str, n: int, assets: list[dict[str, Any]]) -> str:
+    try:
+        doc = await _board(store, artifact_id, n)
+    except whiteboard.WhiteboardError as exc:
+        return f"{whiteboard.BOARD} cannot be read as a board: {exc}"
+    titles = {}
+    for shown in whiteboard.artifact_ids(doc):
+        try:
+            titles[shown] = (await _visible(store, context, shown))["title"]
+        except NotFound:
+            pass
+    summary = whiteboard.summary(doc, assets={asset["id"]: asset["name"] for asset in assets}, titles=titles)
+    return f"the board (WhiteboardEdit changes it item by item; pass base_version={n}):\n{summary}"
+
+
+@tool_group("artifacts")
+@search_hint(
+    "edit whiteboard board add card connect edge move recolor group delete embed изменить доску добавить карточку связать "
+    "стрелку переместить цвет группа удалить холст"
+)
+@tool(
+    name="WhiteboardEdit",
+    description=(
+        "Change a whiteboard item by item; ArtifactRead shows its nodes, edges and version. base_version: the version you read. "
+        "nodes: [{id?, type?: text|link|file|group|artifact, text?, url?, label?, artifact?, x?, y?, width?, height?, color?}] — "
+        "an existing id changes only the fields given (null removes one); a new card without a place goes right of the board "
+        "and is sized for its words; type artifact with artifact=<id of a page or design of this chat> shows it live on the "
+        "board. edges: [{id?, from, to, fromSide?, toSide?: top|right|bottom|left, label?, color?, fromEnd?, toEnd?: none|arrow}]. "
+        "delete_ids removes nodes (with their edges) or edges; a group's contents stay. layout_graph: {nodes, edges, direction} "
+        "adds a laid-out graph beside the board. title renames it. Refused as stale only when an item it touches changed "
+        "after base_version."
+    ),
+)
+async def whiteboard_edit(
+    context: ToolContext, id: str, base_version: int, nodes: list[dict[str, Any]] | None = None, edges: list[dict[str, Any]] | None = None,
+    delete_ids: list[str] | None = None, title: str | None = None, layout_graph: dict[str, Any] | None = None,
+) -> ToolResult:
+    store = _store(context)
+    try:
+        artifact = await _visible(store, context, id)
+        if artifact["type"] != "whiteboard":
+            raise ArtifactError(f"{id} is a {artifact['type']}, not a whiteboard; change its files with ArtifactWrite or ArtifactEdit")
+        base_version = int(base_version)
+        if not 0 <= base_version <= artifact["version"]:
+            raise ArtifactError(f"base_version {base_version} is not a version of this whiteboard (the live one is {artifact['version']})")
+        if not (nodes or edges or delete_ids or layout_graph) and title is None:
+            raise ArtifactError("nothing to change: give nodes, edges, delete_ids, layout_graph or title")
+        for spec in nodes or []:
+            shown = spec.get("artifact") if isinstance(spec, dict) else None
+            if shown:
+                # Only a page or a design is drawn live on a card; anything else, or one this chat cannot
+                # see, would be an empty frame the operator has to ask about.
+                found = await _visible(store, context, str(shown))
+                if found["type"] not in ("page", "design"):
+                    raise ArtifactError(f"{shown} is a {found['type']}; a whiteboard shows pages and designs on its cards")
+        base = await _board(store, id, base_version)
+        written = None
+        count = 0
+        if nodes or edges or delete_ids or layout_graph:
+            # The board is read, merged and written as one file, and another writer may land between the
+            # read and the write: the write then refuses (the file changed since the version read here),
+            # and the merge is done again on the newer board rather than handing the agent a conflict
+            # nobody caused on purpose.
+            for _ in range(3):
+                live_n = (await store.require(id))["version"]
+                live = base if live_n == base_version else await _board(store, id, live_n)
+                ops = whiteboard.edit_ops(live, nodes=nodes, edges=edges, delete_ids=delete_ids, layout_graph=layout_graph)
+                doc, _touched = whiteboard.merge(base, live, ops)
+                try:
+                    written = await store.publish_files(id, live_n, {whiteboard.BOARD: whiteboard.encode(doc)}, author="agent", session_id=context.session_id)
+                except Conflict:
+                    continue
+                count = len(ops)
+                break
+            else:
+                raise ArtifactError("the operator kept changing the board while this edit was saved; read it again and retry")
+        if title is not None:
+            artifact = await store.rename(id, title, author="agent")
+    except whiteboard.Stale as exc:
+        return error(
+            context,
+            f"refused: the operator changed {', '.join(exc.ids)} after version {base_version}; nothing of this call was saved. ArtifactRead "
+            f"the whiteboard again and redo the edit on what is there now.",
+        )
+    except (ArtifactError, Conflict, NotFound, whiteboard.WhiteboardError) as exc:
+        return _failure(context, exc, base_version)
+    n = written.version["n"] if written is not None else artifact["version"]
+    merged = written is not None and written.changed and n - 1 > base_version
+    if written is not None and not written.changed:
+        head = f"nothing changed on the board; the live version stays {n}"
+    elif written is not None:
+        head = f"saved whiteboard {id}, now version {n}; {count} change(s)" + (" on top of the operator's newer changes to other items" if merged else "")
+    else:
+        head = f"renamed whiteboard {id}"
+    return ok(context, f"{head}; link {link(artifact)}", artifact_id=id, link=artifact["link"], version=n)
 
 
 CHECK_FOLDER = ".artifact-check"
@@ -548,8 +689,8 @@ def _short(line: str) -> str:
 
 
 TOOLS = [
-    artifact_create, artifact_list, artifact_read, artifact_write, artifact_edit, artifact_upload, artifact_export_tool, artifact_check,
-    artifact_comments, artifact_comment_reply,
+    artifact_create, artifact_list, artifact_read, artifact_write, artifact_edit, artifact_upload, whiteboard_edit, artifact_export_tool,
+    artifact_check, artifact_comments, artifact_comment_reply,
 ]
 
 __all__ = ["TOOLS", "link"]

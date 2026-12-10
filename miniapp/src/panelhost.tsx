@@ -49,7 +49,6 @@ import {
   openFile,
   openSubagent,
   openTask,
-  openCanvas,
   openArtifact,
   openTab,
   panelQuery,
@@ -194,8 +193,8 @@ function Column(props: HostProps) {
     // A side chat docked below is a conversation, not one of the panel's pages: an Escape typed in its
     // composer (closing a palette, leaving the field) must not take the whole panel away with it.
     if (active?.closest(".side-chat-docked")) return;
-    // A canvas open in the Canvas tab owns its Escape: on the board it clears the selection, and the
-    // panel closing under that press took the canvas away with it.
+    // An artifact open in the Artifacts tab owns its Escape: on a whiteboard it clears the selection,
+    // and the panel closing under that press took the board away with it.
     if (active?.closest("[data-own-keys]")) return;
     if (state.expanded) props.onExpand();
     else props.onClose();
@@ -280,7 +279,7 @@ function LowerPart({ full, slot }: { full: boolean; slot: (element: HTMLDivEleme
 
 export const TAB_ICON: Record<PanelTab, IconName> = {
   overview: "grid", details: "info", files: "folder", preview: "eye", jobs: "activity", notes: "note", subagents: "spawn", board: "board", brief: "pen", wakeups: "clock", folders: "folder",
-  questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", canvas: "pen", artifacts: "shapes", attachments: "attach", approvals: "shield",
+  questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", artifacts: "shapes", attachments: "attach", approvals: "shield",
 };
 
 /** The tabs drawn: the Overview, the tools that want the operator, then the ones opened and the ones
@@ -671,8 +670,6 @@ export type PanelControls = {
   openSubagent: (sub: string | null) => void;
   /** The Board tab on one task, or on its list with null. */
   openTask: (task: string | null) => void;
-  /** The Canvas tab on one canvas, or on its list with null. */
-  openCanvas: (canvas: string | null) => void;
   openArtifact: (artifact: string | null) => void;
   /** A file opened beside the one on screen, as a tab of its own. */
   openBeside: (entry: PanelEntry) => void;
@@ -843,18 +840,10 @@ export function usePanel(sessionId: string, base: string, opts: { route: URLSear
       },
       [commit],
     ),
-    openCanvas: useCallback(
-      (canvas: string | null) => {
-        const s = stateRef.current;
-        // As with a task: a canvas opened is a step Back undoes, the way back to the list is not.
-        commit(openCanvas(s, canvas), s.tab === null || (canvas !== null && s.canvas !== canvas));
-      },
-      [commit],
-    ),
     openArtifact: useCallback(
       (artifact: string | null) => {
         const s = stateRef.current;
-        // As with a canvas: an artifact opened is a step Back undoes, the way back to the list is not.
+        // As with a task: an artifact opened is a step Back undoes, the way back to the list is not.
         commit(openArtifact(s, artifact), s.tab === null || (artifact !== null && (s.artifact ?? null) !== artifact));
       },
       [commit],

@@ -1,7 +1,8 @@
-// A canvas is a JSON Canvas 1.0 document (jsoncanvas.org, the format Obsidian writes): cards, files,
-// links and groups placed on an endless plane, and edges between them. This module is the geometry and
-// the shape of the data, with no React in it, so the board, the list, the shared view and the tests
-// read the document the same way.
+// A whiteboard's board.json is a JSON Canvas 1.0 document (jsoncanvas.org, the format Obsidian writes):
+// cards, files, links and groups placed on an endless plane, and edges between them, plus one node type
+// of our own, `artifact`, which shows another artifact live. This module is the geometry, the shape of
+// the data and the file's text, with no React in it, so the board, the viewer and the tests read the
+// document the same way.
 //
 // Everything the format does not know survives: a node or edge is changed by spreading the old object,
 // never by building a new one from the fields this app happens to draw, because a key Obsidian or a
@@ -9,7 +10,7 @@
 
 export type Side = "top" | "right" | "bottom" | "left";
 export type End = "none" | "arrow";
-export type NodeType = "text" | "file" | "link" | "group";
+export type NodeType = "text" | "file" | "link" | "group" | "artifact";
 
 export type CanvasNode = {
   id: string;
@@ -26,6 +27,8 @@ export type CanvasNode = {
   label?: string;
   background?: string;
   backgroundStyle?: "cover" | "ratio" | "repeat";
+  /** The id of the artifact an `artifact` node shows. */
+  artifact?: string;
   daedalus?: { shape?: "ellipse" | "diamond" | "text"; [key: string]: unknown };
   [key: string]: unknown;
 };
@@ -44,32 +47,6 @@ export type CanvasEdge = {
 };
 
 export type CanvasDoc = { nodes: CanvasNode[]; edges: CanvasEdge[]; [key: string]: unknown };
-
-export type Scope = "chat" | "project";
-export type Author = "operator" | "agent";
-
-export type CanvasItem = {
-  id: string;
-  title: string;
-  version: number;
-  created_at: string;
-  updated_at: string;
-  updated_by: Author;
-  shared: boolean;
-  scope: Scope;
-  scope_id: string;
-  scope_name: string;
-  owner_session_id: string | null;
-  nodes: number;
-  edges: number;
-};
-
-export type CanvasFile = { id: string; name: string; mime: string; size: number };
-export type Canvas = CanvasItem & { doc: CanvasDoc; share_token: string; files: CanvasFile[] };
-export type CanvasHead = { id: string; title: string; version: number; updated_at: string; updated_by: Author };
-export type ScopeRef = { kind: Scope; id: string; name: string };
-export type CanvasListing = { scopes: ScopeRef[]; items: CanvasItem[] };
-export type SharedCanvasDoc = { title: string; version: number; updated_at: string; doc: CanvasDoc; files: CanvasFile[]; snapshots?: Record<string, string> };
 
 export type Point = { x: number; y: number };
 export type Box = { x: number; y: number; width: number; height: number };
@@ -109,7 +86,7 @@ export function newId(taken?: Set<string>): string {
  *  fixed colours, so a red card is the theme's red in light and in dark. */
 export function colorValue(color: string | undefined): string {
   if (!color) return "";
-  if ((PRESETS as readonly string[]).includes(color)) return `var(--cv-${color})`;
+  if ((PRESETS as readonly string[]).includes(color)) return `var(--wb-${color})`;
   return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(color) ? color : "";
 }
 
@@ -259,12 +236,12 @@ export function safeUrl(url: string | undefined): string | null {
   }
 }
 
-const ATTACHMENT = /^files\/([A-Za-z0-9_-]+)\/(.+)$/;
+const ASSET = /^_blob\/([A-Za-z0-9_-]+)$/;
 
-/** A file node naming one of the canvas's own attachments: its id and name; null for a workspace path. */
-export function attachment(path: string | undefined): { id: string; name: string } | null {
-  const match = ATTACHMENT.exec(path ?? "");
-  return match ? { id: match[1], name: match[2] } : null;
+/** The asset a file node names (`_blob/<id>`, a picture or a file kept beside the whiteboard), or null
+ *  for any other path, which is a workspace path shown as a card with nothing to fetch. */
+export function assetId(path: string | undefined): string | null {
+  return ASSET.exec(path ?? "")?.[1] ?? null;
 }
 
 export function isImage(name: string): boolean {
@@ -274,7 +251,7 @@ export function isImage(name: string): boolean {
 /** Words a person reads for a node, for the conflict banner, the accessible name and the history. */
 export function nodeLabel(node: CanvasNode | undefined, fallback = ""): string {
   if (!node) return fallback;
-  const raw = node.type === "text" ? node.text : node.type === "group" ? node.label : node.type === "link" ? node.url : node.file;
+  const raw = node.type === "text" ? node.text : node.type === "group" ? node.label : node.type === "link" ? node.url : node.type === "artifact" ? node.artifact : node.file;
   const words = (raw ?? "").replace(/[#*_`>[\]()-]+/g, " ").replace(/\s+/g, " ").trim();
   return words.length > 40 ? `${words.slice(0, 39)}…` : words || fallback;
 }
@@ -288,4 +265,52 @@ export function fitText(text: string): { width: number; height: number } {
   const perLine = Math.max(1, Math.floor((width - 40) / 8));
   const rows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0);
   return { width: Math.round(width / 10) * 10, height: Math.max(60, Math.round((rows * 24 + 32) / 10) * 10) };
+}
+
+/** Whether a node shows another artifact: drawn as a live frame with a head strip above it. */
+export function isEmbed(node: CanvasNode): boolean {
+  return node.type === "artifact" && typeof node.artifact === "string" && !!node.artifact;
+}
+
+// -- the file's text ---------------------------------------------------------------------------------
+
+/** What the host's writer prints for a value too: no spaces, characters as they are, a whole number
+ *  without a decimal point, a lone surrogate escaped. */
+function compactJson(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+function itemText(item: Record<string, unknown>): string {
+  if (!Object.values(item).some((value) => value !== null && typeof value === "object")) return `\t\t${compactJson(item)}`;
+  const inner = Object.entries(item).map(([key, value]) => `\t\t\t${compactJson(key)}:${compactJson(value)}`).join(",\n");
+  return `\t\t{\n${inner}\n\t\t}`;
+}
+
+/** board.json as Obsidian lays a `.canvas` file out, which is what the host writes too: tabs, one item
+ *  per line (an item holding an object spread over lines), no spaces after colons, no newline at the
+ *  end. The agent reads the file numbered line by line and edits it by replacing text, so one item per
+ *  line is what keeps a change of one card a change of one line. */
+export function writeBoard(doc: CanvasDoc): string {
+  const ordered: Record<string, unknown> = { nodes: doc.nodes, edges: doc.edges };
+  for (const [key, value] of Object.entries(doc)) if (key !== "nodes" && key !== "edges") ordered[key] = value;
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(ordered)) {
+    if ((key === "nodes" || key === "edges") && Array.isArray(value)) {
+      parts.push(value.length ? `\t${compactJson(key)}:[\n${value.map((item) => itemText(item as Record<string, unknown>)).join(",\n")}\n\t]` : `\t${compactJson(key)}:[]`);
+    } else {
+      parts.push(`\t${compactJson(key)}:${compactJson(value)}`);
+    }
+  }
+  return `{\n${parts.join(",\n")}\n}`;
+}
+
+/** board.json's text as a document; an empty or unreadable file is an empty board rather than a crash,
+ *  and the host refuses to save a board that is not one, so what is read here was valid once. */
+export function readBoard(text: string): CanvasDoc {
+  if (!text.trim()) return emptyDoc();
+  try {
+    return normalizeDoc(JSON.parse(text));
+  } catch {
+    return emptyDoc();
+  }
 }

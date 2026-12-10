@@ -31,7 +31,6 @@ import { ArtifactCards } from "../artifacts/ArtifactCard";
 import { listKey as artifactListKey, turnArtifacts, type Artifact } from "../artifacts/model";
 import { ScheduleCard, scheduleCardIds } from "../schedulecard";
 import { openSchedules } from "../schedules/host";
-import type { CanvasItem } from "../canvas/model";
 import { useScheduleActions } from "../schedules/actions";
 import { WidgetFrames } from "../widgetframe";
 import { drawnWidgets } from "../widget";
@@ -119,7 +118,6 @@ import { noticeFromEvent, raiseFromError, raiseSettingNotice, SettingNoticeLines
 import { MoveLive, useFolderMove } from "../project/moves";
 import { MoveFolderSheet, movable } from "../project/MoveFolder";
 import { AttachmentsPane, ChangesPane, ContextPane, MemoryPane, UsagePane, changesSummary, spendToday, useChatBoard, useChatChanges } from "../panelpanes";
-import { CanvasPane } from "../canvas/CanvasPane";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { Overview, type OverviewRow, type OverviewStatus, type OverviewUsage } from "../paneloverview";
 import type { DifferenceTarget } from "../overviewfacts";
@@ -239,8 +237,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
   const [detail, setDetail] = useState<SessionDetail | null>(null);
-  const sessionCanvases = useQuery<{ items: CanvasItem[] }>(`/api/canvases?session_id=${encodeURIComponent(id)}`, { pollMs: 15000, staleMs: 0 }).data?.items;
-  // A live link's visitor is not shown the chat's artifacts: they are the operator's, as its canvases are.
+  // A live link's visitor is not shown the chat's artifacts: they are the operator's, as its notes are.
   const artifactsKey = visit ? null : artifactListKey({ session: id });
   const artifactsAnswer = useQuery<{ artifacts: Artifact[] }>(artifactsKey, { pollMs: 30000, staleMs: 0 }).data;
   const sessionArtifacts = Array.isArray(artifactsAnswer?.artifacts) ? artifactsAnswer.artifacts : artifactsAnswer ? [] : undefined;
@@ -1980,7 +1977,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(panelTabs.includes("subagents") ? [{ id: "subagents", icon: "spawn" as IconName, label: t("panel.tab.subagents"), count: detail?.subagents?.length || undefined, onSelect: () => panel.openSubagent(null) }] : []),
     ...(panelTabs.includes("agents") ? [{ id: "agents", icon: "bots" as IconName, label: t("panel.tab.agents"), count: talksWaiting || undefined, attn: guestHeld.length > 0 || agentTalks.some((talk) => talk.held > 0), onSelect: openAgents }] : []),
     ...(hasDetails ? [{ id: "mcp", icon: "plug" as IconName, label: t("session.mcp"), onSelect: () => { setDetailsFocus("mcp"); panel.open("details"); } }] : []),
-    ...(sessionCanvases?.length && !visit ? [{ id: "canvas", icon: "grid" as IconName, label: t("session.phone.canvas"), count: sessionCanvases.length, onSelect: () => panel.open("canvas") }] : []),
     ...(sessionArtifacts?.length ? [{ id: "artifacts", icon: "shapes" as IconName, label: t("panel.tab.artifacts"), count: sessionArtifacts.length, onSelect: () => panel.openArtifact(null) }] : []),
   ] : [];
   const contextPct = detail?.context?.window ? Math.round((100 * detail.context.tokens) / detail.context.window) : null;
@@ -2136,7 +2132,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(panel.state.stack.length > 0 ? [{ tab: "preview" as PanelTab, name: t("panel.tab.preview"), text: panel.state.stack[panel.state.at]?.path ?? "" }] : []),
     ...(panelTabs.includes("files") ? [{ tab: "files" as PanelTab, name: t("panel.tab.files"), text: detail.workspace_name || detail.project?.name || detail.workspace }] : []),
     ...(panelTabs.includes("notes") ? [{ tab: "notes" as PanelTab, name: t("panel.tab.notes"), text: notesCount ? plural("panel.ov.notes", notesCount) : t("panel.ov.notes.none"), tag: notesCount ? String(notesCount) : undefined }] : []),
-    ...(sessionCanvases?.length ? [{ tab: "canvas" as PanelTab, name: t("panel.tab.canvas"), text: sessionCanvases[0].title || t("panel.canvas.untitled"), tag: String(sessionCanvases.length) }] : []),
     ...(sessionArtifacts?.length ? [{ tab: "artifacts" as PanelTab, name: t("panel.tab.artifacts"), text: sessionArtifacts[0].title || t("artifacts.untitled"), tag: String(sessionArtifacts.length) }] : []),
     ...(detail.context ? [{ tab: "context" as PanelTab, name: t("panel.tab.context"), text: detail.context.window > 0 ? t("strip.context.of", { used: fmtTok(detail.context.tokens), window: fmtTok(detail.context.window) }) : fmtTok(detail.context.tokens), tag: contextPct !== null ? `${contextPct}%` : undefined, tone: contextPct !== null && contextPct >= 80 ? "attn" as const : undefined }] : []),
     ...(usageRow ? [usageRow] : []),
@@ -2147,7 +2142,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(contextPct !== null ? { context: `${contextPct}%` } : {}),
     ...(boardOffered && boardFigures.all > 0 ? { board: boardTag } : {}),
     ...(notesCount ? { notes: String(notesCount) } : {}),
-    ...(sessionCanvases?.length ? { canvas: String(sessionCanvases.length) } : {}),
     ...(sessionArtifacts?.length ? { artifacts: String(sessionArtifacts.length) } : {}),
     ...(questionsShown && waiting ? { questions: String(waiting) } : {}),
   };
@@ -2285,7 +2279,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             </button>
           )}
           {phone && browserShown && <BrowserHeadButton groups={browsers.groups} onOpen={openBrowser} streaming={panel.state.tab !== "browser"} saving={deviceSaving(true)} />}
-          {!visit && !!sessionCanvases?.length && <CanvasesButton count={sessionCanvases.length} on={panel.state.tab === "canvas"} onToggle={() => (panel.state.tab === "canvas" ? panel.close() : panel.open("canvas"))} />}
+          {!visit && !!sessionArtifacts?.length && <ArtifactsButton count={sessionArtifacts.length} on={panel.state.tab === "artifacts"} onToggle={() => (panel.state.tab === "artifacts" ? panel.close() : panel.openArtifact(null))} />}
           {!visit && <ComputerButton view={computer.view} onOpen={() => setComputerOpen(true)} />}
           {!noTerminals && <TerminalButton dock={terminalDock} phone={phone} />}
           {/* Search, the panel and the menu close the row in that order on every chat, the three a
@@ -2522,7 +2516,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             context: <ContextPane detail={detail} busy={busy} onCompact={compact} />,
             usage: <UsagePane sessionId={id} detail={detail} provider={provider} providerUsage={providerUsage} />,
             memory: <MemoryPane sessionId={id} />,
-            canvas: <CanvasPane canvases={sessionCanvases} open={panel.state.canvas} onOpen={panel.openCanvas} toast={toast} />,
             artifacts: <ArtifactPane artifacts={sessionArtifacts} open={panel.state.artifact ?? null} onOpen={panel.openArtifact} sessionId={id} projectId={detail.project?.id ?? null} toast={toast} />,
             attachments: <AttachmentsPane sessionId={id} onJump={openMessage} />,
             ...(focus ? {
@@ -2656,17 +2649,17 @@ function SubagentsButton({ detail, on, onToggle }: { detail: SessionDetail; on: 
   );
 }
 
-/** The chat's canvases, in the header's own form: a glyph with how many, the name in the tooltip. A
- *  labelled button ("Chat canvases (2)") was the widest thing in the row and pushed the title and the
- *  run's state under the buttons. It opens and closes the panel's Canvas tab, as the helpers' button
- *  does its tab: it used to leave the chat for the canvas page, and the conversation the canvas was
- *  drawn for went out of sight. */
-function CanvasesButton({ count, on, onToggle }: { count: number; on: boolean; onToggle: () => void }) {
-  const label = `${t("canvas.session")} (${count})`;
+/** The chat's artifacts (its pages, designs and whiteboards), in the header's own form: a glyph with how
+ *  many, the name in the tooltip. A labelled button ("Chat artifacts (2)") was the widest thing in the
+ *  row and pushed the title and the run's state under the buttons. It opens and closes the panel's
+ *  Artifacts tab, as the helpers' button does its tab, so what the agent made is looked at beside the
+ *  conversation it was made for rather than in its place. */
+function ArtifactsButton({ count, on, onToggle }: { count: number; on: boolean; onToggle: () => void }) {
+  const label = `${t("artifacts.session")} (${count})`;
   return (
-    <button type="button" className={`iconbtn canvases-trigger ${on ? "on" : ""}`} aria-label={label} title={label} aria-pressed={on} onClick={onToggle}>
-      <Icon name="grid" />
-      <span className="canvases-count" aria-hidden="true">{count}</span>
+    <button type="button" className={`iconbtn artifacts-trigger ${on ? "on" : ""}`} aria-label={label} title={label} aria-pressed={on} onClick={onToggle}>
+      <Icon name="shapes" />
+      <span className="artifacts-count" aria-hidden="true">{count}</span>
     </button>
   );
 }

@@ -38,16 +38,16 @@ async def test_calendar_history_replays_missing_orchestration_migrations(tmp_pat
     assert (await db.fetchone("SELECT version FROM schema_version"))["version"] == len(migrations)
     assert (await db.fetchone("SELECT name FROM calendar_accounts WHERE id = 'account'"))["name"] == "Work"
     assert (await db.fetchone("SELECT title FROM calendar_events WHERE id = 'event'"))["title"] == "Review"
-    # The diagram outlived the replay and was then carried into a canvas by the last migration.
-    assert (await db.fetchone("SELECT title FROM canvases WHERE id = 'diagram'"))["title"] == "Plan"
-    assert not await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'diagrams'")
+    # The diagram tables outlived the replay; the migration that once turned diagrams into canvases now
+    # drops them, and the canvas tables are gone with the canvases.
+    assert not await db.fetchone("SELECT name FROM sqlite_master WHERE name IN ('diagrams', 'canvases')")
     assert await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'domain_collection_revisions'")
     assert [tuple(row) for row in await db.fetchall("PRAGMA integrity_check")] == [("ok",)]
     assert await db.fetchall("PRAGMA foreign_key_check") == []
     await db.close()
     db = schema.Database(path)
     await db.open()
-    assert (await db.fetchone("SELECT count(*) AS n FROM canvas_revisions WHERE canvas_id = 'diagram'"))["n"] == 1
+    assert (await db.fetchone("SELECT version FROM schema_version"))["version"] == len(migrations)
     await db.close()
 
 
@@ -63,7 +63,7 @@ async def test_orchestration_history_adds_calendar_schema(tmp_path: Path, monkey
     db = schema.Database(path)
     await db.open()
     assert (await db.fetchone("SELECT version FROM schema_version"))["version"] == len(migrations)
-    for name in ("calendar_accounts", "calendar_events", "canvases", "canvas_revisions"):
+    for name in ("calendar_accounts", "calendar_events", "artifacts", "artifact_canvas_links"):
         assert await db.fetchone("SELECT name FROM sqlite_master WHERE name = ?", (name,))
     assert [tuple(row) for row in await db.fetchall("PRAGMA integrity_check")] == [("ok",)]
     assert await db.fetchall("PRAGMA foreign_key_check") == []
@@ -91,7 +91,7 @@ async def test_planner_history_is_not_migrated_twice(tmp_path: Path, monkeypatch
     db = schema.Database(path)
     await db.open()
     assert (await db.fetchone("SELECT version FROM schema_version"))["version"] == len(migrations)
-    assert (await db.fetchone("SELECT updated_by FROM canvases WHERE id = 'diagram'"))["updated_by"] == "agent"
+    assert not await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'diagrams'")
     assert await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'domain_collection_revisions'")
     assert [tuple(row) for row in await db.fetchall("PRAGMA integrity_check")] == [("ok",)]
     await db.close()

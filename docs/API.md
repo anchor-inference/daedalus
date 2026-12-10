@@ -87,32 +87,11 @@ with the notes that still show the file until `?force=true`. Each change is anno
 on-demand `notes` tool group (`NotesList`, `NoteRead`, `NoteWrite`, `NoteDelete`, `NoteAttach`); notes
 are never put into its prompt.
 
-**Canvases.** A canvas is a board in the [JSON Canvas 1.0](https://jsoncanvas.org) format that Obsidian
-opens: cards, links, files and groups, and edges between them. It belongs to a chat or to that chat's
-project, and it has an owner chat, the one its comment bar writes into. `GET /api/canvases?session_id=`
-lists the chat's canvases and its project's, `?project_id=` one project's, and no query every canvas,
-each answer as `{"scopes": [{"kind", "id", "name"}], "items": [...]}`. `POST /api/canvases` with
-`{"title", "scope": "chat" | "project", "scope_id", "owner_session_id"?, "doc"?}` makes one, and `GET
-/api/canvases/{id}` answers it with its document under `doc`. Changes are operations on items: `POST
-/api/canvases/{id}/ops` with `{"base_version", "ops": [{"op": "put", "kind": "node" | "edge", "item",
-"at"?: "front" | "back"} | {"op": "delete", "id"}], "title"?}`. A `base_version` that is behind is still
-applied when none of the items the operations touch changed since (`"merged": true` in the answer); when
-one did, the answer is **409** with `{"detail": {"conflicts": [ids], "current": canvas}}`. The history is
-`GET …/versions`, a revision `GET …/versions/{n}`, and `POST …/restore` with `{"revision", "version"}`
-brings one back as a new version. `GET …/export` is the `.canvas` file laid out exactly as Obsidian
-writes it; `POST /api/canvases/import` with `{"title", "scope", "scope_id", "text"}` reads one.
-`POST …/share` answers a public link, `/app/d/<token>`, read through `GET /api/public/canvases/{token}`.
-Each change is announced live as `canvas.changed`. The agent works on the same canvases through its
-on-demand `canvas` tool group (`CanvasList`, `CanvasRead`, `CanvasCreate`, `CanvasEdit`, `CanvasShow`,
-`CanvasInspect`). A file node with `daedalus.frame` is a live page of the agent's
-workspace: `POST …/frames/{node}/address` answers its signed address on the services door (or
-`{"needs_door": true}` when there is none), `/api/canvases/{id}/origins` lists, allows and removes the
-other sites frames may load from, and `POST …/message` with `{"text", "picks"}` sends the comment bar's
-words, and the elements the operator pointed at, into the canvas's chat.
-
 **Artifacts.** An artifact is a typed, versioned set of files that belongs to a chat or a project:
-a `page` (`index.html` and the files beside it) or a `design` (a `canvas.json` index and one HTML file
-per artboard). `GET /api/artifacts?session_id=` lists the chat's artifacts and its project's,
+a `page` (`index.html` and the files beside it), a `design` (a `canvas.json` index and one HTML file
+per artboard) or a `whiteboard` (one `board.json`, a board in the [JSON Canvas 1.0](https://jsoncanvas.org)
+format Obsidian opens, whose `artifact` nodes show other artifacts live and whose `file` nodes may name an
+asset as `_blob/<id>`). `GET /api/artifacts?session_id=` lists the chat's artifacts and its project's,
 `?project_id=` one project's, and no query all of them, as `{"artifacts": [...]}` newest first, each
 `{"id", "type", "title", "session_id", "project_id", "version", "created_at", "updated_at", "link"}`.
 `POST /api/artifacts` with `{"type", "title", "session_id" | "project_id"}` makes one at version 0 (no
@@ -127,17 +106,21 @@ file it touches changed after its base version: **409** with `{"error": "conflic
 "files"}`; otherwise it lands on top of the live version, and a write that changes nothing makes no
 version. An edit whose old text is not found exactly once is **422** with `{"error": "edit", "index",
 "reason": "not_found" | "ambiguous"}`. `POST …/assets` (multipart `file`) keeps a picture or a font
-beside the artifact, served as `_blob/<id>`. `GET …/frame?version=` answers `{"base", "expires_at"}`, a
-signed address on the services door under `/a/<token>/`, where the artifact is served in a sandbox of its
-own (**409** `{"error": "needs_door"}` when there is no services address). `POST …/export` with
+beside the artifact, served as `_blob/<id>`; `GET …/assets` lists them and `GET …/assets/{asset}` answers
+one from the app's own origin, inert. `GET /api/canvas-links/{canvas id}` answers `{"id", "link"}`, the
+whiteboard an old canvas became, for the `/app/canvas/<id>` links in older chat messages.
+`GET …/frame?version=` answers `{"base", "expires_at"}`, a signed address on the services door under
+`/a/<token>/`, where the artifact is served in a sandbox of its own (**409** `{"error": "needs_door"}`
+when there is no services address). `POST …/export` with
 `{"format": "png" | "pdf" | "svg" | "html" | "zip", "version"?, "paths"?, "scale"?: 1–2, "paper"?: "a4" |
 "letter", "whole_canvas"?, "page"?}` answers the file itself as an attachment (`Content-Disposition` with an
 ASCII `filename` and a UTF-8 `filename*`), the version it shows in `X-Artifact-Version` and what it could not
 carry along as a JSON list in `X-Export-Notes`. PNG, PDF and SVG are rendered in a headless Chromium through
 the same door; several artboards come as a zip of one file each (PDF merges them in order), and
 `whole_canvas` lays a design's page out with its names and notes. Where no headless Chromium is installed
-those three answer **503** `{"error": "no_browser", "detail"}`; html and zip need none. A request the
-artifact cannot answer is **400** `{"error": "export"}`, a render that failed **502** `{"error": "render"}`.
+those three answer **503** `{"error": "no_browser", "detail"}`; html and zip need none. A whiteboard is
+exported as zip only. A request the artifact cannot answer is **400** `{"error": "export"}`, a render that
+failed **502** `{"error": "render"}`.
 Each change is announced live
 as `artifact.changed` with `{"id", "version", "author", "paths"}`. The agent works on the same artifacts
 through its on-demand `artifacts` tool group (`ArtifactCreate`, `ArtifactList`, `ArtifactRead`,

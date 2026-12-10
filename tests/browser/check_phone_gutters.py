@@ -42,8 +42,8 @@ CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
 GUTTER = 16
 WIDTHS = [390, 360]
 SECTIONS = [s["id"] for s in json.loads((Path(__file__).resolve().parents[2] / "miniapp/src/screens/settings-index.json").read_text(encoding="utf-8"))["sections"] if s["id"] not in ("desktop", "address")]
-PAGES = ["agents", "inbox", "board", "calendar", "changes", "terminals", "schedules", "canvas", "services", "memory", "usage", "health", "harnesses", "settings"] + [f"settings/{s}" for s in SECTIONS]
-TOOLS = ["overview", "details", "context", "usage", "board", "changes", "files", "preview", "notes", "attachments", "canvas", "memory", "browser", "browser-live", "jobs", "subagents", "questions"]
+PAGES = ["agents", "inbox", "board", "calendar", "changes", "terminals", "schedules", "artifacts", "services", "memory", "usage", "health", "harnesses", "settings"] + [f"settings/{s}" for s in SECTIONS]
+TOOLS = ["overview", "details", "context", "usage", "board", "changes", "files", "preview", "notes", "attachments", "memory", "browser", "browser-live", "jobs", "subagents", "questions"]
 TARGETS = ["chat"] + PAGES + [f"tool/{t}" for t in TOOLS]
 SCENES: dict = {}
 

@@ -882,17 +882,6 @@ class NotesChanged(TypedDict):
     """The note's version after the change, so an open editor can tell its own save from another's."""
 
 
-class CanvasChanged(TypedDict):
-    canvas_id: str
-    scope: Literal["chat", "project"]
-    scope_id: str
-    change: str
-    """``created`` · ``updated`` · ``deleted`` · ``moved`` · ``shared``."""
-    by: Literal["operator", "agent"]
-    version: NotRequired[int]
-    """The canvas's version after the change, so an open board can tell its own save from another's."""
-
-
 class ArtifactChanged(TypedDict):
     id: str
     version: int
@@ -1023,8 +1012,6 @@ REGISTRY: dict[str, EventSpec] = {
     # Live only: an open panel reads its notes again, and one opened or reconnected later reads anyway.
     # Stored, an editor's autosave would write a row about every second of typing.
     "notes.changed": EventSpec(NotesChanged, persist=False),
-    # Live only, for the same reason: an open board reads the canvas again, one opened later reads anyway.
-    "canvas.changed": EventSpec(CanvasChanged, persist=False),
     # Live only, for the same reason: an open view reads the artifact again, one opened later reads anyway.
     "artifact.changed": EventSpec(ArtifactChanged, persist=False),
     "artifact.comments": EventSpec(ArtifactComments, persist=False),
@@ -1586,10 +1573,10 @@ VISITOR_TYPES: frozenset[str] = frozenset({
     "terminal.notify", "terminal.progress",
     "browser.opened", "browser.needs_you", "browser.returned", "browser.closed", "browser.control",
     "browser.activity", "browser.workflow", "browser.user",
-    "notes.changed", "canvas.changed", "artifact.changed",
+    "notes.changed", "artifact.changed",
 })
 """What a live link's visitor's stream may carry, already narrowed to the link's session: the conversation's
-own run, questions, approvals, terminals, agent's browser, notes, canvases and artifacts. Everything else goes, whatever
+own run, questions, approvals, terminals, agent's browser, notes and artifacts. Everything else goes, whatever
 session it names: the operator's notifications (they quote other chats and the operator's own business),
 devices and remote terminals, staff, tasks, dispatches and projects (a project's work beyond the chat), the
 CLI harnesses, schedules, watches and webhooks (their payloads are the operator's), pages, calendar, imports,
@@ -1605,7 +1592,7 @@ def visitor_keeps(terminals: str, container_terminals: set[str] | None = None) -
     by the rule the terminal listing uses: ``container_terminals`` holds the ids of those that existed when
     the stream opened, and a ``terminal.created`` of a container terminal adds its id as it arrives. Before,
     only ``none`` was narrowed, so the host terminals' commands and folders reached a visitor whose listing
-    and sockets left those terminals out. A project's notes, canvases and artifacts are the project's, not the chat's."""
+    and sockets left those terminals out. A project's notes and artifacts are the project's, not the chat's."""
     known = container_terminals if container_terminals is not None else set()
 
     def keep(event: "AppEvent") -> bool:
@@ -1618,7 +1605,7 @@ def visitor_keeps(terminals: str, container_terminals: set[str] | None = None) -
                 known.add(event.terminal_id)
             if event.terminal_id not in known:
                 return False
-        if event.type in ("notes.changed", "canvas.changed", "artifact.changed") and event.payload.get("scope") != "chat":
+        if event.type in ("notes.changed", "artifact.changed") and event.payload.get("scope") != "chat":
             return False
         return True
 

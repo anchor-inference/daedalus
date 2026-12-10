@@ -234,7 +234,7 @@ def check_sidebar(browser) -> dict:  # type: ignore[no-untyped-def]
     return out
 
 
-PAGE_ROUTES = ["inbox", "board", "usage", "health", "memory", "services", "changes", "schedules", "canvas", "harnesses", "terminals"]
+PAGE_ROUTES = ["inbox", "board", "usage", "health", "memory", "services", "changes", "schedules", "artifacts", "harnesses", "terminals"]
 
 
 def check_page_header(browser) -> tuple[list[str], dict]:  # type: ignore[no-untyped-def]
@@ -774,9 +774,10 @@ def judge_sidebar(s: dict) -> list[str]:
         got = s[key]
         if (got["column"], got["sidebar"], got["main"]) != (column, sidebar, main):
             problems.append(f"{key}: column/sidebar/conversation start {got['column']}/{got['sidebar']}/{got['main']}, not {column}/{sidebar}/{main}")
-    # The launcher lists every destination, the pinned ones included, in its groups (the stub's fourteen
-    # screens, Artifacts among them, and its one published page), and four of them again as Frequent chips.
-    if s["menuItems"] != 15 or s["menuChips"] != 4:
+    # The launcher lists every destination, the pinned ones included, in its groups (the stub's thirteen
+    # screens, Artifacts among them and Canvas no longer, and its one published page), and four of them
+    # again as Frequent chips.
+    if s["menuItems"] != 14 or s["menuChips"] != 4:
         problems.append(f"the launcher has {s['menuItems']} destinations and {s['menuChips']} chips")
     # The language and the companion went to Settings -> Appearance.
     if s["menuLang"]:

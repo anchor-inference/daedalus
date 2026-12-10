@@ -3621,22 +3621,30 @@ def _migrate_voice_to_companion(raw: dict[str, Any]) -> bool:
     return changed
 
 
-def _migrate_diagrams_to_canvas(raw: dict[str, Any]) -> bool:
-    """The Diagrams screen became Canvas. Wherever the operator placed ``diagrams`` in the navigation,
-    ``canvas`` takes its place, so the screen keeps its spot instead of falling back to where a new one
-    ships; a custom icon goes with it."""
+def _migrate_canvas_to_artifacts(raw: dict[str, Any]) -> bool:
+    """The Diagrams screen became Canvas, and the canvases became whiteboard artifacts. Wherever the
+    operator placed ``diagrams`` or ``canvas`` in the navigation, ``artifacts`` takes its place, so the
+    boards keep their spot instead of falling back to where the Artifacts screen ships (once only: the
+    list keeps the first). A hidden one is simply dropped: hiding the old screen said nothing about the
+    Artifacts screen, which also holds pages and designs. A custom icon goes with it."""
     navigation = raw.get("navigation")
     if not isinstance(navigation, dict):
         return False
     changed = False
-    for field in ("rail", "more", "hidden"):
+    old = ("diagrams", "canvas")
+    for field in ("rail", "pinned", "more", "hidden"):
         items = navigation.get(field)
-        if isinstance(items, list) and "diagrams" in items:
-            navigation[field] = list(dict.fromkeys("canvas" if item == "diagrams" else item for item in items))
+        if isinstance(items, list) and any(item in old for item in items):
+            if field == "hidden":
+                navigation[field] = [item for item in items if item not in old]
+            else:
+                navigation[field] = list(dict.fromkeys("artifacts" if item in old else item for item in items))
             changed = True
     icons = navigation.get("icons")
-    if isinstance(icons, dict) and "diagrams" in icons:
-        icons.setdefault("canvas", icons.pop("diagrams"))
+    if isinstance(icons, dict) and any(name in icons for name in old):
+        for name in old:
+            if name in icons:
+                icons.setdefault("artifacts", icons.pop(name))
         changed = True
     return changed
 
@@ -3765,7 +3773,7 @@ def _migrate(raw: dict[str, Any]) -> bool:
     changed = _migrate_voice_to_companion(raw) or changed
     changed = _drop_session_modes(raw) or changed
     changed = _autopilot_to_goal(raw) or changed
-    changed = _migrate_diagrams_to_canvas(raw) or changed
+    changed = _migrate_canvas_to_artifacts(raw) or changed
     changed = _migrate_rail_to_pinned(raw) or changed
     for provider in (raw.get("providers") or {}).values():
         pricing = provider.get("pricing") if isinstance(provider, dict) else None

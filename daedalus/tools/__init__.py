@@ -147,12 +147,14 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
         "lazy",
     ),
     "artifacts": ToolGroupSpec(
-        "Artifacts the operator opens in the app, whenever they ask for a page, a mockup, a design, a prototype, screens or "
-        "'макет': an HTML page with its files, or a design canvas of artboards; create one with its format guide, list, read, "
-        "write files as versions, edit text in place, upload a picture or a font, check how it renders, export it as png, pdf, svg, "
-        "html or zip, read and answer the operator's comment threads (ArtifactCreate, ArtifactList, ArtifactRead, ArtifactWrite, "
-        "ArtifactEdit, ArtifactUpload, ArtifactCheck, ArtifactExport, ArtifactComments, ArtifactCommentReply). Not an HTML file "
-        "left in the workspace, not a Canvas board",
+        "Artifacts the operator opens in the app, whenever they ask for a page, a mockup, a design, a prototype, screens, a "
+        "board, a diagram, a whiteboard or 'макет', 'холст', 'доска': an HTML page with its files, a design canvas of artboards, "
+        "or a whiteboard of cards, groups and arrows (Obsidian's JSON Canvas) laid out for you; create one with its format guide, "
+        "list, read, write files as versions, edit text in place, change a whiteboard item by item, upload a picture or a font, "
+        "check how it renders, export it as png, pdf, svg, html or zip, read and answer the operator's comment threads "
+        "(ArtifactCreate, ArtifactList, ArtifactRead, ArtifactWrite, ArtifactEdit, WhiteboardEdit, ArtifactUpload, ArtifactCheck, "
+        "ArtifactExport, ArtifactComments, ArtifactCommentReply). Not an HTML file left in the workspace, not the task Board, "
+        "not a mermaid diagram in the answer",
         "lazy",
     ),
     "board": ToolGroupSpec(
@@ -217,13 +219,6 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
         "tables and plans of many events (CalendarTypeUpsert, CalendarBulkCreate, CalendarBlockPatch, CalendarGroupCreate), "
         "free time (CalendarFindTime), and their own to-do tasks with due dates and time blocks (PlannerTasks, "
         "PlannerTaskCreate). Not the agent's Board",
-        "lazy",
-    ),
-    "canvas": ToolGroupSpec(
-        "Canvases the operator opens in the app, boards of cards, groups and arrows in Obsidian's JSON Canvas format, "
-        "whenever they say canvas, board, diagram or 'холст': list, read, create laid out, edit item by item (CanvasList, "
-        "CanvasRead, CanvasCreate, CanvasEdit), an HTML page of the workspace shown live on the board and its console "
-        "errors (CanvasShow, CanvasInspect). Not the task Board, not a mermaid diagram in the answer",
         "lazy",
     ),
     "notes": ToolGroupSpec(

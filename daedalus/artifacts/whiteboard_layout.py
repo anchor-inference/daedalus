@@ -1,4 +1,4 @@
-"""Laying out a graph as canvas cards: the agent says what is connected, this says where it goes.
+"""Laying out a graph as whiteboard cards: the agent says what is connected, this says where it goes.
 
 A model asked for coordinates places boxes on top of each other and draws edges through them, so the
 agent's tools take nodes and edges and nothing else. Nodes go in layers along the flow (a node one
@@ -15,7 +15,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from daedalus.stores.canvas_doc import CanvasError
+
+class LayoutError(ValueError):
+    """A graph that cannot be laid out, in words the agent can act on."""
 
 MAX_NODES = 300
 MAX_EDGES = 600
@@ -100,20 +102,20 @@ def layout(nodes: list[Any], edges: list[Any], direction: str = "right", *, orig
     """Cards and edges for ``nodes`` (``{id, text, color?}``) and ``edges`` (``{from, to, label?,
     color?}``), laid out from ``origin`` along ``direction`` (``right`` or ``down``)."""
     if direction not in ("right", "down"):
-        raise CanvasError("direction is right or down")
+        raise LayoutError("direction is right or down")
     if len(nodes) > MAX_NODES or len(edges) > MAX_EDGES:
-        raise CanvasError(f"a layout takes at most {MAX_NODES} nodes and {MAX_EDGES} edges")
+        raise LayoutError(f"a layout takes at most {MAX_NODES} nodes and {MAX_EDGES} edges")
     specs: dict[str, dict[str, Any]] = {}
     for node in nodes:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not node["id"]:
-            raise CanvasError("every node is an object with an id")
+            raise LayoutError("every node is an object with an id")
         if node["id"] in specs:
-            raise CanvasError(f"node {node['id']} appears twice")
+            raise LayoutError(f"node {node['id']} appears twice")
         specs[node["id"]] = node
     pairs: list[tuple[str, str]] = []
     for edge in edges:
         if not isinstance(edge, dict) or edge.get("from") not in specs or edge.get("to") not in specs:
-            raise CanvasError(f"edge {edge.get('from') if isinstance(edge, dict) else edge!r} -> {edge.get('to') if isinstance(edge, dict) else ''} needs two nodes of this layout")
+            raise LayoutError(f"edge {edge.get('from') if isinstance(edge, dict) else edge!r} -> {edge.get('to') if isinstance(edge, dict) else ''} needs two nodes of this layout")
         pairs.append((edge["from"], edge["to"]))
     order = list(specs)
     rows = _ordered(order, _layers(order, pairs), pairs)
@@ -161,4 +163,4 @@ def layout(nodes: list[Any], edges: list[Any], direction: str = "right", *, orig
     return [placed[node_id] for node_id in order], drawn_edges
 
 
-__all__ = ["card_size", "layout"]
+__all__ = ["LayoutError", "card_size", "layout"]

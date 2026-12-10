@@ -4,7 +4,7 @@
 
 import type { Activity, ToolItem } from "../turns";
 
-export type ArtifactType = "page" | "design";
+export type ArtifactType = "page" | "design" | "whiteboard";
 
 export type Artifact = {
   id: string;
@@ -326,8 +326,8 @@ export function listKey(scope: { session?: string | null; project?: string | nul
   return "/api/artifacts";
 }
 
-export function typeIcon(type: string): "shapes" | "globe" | "file" {
-  return type === "design" ? "shapes" : type === "page" ? "globe" : "file";
+export function typeIcon(type: string): "shapes" | "globe" | "file" | "grid" {
+  return type === "design" ? "shapes" : type === "page" ? "globe" : type === "whiteboard" ? "grid" : "file";
 }
 
 /** The address that opens the artifact in the chat's panel: the chat's own, with the tab named. */
