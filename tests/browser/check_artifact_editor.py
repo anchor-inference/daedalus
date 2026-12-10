@@ -40,8 +40,10 @@ DESIGN = ArtifactStub.DESIGN
 CART_FRAME = "[data-board='Cart.html'] iframe"
 H1 = '<h1 style="margin:0 0 24px;font-size:40px;letter-spacing:-.02em">Your cart</h1>'
 # One document with what trips a count of elements, and the numbering the source's parser gives it.
-NUMBERING = (Path(__file__).resolve().parent / "artboard_numbering.html").read_text(encoding="utf-8")
-NUMBERED = json.loads((Path(__file__).resolve().parent / "artboard_numbering.json").read_text(encoding="utf-8"))
+# They live beside the app's own test, because the image builds the app from `miniapp/` alone.
+TESTDATA = Path(__file__).resolve().parents[2] / "miniapp" / "src" / "artifacts" / "testdata"
+NUMBERING = (TESTDATA / "artboard_numbering.html").read_text(encoding="utf-8")
+NUMBERED = json.loads((TESTDATA / "artboard_numbering.json").read_text(encoding="utf-8"))
 SHIPPING_FRAME = "[data-board='Shipping.html'] iframe"
 
 WORDS = {

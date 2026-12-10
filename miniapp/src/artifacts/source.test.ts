@@ -2,8 +2,8 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
 import runtime from "../../../daedalus/artifacts/runtime/support.js?raw";
-import numbering from "../../../tests/browser/artboard_numbering.html?raw";
-import numbered from "../../../tests/browser/artboard_numbering.json";
+import numbering from "./testdata/artboard_numbering.html?raw";
+import numbered from "./testdata/artboard_numbering.json";
 import { gridCount, gridTemplate, gridUniform } from "./cssvalues";
 import { addressOf, addressText, applyOp, editDeclarations, inlineValue, parseDeclarations, parseSource, resolve, liveDiff, tweakDefaults, type Address, type Applied, type Op, type SourceDoc } from "./source";
 
