@@ -72,6 +72,7 @@ from daedalus.extensions import (
     api_action_rules,
     api_agent_messages,
     api_agent_talk,
+    api_artifact_comments,
     api_artifacts,
     api_atlas,
     api_atlas_chat,
@@ -1950,6 +1951,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_canvases.register(api, app, auth)
             # Artifacts: a chat's and its project's typed, versioned files, and the door's answers under /a/.
             api_artifacts.register(api, app, auth)
+            # Their comment threads, and a comment sent on to the chat that works on the artifact.
+            api_artifact_comments.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.
     api_browsers.register(api, app, auth)
     # The operator's own Chrome: its card, a conversation's switch, and a server's pairing and relay.
