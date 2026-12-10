@@ -40,6 +40,10 @@ export default defineConfig({
     // The terminal sockets go through as upgrades. The Host header is passed on unchanged (no
     // changeOrigin), which is what lets the host's Origin check see the page and the socket agree.
     proxy: { "/api": "http://127.0.0.1:8765", "/pages": "http://127.0.0.1:8765", "/ws": { target: "ws://127.0.0.1:8765", ws: true } },
+    // The repository around the app: a test that runs in a browser-like environment reads the artifact
+    // runtime (daedalus/artifacts/runtime/support.js) as text to hold it to the editor's numbering,
+    // and Vite refuses such a read outside the allowed roots.
+    fs: { allow: [".."] },
   },
   // The stylesheet is read as text by density.test.ts; without this the test runner hands every
   // CSS import over as an empty string and a guard over an empty file passes everything.

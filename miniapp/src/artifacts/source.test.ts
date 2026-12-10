@@ -1,0 +1,336 @@
+// @vitest-environment jsdom
+/// <reference types="vite/client" />
+import { describe, expect, it } from "vitest";
+import runtime from "../../../daedalus/artifacts/runtime/support.js?raw";
+import { addressOf, addressText, applyOp, editDeclarations, inlineValue, parseDeclarations, parseSource, resolve, styleDiff, tweakDefaults, type Address, type Applied, type Op, type SourceDoc } from "./source";
+
+const HEAD = '<!doctype html>\n<html>\n<head>\n<script src="./support.js"></script>\n<meta charset="utf-8">\n<title>Cart</title>\n<script type="application/json" id="tweaks">\n{"--accent": {"editor": "color", "default": "#1f6feb", "label": "Accent"},\n "--dense": {"editor": "boolean"},\n "--gap": {}}\n</script>\n<style>\n  body { margin: 0; }\n  main > p { color: red; }\n</style>\n</head>\n';
+const BODY = [
+  "<body>",
+  '<main style="width: 390px; display: flex; flex-direction: column;">',
+  '  <header class="top" style=\'padding: 16px 20px; font-family: "Inter", sans-serif\'>',
+  '    <h1 style="margin:0;font-size:20px">Fish &amp; chips &lt;daily&gt;</h1>',
+  "    <span>3 items</span>",
+  "  </header>",
+  '  <ul style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">',
+  "    <li>One",
+  "    <li>Two <b>bold</b>",
+  "  </ul>",
+  '  <img src="a.png" alt="A &quot;photo&quot;"/>',
+  "  <br>",
+  "  <table><tr><td>cell</td></tr></table>",
+  '  <a href=next.html data-x style=color:red>Next</a>',
+  "</main>",
+  "</body>",
+  "</html>",
+].join("\n");
+const SOURCE = HEAD + BODY;
+
+function tags(doc: SourceDoc): string[] {
+  return doc.elements.map((element) => `${element.tid}:${element.path}:${element.tag}`);
+}
+
+function at(doc: SourceDoc, tag: string, nth = 0): Address {
+  const found = doc.elements.filter((element) => element.tag === tag)[nth];
+  if (!found) throw new Error(`no <${tag}> #${nth}`);
+  return addressOf(found);
+}
+
+function done(result: Applied): Extract<Applied, { ok: true }> {
+  if (!result.ok) throw new Error(`refused: ${result.reason}`);
+  return result;
+}
+
+function run(doc: SourceDoc, op: Op): Extract<Applied, { ok: true }> {
+  return done(applyOp(doc, op));
+}
+
+describe("the element index", () => {
+  const doc = parseSource(SOURCE);
+
+  it("numbers the elements under <body> depth first, with their paths", () => {
+    expect(tags(doc)).toEqual([
+      "0:0:main", "1:0/0:header", "2:0/0/0:h1", "3:0/0/1:span", "4:0/1:ul", "5:0/1/0:li", "6:0/1/1:li", "7:0/1/1/0:b",
+      "8:0/2:img", "9:0/3:br", "10:0/4:table", "11:0/4/0:tbody", "12:0/4/0/0:tr", "13:0/4/0/0/0:td", "14:0/5:a",
+    ]);
+    expect(doc.roots).toEqual([0]);
+    expect(doc.elements[0].size).toBe(15);
+    expect(doc.elements[4].children).toEqual([5, 6]);
+  });
+
+  it("knows what was written and what the parser made up", () => {
+    const tbody = doc.elements[11];
+    expect(tbody.implied).toBe(true);
+    expect(doc.elements.filter((element) => element.implied)).toEqual([tbody]);
+    const header = doc.elements[1];
+    expect(SOURCE.slice(header.start, header.openEnd)).toBe('<header class="top" style=\'padding: 16px 20px; font-family: "Inter", sans-serif\'>');
+    expect(SOURCE.slice(header.closeStart!, header.end)).toBe("</header>");
+    // An <li> nobody closed ends where the next one starts.
+    const li = doc.elements[5];
+    expect(li.closeStart).toBeNull();
+    expect(SOURCE.slice(li.start, li.end)).toBe("<li>One\n    ");
+  });
+
+  it("reads text only where it can be written back as one span", () => {
+    expect(doc.elements[2].text).toBe("Fish & chips <daily>");
+    expect(doc.elements[3].text).toBe("3 items");
+    expect(doc.elements[6].text).toBeNull();
+    expect(doc.elements[5].text).toBeNull();
+    expect(doc.elements[9].text).toBeNull();
+  });
+
+  it("resolves an address only when the number, the path and the tag agree", () => {
+    expect(resolve(doc, { tid: 2, path: "0/0/0" })?.tag).toBe("h1");
+    expect(resolve(doc, { tid: 2, path: "0/0/0", tag: "h1" })).not.toBeNull();
+    expect(resolve(doc, { tid: 2, path: "0/0/1" })).toBeNull();
+    expect(resolve(doc, { tid: 2, path: "0/0/0", tag: "h2" })).toBeNull();
+    expect(resolve(doc, { tid: 99, path: "0" })).toBeNull();
+    expect(addressText("Cart.html", doc.elements[2])).toBe("Cart.html#2:0/0/0");
+  });
+
+  it("finds the tweaks block and reads it", () => {
+    expect(doc.tweaks?.spec).toEqual({ "--accent": { editor: "color", default: "#1f6feb", label: "Accent" }, "--dense": { editor: "boolean" }, "--gap": {} });
+    expect(parseSource("<body><p>x</p></body>").tweaks).toBeNull();
+  });
+
+  it("numbers the live document the way the runtime does", () => {
+    for (const html of [SOURCE, "<p>one<p>two<div><svg viewBox='0 0 1 1'><path d='M0 0'/></svg><template><b>not counted</b></template></div><table><td>x", "plain text, no elements", "<body><section><article></article></section></body><p>after the body</p>"]) {
+      document.open();
+      document.write(html);
+      document.close();
+      delete (window as unknown as { __daeSupport?: boolean }).__daeSupport;
+      new Function(runtime)();
+      const address = (window as unknown as { __daeAddress: { of: (element: Element) => { tid: number; path: string } | null; resolve: (tid: number, path: string) => Element | null } }).__daeAddress;
+      const live = Array.from(document.body.querySelectorAll("*")).map((element) => {
+        const found = address.of(element)!;
+        expect(address.resolve(found.tid, found.path)).toBe(element);
+        return `${found.tid}:${found.path}:${element.localName}`;
+      });
+      expect(live).toEqual(tags(parseSource(html)));
+    }
+  });
+});
+
+describe("an inline style", () => {
+  it("is read past strings, brackets and comments", () => {
+    const found = parseDeclarations('background: url("a;b.png") no-repeat; font-family: "A; B", serif; /* note; */ color: RED !important; --x: {a;b}; junk;');
+    expect(found.map((item) => [item.name, item.value, item.important])).toEqual([
+      ["background", 'url("a;b.png") no-repeat', false],
+      ["font-family", '"A; B", serif', false],
+      ["color", "RED", true],
+      ["--x", "{a;b}", false],
+    ]);
+  });
+
+  it("keeps every other declaration, its order and the way the style is written", () => {
+    expect(editDeclarations("width: 390px; display: flex; flex-direction: column;", { display: "grid" })).toBe("width: 390px; display: grid; flex-direction: column;");
+    expect(editDeclarations("width: 390px; display: flex;", { gap: "8px" })).toBe("width: 390px; display: flex; gap: 8px;");
+    expect(editDeclarations("margin:0;font-size:20px", { "font-size": "24px", color: "#111" })).toBe("margin:0;font-size:24px;color:#111");
+    expect(editDeclarations("margin:0;font-size:20px", { margin: null })).toBe("font-size:20px");
+    expect(editDeclarations("a: 1;\n      b: 2;\n      c: 3;", { b: null, d: "4" })).toBe("a: 1;\n      c: 3;\n      d: 4;");
+    expect(editDeclarations("", { color: "red", opacity: "0.5" })).toBe("color: red; opacity: 0.5;");
+    expect(editDeclarations("color: red;", { color: null })).toBe("");
+    expect(editDeclarations("color: red !important; color: blue", { color: "green" })).toBe("color: green");
+    expect(editDeclarations("color: red !important", { color: "green" })).toBe("color: green !important");
+    expect(editDeclarations("color: red; junk; top: 0", { top: "4px" })).toBe("color: red; junk; top: 4px");
+  });
+
+  it("is a round trip: set then removed gives the text back", () => {
+    for (const text of ["width: 390px; display: flex;", "margin:0;font-size:20px", 'padding: 16px 20px; font-family: "Inter", sans-serif', ""]) {
+      const set = editDeclarations(text, { "letter-spacing": "0.5px" });
+      expect(inlineOf(set, "letter-spacing")).toBe("0.5px");
+      expect(editDeclarations(set, { "letter-spacing": null })).toBe(text);
+    }
+  });
+
+  it("moves a property past a shorthand that would overrule it", () => {
+    expect(editDeclarations("background-color: red; background: var(--accent);", { "background-color": "blue" })).toBe("background: var(--accent); background-color: blue;");
+    expect(editDeclarations("background: var(--accent); background-color: red;", { "background-color": "blue" })).toBe("background: var(--accent); background-color: blue;");
+  });
+});
+
+function inlineOf(style: string, name: string): string | null {
+  return inlineValue(parseSource(`<body><div style="${style.replace(/"/g, "&quot;")}"></div></body>`).elements[0], name);
+}
+
+describe("edits as splices of the source", () => {
+  const doc = parseSource(SOURCE);
+
+  it("sets a style in place and leaves every other byte alone", () => {
+    const result = run(doc, { kind: "style", targets: [at(doc, "main")], props: { background: "#fafafa", width: "400px" } });
+    expect(result.doc.source).toBe(SOURCE.replace("width: 390px; display: flex; flex-direction: column;", "width: 400px; display: flex; flex-direction: column; background: #fafafa;"));
+    expect(result.frame).toEqual([{ type: "preview-style", tid: 0, path: "0", css: "width: 400px; display: flex; flex-direction: column; background: #fafafa;" }]);
+    // And back: the original text, byte for byte.
+    const back = run(result.doc, { kind: "style", targets: [at(result.doc, "main")], props: { background: null, width: "390px" } });
+    expect(back.doc.source).toBe(SOURCE);
+  });
+
+  it("keeps the quotes an attribute was written with, and escapes what would end it", () => {
+    const single = run(doc, { kind: "style", targets: [at(doc, "header")], props: { "font-family": "'Fira Sans', \"Inter\"" } });
+    expect(single.doc.source).toContain("<header class=\"top\" style='padding: 16px 20px; font-family: &#39;Fira Sans&#39;, \"Inter\"'>");
+    expect(inlineValue(resolve(single.doc, at(doc, "header")), "font-family")).toBe("'Fira Sans', \"Inter\"");
+    const unquoted = run(doc, { kind: "style", targets: [at(doc, "a")], props: { color: "blue", "font-family": '"A B"' } });
+    expect(unquoted.doc.source).toContain('<a href=next.html data-x style="color:blue;font-family:&quot;A B&quot;">Next</a>');
+    expect(inlineValue(resolve(unquoted.doc, at(doc, "a")), "font-family")).toBe('"A B"');
+  });
+
+  it("adds a style attribute where there was none, and takes the last declaration's attribute away", () => {
+    const span = run(doc, { kind: "style", targets: [at(doc, "span")], props: { color: "#5b6270" } });
+    expect(span.doc.source).toContain('<span style="color: #5b6270;">3 items</span>');
+    expect(run(span.doc, { kind: "style", targets: [at(doc, "span")], props: { color: null } }).doc.source).toBe(SOURCE);
+    // After the last attribute of a tag written as self-closing, and of a void one.
+    const img = run(doc, { kind: "style", targets: [at(doc, "img")], props: { width: "64px" } });
+    expect(img.doc.source).toContain('<img src="a.png" alt="A &quot;photo&quot;" style="width: 64px;"/>');
+    const br = run(doc, { kind: "style", targets: [at(doc, "br")], props: { display: "none" } });
+    expect(br.doc.source).toContain('<br style="display: none;">');
+    expect(tags(br.doc)).toEqual(tags(doc));
+  });
+
+  it("styles several elements in one edit", () => {
+    const result = run(doc, { kind: "style", targets: [at(doc, "li", 1), at(doc, "li", 0)], props: { color: "red" } });
+    expect(result.doc.source).toContain('<li style="color: red;">One\n    <li style="color: red;">Two <b>bold</b>');
+    expect(result.frame).toHaveLength(2);
+  });
+
+  it("leaves a <style> in the head exactly as written", () => {
+    const head = SOURCE.slice(0, SOURCE.indexOf("<body>"));
+    let current = doc;
+    for (const op of [
+      { kind: "style", targets: [at(doc, "h1")], props: { color: "red" } },
+      { kind: "text", target: at(doc, "span"), text: "4 items" },
+      { kind: "duplicate", targets: [at(doc, "header")] },
+    ] as Op[]) current = run(current, op).doc;
+    expect(current.source.slice(0, current.source.indexOf("<body>"))).toBe(head);
+  });
+
+  it("replaces an element's words, escaping what markup would read", () => {
+    const result = run(doc, { kind: "text", target: at(doc, "h1"), text: "Fish & chips <b>now</b>\u00a0& peas" });
+    expect(result.doc.source).toContain('<h1 style="margin:0;font-size:20px">Fish &amp; chips &lt;b&gt;now&lt;/b&gt;&nbsp;&amp; peas</h1>');
+    expect(resolve(result.doc, at(doc, "h1"))?.text).toBe("Fish & chips <b>now</b>\u00a0& peas");
+    expect(tags(result.doc)).toEqual(tags(doc));
+    // The same words are no edit at all.
+    expect(run(doc, { kind: "text", target: at(doc, "h1"), text: "Fish & chips <daily>" }).changed).toBe(false);
+    // An element with markup inside is not text to replace.
+    expect(applyOp(doc, { kind: "text", target: at(doc, "li", 1), text: "x" })).toEqual({ ok: false, reason: "text" });
+  });
+
+  it("sets and removes attributes", () => {
+    const set = run(doc, { kind: "attr", targets: [at(doc, "a")], name: "href", value: "done.html?a=1&b=2" });
+    expect(set.doc.source).toContain('<a href="done.html?a=1&amp;b=2" data-x style=color:red>Next</a>');
+    const added = run(doc, { kind: "attr", targets: [at(doc, "span")], name: "title", value: 'say "hi"' });
+    expect(added.doc.source).toContain('<span title="say &quot;hi&quot;">3 items</span>');
+    const removed = run(doc, { kind: "attr", targets: [at(doc, "a")], name: "data-x", value: null });
+    expect(removed.doc.source).toContain("<a href=next.html style=color:red>Next</a>");
+    expect(run(doc, { kind: "attr", targets: [at(doc, "span")], name: "title", value: null }).changed).toBe(false);
+  });
+
+  it("hides an element and gives it back as it was displayed", () => {
+    const hidden = run(doc, { kind: "hide", target: at(doc, "ul"), hidden: true });
+    expect(hidden.doc.source).toContain('<ul style="display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;" data-dae-display="grid">');
+    expect(run(hidden.doc, { kind: "hide", target: at(doc, "ul"), hidden: false }).doc.source).toBe(SOURCE);
+    const plain = run(doc, { kind: "hide", target: at(doc, "span"), hidden: true });
+    expect(plain.doc.source).toContain('<span style="display: none;">3 items</span>');
+    expect(run(plain.doc, { kind: "hide", target: at(doc, "span"), hidden: false }).doc.source).toBe(SOURCE);
+  });
+
+  it("removes an element with everything in it, and chooses its parent", () => {
+    const result = run(doc, { kind: "remove", targets: [at(doc, "header"), at(doc, "h1")] });
+    expect(result.doc.source).toBe(SOURCE.replace(/ {2}<header[\s\S]*<\/header>\n/, ""));
+    expect(result.doc.elements).toHaveLength(doc.elements.length - 3);
+    expect(result.selection).toEqual([{ tid: 0, path: "0", tag: "main" }]);
+    expect(result.frame).toEqual([{ type: "dom", op: "remove", items: [{ tid: 1, path: "0/0" }] }]);
+    const inline = parseSource("<body><p>a <b>b</b> c</p></body>");
+    expect(run(inline, { kind: "remove", targets: [at(inline, "b")] }).doc.source).toBe("<body><p>a  c</p></body>");
+  });
+
+  it("duplicates an element after itself and chooses the copy", () => {
+    const result = run(doc, { kind: "duplicate", targets: [at(doc, "header")] });
+    const header = SOURCE.slice(doc.elements[1].start, doc.elements[1].end);
+    expect(result.doc.source).toBe(SOURCE.replace(header, `${header}\n  ${header}`));
+    expect(result.selection).toEqual([{ tid: 4, path: "0/1", tag: "header" }]);
+    expect(result.doc.elements).toHaveLength(doc.elements.length + 3);
+    // Two at once: each copy's number counts the copies made before it.
+    const both = run(doc, { kind: "duplicate", targets: [at(doc, "span"), at(doc, "img")] });
+    expect(both.selection).toEqual([{ tid: 4, path: "0/0/2", tag: "span" }, { tid: 10, path: "0/3", tag: "img" }]);
+    // An element nobody closed is copied with what it runs to.
+    const open = run(doc, { kind: "duplicate", targets: [at(doc, "li", 0)] });
+    expect(open.doc.source).toContain("<li>One\n    <li>One\n    <li>Two <b>bold</b>");
+  });
+
+  it("wraps neighbours in one box, and refuses what are not neighbours", () => {
+    const result = run(doc, { kind: "wrap", targets: [at(doc, "span"), at(doc, "h1")], css: "display: flex; gap: 8px;" });
+    expect(result.doc.source).toContain('<div style="display: flex; gap: 8px;"><h1 style="margin:0;font-size:20px">Fish &amp; chips &lt;daily&gt;</h1>\n    <span>3 items</span></div>');
+    expect(result.selection).toEqual([{ tid: 2, path: "0/0/0", tag: "div" }]);
+    expect(tags(result.doc).slice(2, 5)).toEqual(["2:0/0/0:div", "3:0/0/0/0:h1", "4:0/0/0/1:span"]);
+    expect(applyOp(doc, { kind: "wrap", targets: [at(doc, "header"), at(doc, "img")], css: "display: flex;" })).toEqual({ ok: false, reason: "siblings" });
+    expect(applyOp(doc, { kind: "wrap", targets: [at(doc, "h1"), at(doc, "ul")], css: "display: flex;" })).toEqual({ ok: false, reason: "siblings" });
+  });
+
+  it("refuses an edit that would parse into another tree", () => {
+    // A <div> round a table row is moved out of the table by the parser.
+    expect(applyOp(doc, { kind: "wrap", targets: [at(doc, "tr")], css: "display: flex;" })).toEqual({ ok: false, reason: "reparse" });
+    // A <div> inside a <p> ends the paragraph.
+    const para = parseSource("<body><p>a <span>b</span></p></body>");
+    expect(applyOp(para, { kind: "wrap", targets: [at(para, "span")], css: "display: flex;" })).toEqual({ ok: false, reason: "reparse" });
+    // What the parser made up has no text of its own.
+    expect(applyOp(doc, { kind: "style", targets: [at(doc, "tbody")], props: { color: "red" } })).toEqual({ ok: false, reason: "fixed" });
+    expect(applyOp(doc, { kind: "remove", targets: [at(doc, "tbody")] })).toEqual({ ok: false, reason: "fixed" });
+    // What the parser had to move is styled where it was written, and not moved again.
+    const fostered = parseSource("<body><table><div>moved</div><tr><td>x</td></tr></table></body>");
+    expect(fostered.elements.map((element) => `${element.tag}:${element.sound}`)).toEqual(["div:true", "table:false", "tbody:false", "tr:false", "td:false"]);
+    expect(applyOp(fostered, { kind: "remove", targets: [at(fostered, "table")] })).toEqual({ ok: false, reason: "fixed" });
+    expect(run(fostered, { kind: "style", targets: [at(fostered, "td")], props: { color: "red" } }).doc.source).toContain('<td style="color: red;">');
+  });
+
+  it("refuses an address that is stale", () => {
+    expect(applyOp(doc, { kind: "style", targets: [{ tid: 3, path: "0/0/0", tag: "span" }], props: { color: "red" } })).toEqual({ ok: false, reason: "stale" });
+    expect(applyOp(doc, { kind: "remove", targets: [{ tid: 3, path: "0/0/1", tag: "p" }] })).toEqual({ ok: false, reason: "stale" });
+  });
+
+  it("moves an element among its siblings, leaving what stands between them", () => {
+    const result = run(doc, { kind: "move", target: at(doc, "ul"), index: 0 });
+    const header = SOURCE.slice(doc.elements[1].start, doc.elements[1].end);
+    const list = SOURCE.slice(doc.elements[4].start, doc.elements[4].end);
+    expect(result.doc.source).toBe(SOURCE.replace(`${header}\n  ${list}`, `${list}\n  ${header}`));
+    expect(result.selection).toEqual([{ tid: 1, path: "0/0", tag: "ul" }]);
+    expect(result.frame).toEqual([{ type: "dom", op: "move", tid: 4, path: "0/1", index: 0 }]);
+    const down = run(doc, { kind: "move", target: at(doc, "header"), index: 2 });
+    expect(down.doc.elements[0].children.map((tid) => down.doc.elements[tid].tag)).toEqual(["ul", "img", "header", "br", "table", "a"]);
+    expect(down.selection).toEqual([{ tid: 6, path: "0/2", tag: "header" }]);
+    expect(run(doc, { kind: "move", target: at(doc, "header"), index: 0 }).changed).toBe(false);
+  });
+
+  it("writes a tweak's default into the block and nothing else", () => {
+    const result = run(doc, { kind: "tweaks", values: { "--accent": "#e8251a", "--dense": true, "--gap": 8, "--unknown": 1 } });
+    expect(result.doc.source).toBe(
+      SOURCE.replace('"default": "#1f6feb"', '"default": "#e8251a"').replace('{"editor": "boolean"}', '{"editor": "boolean", "default": true}').replace('"--gap": {}', '"--gap": {"default": 8}'),
+    );
+    expect(result.doc.tweaks?.spec?.["--dense"]).toEqual({ editor: "boolean", default: true });
+    expect(tweakDefaults('{"--t": {"editor": "text", "default": "a"}}', { "--t": "</script>" })).toBe('{"--t": {"editor": "text", "default": "\\u003c/script>"}}');
+    expect(applyOp(parseSource("<body></body>"), { kind: "tweaks", values: { "--a": 1 } })).toEqual({ ok: false, reason: "tweaks" });
+  });
+});
+
+describe("what the page is told", () => {
+  it("is each changed style when two sources differ in styles only", () => {
+    const before = parseSource(SOURCE);
+    const after = parseSource(SOURCE.replace("margin:0;font-size:20px", "margin:0;font-size:28px").replace("<span>3 items</span>", '<span style="color: red">3 items</span>'));
+    expect(styleDiff(before, after)).toEqual([
+      { type: "preview-style", tid: 2, path: "0/0/0", css: "margin:0;font-size:28px" },
+      { type: "preview-style", tid: 3, path: "0/0/1", css: "color: red" },
+    ]);
+    expect(styleDiff(after, before)).toEqual([
+      { type: "preview-style", tid: 2, path: "0/0/0", css: "margin:0;font-size:20px" },
+      { type: "preview-style", tid: 3, path: "0/0/1", css: "" },
+    ]);
+  });
+
+  it("is a reload when anything else differs", () => {
+    const before = parseSource(SOURCE);
+    expect(styleDiff(before, parseSource(SOURCE.replace("3 items", "4 items")))).toBeNull();
+    expect(styleDiff(before, parseSource(SOURCE.replace("color: red; }", "color: blue; }")))).toBeNull();
+    expect(styleDiff(before, parseSource(SOURCE.replace("<span>3 items</span>", "")))).toBeNull();
+    const replaced = run(before, { kind: "replace", source: SOURCE.replace('class="top"', 'class="bar"') });
+    expect(replaced.frame).toBe("reload");
+  });
+});
