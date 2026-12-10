@@ -36,7 +36,7 @@ export const PINNED: Screen[] = ["inbox", "board", "calendar", "changes", "termi
 /** Every destination the operator may place, grouped as the More launcher heads them (`nav.group.*`).
  *  The two modes and Settings are not here: they are the sidebar's frame, its head and its foot. */
 export const MENU_GROUPS: { key: string; items: Screen[] }[] = [
-  { key: "work", items: ["companion", "inbox", "board", "calendar", "canvas", "artifacts", "terminals", "harnesses"] },
+  { key: "work", items: ["companion", "inbox", "board", "calendar", "artifacts", "terminals", "harnesses"] },
   { key: "autonomy", items: ["changes", "schedules", "services"] },
   { key: "knowledge", items: ["memory"] },
   { key: "observe", items: ["usage", "health"] },

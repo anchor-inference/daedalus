@@ -26,7 +26,7 @@ export function PrimitivesScreen() {
   const popAnchor = useRef<HTMLButtonElement>(null);
   const items: MenuItem[] = [
     { group: t("primitives.sample.page") },
-    { label: t("canvas.rename"), icon: "pen", kbd: "F2", onSelect: () => {} },
+    { label: t("files.rename"), icon: "pen", kbd: "F2", onSelect: () => {} },
     { label: t("common.copy"), icon: "copy", onSelect: () => {} },
     { label: t("primitives.sample.autoupdate"), checked: prices, onSelect: () => setPrices((on) => !on) },
     "-",
@@ -96,7 +96,7 @@ export function PrimitivesScreen() {
           {/* The menu as it opens, drawn in place so the page shows it without a press. */}
           <div className="menu prim-still" role="menu" aria-label={t("primitives.menu")}>
             <div className="menu-group">{t("primitives.sample.page")}</div>
-            <button type="button" role="menuitem" className="menu-row">{menuRowBody({ icon: "pen", label: t("canvas.rename"), kbd: "F2" })}</button>
+            <button type="button" role="menuitem" className="menu-row">{menuRowBody({ icon: "pen", label: t("files.rename"), kbd: "F2" })}</button>
             <button type="button" role="menuitem" className="menu-row" data-highlighted="">{menuRowBody({ icon: "copy", label: t("common.copy") })}</button>
             <button type="button" role="menuitemcheckbox" aria-checked={prices} className="menu-row">{menuRowBody({ icon: "reload", label: t("primitives.sample.autoupdate") })}<span className={`menu-check ${prices ? "on" : ""}`} aria-hidden="true" /></button>
             <div className="menu-sep" />

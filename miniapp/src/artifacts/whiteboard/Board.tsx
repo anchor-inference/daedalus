@@ -1,4 +1,4 @@
-// The board: a canvas drawn as DOM cards and one SVG layer of edges, both inside a single transformed
+// The board: a whiteboard drawn as DOM cards and one SVG layer of edges, both inside a single transformed
 // layer, so panning and zooming move one element and the browser composites the rest. No canvas or
 // graph library: the format is small, and owning the drawing is what lets a card be real Markdown,
 // selectable text and a focusable element rather than pixels.
@@ -9,19 +9,18 @@
 // lifts, so a drag is one save and one Undo, not three hundred.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { api } from "../api";
-import { Icon, type IconName } from "../icons";
-import { IconButton, Segmented, Tooltip } from "../ui/primitives";
-import { t } from "../i18n";
-import { renderMarkdown } from "../md";
-import { RawHtml } from "../rawhtml";
+import { api } from "../../api";
+import { Icon, type IconName } from "../../icons";
+import { IconButton, Tooltip } from "../../ui/primitives";
+import { t } from "../../i18n";
+import { renderMarkdown } from "../../md";
+import { RawHtml } from "../../rawhtml";
 import {
-  CARD_HEIGHT, CARD_WIDTH, MIN_HEIGHT, MIN_WIDTH, PRESETS, SIDES, arrowHead, attachment, bounds, boxFrom, colorValue, drawOrder, draftPath, edgeGeometry, facingSide,
-  fitText, intersects, isImage, movingSet, nearestSide, newId, nodeLabel, safeUrl,
+  CARD_HEIGHT, CARD_WIDTH, MIN_HEIGHT, MIN_WIDTH, PRESETS, SIDES, arrowHead, assetId, bounds, boxFrom, colorValue, drawOrder, draftPath, edgeGeometry, facingSide,
+  fitText, intersects, isEmbed, movingSet, nearestSide, newId, nodeLabel, safeUrl,
   type Box, type CanvasDoc, type CanvasEdge, type CanvasNode, type Point, type Side,
 } from "./model";
 import type { Op } from "./ops";
-import { frameOf, type Mode } from "./frames";
 import "./plane.css";
 
 type View = { x: number; y: number; zoom: number };
@@ -41,8 +40,9 @@ export type BoardProps = {
   doc: CanvasDoc;
   label: string;
   readOnly?: boolean;
-  /** Where an attachment of the canvas (a `files/<id>/<name>` file node) is fetched from. */
-  fileUrl: (fileId: string, name: string) => string;
+  /** An asset of the whiteboard a file node names (`_blob/<id>`): its name, where the app fetches it and
+   *  whether it is a picture; null while the list is loading or when the asset is gone. */
+  asset: (id: string) => BoardAsset | null;
   onOps?: (ops: Op[]) => void;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -59,14 +59,12 @@ export type BoardProps = {
    *  owner holds back a newer version from elsewhere until it ends instead of swapping the card out
    *  from under a half-typed edit. */
   onBusy?: (busy: boolean) => void;
-  /** How a live page node is drawn (a frame, a still copy, a placeholder); without it, a file card. */
-  renderFrame?: (node: CanvasNode, near: boolean) => ReactNode;
-  /** Interact: clicks reach pages and cards are edited. Comment: a click points at what it hits. */
-  mode?: Mode;
-  onModeChange?: (mode: Mode) => void;
-  /** A card pointed at in comment mode. */
-  onPoint?: (node: CanvasNode) => void;
+  /** How a node that shows another artifact is drawn: a live frame when `near` the screen, a
+   *  placeholder otherwise. */
+  renderEmbed?: (node: CanvasNode, near: boolean) => ReactNode;
 };
+
+export type BoardAsset = { name: string; url: string; image: boolean };
 
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 3;
@@ -85,7 +83,7 @@ function typing(target: EventTarget | null): boolean {
   return !!element && (element.tagName === "INPUT" || element.tagName === "TEXTAREA" || element.isContentEditable);
 }
 
-export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, onRedo, canUndo, canRedo, marked, compact, placement = "page", onBusy, renderFrame, mode = "interact", onModeChange, onPoint }: BoardProps) {
+export function Board({ doc, label, readOnly = false, asset, onOps, onUndo, onRedo, canUndo, canRedo, marked, compact, placement = "page", onBusy, renderEmbed }: BoardProps) {
   const root = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, zoom: 1 });
   const viewRef = useRef(view);
@@ -142,9 +140,9 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
 
   const fit = useCallback((whole = true) => {
     const element = root.current;
-    // A group's label and a page's header sit above their boxes; fitted without them, the board's
-    // own toolbar covered the header of a page at the top.
-    const box = bounds(docRef.current.nodes.map((node) => (node.type === "group" || frameOf(node) ? { ...node, y: node.y - 40, height: node.height + 40 } : node)));
+    // A group's label and an embedded artifact's head sit above their boxes; fitted without them, the
+    // board's own toolbar covered the head of an artifact at the top.
+    const box = bounds(docRef.current.nodes.map((node) => (node.type === "group" || isEmbed(node) ? { ...node, y: node.y - 40, height: node.height + 40 } : node)));
     if (!element) return;
     const width = element.clientWidth;
     const height = element.clientHeight;
@@ -171,8 +169,8 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
   });
 
   // The box the board is drawn in changes size under it: a window resized, a chat's panel dragged
-  // wider, a canvas in that panel lifted to full screen and back. The point at the middle stays at the
-  // middle, at the same zoom: held by its top-left corner, a canvas lifted to full screen showed what
+  // wider, a whiteboard in that panel lifted to full screen and back. The point at the middle stays at the
+  // middle, at the same zoom: held by its top-left corner, a board lifted to full screen showed what
   // it had in the corner and empty board everywhere else. Scaling the zoom with the box was tried and
   // dropped: the way back into the narrow panel shrank the cards to a third. A box with no size is
   // not a size to measure from.
@@ -213,7 +211,7 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
       const target = event.target as HTMLElement;
-      const body = target.closest?.(".cv-card-body") as HTMLElement | null;
+      const body = target.closest?.(".wb-card-body") as HTMLElement | null;
       // A long card scrolls its own words first, as a page inside the page would.
       if (body && !event.ctrlKey && body.scrollHeight > body.clientHeight + 1) {
         const atTop = body.scrollTop <= 0 && event.deltaY < 0;
@@ -253,7 +251,7 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
     if (readOnly) return;
     if (node) setEditing({ id, kind: node.type === "group" ? "label" : node.type === "link" ? "url" : node.type === "text" ? "text" : "label" });
     else if (edge) setEditing({ id, kind: "edge" });
-    if (node && node.type === "file") setEditing(null);
+    if (node && (node.type === "file" || node.type === "artifact")) setEditing(null);
   }
 
   function newCard(at: Point, text = ""): CanvasNode {
@@ -411,15 +409,6 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
       gesture.current = null;
       return;
     }
-    if (!panning && nodeId && mode === "comment" && onPoint) {
-      const node = shown.nodes.find((item) => item.id === nodeId);
-      // A page is pointed at element by element inside its frame; its header still moves it.
-      if (node && !frameOf(node)) {
-        onPoint(node);
-        gesture.current = null;
-        return;
-      }
-    }
     if (!panning && nodeId && !readOnly && !(editing && editing.id === nodeId)) {
       const wasSelected = selected.has(nodeId);
       const additive = event.shiftKey || event.metaKey || event.ctrlKey;
@@ -564,7 +553,7 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
     if (nodeId) {
       const node = shown.nodes.find((item) => item.id === nodeId);
       // A double click inside a group's empty middle makes a card in the group, as on the board.
-      if (node?.type === "group" && !target.closest(".cv-group-label")) addCard(toWorld(event.clientX, event.clientY));
+      if (node?.type === "group" && !target.closest(".wb-group-label")) addCard(toWorld(event.clientX, event.clientY));
       else startEditing(nodeId);
       return;
     }
@@ -652,16 +641,16 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
   const margin = 400;
   const svgBox = { x: extent.x - margin, y: extent.y - margin, width: extent.width + margin * 2, height: extent.height + margin * 2 };
   const single = selected.size === 1 ? [...selected][0] : null;
-  // The part of the plane on screen, with a screen's margin round it: a live page far outside it is a
-  // placeholder, so a board of many pages, or a phone, runs only the ones in reach.
+  // The part of the plane on screen, with a screen's margin round it: an embedded artifact far outside
+  // it is a placeholder, so a board of many pages, or a phone, runs only the ones in reach.
   const rootWidth = root.current?.clientWidth ?? 1600;
   const rootHeight = root.current?.clientHeight ?? 1000;
   const reach: Box = { x: (-view.x - rootWidth) / view.zoom, y: (-view.y - rootHeight) / view.zoom, width: (rootWidth * 3) / view.zoom, height: (rootHeight * 3) / view.zoom };
-  const frameBody = (node: CanvasNode) => (renderFrame && frameOf(node) ? renderFrame(node, intersects(reach, boxes.get(node.id) ?? node)) : null);
+  const frameBody = (node: CanvasNode) => (renderEmbed && isEmbed(node) ? renderEmbed(node, intersects(reach, boxes.get(node.id) ?? node)) : null);
   const selectedNodes = shown.nodes.filter((node) => selected.has(node.id));
   const selectedEdges = shown.edges.filter((edge) => selected.has(edge.id));
   const style = {
-    "--cv-inv": String(1 / view.zoom),
+    "--wb-inv": String(1 / view.zoom),
     backgroundSize: `${GRID * view.zoom}px ${GRID * view.zoom}px`,
     backgroundPosition: `${view.x}px ${view.y}px`,
   } as CSSProperties;
@@ -669,10 +658,10 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
   return (
     <div
       ref={root}
-      className={`cv-board ${readOnly ? "read-only" : ""} ${connecting ? "connecting" : ""} ${busy ? "busy" : ""} mode-${mode}`}
+      className={`wb-board ${readOnly ? "read-only" : ""} ${connecting ? "connecting" : ""} ${busy ? "busy" : ""}`}
       role="application"
       aria-label={label}
-      aria-roledescription={t("canvas.board")}
+      aria-roledescription={t("whiteboard.board")}
       tabIndex={0}
       style={style}
       onPointerDown={onPointerDown}
@@ -688,18 +677,18 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
       onScroll={(event) => { event.currentTarget.scrollTop = 0; event.currentTarget.scrollLeft = 0; }}
       onContextMenu={(event) => { if (!(event.target as HTMLElement).closest("a")) event.preventDefault(); }}
     >
-      <div className="cv-layer" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
+      <div className="wb-layer" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
         {groups.map((node) => (
-          <NodeFrame key={node.id} node={node} box={boxes.get(node.id)!} selected={selected.has(node.id)} single={single === node.id && !readOnly} marked={marked?.has(node.id)} editing={editing?.id === node.id ? editing.kind : null} onCommit={commitEdit} fileUrl={fileUrl} />
+          <NodeFrame key={node.id} node={node} box={boxes.get(node.id)!} selected={selected.has(node.id)} single={single === node.id && !readOnly} marked={marked?.has(node.id)} editing={editing?.id === node.id ? editing.kind : null} onCommit={commitEdit} asset={asset} />
         ))}
-        <svg className="cv-edges" style={{ left: svgBox.x, top: svgBox.y, width: svgBox.width, height: svgBox.height }} viewBox={`${svgBox.x} ${svgBox.y} ${svgBox.width} ${svgBox.height}`} aria-hidden="true">
+        <svg className="wb-edges" style={{ left: svgBox.x, top: svgBox.y, width: svgBox.width, height: svgBox.height }} viewBox={`${svgBox.x} ${svgBox.y} ${svgBox.width} ${svgBox.height}`} aria-hidden="true">
           {shown.edges.map((edge) => {
             const from = boxes.get(edge.fromNode);
             const to = boxes.get(edge.toNode);
             if (!from || !to) return null;
             return <EdgePath key={edge.id} edge={edge} from={from} to={to} selected={selected.has(edge.id)} marked={marked?.has(edge.id)} />;
           })}
-          {connecting && boxes.get(connecting.from) && <path className="cv-edge-draft" d={draftPath(boxes.get(connecting.from)!, connecting.side, connecting.point)} />}
+          {connecting && boxes.get(connecting.from) && <path className="wb-edge-draft" d={draftPath(boxes.get(connecting.from)!, connecting.side, connecting.point)} />}
         </svg>
         {shown.edges.map((edge) => {
           const from = boxes.get(edge.fromNode);
@@ -709,59 +698,52 @@ export function Board({ doc, label, readOnly = false, fileUrl, onOps, onUndo, on
           if (!edge.label && !editingThis) return null;
           const geometry = edgeGeometry(from, to, edge.fromSide, edge.toSide);
           return (
-            <div key={edge.id} className={`cv-edge-label ${selected.has(edge.id) ? "selected" : ""}`} data-edge={edge.id} style={{ left: geometry.label.x, top: geometry.label.y, ...(edge.color ? { "--cv-ink": colorValue(edge.color) } as CSSProperties : {}) }}>
-              {editingThis ? <InlineField value={edge.label ?? ""} label={t("canvas.edge.label")} onDone={commitEdit} /> : edge.label}
+            <div key={edge.id} className={`wb-edge-label ${selected.has(edge.id) ? "selected" : ""}`} data-edge={edge.id} style={{ left: geometry.label.x, top: geometry.label.y, ...(edge.color ? { "--wb-ink": colorValue(edge.color) } as CSSProperties : {}) }}>
+              {editingThis ? <InlineField value={edge.label ?? ""} label={t("whiteboard.edge.label")} onDone={commitEdit} /> : edge.label}
             </div>
           );
         })}
         {others.map((node) => (
-          <NodeFrame key={node.id} node={node} box={boxes.get(node.id)!} selected={selected.has(node.id)} single={single === node.id && !readOnly} marked={marked?.has(node.id)} editing={editing?.id === node.id ? editing.kind : null} onCommit={commitEdit} fileUrl={fileUrl} frame={frameBody(node)} />
+          <NodeFrame key={node.id} node={node} box={boxes.get(node.id)!} selected={selected.has(node.id)} single={single === node.id && !readOnly} marked={marked?.has(node.id)} editing={editing?.id === node.id ? editing.kind : null} onCommit={commitEdit} asset={asset} frame={frameBody(node)} />
         ))}
-        {marquee && <div className="cv-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }} />}
+        {marquee && <div className="wb-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }} />}
       </div>
       {!shown.nodes.length && !readOnly && (
-        <div className="cv-empty-hint" aria-hidden="true">{t(compact ? "canvas.empty.hint.touch" : "canvas.empty.hint")}</div>
+        <div className="wb-empty-hint" aria-hidden="true">{t(compact ? "whiteboard.empty.hint.touch" : "whiteboard.empty.hint")}</div>
       )}
       {!readOnly && (
-        <div className="cv-toolbar" data-ui role="toolbar" aria-label={t("canvas.tools")}>
-          {onModeChange && (
-            <>
-              <Segmented<Mode> className="cv-mode" label={t("canvas.mode")} value={mode} onChange={onModeChange}
-                options={(["interact", "comment"] as const).map((id) => ({ id, label: <Tooltip label={t(`canvas.mode.${id}.hint`)}><span>{t(`canvas.mode.${id}`)}</span></Tooltip> }))} />
-              <span className="cv-toolbar-sep" />
-            </>
-          )}
-          <ToolButton icon="note" label={t("canvas.add.card")} onClick={() => addCard()} />
-          <ToolButton icon="link" label={t("canvas.add.link")} onClick={addLink} />
-          {selected.size > 0 && <span className="cv-toolbar-sep" />}
-          {single && <ToolButton icon="pen" label={t("canvas.edit")} onClick={() => startEditing(single)} disabled={!!selectedNodes[0] && selectedNodes[0].type === "file"} />}
-          {selected.size > 0 && <ToolButton icon="sliders" label={t("canvas.color")} onClick={() => setPalette((open) => !open)} pressed={palette} />}
-          {selectedNodes.length > 0 && <ToolButton icon="region" label={t("canvas.group")} onClick={groupSelection} />}
+        <div className="wb-toolbar" data-ui role="toolbar" aria-label={t("whiteboard.tools")}>
+          <ToolButton icon="note" label={t("whiteboard.add.card")} onClick={() => addCard()} />
+          <ToolButton icon="link" label={t("whiteboard.add.link")} onClick={addLink} />
+          {selected.size > 0 && <span className="wb-toolbar-sep" />}
+          {single && <ToolButton icon="pen" label={t("whiteboard.edit")} onClick={() => startEditing(single)} disabled={!!selectedNodes[0] && (selectedNodes[0].type === "file" || selectedNodes[0].type === "artifact")} />}
+          {selected.size > 0 && <ToolButton icon="sliders" label={t("whiteboard.color")} onClick={() => setPalette((open) => !open)} pressed={palette} />}
+          {selectedNodes.length > 0 && <ToolButton icon="region" label={t("whiteboard.group")} onClick={groupSelection} />}
           {selectedEdges.length > 0 && selectedNodes.length === 0 && (
             <>
-              <ToolButton icon="back" label={t("canvas.edge.start")} onClick={() => toggleEnd("fromEnd")} pressed={selectedEdges.every((edge) => edge.fromEnd === "arrow")} />
-              <ToolButton icon="forward" label={t("canvas.edge.end")} onClick={() => toggleEnd("toEnd")} pressed={selectedEdges.every((edge) => (edge.toEnd ?? "arrow") === "arrow")} />
+              <ToolButton icon="back" label={t("whiteboard.edge.start")} onClick={() => toggleEnd("fromEnd")} pressed={selectedEdges.every((edge) => edge.fromEnd === "arrow")} />
+              <ToolButton icon="forward" label={t("whiteboard.edge.end")} onClick={() => toggleEnd("toEnd")} pressed={selectedEdges.every((edge) => (edge.toEnd ?? "arrow") === "arrow")} />
             </>
           )}
-          {selected.size > 0 && <ToolButton icon="trash" label={t("canvas.delete")} onClick={removeSelection} />}
-          <span className="cv-toolbar-sep" />
-          <ToolButton icon="undo" label={t("canvas.undo")} onClick={() => onUndo?.()} disabled={!canUndo} />
-          <ToolButton icon="undo" label={t("canvas.redo")} onClick={() => onRedo?.()} disabled={!canRedo} className="cv-redo" />
+          {selected.size > 0 && <ToolButton icon="trash" label={t("whiteboard.delete")} onClick={removeSelection} />}
+          <span className="wb-toolbar-sep" />
+          <ToolButton icon="undo" label={t("whiteboard.undo")} onClick={() => onUndo?.()} disabled={!canUndo} />
+          <ToolButton icon="undo" label={t("whiteboard.redo")} onClick={() => onRedo?.()} disabled={!canRedo} className="wb-redo" />
           {palette && (
-            <div className="cv-palette" role="group" aria-label={t("canvas.color")}>
-              <Tooltip label={t("canvas.color.none")}><button type="button" className="cv-swatch none" aria-label={t("canvas.color.none")} onClick={() => paint("")} /></Tooltip>
+            <div className="wb-palette" role="group" aria-label={t("whiteboard.color")}>
+              <Tooltip label={t("whiteboard.color.none")}><button type="button" className="wb-swatch none" aria-label={t("whiteboard.color.none")} onClick={() => paint("")} /></Tooltip>
               {PRESETS.map((preset) => (
-                <Tooltip key={preset} label={t(`canvas.color.${preset}`)}><button type="button" className="cv-swatch" style={{ background: colorValue(preset) }} aria-label={t(`canvas.color.${preset}`)} onClick={() => paint(preset)} /></Tooltip>
+                <Tooltip key={preset} label={t(`whiteboard.color.${preset}`)}><button type="button" className="wb-swatch" style={{ background: colorValue(preset) }} aria-label={t(`whiteboard.color.${preset}`)} onClick={() => paint(preset)} /></Tooltip>
               ))}
             </div>
           )}
         </div>
       )}
-      <div className="cv-zoom" data-ui role="group" aria-label={t("canvas.zoom")}>
-        <ToolButton icon="minus" label={t("canvas.zoom.out")} onClick={() => zoomAt(1 / 1.25)} />
-        <Tooltip label={t("canvas.zoom.reset")}><button type="button" className="cv-zoom-level" onClick={() => setView((current) => ({ ...current, zoom: 1 }))} aria-label={t("canvas.zoom.reset")}>{Math.round(view.zoom * 100)}%</button></Tooltip>
-        <ToolButton icon="plus" label={t("canvas.zoom.in")} onClick={() => zoomAt(1.25)} />
-        <ToolButton icon="expand" label={t("canvas.fit")} onClick={() => fit()} />
+      <div className="wb-zoom" data-ui role="group" aria-label={t("whiteboard.zoom")}>
+        <ToolButton icon="minus" label={t("whiteboard.zoom.out")} onClick={() => zoomAt(1 / 1.25)} />
+        <Tooltip label={t("whiteboard.zoom.reset")}><button type="button" className="wb-zoom-level" onClick={() => setView((current) => ({ ...current, zoom: 1 }))} aria-label={t("whiteboard.zoom.reset")}>{Math.round(view.zoom * 100)}%</button></Tooltip>
+        <ToolButton icon="plus" label={t("whiteboard.zoom.in")} onClick={() => zoomAt(1.25)} />
+        <ToolButton icon="expand" label={t("whiteboard.fit")} onClick={() => fit()} />
       </div>
     </div>
   );
@@ -824,76 +806,87 @@ function ToolButton({ icon, label, onClick, disabled, pressed, className }: { ic
 
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
-type FrameProps = { node: CanvasNode; box: Box; selected: boolean; single: boolean; marked?: boolean; editing: Editing["kind"] | null; onCommit: (value: string | null) => void; fileUrl: (fileId: string, name: string) => string; frame?: ReactNode };
+type FrameProps = { node: CanvasNode; box: Box; selected: boolean; single: boolean; marked?: boolean; editing: Editing["kind"] | null; onCommit: (value: string | null) => void; asset: (id: string) => BoardAsset | null; frame?: ReactNode };
 
 /** One node at its place. The place changes on every frame of a drag; the content (`NodeBody`) is
  *  memoised on the node itself, so Markdown is not rendered again while the card merely moves. */
-function NodeFrame({ node, box, selected, single, marked, editing, onCommit, fileUrl, frame }: FrameProps) {
+function NodeFrame({ node, box, selected, single, marked, editing, onCommit, asset, frame }: FrameProps) {
   const ink = colorValue(node.color);
   const shape = node.daedalus?.shape;
   return (
     <div
-      className={`cv-node cv-${node.type} ${frame ? "cv-live" : ""} ${selected ? "selected" : ""} ${marked ? "marked" : ""} ${ink ? "tinted" : ""} ${shape ? `shape-${shape}` : ""}`}
+      className={`wb-node wb-${node.type} ${frame ? "wb-live" : ""} ${selected ? "selected" : ""} ${marked ? "marked" : ""} ${ink ? "tinted" : ""} ${shape ? `shape-${shape}` : ""}`}
       data-node={node.id}
       role="group"
-      aria-label={nodeLabel(node, t(`canvas.kind.${node.type}`))}
-      style={{ left: box.x, top: box.y, width: box.width, height: box.height, ...(ink ? { "--cv-ink": ink } as CSSProperties : {}) }}
+      aria-label={nodeLabel(node, t(`whiteboard.kind.${node.type}`))}
+      style={{ left: box.x, top: box.y, width: box.width, height: box.height, ...(ink ? { "--wb-ink": ink } as CSSProperties : {}) }}
     >
       {frame ? frame : node.type === "group" ? (
-        <div className="cv-group-label">{editing === "label" ? <InlineField value={node.label ?? ""} label={t("canvas.group.label")} onDone={onCommit} /> : node.label || (selected ? t("canvas.group.unnamed") : "")}</div>
+        <div className="wb-group-label">{editing === "label" ? <InlineField value={node.label ?? ""} label={t("whiteboard.group.label")} onDone={onCommit} /> : node.label || (selected ? t("whiteboard.group.unnamed") : "")}</div>
       ) : editing === "text" ? (
         <TextField value={node.text ?? ""} onDone={onCommit} />
       ) : editing === "url" ? (
-        <div className="cv-card-body"><InlineField value={node.url ?? ""} label={t("canvas.link.url")} placeholder="https://" onDone={onCommit} /></div>
+        <div className="wb-card-body"><InlineField value={node.url ?? ""} label={t("whiteboard.link.url")} placeholder="https://" onDone={onCommit} /></div>
       ) : (
-        <NodeBody node={node} fileUrl={fileUrl} />
+        <NodeBody node={node} asset={asset} />
       )}
       {single && (
         <>
-          {HANDLES.map((handle) => <span key={handle} className={`cv-handle ${handle}`} data-handle={handle} aria-hidden="true" />)}
+          {HANDLES.map((handle) => <span key={handle} className={`wb-handle ${handle}`} data-handle={handle} aria-hidden="true" />)}
         </>
       )}
-      {node.type !== "group" && SIDES.map((side) => <span key={side} className={`cv-side ${side}`} data-side={side} aria-hidden="true" />)}
+      {node.type !== "group" && SIDES.map((side) => <span key={side} className={`wb-side ${side}`} data-side={side} aria-hidden="true" />)}
     </div>
   );
 }
 
-const NodeBody = memo(function NodeBody({ node, fileUrl }: { node: CanvasNode; fileUrl: (fileId: string, name: string) => string }) {
+const NodeBody = memo(function NodeBody({ node, asset }: { node: CanvasNode; asset: (id: string) => BoardAsset | null }) {
   if (node.type === "text") {
-    return <RawHtml className="cv-card-body md" html={renderMarkdown(node.text ?? "")} />;
+    return <RawHtml className="wb-card-body md" html={renderMarkdown(node.text ?? "")} />;
   }
   if (node.type === "link") {
     const href = safeUrl(node.url);
     let host = node.url ?? "";
     try { if (href) host = new URL(href).host; } catch { /* shown as written */ }
     return (
-      <div className="cv-card-body cv-link-body">
+      <div className="wb-card-body wb-link-body">
         <Icon name="globe" size={18} />
-        <span className="cv-link-text">
-          <strong>{host || t("canvas.link.empty")}</strong>
+        <span className="wb-link-text">
+          <strong>{host || t("whiteboard.link.empty")}</strong>
           {href ? <a href={href} target="_blank" rel="noopener noreferrer" onPointerDown={(event) => event.stopPropagation()}>{node.url}</a> : <span>{node.url}</span>}
         </span>
       </div>
     );
   }
-  const file = attachment(node.file);
-  if (file && isImage(file.name)) {
-    return <FileImage src={fileUrl(file.id, file.name)} name={file.name} />;
+  if (node.type === "artifact") {
+    // Without a way to draw it live (a version shown read only from the drawer draws none) an embedded
+    // artifact is a card that names it.
+    return (
+      <div className="wb-card-body wb-file-body">
+        <Icon name="shapes" size={20} />
+        <span className="wb-link-text"><strong>{t("whiteboard.embed")}</strong><span className="wb-file-path">{node.artifact}</span></span>
+      </div>
+    );
   }
-  const name = file?.name ?? (node.file ?? "").split("/").pop() ?? "";
+  const id = assetId(node.file);
+  const found = id ? asset(id) : null;
+  if (found?.image) {
+    return <FileImage src={found.url} name={found.name} />;
+  }
+  const name = found?.name ?? (node.file ?? "").split("/").pop() ?? "";
   return (
-    <div className="cv-card-body cv-file-body">
+    <div className="wb-card-body wb-file-body">
       <Icon name="file" size={20} />
-      <span className="cv-link-text">
+      <span className="wb-link-text">
         <strong>{name}</strong>
-        {file ? <a href={fileUrl(file.id, file.name)} download={file.name} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); void saveFile(fileUrl(file.id, file.name), file.name); }}>{t("canvas.file.download")}</a> : <span className="cv-file-path">{node.file}{node.subpath ?? ""}</span>}
+        {found ? <a href={found.url} download={found.name} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); void saveFile(found.url, found.name); }}>{t("whiteboard.file.download")}</a> : <span className="wb-file-path">{node.file}{node.subpath ?? ""}</span>}
       </span>
     </div>
   );
 });
 
-/** An authenticated route is fetched with the app's credentials and shown from memory; a public one
- *  (the shared view) is an ordinary picture. */
+/** An asset is read from the app's own authenticated route, so it is fetched with the app's
+ *  credentials and shown from memory; any other address is an ordinary picture. */
 function FileImage({ src, name }: { src: string; name: string }) {
   const authed = src.startsWith("/api/") && !src.startsWith("/api/public/");
   const [url, setUrl] = useState<string | null>(authed ? null : src);
@@ -908,7 +901,7 @@ function FileImage({ src, name }: { src: string; name: string }) {
     }).catch(() => undefined);
     return () => { active = false; if (made) URL.revokeObjectURL(made); };
   }, [authed, src]);
-  return url ? <img className="cv-image" src={url} alt={name} draggable={false} /> : <div className="cv-image cv-image-wait" role="img" aria-label={name} />;
+  return url ? <img className="wb-image" src={url} alt={name} draggable={false} /> : <div className="wb-image wb-image-wait" role="img" aria-label={name} />;
 }
 
 async function saveFile(src: string, name: string): Promise<void> {
@@ -926,13 +919,13 @@ async function saveFile(src: string, name: string): Promise<void> {
 function EdgePath({ edge, from, to, selected, marked }: { edge: CanvasEdge; from: Box; to: Box; selected: boolean; marked?: boolean }) {
   const geometry = edgeGeometry(from, to, edge.fromSide, edge.toSide);
   const ink = colorValue(edge.color);
-  const style = ink ? ({ "--cv-ink": ink } as CSSProperties) : undefined;
+  const style = ink ? ({ "--wb-ink": ink } as CSSProperties) : undefined;
   return (
-    <g className={`cv-edge ${selected ? "selected" : ""} ${marked ? "marked" : ""}`} data-edge={edge.id} style={style}>
-      <path className="cv-edge-hit" d={geometry.path} />
-      <path className="cv-edge-line" d={geometry.path} />
-      {(edge.toEnd ?? "arrow") === "arrow" && <polygon className="cv-edge-head" points={arrowHead(geometry.to, geometry.toAngle)} />}
-      {edge.fromEnd === "arrow" && <polygon className="cv-edge-head" points={arrowHead(geometry.from, geometry.fromAngle)} />}
+    <g className={`wb-edge ${selected ? "selected" : ""} ${marked ? "marked" : ""}`} data-edge={edge.id} style={style}>
+      <path className="wb-edge-hit" d={geometry.path} />
+      <path className="wb-edge-line" d={geometry.path} />
+      {(edge.toEnd ?? "arrow") === "arrow" && <polygon className="wb-edge-head" points={arrowHead(geometry.to, geometry.toAngle)} />}
+      {edge.fromEnd === "arrow" && <polygon className="wb-edge-head" points={arrowHead(geometry.from, geometry.fromAngle)} />}
     </g>
   );
 }
@@ -956,16 +949,16 @@ function TextField({ value, onDone }: { value: string; onDone: (value: string | 
   return (
     <textarea
       ref={field}
-      className="cv-text-field"
+      className="wb-text-field"
       defaultValue={value}
-      aria-label={t("canvas.card.text")}
+      aria-label={t("whiteboard.card.text")}
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Escape" || (event.key === "Enter" && (event.ctrlKey || event.metaKey))) {
           event.preventDefault();
           finish(event.currentTarget.value);
-          (event.currentTarget.closest(".cv-board") as HTMLElement | null)?.focus({ preventScroll: true });
+          (event.currentTarget.closest(".wb-board") as HTMLElement | null)?.focus({ preventScroll: true });
         }
       }}
       onBlur={(event) => finish(event.currentTarget.value)}
@@ -983,7 +976,7 @@ function InlineField({ value, label, placeholder, onDone }: { value: string; lab
   return (
     <input
       ref={(element) => { if (element && !done.current && document.activeElement !== element) element.focus({ preventScroll: true }); }}
-      className="cv-inline-field"
+      className="wb-inline-field"
       defaultValue={value}
       placeholder={placeholder}
       aria-label={label}
@@ -994,7 +987,7 @@ function InlineField({ value, label, placeholder, onDone }: { value: string; lab
         if (event.key === "Enter" || event.key === "Escape") {
           event.preventDefault();
           finish(event.key === "Escape" && !event.currentTarget.value.trim() && value ? null : event.currentTarget.value);
-          (event.currentTarget.closest(".cv-board") as HTMLElement | null)?.focus({ preventScroll: true });
+          (event.currentTarget.closest(".wb-board") as HTMLElement | null)?.focus({ preventScroll: true });
         }
       }}
       onBlur={(event) => finish(event.currentTarget.value)}

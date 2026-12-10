@@ -66,7 +66,7 @@ const CompanionScreen = lazy(retried(() => import("./screens/Companion"), (m) =>
 const ProposalsScreen = lazy(retried(() => import("./screens/Proposals"), (m) => ({ default: m.ProposalsScreen })));
 const SchedulesScreen = lazy(retried(() => import("./screens/Schedules"), (m) => ({ default: m.SchedulesScreen })));
 const CalendarScreen = lazy(retried(() => import("./calendar/Calendar"), (m) => ({ default: m.CalendarScreen })));
-const CanvasScreen = lazy(retried(() => import("./canvas/CanvasList"), (m) => ({ default: m.CanvasScreen })));
+const OldCanvas = lazy(retried(() => import("./artifacts/whiteboard/OldCanvas"), (m) => ({ default: m.OldCanvas })));
 const ArtifactsScreen = lazy(retried(() => import("./artifacts/ArtifactsScreen"), (m) => ({ default: m.ArtifactsScreen })));
 const UsageScreen = lazy(retried(() => import("./screens/Usage"), (m) => ({ default: m.UsageScreen })));
 const SettingsScreen = lazy(retried(() => import("./screens/Settings"), (m) => ({ default: m.SettingsScreen })));
@@ -88,17 +88,11 @@ const SharedDialog = lazy(retried(() => import("./screens/Shared"), (m) => ({ de
 // Atlas mode's column and centre: one chunk for the frame, each destination a chunk of its own inside.
 const AtlasSidebar = lazy(retried(() => import("./atlas/AtlasShell"), (m) => ({ default: m.AtlasSidebar })));
 const AtlasScreen = lazy(retried(() => import("./atlas/AtlasShell"), (m) => ({ default: m.AtlasScreen })));
-const SharedCanvas = lazy(retried(() => import("./canvas/SharedCanvas"), (m) => ({ default: m.SharedCanvas })));
 
 /** A shared dialog lives at /app/c/<slug>. It is a page of its own, not a screen of the signed-in shell. */
 function sharedSlug(): string | null {
   const match = /^\/app\/c\/([^/]+)\/?$/.exec(window.location.pathname);
   return match ? decodeURIComponent(match[1]) : null;
-}
-
-function sharedCanvasToken(): string | null {
-  const match = /^\/app\/d\/([A-Za-z0-9_-]+)\/?$/.exec(window.location.pathname);
-  return match ? match[1] : null;
 }
 
 /** The conversation is what the operator opens next, whatever screen they landed on: fetch it while the browser is idle. */
@@ -223,16 +217,16 @@ export function App() {
     }
     flipSidebar();
   }, [folded, flipSidebar]);
-  // An open canvas or artifact is a focus mode. The editor needs the width, and the column beside it
-  // was a second left menu next to the canvas's own tools. The corner's unfold button shows the column
+  // An open artifact is a focus mode. The viewer needs the width, and the column beside it was a
+  // second left menu next to the board's or the design's own tools. The corner's unfold button shows the column
   // for this visit only, so the folding the operator chose for every other page is left alone.
-  const canvasOpen = (route.screen === "canvas" || route.screen === "artifacts") && !!route.detail;
+  const artifactOpen = route.screen === "artifacts" && !!route.detail;
   const [columnShown, setColumnShown] = useState(false);
   useEffect(() => {
-    if (!canvasOpen) setColumnShown(false);
-  }, [canvasOpen]);
-  const columnFolded = canvasOpen ? !columnShown : folded;
-  const sidebarToggle = useCallback(() => (canvasOpen ? setColumnShown((open) => !open) : toggleSidebar()), [canvasOpen, toggleSidebar]);
+    if (!artifactOpen) setColumnShown(false);
+  }, [artifactOpen]);
+  const columnFolded = artifactOpen ? !columnShown : folded;
+  const sidebarToggle = useCallback(() => (artifactOpen ? setColumnShown((open) => !open) : toggleSidebar()), [artifactOpen, toggleSidebar]);
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const openPalette = useCallback(() => setPalette(""), []);
@@ -597,10 +591,6 @@ export function App() {
   };
 
   const shared = sharedSlug();
-  const canvasToken = sharedCanvasToken();
-  if (canvasToken) {
-    return <ErrorBoundary><Suspense fallback={<div className="cv-shared-state">{t("common.loading")}</div>}><SharedCanvas token={canvasToken} /></Suspense></ErrorBoundary>;
-  }
   if (shared) {
     return (
       <ErrorBoundary>
@@ -669,7 +659,7 @@ export function App() {
           ))}
         {route.screen === "schedules" && <SchedulesScreen toast={showToast} onOpen={open} selected={route.detail} />}
         {route.screen === "calendar" && <CalendarScreen toast={showToast} query={route.query} />}
-        {route.screen === "canvas" && <CanvasScreen toast={showToast} selected={route.detail} />}
+        {route.screen === "canvas" && <OldCanvas id={route.detail} toast={showToast} />}
         {route.screen === "artifacts" && <ArtifactsScreen toast={showToast} selected={route.detail} />}
         {route.screen === "terminals" && <TerminalsScreen detail={route.detail} query={route.query} toast={showToast} project={project} projects={projectList} />}
         {route.screen === "browser" && route.detail && <BrowserFullScreen id={route.detail} toast={showToast} />}
@@ -723,7 +713,7 @@ export function App() {
     );
   }
   return (
-    <div ref={shell} className={`app ${projectBar ? "project-phone" : ""} ${canvasOpen ? "focus-mode" : ""} ${wide && columnFolded ? "sidebar-folded" : ""}`} style={wide ? { ["--sidebar-w" as string]: `${columnFolded ? 0 : sidebarWidth}px` } : undefined}>
+    <div ref={shell} className={`app ${projectBar ? "project-phone" : ""} ${artifactOpen ? "focus-mode" : ""} ${wide && columnFolded ? "sidebar-folded" : ""}`} style={wide ? { ["--sidebar-w" as string]: `${columnFolded ? 0 : sidebarWidth}px` } : undefined}>
       {wide && (
         <SidebarFrame value={{ mode, screen: live.screen, detail: live.detail, waiting, nav, menuOpen: menu, onMenu: () => setMenu((m) => !m), menuButton, onToggle: sidebarToggle, onPalette: openPalette }}>
         {columnFolded ? <div className="sidebar-corner"><UnfoldButton onToggle={sidebarToggle} /></div> : (
@@ -764,7 +754,7 @@ export function App() {
         </SidebarFrame>
       )}
       {wide && menu && <NavMenu current={currentId(route.screen, route.detail)} nav={nav} selfdev={selfdev} onClose={() => setMenu(false)} opener={menuButton.current} onSearchAll={searchPalette} />}
-      <div ref={main} className={`main ${sessionId || focusChat || terminalOpen || canvasOpen ? "chat-open" : ""}`}>
+      <div ref={main} className={`main ${sessionId || focusChat || terminalOpen || artifactOpen ? "chat-open" : ""}`}>
         <MaintenanceNotice />
         {offline && <div className="offline-strip" role="status">{t("app.offline")}</div>}
         <ChangeStrip caps={caps} />

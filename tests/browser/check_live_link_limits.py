@@ -97,8 +97,8 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         parts = rel.split("/")
         status, _kind, body = api_stub.LIVE.answer(req.method, SESSION, parts[5] if len(parts) > 5 else "", json.loads(req.post_data) if req.post_data else None)
         return route.fulfill(status=status, content_type="application/json", body=body)
-    if req.method == "GET" and rel.startswith(f"/api/sessions/{SESSION}/") and rel.split("/")[-1] in ("tasks", "terminals", "attachments", "canvases", "notes"):
-        return answer([] if rel.endswith(("canvases", "notes")) else {"attachments": []} if rel.endswith("attachments") else [])
+    if req.method == "GET" and rel.startswith(f"/api/sessions/{SESSION}/") and rel.split("/")[-1] in ("tasks", "terminals", "attachments", "notes"):
+        return answer([] if rel.endswith("notes") else {"attachments": []} if rel.endswith("attachments") else [])
     return installation(route)
 
 

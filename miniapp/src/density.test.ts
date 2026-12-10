@@ -42,8 +42,7 @@ import projectColumn from "./project/ProjectSidebar.tsx?raw";
 import mainEntry from "./main/MainEntry.tsx?raw";
 import app from "./App.tsx?raw";
 import sessions from "./screens/Sessions.tsx?raw";
-import canvasList from "./canvas/CanvasList.tsx?raw";
-import canvasEditor from "./canvas/CanvasEditor.tsx?raw";
+import whiteboardBoard from "./artifacts/whiteboard/Board.tsx?raw";
 import schedulesBrowser from "./schedules/SchedulesBrowser.tsx?raw";
 // Every stylesheet of the app, found rather than listed: a hand list was a line to add for each new
 // sheet, and a sheet left off it answered to nothing. The tokens come first, since the claims read
@@ -51,12 +50,13 @@ import schedulesBrowser from "./schedules/SchedulesBrowser.tsx?raw";
 // and is held to that below, not to the desktop's. The shared stylesheet is a list of imports, which
 // are dropped; the guard reads rules one at a time, so the order they are joined in does not matter.
 const sheets = import.meta.glob(["./**/*.css", "!./ui/tokens.css", "!./sidepanel/sidepanel.css"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-// The sheets that were written before they were read here and break its claims (the canvas's plane, the
+// The sheets that were written before they were read here and break its claims (the whiteboard's plane, the
 // agent link's cards, the rules editor and a few strips): each comes off this list when the screen it draws
 // is redrawn on the new scale, and nothing is ever added to it. The plane stays on it for what it is: a
 // drawing, whose words and frames are sized in the board's own units and scaled with its zoom; the
-// interface around the board (canvas.css) is held.
-const NOT_YET_HELD = ["./actionrules.css", "./agenttalk.css", "./canvas/plane.css", "./contacts.css", "./maintenance.css", "./screens/dependencies.css", "./screens/promptchange.css"];
+// interface around the board (whiteboard.css) is held. The plane moved here from the canvas it was drawn
+// for, under a new name, and is the same sheet: the move added nothing to the list.
+const NOT_YET_HELD = ["./actionrules.css", "./agenttalk.css", "./artifacts/whiteboard/plane.css", "./contacts.css", "./maintenance.css", "./screens/dependencies.css", "./screens/promptchange.css"];
 const css = tokens + "\n" + Object.keys(sheets).filter((name) => !NOT_YET_HELD.includes(name)).sort().map((name) => sheets[name].replace(/@import[^;]+;/g, "")).join("\n");
 
 type Rule = { selector: string; media: string; body: string };
@@ -325,8 +325,6 @@ const CONTENT_BOXES = [
   { selector: ".resume-card", property: "height", max: 56 },
   { selector: ".start-import .si-row", property: "height", max: 56 },
   { selector: ".projects-row", property: "height", max: 56 },
-  // A canvas is a row of the same size: a sketch of the board, its name over who touched it last.
-  { selector: ".cv-row", property: "height", max: 56 },
   // A schedule is a row of the same size: what it is over when and where, its state, how it last went. In
   // the sheet over a chat a row that carries its decision below it grows from this height.
   { selector: ".schedrow", property: "height", max: 56 },
@@ -335,7 +333,7 @@ const CONTENT_BOXES = [
   { selector: ".tp-mem", property: "height", max: 56 },
   { selector: ".tp-pane-head", property: "height", max: 40 },
   // The chat panel: an Overview row is the large 48 px row of a list of tools, a tool's list row (a
-  // file, a canvas, a remembered fact) the same; a group's label stands 40 px over its first row, and
+  // file, an artifact, a remembered fact) the same; a group's label stands 40 px over its first row, and
   // the Changes foot holds two buttons in the 56 px bar the design draws under the diff.
   { selector: ".ov-row", property: "height", max: 48 },
   { selector: ".tool-row", property: "min-height", max: 48 },
@@ -618,30 +616,13 @@ describe("the secrets manager", () => {
   });
 });
 
-describe("the canvas", () => {
-  const rule = (selector: string) => all.filter((r) => !r.media && selectors(r).includes(selector)).map((r) => r.body).join(";");
-
-  it("lists its boards as 56 px rows in the 880 column, under scope heads 36 px tall", () => {
-    expect(canvasList).toContain('<Page width="list"');
-    expect(rule(".cv-row")).toContain("height: 56px");
-    expect(rule(".cv-section-head")).toContain("height: 36px");
-    expect(rule(".cv-row .cv-thumb")).toContain("height: 36px");
-  });
-
-  it("shows a row's commands on hover or focus, so the keyboard still reaches them", () => {
-    expect(rule(".cv-row-acts")).toContain("opacity: 0");
-    expect(all.some((r) => !r.media && selectors(r).includes(".cv-row:focus-within .cv-row-acts") && r.body.includes("opacity: 1"))).toBe(true);
-  });
-
-  it("draws the bar of an open canvas at the page header's height, and moves it over for the unfold button", () => {
-    expect(rule(".cv-bar")).toContain("min-height: var(--head-h)");
-    expect(rule(".app.sidebar-folded .cv-bar")).toContain("padding-left: calc(var(--space-3) + var(--ctl-h) + var(--space-3))");
-  });
-
-  it("draws the board's tools, the history and the sharing panel on the primitives, with no hand-made overlay", () => {
-    expect(canvasEditor).toContain("<Popover");
-    expect(canvasEditor).not.toContain("cv-pick-note");
-    expect(all.some((r) => selectors(r).some((sel) => sel.includes(".cv-pick-note") || sel === ".cv-tool" || sel.startsWith(".cv-tool-btn")))).toBe(false);
+describe("the whiteboard", () => {
+  // The board's list and its own bar went with the canvas page: a whiteboard is listed with the other
+  // artifacts and opened under the artifact viewer's bar, which are held where they are drawn. What is
+  // left is the board's tools, which float over the plane and are drawn on the primitives.
+  it("draws the board's tools on the primitives, with no hand-made overlay", () => {
+    expect(whiteboardBoard).toContain("<IconButton");
+    expect(all.some((r) => selectors(r).some((sel) => sel === ".wb-tool" || sel.startsWith(".wb-tool-btn")))).toBe(false);
   });
 });
 

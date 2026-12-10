@@ -21,6 +21,7 @@ import { ArtifactFrame, type BridgeError } from "./bridge";
 import { DesignCanvas } from "./DesignCanvas";
 import { fileName, frameSrc, parseDesign, typeIcon, type Artifact, type ArtifactDetail, type DesignIndex, type FrameAnswer, type Version, type VersionFile } from "./model";
 import { kindName } from "./parts";
+import { Whiteboard } from "./whiteboard/Whiteboard";
 import "./artifacts.css";
 
 /** Where the viewer leaves for: back to what opened it, and away from an artifact deleted under it. */
@@ -278,14 +279,14 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
       </header>
       <div className="af-stage-wrap">
         <div className="af-body">
-          {live.version.n === 0 || !live.files.length ? (
+          {(live.version.n === 0 || !live.files.length) && artifact.type !== "whiteboard" ? (
             <div className="af-empty">
               <Icon name={typeIcon(artifact.type)} size={20} />
               <b>{t("artifacts.empty.version")}</b>
               <span>{t("artifacts.empty.version.body")}</span>
             </div>
           ) : (
-            <Content artifact={artifact} loaded={live} narrow={narrow} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
+            <Content artifact={artifact} loaded={live} narrow={narrow} column={column} toast={toast} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
           )}
           {older && (
             <div className="af-older" aria-label={t("artifacts.older.label", { n: older.n })}>
@@ -295,7 +296,7 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
                 <Button size="sm" onClick={() => setOlder(null)}>{t("artifacts.older.back")}</Button>
                 <Button size="sm" variant="primary" icon="undo" disabled={!shown} onClick={() => void restore(older.n)}>{t("artifacts.restore")}</Button>
               </div>
-              {shown && <Content key={`v${older.n}`} artifact={artifact} loaded={shown} narrow={narrow} />}
+              {shown && <Content key={`v${older.n}`} artifact={artifact} loaded={shown} narrow={narrow} column={column} toast={toast} older />}
             </div>
           )}
         </div>
@@ -316,7 +317,10 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools }
   );
 }
 
-function Content({ artifact, loaded, narrow, onPageError }: { artifact: Artifact; loaded: Loaded; narrow: boolean; onPageError?: (error: BridgeError) => void }) {
+function Content({ artifact, loaded, narrow, column, toast, older = false, onPageError }: { artifact: Artifact; loaded: Loaded; narrow: boolean; column: boolean; toast: (message: string) => void; older?: boolean; onPageError?: (error: BridgeError) => void }) {
+  // A whiteboard draws its board.json itself and needs no frame of its own (only the artifacts it
+  // embeds do, each asking for its own), so it is drawn even where the door is missing.
+  if (artifact.type === "whiteboard") return <Whiteboard id={artifact.id} title={artifact.title} version={loaded.version.n} readOnly={older} column={column} toast={toast} />;
   if (loaded.noDoor) {
     return (
       <div className="af-empty af-nodoor" role="status">

@@ -1,0 +1,57 @@
+/* The interface around a whiteboard's board: its preset colours, the tools and the zoom that float over
+   it, and the line that says whether the board is saved. What is drawn on the board itself is
+   plane.css. */
+
+/* The six preset colours of JSON Canvas (1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 purple), drawn
+   from the theme so a red card is this theme's red. */
+:root {
+  --wb-1: var(--bad);
+  --wb-2: #f08a4b;
+  --wb-3: var(--warn);
+  --wb-4: var(--ok);
+  --wb-5: #4cc9e0;
+  --wb-6: #b48af0;
+  --wb-dot: color-mix(in srgb, var(--fg-3) 26%, transparent);
+  --wb-card: var(--surface-1);
+  --wb-edge: color-mix(in srgb, var(--fg-2) 80%, transparent);
+}
+:root[data-scheme="light"] {
+  --wb-2: #d4691e;
+  --wb-5: #1597b0;
+  --wb-6: #8a4fd6;
+  --wb-dot: color-mix(in srgb, var(--fg-3) 34%, transparent);
+  --wb-card: #ffffff;
+}
+
+.wb-viewer { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+.wb-viewer > .wb-board { flex: 1; }
+
+/* -- the tools on the board -------------------------------------------------------------------- */
+.wb-toolbar, .wb-zoom { position: absolute; z-index: 5; display: flex; align-items: center; gap: 2px; padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-1); box-shadow: var(--shadow-md); cursor: default; }
+.wb-toolbar { left: var(--space-3); top: var(--space-3); flex-wrap: wrap; max-width: calc(100% - 24px); }
+.wb-zoom { right: var(--space-3); bottom: var(--space-3); }
+.wb-redo .ic { transform: scaleX(-1); }
+.wb-toolbar-sep { width: 1px; height: 20px; margin: 0 var(--space-1); background: var(--line); }
+.wb-zoom-level { min-width: 48px; height: var(--ctl-h); padding: 0 var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-2); font: inherit; font-size: var(--fs-12); font-variant-numeric: tabular-nums; cursor: pointer; }
+.wb-zoom-level:hover { background: var(--hover); color: var(--fg); }
+.wb-zoom-level:focus-visible, .wb-swatch:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.wb-palette { display: flex; gap: 6px; flex-basis: 100%; padding: 6px var(--space-1) 2px; }
+.wb-swatch { width: 26px; height: 26px; padding: 0; border: 2px solid var(--surface-1); border-radius: 50%; box-shadow: 0 0 0 1px var(--line-strong); cursor: pointer; }
+.wb-swatch.none { background: linear-gradient(135deg, transparent 45%, var(--bad) 45% 55%, transparent 55%), var(--surface-1); }
+
+/* Whether the board is saved: a quiet line at the bottom left, where the zoom does not sit. It speaks up
+   only when the board could not be saved. */
+.wb-status { position: absolute; left: var(--space-3); bottom: var(--space-3); z-index: 5; display: inline-flex; align-items: center; gap: 6px; height: var(--ctl-h); padding: 0 var(--space-2); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--surface-1) 85%, transparent); color: var(--fg-3); font-size: var(--fs-12); white-space: nowrap; pointer-events: none; }
+.wb-status.saved .ic { color: var(--live); }
+.wb-status.saving .ic { animation: wb-pulse 1s ease-in-out infinite; }
+@keyframes wb-pulse { 50% { opacity: .3; } }
+[data-motion="reduce"] .wb-status.saving .ic { animation: none; }
+.wb-status.failed { color: var(--attention); pointer-events: auto; }
+.wb-status.failed .btn { height: calc(var(--ctl-h) - 4px); }
+
+@media (max-width: 1023px) {
+  .wb-toolbar { left: var(--space-2); top: var(--space-2); max-width: calc(100% - 16px); }
+  .wb-zoom { right: var(--space-2); bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .wb-status { left: var(--space-2); bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .wb-toolbar .iconbtn, .wb-zoom .iconbtn { width: var(--ctl-h); height: var(--ctl-h); }
+}

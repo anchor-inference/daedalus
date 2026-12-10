@@ -2,7 +2,7 @@
 // diff, revert and commit; the files that went in and out of the conversation; the memory it made;
 // and the context and the spend, whose pages Details used to hold. Each reads its own listing when it
 // opens and again when the host says the thing changed, so a tool that is not open costs nothing. The
-// canvases have a tab of their own in canvas/CanvasPane.tsx, as they open the editor inside it.
+// artifacts have a tab of their own in artifacts/ArtifactPane.tsx, as they open the viewer inside it.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type MemoryRecord, type ProviderUsage, type SessionDetail } from "./api";

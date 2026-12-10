@@ -3079,11 +3079,11 @@ def run() -> int:
     modes = run_modes()
     voice = run_voice()
     notes = run_notes()
-    canvas = run_canvas()
+    whiteboard = run_whiteboard()
     features = run_features()
     candidate = run_candidate()
     atlas = run_atlas()
-    return candidate or atlas or run_focus() or canvas or features or notifications or phone or staff or harnesses or main or browser or imports or selfdev or details or modes or voice or notes
+    return candidate or atlas or run_focus() or whiteboard or features or notifications or phone or staff or harnesses or main or browser or imports or selfdev or details or modes or voice or notes
 
 
 def run_notes() -> int:
@@ -3163,7 +3163,7 @@ MENU_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Menu</tit
 h1{margin:0;font-size:40px}header p{margin:8px 0 0;opacity:.85}main{padding:28px 48px;display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .item{background:#fff;border:1px solid #ead9c2;border-radius:12px;padding:16px 18px}.item b{display:block;font-size:19px}.price{float:right;color:#8a5a2b}</style></head>
 <body><header><h1 id="hero">%(title)s</h1><p>%(lead)s</p></header><main>%(items)s</main></body></html>"""
-"""The bakery's menu page as the agent wrote it, served into the canvas's live frame."""
+"""The bakery's menu page as the agent wrote it, which the markup shot pictures and draws on."""
 
 
 def menu_page() -> str:
@@ -3174,37 +3174,18 @@ def menu_page() -> str:
     return MENU_PAGE % {"title": "Осеннее меню" if ru else "Autumn menu", "lead": "Сезонное — сверху, цены из таблицы владельца" if ru else "Seasonal first, prices from the owner's sheet", "items": cards}
 
 
-def run_canvas() -> int:
-    """A canvas (``ONLY=canvas``): the agent's menu page live in a frame beside the cards that plan it,
-    with the operator pointing at its heading. Only the desktop: a phone opens a board this wide at a
-    size its words can be read, which leaves the page itself off the screen."""
-    from canvas_stub import CanvasStub, Door, card, edge, frame_node
+def run_whiteboard() -> int:
+    """A whiteboard (``ONLY=whiteboard``): cards in a group planning a page, a picture kept beside the
+    board, and the page itself live on it, as the agent left them. Only the desktop: a phone opens a
+    board this wide at a size its words can be read, which leaves the page off the screen."""
+    from artifacts_stub import ArtifactStub
 
-    ru = LANG == "ru"
-    board = CanvasStub(S1, P1, "Bakery site")
-    board.scopes["chat"]["name"] = "Bakery site"
-    board.page = menu_page()
-    door = Door(board, "/".join(BASE.split("/")[:3]))
-    board.door_port = door.port
-    nodes = [
-        frame_node("menu", 0, 0, path="site/menu.html"),
-        card("sheet", -520, 40, "## Таблица владельца\n27 позиций, цены в евро" if ru else "## Owner's sheet\n27 items, prices in euro", "6", width=360, height=120),
-        card("season", -520, 260, "## Сезонное сверху\nтыква, яблоко, корица" if ru else "## Seasonal on top\npumpkin, apple, cinnamon", "4", width=360, height=120),
-        card("hero", -520, 480, "## Герой меньше\n46 КБ вместо 1,9 МБ" if ru else "## Smaller hero\n46 KB instead of 1.9 MB", "3", width=360, height=120),
-        card("phone", 0, 880, "Проверить на телефоне: 98 / 100 / 100 / 100" if ru else "Checked on a phone: 98 / 100 / 100 / 100", "4", width=520, height=80),
-    ]
-    edges = [edge("e1", "sheet", "right", "menu", "left"), edge("e2", "season", "right", "menu", "left", "сверху" if ru else "on top"), edge("e3", "hero", "right", "menu", "left")]
-    site = board.add("Страница меню" if ru else "Menu page", {"nodes": nodes, "edges": edges}, scope="project", source="agent", minutes_ago=12)
+    board = ArtifactStub(S1, P1, whiteboard=True)
+    board.start("/".join(BASE.split("/")[:3]))
 
     def answer(route) -> None:  # type: ignore[no-untyped-def]
         if not board.handle(route):
             stub(route)
-
-    def open_board(page: Page) -> None:
-        page.goto(f"{BASE}/canvas/{site}?session={S1}&token=t&scheme=dark&lang={LANG}")
-        page.locator(".cv-node[data-node='menu'] iframe.cv-frame-page").wait_for(timeout=15000)
-        page.frame_locator(".cv-node[data-node='menu'] iframe.cv-frame-page").locator("#hero").wait_for(timeout=15000)
-        page.wait_for_timeout(600)
 
     try:
         with sync_playwright() as p:
@@ -3212,32 +3193,20 @@ def run_canvas() -> int:
             desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
             page = desk.new_page()
             page.route("**/api/**", answer)
-            open_board(page)
-            page.get_by_role("radio", name="Комментарий" if ru else "Comment").click()
-            frame = page.locator(".cv-node[data-node='menu'] iframe.cv-frame-page")
-            inner = page.frame_locator(".cv-node[data-node='menu'] iframe.cv-frame-page")
-            hero = inner.locator("#hero").evaluate("(node) => { const box = node.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; }")
-            box = frame.bounding_box()
-            assert box is not None
-            scale = box["width"] / frame.evaluate("(node) => node.offsetWidth")
-            page.mouse.click(box["x"] + hero["x"] * scale, box["y"] + hero["y"] * scale)
-            note = page.locator(".cv-pick")
-            note.wait_for(timeout=5000)
-            note.locator("textarea").fill("Крупнее и теплее" if ru else "Larger, and a warmer brown")
-            note.get_by_role("button", name="Добавить" if ru else "Add").click()
-            toggle = page.locator(".cv-preview-toggle[aria-expanded='true']")
-            if toggle.count():
-                toggle.click()
-            page.locator(".cv-comment textarea").fill("Сделай заголовок как на вывеске" if ru else "Make the heading look like the shop sign")
+            page.goto(f"{BASE}/artifacts/{ArtifactStub.WHITEBOARD}?session={S1}&token=t&scheme=dark&lang={LANG}")
+            live = page.locator(".wb-node[data-node='live'] iframe")
+            live.wait_for(timeout=15000)
+            page.frame_locator(".wb-node[data-node='live'] iframe").locator(".plans").wait_for(timeout=15000)
+            page.locator(".wb-node[data-node='pic'] img.wb-image").wait_for(timeout=15000)
             # Off the sidebar, whose tooltips would otherwise sit in the picture.
             page.mouse.move(1300, 840)
             page.wait_for_timeout(700)
-            page.screenshot(path=str(OUT / "canvas.png"))
-            print("wrote canvas")
+            page.screenshot(path=str(OUT / "whiteboard.png"))
+            print("wrote whiteboard")
             desk.close()
             browser.close()
     finally:
-        door.close()
+        board.close()
     return UNHANDLED.report()
 
 
@@ -3697,4 +3666,4 @@ if __name__ == "__main__":
     # Before anything is driven: is the address the built app, or whatever else holds the port?
     expect_app(BASE)
     only = os.environ.get("ONLY")
-    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_groups() if only == "groups" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())
+    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_groups() if only == "groups" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_whiteboard() if only == "whiteboard" else run_features() if only == "features" else run())
