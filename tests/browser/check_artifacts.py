@@ -347,6 +347,29 @@ def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-unt
         stub.close()
 
 
+def no_door(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """An installation with no services address: the artifacts are listed, and one opened says calmly
+    what is missing instead of failing."""
+    stub = ArtifactStub(shots.S1, door=False)
+    stub.start(APP_ORIGIN)
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    # The refusal is a 409 the browser logs as a resource that failed to load; that line is the test's
+    # premise, not a fault. Everything else still counts.
+    seen: list[str] = []
+    watch(page, stub, seen)
+    route(page, stub)
+    try:
+        page.goto(f"{BASE}/artifacts/{DESIGN}?token=t&lang={lang}&scheme={SCHEME}")
+        expect(page.locator(".af-viewer .af-nodoor")).to_be_visible(timeout=15000)
+        expect(page.locator(".af-viewer .af-title")).to_have_value("Checkout flow")
+        assert page.locator(".af-viewer iframe").count() == 0
+        errors.extend(line for line in seen if not ("409" in line and "/frame" in line))
+    finally:
+        context.close()
+        stub.close()
+
+
 def run() -> int:
     expect_app(BASE)
     if SHOTS:
@@ -357,6 +380,7 @@ def run() -> int:
         for lang in os.environ.get("LANGS", "en,ru").split(","):
             desktop(browser, lang, errors)
             phone(browser, lang, errors)
+            no_door(browser, lang, errors)
         browser.close()
     assert not errors, errors
     return shots.UNHANDLED.report()

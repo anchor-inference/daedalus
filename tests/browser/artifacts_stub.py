@@ -279,8 +279,10 @@ class ArtifactStub:
     PAGE = "pg7k2m"
     DESIGN = "dz4q8n"
 
-    def __init__(self, session_id: str, project_id: str = "proj-1") -> None:
+    def __init__(self, session_id: str, project_id: str = "proj-1", *, door: bool = True) -> None:
         self.session_id = session_id
+        # Without a door the host has no services address: every frame is refused with ``needs_door``.
+        self.has_door = door
         self.project_id = project_id
         self.blobs: dict[str, bytes] = {}
         self.artifacts: dict[str, dict[str, Any]] = {}
@@ -309,7 +311,7 @@ class ArtifactStub:
             self.blobs[sha] = data
             live[path] = sha
         n = found["version"] + 1
-        self.versions[id_].append({"n": n, "author": author, "label": label, "created_at": stamp(minutes), "files": live})
+        self.versions[id_].append({"n": n, "author": author, "label": label, "session_id": self.session_id if author == "agent" else None, "created_at": stamp(minutes), "files": live})
         found["version"] = n
         found["updated_at"] = stamp(minutes)
         return n
@@ -340,7 +342,7 @@ class ArtifactStub:
         return {**found, "link": f"/app/artifacts/{found['id']}"}
 
     def version_view(self, id_: str, row: dict[str, Any], files: bool) -> dict[str, Any]:
-        out = {key: row[key] for key in ("n", "author", "label", "created_at")}
+        out = {key: row.get(key) for key in ("n", "author", "label", "session_id", "created_at")}
         if files:
             out["files"] = [{"path": path, "sha256": sha, "size": len(self.blobs[sha]), "content_type": content_type(path).split(";")[0]} for path, sha in sorted(row["files"].items())]
         return out
@@ -363,20 +365,21 @@ class ArtifactStub:
         self.calls.append((method, parts.path, body))
         if not rest:
             if method == "GET":
-                rows = [found for found in self.artifacts.values() if (not query.get("session_id") or found["session_id"] == query["session_id"]) and (not query.get("project_id") or found["project_id"] == query["project_id"])]
+                # A chat's list holds its own artifacts and its project's, as the host's does.
+                rows = [found for found in self.artifacts.values() if (not query.get("session_id") or found["session_id"] == query["session_id"] or found["project_id"] == self.project_id) and (not query.get("project_id") or found["project_id"] == query["project_id"])]
                 rows.sort(key=lambda found: found["updated_at"], reverse=True)
                 return 200, {"artifacts": [self.view(found) for found in rows]}, "application/json"
-            return 405, {"detail": "Method Not Allowed"}, "application/json"
+            return 405, {"error": "method", "detail": "Method Not Allowed"}, "application/json"
         found = self.artifacts.get(rest[0])
         if found is None:
-            return 404, {"detail": "no such artifact"}, "application/json"
+            return 404, {"error": "not_found", "detail": "no such artifact"}, "application/json"
         id_ = found["id"]
         if len(rest) == 1:
             if method == "GET":
                 rows = self.versions[id_]
                 n = int(query["version"]) if "version" in query else found["version"]
                 row = next((row for row in rows if row["n"] == n), None)
-                version = self.version_view(id_, row, True) if row else {"n": 0, "author": "agent", "label": None, "created_at": found["created_at"], "files": []}
+                version = self.version_view(id_, row, True) if row else {"n": 0, "author": None, "label": None, "session_id": None, "files": []}
                 return 200, {"artifact": self.view(found), "version": version}, "application/json"
             if method == "PATCH":
                 found["title"] = str((body or {}).get("title", found["title"]))
@@ -387,27 +390,28 @@ class ArtifactStub:
         if rest[1:] == ["versions"] and method == "GET":
             return 200, {"versions": [self.version_view(id_, row, False) for row in reversed(self.versions[id_])]}, "application/json"
         if rest[1:] == ["frame"] and method == "GET":
-            if self.door is None:
-                return 503, {"detail": "no door"}, "application/json"
+            if self.door is None or not self.has_door:
+                return 409, {"error": "needs_door", "detail": "this installation has no services address, so artifacts cannot be shown; set SERVICES_PUBLIC_URL"}, "application/json"
             token = encode({"id": id_, "v": query.get("version", "live")})
-            return 200, {"base": f"{self.door.origin}/a/{token}/", "expires_at": int((NOW + timedelta(hours=12)).timestamp())}, "application/json"
+            version = int(query["version"]) if "version" in query else found["version"]
+            return 200, {"base": f"{self.door.origin}/a/{token}/", "expires_at": int((NOW + timedelta(hours=12)).timestamp()), "version": version}, "application/json"
         if len(rest) >= 3 and rest[1] == "file" and method == "GET":
             files = self.files_of(id_, query.get("version", "live")) or {}
             path = "/".join(rest[2:])
             if path not in files:
-                return 404, {"detail": "no such file"}, "application/json"
+                return 404, {"error": "not_found", "detail": "no such file"}, "application/json"
             return 200, self.blobs[files[path]].decode(), content_type(path)
         if rest[1:] == ["restore"] and method == "POST":
             n = int((body or {}).get("version", 0))
             files = self.files_of(id_, n)
             if files is None:
-                return 404, {"detail": "no such version"}, "application/json"
+                return 404, {"error": "not_found", "detail": "no such version"}, "application/json"
             new = found["version"] + 1
-            self.versions[id_].append({"n": new, "author": "operator", "label": f"Restored version {n}", "created_at": stamp(0), "files": dict(files)})
+            self.versions[id_].append({"n": new, "author": "operator", "label": f"Restored version {n}", "session_id": None, "created_at": stamp(0), "files": dict(files)})
             found["version"] = new
             found["updated_at"] = stamp(0)
             return 200, {"version": self.version_view(id_, self.versions[id_][-1], True)}, "application/json"
-        return 404, {"detail": "Not Found"}, "application/json"
+        return 404, {"error": "not_found", "detail": "Not Found"}, "application/json"
 
     def handle(self, route) -> bool:  # type: ignore[no-untyped-def]
         """Answer a Playwright route when it is an artifact route; ``False`` leaves it to the caller."""
