@@ -278,6 +278,13 @@ class Settings(BaseSettings):
     """A token for the agent's own GitHub organisation (repositories it creates for its work)."""
     daedalus_github_org: str = ""
     """That organisation's login; empty = the agent has no organisation of its own."""
+    daedalus_clients_dir: Path = Path("/opt/native")
+    """Where a container has the operator's own installs of the native clients mounted (``bin``, ``claude``,
+    ``node``); looked in after ``PATH`` and the home (:func:`daedalus.native.runner.executable`)."""
+    daedalus_claude_bin: str = ""
+    daedalus_codex_bin: str = ""
+    daedalus_agy_bin: str = ""
+    """The executable of a native client, named outright, for an install none of the usual places hold."""
     telegram_api_hash: str = Field(default="", repr=False)
     """Only the local Bot API server needs it; the bot reads it so the redactor can mask it."""
 

@@ -176,6 +176,7 @@ from daedalus.memory import render as memory_render
 from daedalus.memory import scope as memory_scope
 from daedalus.memory.entries import MemoryEntries
 from daedalus.memory.tools import build_memory_tools
+from daedalus.native.runner import CLIENT_NAMES, RESTART_NOTE, NativeRuns, NativeTarget
 from daedalus.processes import end_tree
 from daedalus.providers.accounts import ACCOUNT_UPSTREAMS
 from daedalus.providers.chain import build_chain
@@ -1135,6 +1136,9 @@ class SessionManager:
         self.held = HeldInputs(self)
         """The operator's words acknowledged and still with the translator, kept until they reach the session."""
         self.held.kinds.update(message=self._deliver_held_message, answer=self._deliver_held_answer)
+        self.native = NativeRuns(self)
+        """The chats whose turns run through a subscription model's own client rather than the core
+        (:mod:`daedalus.native`): their clients, and the calls of theirs that wait for the operator."""
         """What each session controls right now (the operator's Chrome, their computer), kept apart from
         what it was made for; the browser service and the computer's watcher recompute it."""
         """Called with the session id before a session is removed (extensions release what they hold for it)."""
@@ -1335,6 +1339,7 @@ class SessionManager:
         pending = [t for s in self._states.values() for t in s.persist_tasks if not t.done()]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)  # the last history write must land
+        await self.native.close_all()
         # A summary written ahead owes nothing to disk and may have minutes left to write: the flush
         # below waits for every background task, so it is dropped first rather than waited for.
         for state in self._states.values():
@@ -1391,6 +1396,10 @@ class SessionManager:
 
     async def _publish(self, state: SessionState, event_type: str, payload: dict[str, Any]) -> AppEvent | None:
         """Tell the bus about this session. A bus that cannot write must not end a run, so a failure is logged."""
+        if event_type == "permission.resolved":
+            # Every way a card closes ends here — Allow, Refuse, a grant of the like, a request that
+            # expired — and a native client's call waiting on that card is woken by the same word.
+            self.native.held.resolve(state.session.id, str(payload.get("request_id") or ""), str(payload.get("decision") or ""))
         try:
             return await self.bus.publish(event_type, payload, **self._event_ids(state))
         except Exception:  # noqa: BLE001 — the run is the operator's work; the event is a courtesy to subscribers
@@ -2610,6 +2619,7 @@ class SessionManager:
                 await hook(session_id)
             except Exception:  # noqa: BLE001
                 logger.exception("delete hook failed for %s", session_id)
+        await self.native.discard(session_id)
         self.control_marks.forget(session_id)
         if state is None:
             return False
@@ -2845,6 +2855,8 @@ class SessionManager:
         cfg = self.config.compaction
         if cfg.auto_ratio <= 0 or state.pending is not None or self.shutting_down:
             return
+        if state.engine is None and await self.native.target(state) is not None:
+            return  # a native client keeps and compacts its own context; the stored history is only the record
 
         def ratio_of(status: dict[str, Any]) -> float:
             return 1.0 if required_only else compaction_ratio(cfg, int(status["window"] or 0), int(status.get("output_cap") or 0))
@@ -3451,6 +3463,8 @@ class SessionManager:
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
+        # A client remembers the turns being cut: its next turn opens a new client session from what is left.
+        await self.native.forget(session_id)
         async with state.submit_lock, state.lock:
             await self._wait_until_quiet(state)
             pending = [t for t in state.persist_tasks if not t.done()]
@@ -3541,6 +3555,7 @@ class SessionManager:
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
+        await self.native.forget(session_id)  # the client's own memory of the chat is cleared with it
         async with state.lock:
             await self._wait_until_quiet(state)
             pending = [t for t in state.persist_tasks if not t.done()]
@@ -4825,6 +4840,9 @@ class SessionManager:
                 await self.steer_changed(session_id, reason="queued")
                 if interrupt and kind == "steer":
                     self.interrupt_calls(session_id)
+                if kind == "steer" and self.native.active(session_id) is not None:
+                    # A client has no step at which it reads the queue: it is handed the message now.
+                    await self._steer_native(state, interrupt=interrupt)
                 return state.run_id or ""
             # A new run starts. The one before it may still be tidying up behind the answer, and most
             # of that is none of this run's business — but the files are: a revert of the turn that
@@ -5228,6 +5246,8 @@ class SessionManager:
         async with self.db.transaction() as conn:
             await assert_admission_open_in(conn)
         state = await self.get_state(session_id)
+        if state is not None and state.pending is not None and self.native.held.asked(session_id, state.pending.tool_call_id):
+            return await self._answer_native(state, answers, via=via, source=source, claimed=claimed)
         if state is None or state.pending is None or state.engine is None:
             raise RuntimeError("no pending question for this session")
         if not _translated and self.held.holds_kind(session_id, "answer"):
@@ -5299,6 +5319,48 @@ class SessionManager:
         await self.db.execute("DELETE FROM pending_questions WHERE session_id = ?", (session_id,))
         await self._publish(state, "ask.answered", {"request_id": pending.tool_call_id, "request_ref": f"ask:{session_id}:{pending.tool_call_id}", "via": via})
         return await self._start_run(state, None, continue_turn=True)
+
+    async def _answer_native(self, state: SessionState, answers: list[dict[str, Any]], *, via: str, source: str, claimed: bool) -> str:
+        """The operator's answer to a question a native client's call is waiting on.
+
+        The core's question ends its turn, and the answer starts the next one. A client's call is still
+        open: the answer is its result, and the turn it belongs to simply goes on. The answer is shaped
+        as the core's is, so the model reads the same thing whichever engine asked.
+        """
+        session_id = state.session.id
+        pending = state.pending
+        assert pending is not None
+        if not claimed:
+            for claim in self.answer_claims:
+                refusal = await claim(session_id, pending.tool_call_id, via)
+                if refusal:
+                    raise RuntimeError(refusal)
+            if state.pending is not pending:
+                raise RuntimeError("the question was answered meanwhile")
+        questions = [q.get("question", "") for q in pending.payload.get("questions", [])]
+        shaped = []
+        for index, answer in enumerate(answers):
+            custom = answer.get("custom")
+            if isinstance(custom, str) and custom.strip() and source in ("user", "operator"):
+                custom = (await self.translations.outgoing(state, custom)).text
+                if state.pending is not pending:
+                    raise RuntimeError("the question was answered meanwhile")
+            shaped.append({"question": answer.get("question") or (questions[index] if index < len(questions) else ""), "selected": list(answer.get("selected") or []), "custom": custom})
+        result = json.dumps({"answers": shaped, "source": source}, ensure_ascii=False)
+        state.pending = None
+        await self.db.execute("DELETE FROM pending_questions WHERE session_id = ?", (session_id,))
+        await self._publish(state, "ask.answered", {"request_id": pending.tool_call_id, "request_ref": f"ask:{session_id}:{pending.tool_call_id}", "via": via})
+        if not self.native.held.answer(session_id, pending.tool_call_id, result):
+            raise RuntimeError("the question is no longer waiting for an answer")
+        return state.run_id or ""
+
+    async def retire_native_question(self, state: SessionState, tool_call_id: str) -> None:
+        """Take down the card of a question whose native call was stopped before anyone answered it."""
+        if state.pending is None or state.pending.tool_call_id != tool_call_id:
+            return
+        state.pending = None
+        await self.db.execute("DELETE FROM pending_questions WHERE session_id = ?", (state.session.id,))
+        await self._publish(state, "ask.answered", {"request_id": tool_call_id, "request_ref": f"ask:{state.session.id}:{tool_call_id}", "via": "stopped"})
 
     async def _park_remote(self, state: SessionState, event: TurnEvent) -> None:
         """A tool call of a remote conversation parked because its terminal is away: the turn waits.
@@ -5626,6 +5688,8 @@ class SessionManager:
         state = self._states.get(session_id)
         if state is not None and not state.running and state.pending is not None and state.pending.kind == EXTERNAL_CALL:
             return await self.cancel_remote_wait(session_id)
+        if state is not None and state.running and self.native.active(session_id) is not None:
+            return await self.native.cancel(session_id)
         if state is None or not state.running or state.engine is None:
             return False
         state.engine.stop()
@@ -5634,6 +5698,8 @@ class SessionManager:
     async def stop_run(self, session_id: str, run_id: str) -> bool:
         """Stop only the observed run; checking before an awaited authorization leaves a race."""
         state = self._states.get(session_id)
+        if state is not None and state.run_id == run_id and state.running and self.native.active(session_id) is not None:
+            return await self.native.cancel(session_id)
         if state is None or state.run_id != run_id or not state.running or state.engine is None:
             return False
         state.engine.stop()
@@ -5720,6 +5786,10 @@ class SessionManager:
             await self.live.set_account(session_id, upstream, account)
             self.subscription_accounts.choose(session_id, upstream, account)
         state = self._states.get(session_id)
+        if state is not None and state.running and self.native.active(session_id) is not None:
+            # Within one vendor the client changes model and effort in place; a choice of another
+            # vendor, or of a model the core runs, is read when the next turn starts.
+            await self.native.set_model(state)
         if state is not None and state.engine is not None and state.running:
             state.engine.apply_live_controls(
                 model_name=model_name, thinking_enabled=thinking, reasoning_effort=reasoning_effort
@@ -6291,6 +6361,13 @@ class SessionManager:
             self.read_quota_for_link(state.share_id)
         if message is not None and not continue_turn:
             message = await self._with_turn_context(state, message)
+        native = await self.native.target(state) if self._native_role(state) and (not continue_turn or state.engine is None) else None
+        if native is not None:
+            return await self._start_native_run(state, message, native)
+        if state.session.id in self.native.clients or await self.db.fetchone("SELECT 1 FROM native_sessions WHERE session_id = ? AND provider_session_id != ''", (state.session.id,)):
+            # The core takes this turn, which the chat's client will never have seen: its own memory of
+            # the conversation ends here, and its next turn opens a new client session from a summary.
+            await self.native.forget(state.session.id)
         if state.engine is None or not continue_turn:
             run_id = uuid.uuid4().hex[:12]
             engine = await self._build_engine(state, run_id, message=message)
@@ -6760,53 +6837,183 @@ class SessionManager:
             # Here and not in the settling task: the next message may start a run before that task
             # has done anything, and it reads what this run loaded. The store is written there.
             carried = self._keep_loaded_tools(state, engine)
+            await self._finish_drive(state, run_id, status, carried=carried)
+
+    async def _finish_drive(self, state: SessionState, run_id: str, status: str, *, carried: bool) -> None:
+        """What every driven run does last, whichever engine drove it: record how the run ended, hand
+        back what a stop left unsent, say the run is over, and start the task that writes down the rest."""
+        try:
+            if status == "interrupted":
+                pass  # snapshot stays; resume_unfinished() continues the run after restart
+            elif status == "awaiting":
+                await self.runs.update_status(run_id, TENANT, RunStatus.paused)
+            else:
+                run_status = {
+                    "completed": RunStatus.completed,
+                    "failed": RunStatus.error,
+                    "cancelled": RunStatus.cancelled,
+                }.get(status, RunStatus.completed)
+                await self.runs.update_status(run_id, TENANT, run_status)
+        except Exception:  # noqa: BLE001
+            logger.exception("run %s bookkeeping failed", run_id)
+        # The announcement goes out before the task is made, and the task before this function
+        # returns: a created task does not run until the loop gets the turn back, which is after
+        # ``_drive`` has ended and the session reads as idle. A run-finished callback that starts
+        # the next run — the companion answering, a leader collecting a subagent — would
+        # otherwise be told the run is over while this one is still technically going.
+        # An interrupted run is not a settled one: it is parked. Its snapshot stays where it is,
+        # ``resume_unfinished()`` drives it on after the restart, and nothing is announced —
+        # saying "the run ended" would put every front back to idle on a turn that is about to
+        # continue. The run-finished callbacks do not run for it either, and that is the change
+        # this made: they used to run for every status. They hand a finished answer on (a leader
+        # collecting a subagent, a schedule learning its run ended), and this answer is not
+        # finished; the resumed run announces itself when it really is.
+        if status == "cancelled":
+            # Before the run is announced as over, so the app has the words back by the time its
+            # composer opens.
             try:
-                if status == "interrupted":
-                    pass  # snapshot stays; resume_unfinished() continues the run after restart
-                elif status == "awaiting":
-                    await self.runs.update_status(run_id, TENANT, RunStatus.paused)
-                else:
-                    run_status = {
-                        "completed": RunStatus.completed,
-                        "failed": RunStatus.error,
-                        "cancelled": RunStatus.cancelled,
-                    }.get(status, RunStatus.completed)
-                    await self.runs.update_status(run_id, TENANT, run_status)
-            except Exception:  # noqa: BLE001
-                logger.exception("run %s bookkeeping failed", run_id)
-            # The announcement goes out before the task is made, and the task before this function
-            # returns: a created task does not run until the loop gets the turn back, which is after
-            # ``_drive`` has ended and the session reads as idle. A run-finished callback that starts
-            # the next run — the companion answering, a leader collecting a subagent — would
-            # otherwise be told the run is over while this one is still technically going.
-            # An interrupted run is not a settled one: it is parked. Its snapshot stays where it is,
-            # ``resume_unfinished()`` drives it on after the restart, and nothing is announced —
-            # saying "the run ended" would put every front back to idle on a turn that is about to
-            # continue. The run-finished callbacks do not run for it either, and that is the change
-            # this made: they used to run for every status. They hand a finished answer on (a leader
-            # collecting a subagent, a schedule learning its run ended), and this answer is not
-            # finished; the resumed run announces itself when it really is.
-            if status == "cancelled":
-                # Before the run is announced as over, so the app has the words back by the time its
-                # composer opens.
+                await self._give_back(state.session.id, await self._hand_back(state, "stop"), "stop")
+            except Exception:  # noqa: BLE001 — the messages stay queued and reach the next run instead
+                logger.exception("could not hand back the unsent messages of session %s", state.session.id)
+            for stop_hook in self.stop_hooks:
                 try:
-                    await self._give_back(state.session.id, await self._hand_back(state, "stop"), "stop")
-                except Exception:  # noqa: BLE001 — the messages stay queued and reach the next run instead
-                    logger.exception("could not hand back the unsent messages of session %s", state.session.id)
-                for stop_hook in self.stop_hooks:
-                    try:
-                        await stop_hook(state.session.id, run_id)
-                    except Exception:  # noqa: BLE001 — what stays open is a leftover, not a reason to keep the run going
-                        logger.exception("stop hook failed for session %s", state.session.id)
+                    await stop_hook(state.session.id, run_id)
+                except Exception:  # noqa: BLE001 — what stays open is a leftover, not a reason to keep the run going
+                    logger.exception("stop hook failed for session %s", state.session.id)
+        if status != "interrupted":
+            await self._announce_settled(state, run_id, status, housekeeping=True)
+            if status == "awaiting":
+                # Said here, before the housekeeping task exists, so an answer that arrives at once
+                # cannot publish its "running" ahead of this "waiting".
+                await self._publish_status(state, "waiting")
+            state.settled.clear()
+            state.housekeeping = asyncio.create_task(self._settle_run(state, run_id, status, carried=carried), name=f"settle:{run_id}")
+            state.housekeeping.add_done_callback(_log_task_failure)
+
+    def _native_role(self, state: SessionState) -> bool:
+        """Whether this session is one a native client may run: an ordinary agent's own turn.
+
+        A role's session (the companion, a coach, a side question, an orchestrator, the Archivist) is
+        its role prompt and a narrowed set of tools, and a guest's turn is a turn with the tools taken
+        away. A client keeps its own prompt and its own shell whatever it is told, so those stay with
+        the core, where a native model answers with a refusal that says so.
+        """
+        roles = (self.is_atlas, self.is_companion, self.is_prompt_coach, self.is_btw, self.is_orchestrator, self.is_dispatcher)
+        return state.guest_turn is None and not any(role(state) for role in roles)
+
+    async def _start_native_run(self, state: SessionState, message: Message | None, target: NativeTarget) -> str:
+        """Start a run whose engine is the chat's own client. The run itself is recorded and announced
+        as the core's is, so everything that follows a run follows this one."""
+        run_id = uuid.uuid4().hex[:12]
+        if state.provider_hold is not None:
+            state.provider_hold.close()
+            state.provider_hold = None
+        # The stored history is what a later core run reads, and this run writes it: an engine left
+        # from an earlier core run would hold a history that has since moved on without it.
+        state.engine = None
+        await self._load_capability_ancestors(state)
+        scope = await self._environment_scope(state)
+        if scope != state.environment_scope:
+            state.environment_scope = scope
+            self._apply_tool_visibility_all()
+        await standing.load(self, state)
+        enabled = self.mcp_enabled(state)
+        if enabled:
+            await self.mcp.warm(enabled)
+        state.configured_model = state.effective_model = f"{target.provider_id}:{target.model}"
+        state.model_change_reason = ""
+        state.model_stamps.clear()
+        admission = self.service_hooks.get("execution_run_admission")
+        staff_session_id = state.metadata.get("staff_session_id")
+        if staff_session_id and admission is not None:
+            await admission(str(staff_session_id), state.session.id, run_id)
+        if message is not None:
+            message.metadata["daedalus.run_id"] = run_id
+            await self.sessions.replace_transcript_message(state.session.id, self.sessions.transcript_key(message), message)
+        await self.runs.create(Run(id=run_id, tenant_id=TENANT, session_id=state.session.id, status=RunStatus.running))
+        state.run_id = run_id
+        if not state.grant_resume and message is not None and state.run_origin == "operator":
+            await self._retire_open_requests(state, via="run")
+        await self._publish(state, "run.started", {"run_id": run_id, "origin": state.run_origin, "title": state.session.title})
+        state.task = asyncio.create_task(self._drive_native(state, run_id, message, target), name=f"run:{run_id}")
+        state.task.add_done_callback(_log_task_failure)
+        await self._publish_status(state, "running")
+        return run_id
+
+    async def _drive_native(self, state: SessionState, run_id: str, message: Message | None, target: NativeTarget) -> None:
+        """A native run's task: the client drives the turn, and the run ends the way a core run does."""
+        status = "completed"
+        share_turns.enter_run(state.session.id)
+        try:
+            status = await self.native.drive(state, run_id, message, target) or "failed"
+        except asyncio.CancelledError:
+            # A client's turn cannot be parked and resumed as a core run's snapshot can: on the way
+            # down the run is left open, and the next start closes it with a line in the chat.
+            status = "interrupted" if self.shutting_down else "cancelled"
+            raise
+        except Exception as exc:  # noqa: BLE001 — surfaced to the operator, never swallowed
+            logger.exception("native run %s crashed", run_id)
+            status = "failed"
+            await self._dispatch_event(state, TurnEvent(type=EventType.ERROR, run_id=run_id, payload={"message": f"{type(exc).__name__}: {exc}"}))
+        finally:
+            state.ended_asking = (run_id, asks_operator(state.metadata))
             if status != "interrupted":
-                await self._announce_settled(state, run_id, status, housekeeping=True)
-                if status == "awaiting":
-                    # Said here, before the housekeeping task exists, so an answer that arrives at once
-                    # cannot publish its "running" ahead of this "waiting".
-                    await self._publish_status(state, "waiting")
-                state.settled.clear()
-                state.housekeeping = asyncio.create_task(self._settle_run(state, run_id, status, carried=carried), name=f"settle:{run_id}")
-                state.housekeeping.add_done_callback(_log_task_failure)
+                self.secrets.hold_back(state.session.id, False)
+            await self._finish_drive(state, run_id, status, carried=False)
+
+    async def persist_native(self, state: SessionState, fresh: list[Message]) -> None:
+        """Write what a native run added to the transcript and to the stored working history.
+
+        The keys are remembered as a core run's are: the next core run in this chat is told what the
+        store already holds by them."""
+        await self._persist_history(state, fresh, [], fresh=fresh)
+        state.history_keys.extend(self.sessions.transcript_key(m) for m in fresh)
+
+    async def _steer_native(self, state: SessionState, *, interrupt: bool) -> None:
+        """Give a running native turn the steers that wait in the queue, and say they were read.
+
+        The core takes its queue between steps and reports what it placed. A client is told directly,
+        and this is the report: the receipts become read, the hidden queued rows get the shown row the
+        app waits for, and ``queue_update`` names the ids.
+        """
+        session_id = state.session.id
+        steers = [item for item in (await self.live.load_waiting(session_id))["steer"] if str(item.get("text") or "").strip()]
+        if not steers:
+            return
+        text = "\n\n".join(str(item["text"]).strip() for item in steers)
+        # Told first and taken second: a turn that ended meanwhile takes nothing, and the messages
+        # stay queued for the drain that opens the next turn with them.
+        if not await self.native.steer(session_id, text, interrupt=interrupt):
+            return
+        ids = {str(item.get("id") or "") for item in steers}
+        items = await self.live.take(session_id, outcome="consumed", select=lambda item: str(item.get("id") or "") in ids)
+        if not items:
+            return
+        origins = {str(item.get("origin") or "operator") for item in items}
+        origin = "operator" if "operator" in origins else next(iter(origins))
+        message = Message(role=MessageRole.user, content_blocks=[TextBlock(text=text)], metadata={
+            "daedalus.origin": origin, "daedalus.delivery": "steer", "daedalus.run_id": state.run_id,
+            **_merged_words(items), **_image_refs_metadata(_queued_image_refs(items)),
+        })
+        client_message_ids = [str(item["id"]) for item in items if item.get("id") and await self.live.receipt(session_id, str(item["id"])) is not None]
+        if client_message_ids:
+            message.metadata["daedalus.client_message_ids"] = client_message_ids
+        await self.persist_native(state, [message])
+        await self._dispatch_event(state, TurnEvent(type=EventType.QUEUE_UPDATE, run_id=state.run_id or "", payload={"placed": [str(item.get("id") or "") for item in items], "kind": "steer", "remaining": 0}))
+        await self.steer_changed(session_id, reason="consumed")
+
+    async def settle_native_restart(self, session_id: str, run_id: str, vendor: str) -> None:
+        """Close a native turn the last process died in: the run is over, its cards are gone, and the chat says why."""
+        state = await self.get_state(session_id)
+        if state is None:
+            return
+        await self.runs.update_status(run_id, TENANT, RunStatus.cancelled)
+        if state.pending is not None and state.pending.run_id == run_id:
+            await self.retire_native_question(state, state.pending.tool_call_id)
+        await self._retire_open_requests(state, via="restart")
+        outcome = run_outcome("failed", error_kind="native_restart", error_message=RESTART_NOTE.format(client=CLIENT_NAMES.get(vendor, vendor)))
+        if outcome is not None:
+            await self.note_in_chat(session_id, outcome_message(outcome, run_id))
 
     PROVIDER_REFUSED_NOTE = "⚠️ the model provider refused this run's requests, so it was closed early — {detail}"
     """What the operator is shown when a run ends on the provider rather than on its work. It quotes the provider."""
@@ -9040,6 +9247,8 @@ class SessionManager:
         the way: the agent sat idle until the operator also wrote "go on", after pressing Allow in the
         app or typing /allow — they took the button for the whole answer, which it should be.
         A grant for a call this host never saw refused (a key taken on trust) has nothing to resume."""
+        if self.native.held.took(session_id):
+            return  # the call was waiting on the card and has gone through: there is nothing to repeat
         lines = [f"- {item.get('tool')}: {item.get('text')}" for item in approved if item and item.get("tool")]
         if not lines:
             return
@@ -9698,7 +9907,9 @@ class SessionManager:
         parked: list[str] = []
         exceeded = self.budget_exceeded()
         try:
-            seen: set[str] = set()
+            # A native turn has no snapshot to go on from: it is closed with a line in its chat, and
+            # nothing below drives its session.
+            seen: set[str] = set(await self.native.settle_unfinished())
             for entry in await self.events.unfinished_snapshots():  # newest first
                 if allowed_run_ids is not None and entry['run_id'] not in allowed_run_ids:
                     continue
