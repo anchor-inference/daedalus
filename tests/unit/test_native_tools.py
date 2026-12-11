@@ -116,8 +116,26 @@ def test_a_clients_own_request_is_judged_as_the_matching_daedalus_call() -> None
     assert policy_call(NativeApproval("3", "edit", "MultiEdit", "change", detail={"paths": ["/a", "/b"]})) == ("Edit", {"paths": ["/a", "/b"]})
     assert policy_call(NativeApproval("4", "permission", "WebFetch", "fetch", detail={"url": "https://example.com/x"})) == ("WebFetch", {"url": "https://example.com/x"})
     assert policy_call(NativeApproval("5", "permission", "mcp__x__y", "call", detail={"n": 1})) == ("mcp__x__y", {"n": 1})
-    asked = question_payload(NativeApproval("6", "question", "AskUser", "Which?", options=("a", "b")))
+    asked = question_payload(NativeApproval("6", "question", "AskUser", "Which?", detail={"descriptions": ["the first", ""], "multi_select": True}, options=("a", "b")))
     assert asked["questions"][0]["question"] == "Which?" and [o["label"] for o in asked["questions"][0]["options"]] == ["a", "b"]
+    assert [o["description"] for o in asked["questions"][0]["options"]] == ["the first", None] and asked["questions"][0]["multiSelect"] is True
+
+
+def test_each_clients_own_words_for_a_request_are_read() -> None:
+    # Codex names the command as the words it will run, and a patch by the files it changes.
+    assert policy_call(NativeApproval("1", "exec", "command", "rm", detail={"command": ["rm", "-rf", "my build"], "cwd": "/work"})) == ("Exec", {"command": "rm -rf 'my build'", "cwd": "/work"})
+    patch = {"reason": None, "changes": [{"path": "/work/a.py", "kind": "update", "diff": "..."}, {"path": "/work/b.py", "kind": "add", "diff": "..."}]}
+    assert policy_call(NativeApproval("2", "edit", "apply_patch", "/work/a.py, /work/b.py", detail=patch)) == ("Edit", {"paths": ["/work/a.py", "/work/b.py"]})
+    # Claude Code hands over the tool's own input.
+    assert policy_call(NativeApproval("3", "exec", "Bash", "ls", detail={"input": {"command": "ls -la", "description": "list"}})) == ("Exec", {"command": "ls -la"})
+    assert policy_call(NativeApproval("4", "edit", "Write", "/work/n.md", detail={"input": {"file_path": "/work/n.md", "content": "x"}})) == ("Edit", {"path": "/work/n.md"})
+    assert policy_call(NativeApproval("5", "permission", "WebFetch", "", detail={"input": {"url": "https://example.com/x", "prompt": "read"}})) == ("WebFetch", {"url": "https://example.com/x"})
+    assert policy_call(NativeApproval("6", "permission", "Read", "", detail={"input": {"file_path": "/etc/hosts"}})) == ("Read", {"file_path": "/etc/hosts", "path": "/etc/hosts"})
+    # Antigravity gives the call's raw input and the files it touches.
+    assert policy_call(NativeApproval("7", "exec", "run_command", "Run", detail={"kind": "execute", "input": {"CommandLine": "make test", "Cwd": "/work"}})) == ("Exec", {"command": "make test", "cwd": "/work"})
+    assert policy_call(NativeApproval("8", "edit", "write_file", "Write", detail={"kind": "edit", "locations": [{"path": "/work/c.py", "line": 3}]})) == ("Edit", {"path": "/work/c.py"})
+    # A command nobody spelled out is judged by its title rather than waved through as nothing.
+    assert policy_call(NativeApproval("9", "exec", "tool", "git push --force", detail={"kind": "execute"})) == ("Exec", {"command": "git push --force"})
 
 
 def test_held_calls_wake_on_the_cards_answer_and_on_a_stop() -> None:

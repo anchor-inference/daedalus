@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 from typing import Any, Literal
 
 from daedalus.native.contract import NativeApproval
@@ -111,6 +112,17 @@ class HeldCalls:
         return permissions + sum(1 for (owner, _), future in self._questions.items() if owner == session_id and not future.done())
 
 
+CLIENT_TOOL_NAMES = {"Read": "Read", "NotebookRead": "Read", "Glob": "Find", "Grep": "Search", "WebSearch": "WebSearch", "WebFetch": "WebFetch"}
+"""A client's own tool, by its name there, as the Daedalus tool the policy has rules for."""
+
+
+def _command(value: Any) -> str:
+    """A command as one line: Codex names it as the words it will run."""
+    if isinstance(value, list | tuple):
+        return shlex.join(str(word) for word in value)
+    return str(value or "")
+
+
 def policy_call(approval: NativeApproval) -> tuple[str, dict[str, Any]]:
     """The Daedalus tool call a client's own request is judged as, so one policy answers for both.
 
@@ -119,35 +131,52 @@ def policy_call(approval: NativeApproval) -> tuple[str, dict[str, Any]]:
     own tool name with what it said about it. The names are the policy's, which reads commands, paths
     and hosts out of exactly these arguments: the same rule then stops ``rm -rf`` whether the core's
     shell or the client's would have run it.
+
+    Each client says what it is about to do in its own words, and all of them are read here: Codex
+    names the command and the changed files outright, Claude Code and Antigravity hand over the
+    tool's own input (``input``), and Antigravity names the files a call touches (``locations``).
     """
     detail = dict(approval.detail)
+    given = detail.get("input") if isinstance(detail.get("input"), dict) else {}
     if approval.kind == "exec":
-        arguments: dict[str, Any] = {"command": str(detail.get("command") or approval.title)}
-        if detail.get("cwd"):
-            arguments["cwd"] = str(detail["cwd"])
+        command = _command(detail.get("command") or given.get("command") or given.get("CommandLine")) or approval.title
+        arguments: dict[str, Any] = {"command": command}
+        cwd = detail.get("cwd") or given.get("cwd") or given.get("Cwd")
+        if cwd:
+            arguments["cwd"] = str(cwd)
         return "Exec", arguments
     if approval.kind == "edit":
-        paths = [str(path) for path in detail.get("paths") or [] if path]
-        if detail.get("path"):
-            paths.insert(0, str(detail["path"]))
+        named = [detail.get("path"), *(detail.get("paths") or []), given.get("file_path"), given.get("notebook_path"), given.get("path")]
+        named += [entry.get("path") for key in ("changes", "locations") for entry in detail.get(key) or [] if isinstance(entry, dict)]
+        paths = list(dict.fromkeys(str(path) for path in named if path))
         if len(paths) == 1:
             return "Edit", {"path": paths[0]}
         return "Edit", {"paths": paths} if paths else {"path": approval.title}
-    if detail.get("url"):
-        return "WebFetch", {"url": str(detail["url"])}
-    return approval.tool_name or "Tool", detail
+    url = detail.get("url") or given.get("url")
+    if url:
+        return "WebFetch", {"url": str(url)}
+    if given:
+        arguments = dict(given)
+        if "path" not in arguments and (arguments.get("file_path") or arguments.get("notebook_path")):
+            arguments["path"] = str(arguments.get("file_path") or arguments.get("notebook_path"))
+        return CLIENT_TOOL_NAMES.get(approval.tool_name, approval.tool_name or "Tool"), arguments
+    return CLIENT_TOOL_NAMES.get(approval.tool_name, approval.tool_name or "Tool"), detail
 
 
 def question_payload(approval: NativeApproval) -> dict[str, Any]:
     """A client's free question in the shape the app's question card reads (``ask_user_payload``)."""
     question = str(approval.detail.get("question") or approval.title)
+    described = [str(text or "") for text in approval.detail.get("descriptions") or []]
     return {
         "questions": [
             {
                 "question": question,
                 "header": approval.detail.get("header"),
-                "options": [{"label": option, "description": None, "preview": None} for option in approval.options],
-                "multiSelect": False,
+                "options": [
+                    {"label": option, "description": (described[index] or None) if index < len(described) else None, "preview": None}
+                    for index, option in enumerate(approval.options)
+                ],
+                "multiSelect": bool(approval.detail.get("multi_select")),
                 # Always: a client's question may be an open one, and an operator with no listed
                 # option that fits must still be able to say so.
                 "allow_custom": True,
