@@ -57,6 +57,8 @@ export type RemoteAccess = {
   address: string;
   code: string;
   detail: string;
+  /** A Tailscale sign-in the app's address waits for, when there is one. */
+  sign_in?: string;
   qr: string[];
   sessions: RemoteSession[];
 };
@@ -190,6 +192,11 @@ export function RemoteAccessBlock() {
               <code className="mono">{view.detail}</code>
             </details>
           </SetBlock>
+        )}
+        {editable && view.sign_in && (
+          <Row title={t("address.signin.title")} data-setting="remote_access.signin">
+            <a className="btn primary small" href={view.sign_in} target="_blank" rel="noopener" data-remote-signin="">{t("address.signin")}</a>
+          </Row>
         )}
         {problem && <SetBlock><span className="login-error address-problem" role="alert" data-remote-problem="">{problem}</span></SetBlock>}
       </SetGroup>

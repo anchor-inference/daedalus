@@ -354,6 +354,7 @@ def register(
                 logger.info("could not read the launcher's view of the tunnel", exc_info=True)
         provider = str(launcher.get("provider") or "")
         through = choice.enabled and choice.tunnel
+        sign_in = str(launcher.get("sign_in") or "")
         state = str(launcher.get("app_state") or "off") if through else "off"
         address = str(launcher.get("app_address") or "") if state in ("up", "reconnecting") else ""
         current = ""
@@ -370,6 +371,9 @@ def register(
             "state": state, "address": address, "code": str(launcher.get("app_code") or "") if through else "",
             "detail": str(launcher.get("app_detail") or "") if through else "",
             "qr": qr_rows(address) if address else [],
+            # Tailscale's sign-in is the one node's, and the router's section is not drawn while agent links
+            # are off: the app's address waiting for it has to offer the link here.
+            "sign_in": sign_in if through and state == "starting" and sign_in.startswith("https://") else "",
             **lan_view(choice),
             "sessions": [s.as_dict(current=current) for s in await remote.store.sessions()],
         }

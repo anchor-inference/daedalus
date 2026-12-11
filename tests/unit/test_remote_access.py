@@ -372,3 +372,12 @@ async def test_the_home_networks_door_speaks_https(pair: Pair, monkeypatch: pyte
     assert answer.status_code == 200 and answer.json()["remote"] is True
     off = await pair.local.put("/api/remote-access", json={"lan": False}, headers=H)
     assert off.json()["lan_state"] == "off" and door.server is None
+
+
+async def test_a_tailscale_sign_in_the_app_waits_for_is_offered(pair: Pair) -> None:
+    await _ready(pair)
+    pair.remote.view = {"app": True, "app_reach": "tailnet", "app_state": "starting", "provider": "tailscale", "state": "off", "sign_in": "https://login.tailscale.com/a/x"}
+    assert (await pair.local.get("/api/remote-access", headers=H)).json()["sign_in"] == "https://login.tailscale.com/a/x"
+    pair.remote.view = {**pair.remote.view, "app_state": "up", "app_address": "https://node.example.ts.net:8443"}
+    state = (await pair.local.get("/api/remote-access", headers=H)).json()
+    assert state["sign_in"] == "" and state["address"] == "https://node.example.ts.net:8443" and state["qr"]

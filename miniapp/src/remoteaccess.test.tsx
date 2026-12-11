@@ -136,6 +136,12 @@ describe("the block", () => {
     done();
   });
 
+  it("offers Tailscale's sign-in the app's address is waiting for", async () => {
+    const { box, done } = await show({ ...VIEW, enabled: true, state: "starting", sign_in: "https://login.tailscale.com/a/abc" });
+    expect(box.querySelector<HTMLAnchorElement>("[data-remote-signin]")!.href).toBe("https://login.tailscale.com/a/abc");
+    done();
+  });
+
   it("says why the home network did not start", async () => {
     const { box, done } = await show({ ...VIEW, lan: true, lan_state: "failed", lan_detail: "Port 8770 is taken." });
     expect(box.querySelector("[data-remote-lan-status]")!.textContent).toBe("Port 8770 is taken.");
