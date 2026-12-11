@@ -12,7 +12,8 @@ adapter never calls `ToolHost.call` itself; it reports those calls (`origin="dae
 `tool_call` updates `agy` sends about them, so the transcript shows them once, here, and the route
 only has to run them.
 
-This is a separate client from :mod:`daedalus.harness.cursor_bridge`, not a shared one: that bridge is
+The JSON-RPC underneath is :mod:`daedalus.native.jsonrpc`, the one the Codex adapter speaks too. It
+is not shared with :mod:`daedalus.harness.cursor_bridge`, the other ACP client here: that bridge is
 copied byte for byte into a launch folder and run by a bare `python3` beside a terminal, so it cannot
 import anything from this package, and what it emits is a terminal staff event, not a `NativeDelta`.
 """
@@ -23,6 +24,7 @@ import asyncio
 import base64
 import collections
 import contextlib
+import itertools
 import json
 import logging
 import mimetypes
@@ -56,6 +58,7 @@ from daedalus.native.contract import (
     Usage,
     Vendor,
 )
+from daedalus.native.jsonrpc import LINE_LIMIT, JsonRpcClosed, JsonRpcError, StdioJsonRpc
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +70,6 @@ which is how a `tool_call` update is told apart from one of its own tools."""
 SHIM_ENV_PREFIX = "DAEDALUS_NATIVE_"
 SETUP_TIMEOUT_S = 90.0
 CLOSE_GRACE_S = 3.0
-LINE_LIMIT = 64 * 1024 * 1024
-"""One ACP frame is one line, and a frame can carry a base64 picture or a whole file's diff: the
-asyncio default of 64 KiB per line would end the session on the first large tool result."""
 AUTH_REQUIRED_CODE = -32000
 SIGNED_OUT_PHRASES = (
     "authentication required", "auth_required", "not signed in", "please sign in", "not logged in",
@@ -94,13 +94,12 @@ OWN_TOOL_PATTERNS = (
 )
 
 
-class AcpError(RuntimeError):
-    """An error the agent answered a request with."""
+class AcpError(JsonRpcError):
+    """What this client refuses on its own account: a model or an effort `agy` does not offer, an ACP
+    version it does not speak. Refusals from `agy` itself arrive as the `JsonRpcError` this extends."""
 
-    def __init__(self, code: int | None, message: str, data: Any = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.data = data
+    def __init__(self, message: str) -> None:
+        super().__init__(-32602, message)
 
 
 def signed_out(text: str, code: int | None = None) -> bool:
@@ -202,64 +201,6 @@ class _Work:
     blocks: list[PromptBlock]
 
 
-class _Connection:
-    """Newline-delimited JSON-RPC 2.0 over a child's stdin and stdout."""
-
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
-        self.process = process
-        self.next_id = 0
-        self.pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
-        self.lock = asyncio.Lock()
-
-    async def send(self, message: dict[str, Any]) -> None:
-        stdin = self.process.stdin
-        if stdin is None or stdin.is_closing():
-            raise ConnectionError("agy is no longer reading")
-        async with self.lock:
-            stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
-            await stdin.drain()
-
-    async def request(self, method: str, params: dict[str, Any], timeout: float | None = SETUP_TIMEOUT_S) -> dict[str, Any]:
-        self.next_id += 1
-        ident = self.next_id
-        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        self.pending[ident] = future
-        try:
-            await self.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
-            reply = await asyncio.wait_for(future, timeout)
-        finally:
-            self.pending.pop(ident, None)
-        error = reply.get("error")
-        if error is not None:
-            if isinstance(error, dict):
-                raise AcpError(error.get("code"), str(error.get("message") or error), error.get("data"))
-            raise AcpError(None, str(error))
-        result = reply.get("result")
-        return result if isinstance(result, dict) else {}
-
-    async def notify(self, method: str, params: dict[str, Any]) -> None:
-        await self.send({"jsonrpc": "2.0", "method": method, "params": params})
-
-    async def respond(self, ident: Any, result: dict[str, Any] | None = None, error: dict[str, Any] | None = None) -> None:
-        message: dict[str, Any] = {"jsonrpc": "2.0", "id": ident}
-        if error is not None:
-            message["error"] = error
-        else:
-            message["result"] = result or {}
-        with contextlib.suppress(ConnectionError, OSError):
-            await self.send(message)
-
-    def resolve(self, message: dict[str, Any]) -> None:
-        future = self.pending.get(message.get("id"))  # type: ignore[arg-type]
-        if future is not None and not future.done():
-            future.set_result(message)
-
-    def abandon(self, reason: str) -> None:
-        for future in self.pending.values():
-            if not future.done():
-                future.set_exception(ConnectionError(reason))
-
-
 class AcpAdapter:
     """One chat's `agy acp` process, speaking ACP version 1 as the client.
 
@@ -283,11 +224,9 @@ class AcpAdapter:
         self._start: NativeStart | None = None
         self._host: ToolHost | None = None
         self._process: asyncio.subprocess.Process | None = None
-        self._connection: _Connection | None = None
-        self._tasks: list[asyncio.Task[Any]] = []
-        self._stderr_task: asyncio.Task[None] | None = None
+        self._rpc: StdioJsonRpc | None = None
+        self._watch: asyncio.Task[None] | None = None
         self._failure: Failed | None = None
-        self._stderr: collections.deque[str] = collections.deque(maxlen=40)
         self._events: asyncio.Queue[NativeDelta | None] = asyncio.Queue()
         self._queue: collections.deque[_Work] = collections.deque()
         self._turn: asyncio.Task[None] | None = None
@@ -299,7 +238,8 @@ class AcpAdapter:
         self._tools: dict[str, dict[str, Any]] = {}
         self._tools_started: set[str] = set()
         self._tools_finished: set[str] = set()
-        self._permissions: dict[Any, asyncio.Task[None]] = {}
+        self._withdrawals: set[asyncio.Future[None]] = set()
+        self._approval_ids = itertools.count(1)
         self._pending_instructions = ""
         self._images = False
         self._replaying = False
@@ -315,6 +255,8 @@ class AcpAdapter:
         self._start = start
         self._host = host
         try:
+            # Started here rather than by `StdioJsonRpc.spawn`, which lays the host's whole environment
+            # over the child's: agy gets the allowlist (see `_client_env`) and nothing of the host's keys.
             self._process = await asyncio.create_subprocess_exec(
                 *self.argv, cwd=str(start.cwd), env=self._client_env(start), limit=LINE_LIMIT,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -322,17 +264,18 @@ class AcpAdapter:
         except OSError as exc:
             self._fail(f"Antigravity could not be started ({self.argv[0]}): {exc}")
             return
-        self._connection = _Connection(self._process)
-        self._stderr_task = asyncio.create_task(self._read_stderr())
-        self._tasks = [asyncio.create_task(self._read()), self._stderr_task]
+        self._rpc = StdioJsonRpc(self._process, name="agy", on_request=self._on_request, on_notification=self._on_notification, jsonrpc_field=True)
+        self._watch = asyncio.create_task(self._watch_exit(self._rpc))
         try:
             await self._open_session(start)
-        except AcpError as exc:
+        except JsonRpcClosed:
+            self._gone()
+            return
+        except JsonRpcError as exc:
             self._fail_from(exc, "Antigravity refused to open a session")
             return
-        except (ConnectionError, TimeoutError) as exc:
-            if not self._dead:
-                self._fail(f"Antigravity did not open a session: {exc or type(exc).__name__}")
+        except TimeoutError:
+            self._fail(f"Antigravity did not open a session within {self.setup_timeout:.0f} s")
             return
         self._ready = True
         self._pump()
@@ -372,27 +315,13 @@ class AcpAdapter:
     async def close(self) -> None:
         self._closing = True
         self._queue.clear()
-        for task in list(self._permissions.values()):
-            task.cancel()
+        self._withdraw()
         if self._turn is not None and not self._turn.done():
             self._turn.cancel()
-        process = self._process
-        if process is not None and process.returncode is None:
-            if process.stdin is not None and not process.stdin.is_closing():
-                process.stdin.close()
-            try:
-                await asyncio.wait_for(process.wait(), CLOSE_GRACE_S)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    process.terminate()
-                try:
-                    await asyncio.wait_for(process.wait(), CLOSE_GRACE_S)
-                except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                    await process.wait()
-        for task in self._tasks:
-            task.cancel()
+        if self._rpc is not None:
+            await self._rpc.close(CLOSE_GRACE_S)
+        if self._watch is not None:
+            self._watch.cancel()
         self._events.put_nowait(None)
 
     async def events(self) -> AsyncIterator[NativeDelta]:
@@ -425,15 +354,15 @@ class AcpAdapter:
         }
 
     async def _open_session(self, start: NativeStart) -> None:
-        connection = self._require_connection()
-        hello = await connection.request("initialize", {
+        rpc = self._require_rpc()
+        hello = await self._call(rpc, "initialize", {
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
             "clientInfo": {"name": "daedalus", "version": daedalus.__version__},
         }, self.setup_timeout)
         version = hello.get("protocolVersion")
         if version != PROTOCOL_VERSION:
-            raise AcpError(None, f"agy speaks ACP version {version}; Daedalus speaks {PROTOCOL_VERSION}. Update agy.")
+            raise AcpError(f"agy speaks ACP version {version}; Daedalus speaks {PROTOCOL_VERSION}. Update agy.")
         self.capabilities = hello.get("agentCapabilities") or {}
         self._images = bool((self.capabilities.get("promptCapabilities") or {}).get("image"))
         sessions = self.capabilities.get("sessionCapabilities") or {}
@@ -449,9 +378,9 @@ class AcpAdapter:
                 # transcript already holds it, so the replay is swallowed rather than shown twice.
                 self._replaying = method == "session/load"
                 try:
-                    result = await connection.request(method, {"sessionId": start.resume_id, "cwd": cwd, "mcpServers": servers},
+                    result = await self._call(rpc, method, {"sessionId": start.resume_id, "cwd": cwd, "mcpServers": servers},
                                                       self.setup_timeout)
-                except AcpError as exc:
+                except JsonRpcError as exc:
                     if signed_out(str(exc), exc.code):
                         raise
                     logger.info("agy could not %s %s: %s", method, start.resume_id, exc)
@@ -468,21 +397,25 @@ class AcpAdapter:
                     params["_meta"] = {"antigravity": {"systemPrompt": {"append": start.system_append}}}
                 else:
                     self._pending_instructions = start.system_append
-            result = await connection.request("session/new", params, self.setup_timeout)
+            result = await self._call(rpc, "session/new", params, self.setup_timeout)
             self.session_id = str(result.get("sessionId") or "")
             if not self.session_id:
-                raise AcpError(None, "agy opened a session without an id")
+                raise AcpError("agy opened a session without an id")
             self._note_session(result)
         self._emit(ProviderSession(self.session_id))
         if start.model or start.effort:
             try:
                 await self._apply_model(start.model, start.effort)
-            except AcpError as exc:
+            except JsonRpcError as exc:
                 if signed_out(str(exc), exc.code):
                     raise
                 # A start must not fail on a model the catalogue named differently: the chat still
                 # runs, on agy's own choice, and the log says which.
                 logger.warning("agy kept its own model instead of %s/%s: %s", start.model, start.effort, exc)
+
+    async def _call(self, rpc: StdioJsonRpc, method: str, params: dict[str, Any], timeout: float | None = SETUP_TIMEOUT_S) -> dict[str, Any]:
+        result = await rpc.request(method, params, timeout=timeout)
+        return result if isinstance(result, dict) else {}
 
     def _system_append_offered(self) -> bool:
         meta = self.capabilities.get("_meta") or {}
@@ -501,26 +434,26 @@ class AcpAdapter:
         return matches[0] if matches else None
 
     async def _apply_model(self, model: str, effort: str | None) -> None:
-        connection = self._require_connection()
+        rpc = self._require_rpc()
         if model:
             option = self._option("model")
             if option is not None:
                 values = [str(item.get("value")) for item in _options(option)]
                 if model not in values:
-                    raise AcpError(None, f"agy does not offer the model {model}; it offers {', '.join(values) or 'none'}")
+                    raise AcpError(f"agy does not offer the model {model}; it offers {', '.join(values) or 'none'}")
                 if option.get("currentValue") != model:
-                    result = await connection.request("session/set_config_option", {
+                    result = await self._call(rpc, "session/set_config_option", {
                         "sessionId": self.session_id, "configId": option.get("id"), "value": model})
                     self._after_config(result, option, model)
             elif self.models.get("availableModels"):
                 ids = [str(item.get("modelId")) for item in self.models["availableModels"] if isinstance(item, dict)]
                 if model not in ids:
-                    raise AcpError(None, f"agy does not offer the model {model}; it offers {', '.join(ids) or 'none'}")
+                    raise AcpError(f"agy does not offer the model {model}; it offers {', '.join(ids) or 'none'}")
                 if self.models.get("currentModelId") != model:
-                    await connection.request("session/set_model", {"sessionId": self.session_id, "modelId": model})
+                    await self._call(rpc, "session/set_model", {"sessionId": self.session_id, "modelId": model})
                     self.models["currentModelId"] = model
             else:
-                raise AcpError(None, "agy does not let a client choose its model")
+                raise AcpError("agy does not let a client choose its model")
         if effort:
             option = self._option("thought_level")
             if option is None:
@@ -528,9 +461,9 @@ class AcpAdapter:
             values = [str(item.get("value")) for item in _options(option)]
             value = effort if effort in values else next((alias for alias in EFFORT_ALIASES.get(effort, ()) if alias in values), None)
             if value is None:
-                raise AcpError(None, f"agy does not offer the effort {effort}; it offers {', '.join(values) or 'none'}")
+                raise AcpError(f"agy does not offer the effort {effort}; it offers {', '.join(values) or 'none'}")
             if option.get("currentValue") != value:
-                result = await connection.request("session/set_config_option", {
+                result = await self._call(rpc, "session/set_config_option", {
                     "sessionId": self.session_id, "configId": option.get("id"), "value": value})
                 self._after_config(result, option, value)
 
@@ -566,7 +499,7 @@ class AcpAdapter:
             self._pump()
 
     async def _prompt(self, blocks: list[PromptBlock]) -> None:
-        connection = self._require_connection()
+        rpc = self._require_rpc()
         self._turn_count += 1
         self._turn_id = f"{self.session_id}:{self._turn_count}"
         self._block = None
@@ -575,14 +508,14 @@ class AcpAdapter:
         self._tools_finished.clear()
         self._emit(TurnStarted(self._turn_id))
         try:
-            result = await connection.request("session/prompt", {"sessionId": self.session_id, "prompt": self._content(blocks)}, None)
-        except AcpError as exc:
+            result = await self._call(rpc, "session/prompt", {"sessionId": self.session_id, "prompt": self._content(blocks)}, None)
+        except JsonRpcClosed:
+            self._gone()
+            return
+        except JsonRpcError as exc:
             self._end_open(cancelled=True)
             self._fail_from(exc, "Antigravity could not answer")
             return
-        except ConnectionError:
-            self._end_open(cancelled=True)
-            return  # the reader has already said that agy is gone
         reason = STOP_REASONS.get(str(result.get("stopReason") or "end_turn"), "end_turn")
         self._end_open(cancelled=reason == "cancelled")
         usage = result.get("usage")
@@ -599,19 +532,20 @@ class AcpAdapter:
     async def _compact(self) -> None:
         """`agy` compacts on the `/compact` command, sent as a prompt. Its reply is the summary, not a
         turn of the conversation, so nothing from it reaches the transcript as text."""
-        connection = self._require_connection()
+        rpc = self._require_rpc()
         self._compacting = True
         self._compaction_text = []
         self._emit(CompactionStarted())
         try:
-            await connection.request("session/prompt", {"sessionId": self.session_id, "prompt": [{"type": "text", "text": "/compact"}]}, None)
-        except AcpError as exc:
+            await self._call(rpc, "session/prompt", {"sessionId": self.session_id, "prompt": [{"type": "text", "text": "/compact"}]}, None)
+        except JsonRpcClosed:
+            self._gone()
+            return
+        except JsonRpcError as exc:
             if signed_out(str(exc), exc.code):
                 self._fail_from(exc, "Antigravity could not compact")
                 return
             logger.warning("agy could not compact: %s", exc)
-        except ConnectionError:
-            return
         finally:
             self._compacting = False
         self._emit(CompactionCompleted("".join(self._compaction_text).strip()))
@@ -619,13 +553,16 @@ class AcpAdapter:
     async def _interrupt(self) -> None:
         """Ask `agy` to stop the running prompt. ACP says the client answers every permission request
         still open as `cancelled` once it has cancelled; the prompt then ends with `cancelled`."""
-        for ident, task in list(self._permissions.items()):
-            task.cancel()
-            await self._require_connection().respond(ident, {"outcome": {"outcome": "cancelled"}})
-        self._permissions.clear()
-        if self._busy() and self._connection is not None:
+        self._withdraw()
+        if self._busy() and self._rpc is not None:
             with contextlib.suppress(ConnectionError, OSError):
-                await self._connection.notify("session/cancel", {"sessionId": self.session_id})
+                await self._rpc.notify("session/cancel", {"sessionId": self.session_id})
+
+    def _withdraw(self) -> None:
+        """Take back every question still put to the operator; each is then answered `cancelled`."""
+        for withdrawal in list(self._withdrawals):
+            if not withdrawal.done():
+                withdrawal.set_result(None)
 
     def _content(self, blocks: list[PromptBlock]) -> list[dict[str, Any]]:
         content: list[dict[str, Any]] = []
@@ -667,61 +604,31 @@ class AcpAdapter:
 
     # What agy sends.
 
-    async def _read(self) -> None:
-        process = self._process
-        connection = self._connection
-        assert process is not None and process.stdout is not None and connection is not None
-        try:
-            while line := await process.stdout.readline():
-                try:
-                    message = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(message, dict):
-                    continue
-                if "method" in message and "id" in message:
-                    self._on_request(message)
-                elif "method" in message:
-                    if message["method"] == "session/update":
-                        self._on_update(message.get("params") or {})
-                elif "id" in message:
-                    connection.resolve(message)
-        except (ConnectionError, ValueError) as exc:
-            logger.warning("agy's output could not be read: %s", exc)
-        await process.wait()
-        if self._stderr_task is not None:
-            # The last words on stderr are usually the reason; let them arrive before quoting them.
-            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(self._stderr_task), 1.0)
-        connection.abandon("agy exited")
-        if self._closing:
+    async def _watch_exit(self, rpc: StdioJsonRpc) -> None:
+        await rpc.closed.wait()
+        if not self._closing:
+            self._gone()
+
+    def _gone(self) -> None:
+        """agy's process ended: close what the turn left open and say why, in agy's own last words."""
+        if self._closing or self._rpc is None:
             return
-        tail = "\n".join(self._stderr).strip()
-        message = f"Antigravity stopped (exit {process.returncode})" + (f": {tail[-600:]}" if tail else "")
+        reason = self._rpc.close_reason or "agy exited"
         self._end_open(cancelled=True)
-        self._fail(message, LOGIN_HINT if signed_out(tail) else None)
+        self._fail(f"Antigravity stopped: {reason[-800:]}", LOGIN_HINT if signed_out(reason) else None)
 
-    async def _read_stderr(self) -> None:
-        process = self._process
-        assert process is not None and process.stderr is not None
-        while line := await process.stderr.readline():
-            self._stderr.append(line.decode("utf-8", "replace").rstrip())
+    def _on_notification(self, method: str, params: dict[str, Any]) -> None:
+        if method == "session/update":
+            self._on_update(params)
 
-    def _on_request(self, message: dict[str, Any]) -> None:
-        method = message.get("method")
-        ident = message.get("id")
-        params = message.get("params") or {}
+    async def _on_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "session/request_permission":
-            task = asyncio.create_task(self._permission(ident, params))
-            self._permissions[ident] = task
-            task.add_done_callback(lambda _: self._permissions.pop(ident, None))
-            return
+            return {"outcome": await self._permission(params)}
         # The client advertised neither file system nor terminal access, so agy has no business
         # asking for them; anything else is a request this client does not know.
-        asyncio.create_task(self._require_connection().respond(ident, error={"code": -32601, "message": f"{method} is not offered by this client"}))
+        raise JsonRpcError(-32601, f"{method} is not offered by this client")
 
-    async def _permission(self, ident: Any, params: dict[str, Any]) -> None:
-        connection = self._require_connection()
+    async def _permission(self, params: dict[str, Any]) -> dict[str, Any]:
         tool = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
         options = [option for option in params.get("options") or [] if isinstance(option, dict)]
         call_id = str(tool.get("toolCallId") or "")
@@ -729,17 +636,15 @@ class AcpAdapter:
         if own_tool(merged) is not None:
             # agy asks before it calls any MCP tool. Daedalus's tools ask the operator themselves,
             # under the chat's policy, in the route the shim calls: asking here too would ask twice.
-            await connection.respond(ident, {"outcome": self._outcome(options, "allow_once")})
-            return
+            return self._outcome(options, "allow_once")
         if self._compacting or self._closing or self._host is None:
-            await connection.respond(ident, {"outcome": {"outcome": "cancelled"}})
-            return
+            return {"outcome": "cancelled"}
         if call_id:
             self._start_tool(call_id, force=True)
         kind = tool.get("kind")
         title = str(tool.get("title") or tool.get("name") or kind or "Antigravity asks to act")
         approval = NativeApproval(
-            request_id=f"acp-{ident}",
+            request_id=f"acp-{self.session_id}-{next(self._approval_ids)}",
             kind="exec" if kind == "execute" else "edit" if kind in ("edit", "delete", "move") else "permission",
             tool_name=str(tool.get("name") or kind or "tool"),
             title=title[:300],
@@ -748,14 +653,24 @@ class AcpAdapter:
                 ("locations", tool.get("locations")), ("content", tool.get("content")),
             ) if value is not None},
         )
+        # ACP wants a question the client cancelled answered `cancelled`, not left open or failed, so a
+        # cancel withdraws the question rather than cancelling the task that will answer it.
+        withdrawal: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._withdrawals.add(withdrawal)
+        asking = asyncio.ensure_future(self._host.approve(approval))
         try:
-            answer = await self._host.approve(approval)
-        except asyncio.CancelledError:
-            return  # cancel() or close() answered for us
+            await asyncio.wait({asking, withdrawal}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self._withdrawals.discard(withdrawal)
+        if not asking.done():
+            asking.cancel()
+            return {"outcome": "cancelled"}
+        try:
+            answer = asking.result()
         except Exception:
             logger.exception("the approval for agy's %s failed; refusing it", title)
             answer = ApprovalAnswer("deny")
-        await connection.respond(ident, {"outcome": self._outcome(options, answer.decision)})
+        return self._outcome(options, answer.decision)
 
     @staticmethod
     def _outcome(options: list[dict[str, Any]], decision: str) -> dict[str, Any]:
@@ -880,7 +795,7 @@ class AcpAdapter:
             return True
         return False
 
-    def _fail_from(self, exc: AcpError, context: str) -> None:
+    def _fail_from(self, exc: JsonRpcError, context: str) -> None:
         text = str(exc)
         if signed_out(text, exc.code):
             self._fail(f"Antigravity is not signed in: {text}", LOGIN_HINT)
@@ -891,10 +806,10 @@ class AcpAdapter:
             return
         self._fail(f"{context}: {text}")
 
-    def _require_connection(self) -> _Connection:
-        if self._connection is None:
-            raise ConnectionError("agy is not running")
-        return self._connection
+    def _require_rpc(self) -> StdioJsonRpc:
+        if self._rpc is None:
+            raise JsonRpcClosed("agy is not running")
+        return self._rpc
 
 
 def describe_tool(update: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
