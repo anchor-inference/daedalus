@@ -1,11 +1,16 @@
 """Exports of an artifact and the agent's look at one: what the app's download and the agent's tools
 share.
 
-Formats: ``png`` (an artboard or a page, at scale 1 or 2; ``whole_canvas`` lays a design's page out
-as the canvas does), ``pdf`` (Chromium's vector print, one page per artboard, merged), ``svg``
-(vector, by dom-to-svg inside the page), ``html`` (one self-contained file) and ``zip`` (the source
-as a hand-off bundle). Several artboards in a picture format come as a zip of one file each; a PDF
-merges them in order instead.
+Formats: ``png`` (an artboard or a page, at scale 1 or 2), ``pdf`` (Chromium's vector print, one
+page per artboard, merged), ``svg`` (vector, by dom-to-svg inside the page), ``html`` (one
+self-contained file) and ``zip`` (the source as a hand-off bundle). Several artboards in a picture
+format come as a zip of one file each; a PDF merges them in order instead.
+
+``whole_canvas`` is a page of a design's canvas as the app draws it, artboards and everything
+around them, in png, pdf or svg; ``select`` narrows it to the artboards and elements named. The
+app's own build draws it: the renderer loads the build's read-only canvas page, hands it
+``canvas.json`` as stored, and takes the picture, so an export cannot drift from the canvas the
+operator sees, and a new kind of element needs nothing here.
 
 A render always reads one version: the one asked for, or the live one at the moment the export
 starts, pinned in the signed address so a write landing mid-export cannot mix two versions into one
@@ -17,11 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
+import math
 import re
 import time
 import zipfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -37,6 +45,9 @@ ADDRESS_SECONDS = 900
 EXPORT_SECONDS = 300.0
 TARGETS_MAX = 60
 """Boards in one render: a design with more is exported a page or a few boards at a time."""
+THEMES = ("dark", "light")
+APP_PREFIX = "/app/"
+"""Where the app's build expects to be served from: its pages name their assets under it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +59,10 @@ class Request:
     paper: str | None = None
     whole_canvas: bool = False
     page: str | None = None
+    select: list[str] | None = None
+    """Artboard files and element ids: the canvas is drawn with only these, cut to their box."""
+    theme: str = "dark"
+    """The canvas's own colours around the artboards, as the app has them: ``dark`` or ``light``."""
 
 
 @dataclass(slots=True)
@@ -70,12 +85,18 @@ class Checked:
 
 class Exporter:
     """Exports and checks over one installation's store, signer and door. ``renderer`` makes the
-    browser; tests hand in a fake."""
+    browser; tests hand in a fake. ``dist`` is the app's build, which holds the canvas renderer:
+    ``miniapp/dist`` of the installation unless another is given."""
 
-    def __init__(self, manager: Any, renderer: Callable[[], Any] = render.Renderer) -> None:
+    def __init__(self, manager: Any, renderer: Callable[[], Any] = render.Renderer, dist: Path | None = None) -> None:
         self.manager = manager
         self.renderer = renderer
+        self._dist = dist
         self.lock = asyncio.Lock()
+
+    @property
+    def dist(self) -> Path:
+        return self._dist if self._dist is not None else Path(self.manager.settings.bot_repo_dir) / "miniapp" / "dist"
 
     @property
     def store(self) -> ArtifactStore:
@@ -91,19 +112,32 @@ class Exporter:
             raise ExportError("the artifact has no files yet, so there is nothing to export")
         return artifact, await self.store.version(artifact_id, n)
 
-    async def _index(self, artifact: dict[str, Any], n: int, files: set[str]) -> dict[str, Any] | None:
+    async def _stored_index(self, artifact: dict[str, Any], n: int, files: set[str]) -> bytes | None:
         if artifact["type"] != "design" or artifact_types.INDEX not in files:
             return None
         found = await self.store.read(artifact["id"], artifact_types.INDEX, n)
+        return found[0] if found else None
+
+    @staticmethod
+    def _checked(stored: bytes | None) -> dict[str, Any] | None:
         try:
-            return artifact_types.check_index(found[0]) if found else None
+            return artifact_types.check_index(stored) if stored is not None else None
         except artifact_types.TypeRuleError as exc:
             raise ExportError(str(exc)) from None
 
+    def _canvas_renderer(self) -> str:
+        try:
+            return (self.dist / bundle.RENDER_PAGE).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise ExportError(
+                f"the app's build has no canvas renderer ({bundle.RENDER_PAGE}), which draws the whole canvas: build the app again "
+                "(npm run build in miniapp/); the artboards can still be exported one by one"
+            ) from None
+
     async def _base(self, artifact_id: str, n: int) -> tuple[str, str]:
         """The door's origin and a signed address of version ``n`` on it. The address names the
-        door's own origin as the page allowed to frame it, which is where the composition page is
-        served from."""
+        door's own origin as the page allowed to frame it, which is where the canvas renderer is
+        answered from."""
         origin = render.door_origin(self.manager.settings)
         address = serving.Address(artifact_id, n, int(time.time()) + ADDRESS_SECONDS, origin)
         token = await serving.signer_for(self.manager).sign(address)
@@ -114,18 +148,39 @@ class Exporter:
             raise ExportError(f"format is one of {', '.join(FORMATS)}")
         if request.paper is not None and request.paper not in render.PAPER:
             raise ExportError(f"paper is one of {', '.join(render.PAPER)}")
+        if request.theme not in THEMES:
+            raise ExportError(f"theme is {' or '.join(THEMES)}")
         artifact, version = await self._pinned(artifact_id, request.version)
         n = version["n"]
         files = {file["path"] for file in version["files"]}
-        index = await self._index(artifact, n, files)
+        stored = await self._stored_index(artifact, n, files)
+        index = self._checked(stored)
         if request.format == "zip":
             return await self._zip(artifact, n, version)
-        if request.whole_canvas:
-            if request.format != "png":
-                raise ExportError("the whole canvas is exported as png")
-            if index is None:
+        select = list(dict.fromkeys(request.select)) if request.select else None
+        if request.whole_canvas or select:
+            if request.format not in RENDERED:
+                raise ExportError(f"the whole canvas is exported as {', '.join(RENDERED[:-1])} or {RENDERED[-1]}; html is one file for each artboard")
+            if stored is None:
                 raise ExportError("only a design has a canvas; export a page as png without whole_canvas")
-            return await self._rendered(lambda renderer, origin, base: self._canvas(renderer, origin, base, artifact, n, index, files, request), artifact_id, n)
+            # The stored file itself, not what the type's check made of it: the renderer is handed
+            # the canvas the app draws, with every key the app knows and this code does not.
+            canvas = json.loads(stored)
+            if not isinstance(canvas, dict):
+                raise ExportError(f"{artifact_types.INDEX} is a JSON object")
+            sheets, notes = bundle.canvas_sheets(canvas, files, request.page, select)
+            if request.format == "svg":
+                # Each artboard of an SVG is a load of its own, so it has the limit of an export of artboards.
+                for page, only in sheets:
+                    drawn = only if only is not None else bundle.canvas_items(canvas, page["id"], files)
+                    boards = sum(1 for item in drawn if item in files)
+                    if boards > TARGETS_MAX:
+                        raise ExportError(f"{boards} artboards are more than one SVG of the canvas takes ({TARGETS_MAX}); export a selection of them")
+            template = self._canvas_renderer()
+            return await self._rendered(
+                lambda renderer, origin, base: self._canvas(renderer, origin, base, artifact, n, canvas, files, sheets, notes, template, request, select),
+                artifact_id, n,
+            )
         chosen = bundle.targets(artifact["type"], index, files, request.paths)
         if len(chosen) > TARGETS_MAX:
             raise ExportError(f"{len(chosen)} boards are more than one export takes ({TARGETS_MAX}); name some with paths")
@@ -169,36 +224,73 @@ class Exporter:
             return self._named(artifact, n, "pdf", merged, notes, part=_part(artifact, outputs[0][0]) if len(outputs) == 1 else "")
         return self._one_or_zip(artifact, n, kind, outputs, notes)
 
-    async def _canvas(self, renderer: Any, origin: str, base: str, artifact: dict[str, Any], n: int,
-                      index: dict[str, Any], files: set[str], request: Request) -> Exported:
-        pages = bundle.canvas_pages(index)
-        if request.page is not None:
-            pages = [page for page in pages if page["id"] == request.page]
-            if not pages:
-                raise ExportError(f"the canvas has no page {request.page!r}")
-        notes: list[str] = []
+    async def _canvas(self, renderer: Any, origin: str, base: str, artifact: dict[str, Any], n: int, canvas: dict[str, Any], files: set[str],
+                      sheets: list[tuple[dict[str, str], list[str] | None]], notes: list[str], template: str, request: Request,
+                      select: list[str] | None) -> Exported:
+        """Each sheet drawn by the app's canvas renderer, loaded at the door's origin so that the
+        artboards' ``frame-ancestors`` accepts it as the page that frames them. The route answers
+        the renderer and its assets from the build on disk; nothing of it is at the door itself."""
+        kind = request.format
+        url = f"{origin}{APP_PREFIX}{bundle.RENDER_PAGE}"
+        renderer.mount(f"{origin}{APP_PREFIX}", self.dist)
+        pages = 1 if request.page is not None else len(bundle.canvas_pages(canvas))
+        notes = list(notes)
         outputs: list[tuple[str, bytes]] = []
-        for number, page in enumerate(pages):
-            try:
-                laid = bundle.composition(index, base, page["id"], files)
-            except ExportError:
-                if len(pages) > 1:
-                    notes.append(f"the canvas page {page['name']!r} is empty and was left out")
-                    continue
-                raise
-            scale = render.fit_scale(laid.width, laid.height, request.scale)
-            if scale < request.scale:
-                notes.append(f"the canvas{' page ' + repr(page['name']) if page['name'] else ''} was drawn at scale {scale:g}, the most a picture of its size can take")
-            url = f"{origin}/__export/canvas-{number}.html"
-            renderer.serve(url, laid.html)
-            data, look = await renderer.composed(url, laid.width, laid.height, scale)
+        for page, only in sheets:
+            label = "the canvas" if only is None else "the selection"
+            if pages > 1 and page["name"]:
+                label += f" {'page' if only is None else 'on page'} {page['name']!r}"
+            payload = {"canvas": canvas, "base": base, "files": sorted(files), "page": page["id"], "only": only, "theme": request.theme}
+            renderer.serve(url, bundle.render_page(template, payload))
+            if kind == "png":
+                data, look = await renderer.canvas_png(url, label, request.scale)
+            elif kind == "pdf":
+                data, look = await renderer.canvas_pdf(url, label)
+            else:
+                data, look = await renderer.canvas_svg(url, label)
+                data, more = await self._canvas_svg(renderer, base, artifact, n, canvas, files, data, look)
+                notes.extend(more)
             notes.extend(look.notes)
             outputs.append((page["name"] or "canvas", data))
-        if not outputs:
-            raise ExportError("every page of the canvas is empty")
+        part = "selection" if select else "" if pages == 1 else outputs[0][0]
+        if kind == "pdf":
+            # A canvas page is not a file a link could jump to, so a link to an artboard is dropped
+            # with the rest of the signed addresses.
+            return self._named(artifact, n, "pdf", _merged([(None, data) for _, data in outputs], base), notes, part=part if len(outputs) == 1 else "")
         if len(outputs) == 1:
-            return self._named(artifact, n, "png", outputs[0][1], notes, part="" if len(pages) == 1 else outputs[0][0])
-        return self._named(artifact, n, "zip", _zipped([(f"{name}.png", data) for name, data in outputs]), notes)
+            return self._named(artifact, n, kind, outputs[0][1], notes, part=part)
+        return self._named(artifact, n, "zip", _zipped([(f"{name}.{kind}", data) for name, data in outputs]), notes)
+
+    async def _canvas_svg(self, renderer: Any, base: str, artifact: dict[str, Any], n: int, canvas: dict[str, Any], files: set[str],
+                          drawn: bytes, look: render.Look) -> tuple[bytes, list[str]]:
+        """The canvas's SVG made whole: each artboard the renderer framed is drawn on its own, as
+        an export of that artboard is, and nested where the renderer says its frame is. Only an
+        artboard of this version at a box of plain numbers is taken from the page's word."""
+        readers = self._readers(artifact["id"], n)
+        outer, notes = await bundle.localise_svg(drawn.decode("utf-8"), base, *readers)
+        boards = canvas.get("boards") if isinstance(canvas.get("boards"), dict) else {}
+        nested: list[bundle.Nested] = []
+        framed = look.report.get("boards")
+        for frame in (framed if isinstance(framed, list) else [])[:TARGETS_MAX]:
+            path = frame.get("path") if isinstance(frame, dict) else None
+            board = boards.get(path) if isinstance(path, str) and path in files else None
+            if not isinstance(board, dict):
+                continue
+            try:
+                x, y, wide, tall = (float(frame[key]) for key in ("x", "y", "w", "h"))
+                width, height = int(board["w"]), int(board["h"])
+                radius = float(board.get("radius") or 0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not all(math.isfinite(value) for value in (x, y, wide, tall, radius)) or min(wide, tall, width, height) <= 0:
+                continue
+            data, each = await renderer.svg(f"{base}{quote(path)}?dae-capture", path, width, height, fixed=True)
+            text, more = await bundle.localise_svg(data.decode("utf-8"), base, *readers)
+            notes.extend(each.notes)
+            notes.extend(more)
+            nested.append(bundle.Nested(path, str(frame.get("id") or ""), x, y, wide, tall, (width, height), radius, text))
+        text, more = bundle.nest_svg(outer, nested)
+        return bundle.without_address(text, base).encode("utf-8"), notes + more
 
     def _readers(self, aid: str, n: int) -> tuple[bundle.Fetch, bundle.Asset]:
         store = self.store
@@ -255,7 +347,7 @@ class Exporter:
         artifact, version = await self._pinned(artifact_id, None)
         n = version["n"]
         files = {file["path"] for file in version["files"]}
-        chosen = bundle.targets(artifact["type"], await self._index(artifact, n, files), files, paths)
+        chosen = bundle.targets(artifact["type"], self._checked(await self._stored_index(artifact, n, files)), files, paths)
         if len(chosen) > TARGETS_MAX:
             raise ExportError(f"{len(chosen)} boards are more than one check takes ({TARGETS_MAX}); name some with paths")
 
@@ -290,8 +382,9 @@ def _zipped(entries: list[tuple[str, bytes]]) -> bytes:
     return buffer.getvalue()
 
 
-def _merged(documents: list[tuple[str, bytes]], base: str) -> bytes:
-    """The boards' PDFs as one, in the order given. Chromium writes a link as the absolute address
+def _merged(documents: list[tuple[str | None, bytes]], base: str) -> bytes:
+    """The PDFs as one, in the order given, each with the artboard it shows or None for one that
+    shows no single artboard (a page of the canvas). Chromium writes a link as the absolute address
     the page was loaded from, the signed door address: a credential, and dead a quarter of an hour
     later. A link to a board in this PDF becomes a jump to its page, as the prototype would play it;
     any other link into the artifact is dropped. Links to other sites stay."""
@@ -301,7 +394,8 @@ def _merged(documents: list[tuple[str, bytes]], base: str) -> bytes:
     writer = PdfWriter()
     first: dict[str, int] = {}
     for path, document in documents:
-        first.setdefault(path, len(writer.pages))
+        if path is not None:
+            first.setdefault(path, len(writer.pages))
         writer.append(io.BytesIO(document))
     for page in writer.pages:
         annotations = page.get("/Annots")

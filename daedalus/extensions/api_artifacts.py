@@ -96,6 +96,8 @@ class ExportBody(BaseModel):
     paper: Literal["a4", "letter", "A4", "Letter"] | None = None
     whole_canvas: bool = False
     page: str | None = Field(default=None, max_length=200)
+    select: list[str] | None = Field(default=None, max_length=200)
+    theme: Literal["dark", "light"] = "dark"
 
 
 def refused(exc: Exception) -> Exception:
@@ -290,10 +292,15 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     @api.post("/api/artifacts/{artifact_id}/export")
     async def artifact_export_file(artifact_id: str, body: ExportBody, _: dict[str, Any] = Depends(auth)) -> Response:
         """The artifact as a file to save: ``{format, version?, paths?, scale?, paper?, whole_canvas?,
-        page?}``. Answered as an attachment under a readable name; what the export could not carry
-        along (a missing file, a scale lowered to fit) is in ``X-Export-Notes`` as a JSON list."""
+        page?, select?, theme?}``. ``select`` names artboards and canvas elements and is the canvas
+        with only those, in the ``theme`` the app shows it in. Answered as an attachment under a
+        readable name; what the export could not carry along (a missing file, a scale lowered to
+        fit) is in ``X-Export-Notes`` as a JSON list."""
+        # A name in ``select`` is an artboard's path or an element's id; neither is longer than a file path.
+        if any(len(name) > 260 for name in body.select or []):
+            raise HTTPException(422, "select names artboards and elements, each at most 260 characters")
         request = artifact_export.Request(body.format, body.version, body.paths, body.scale, body.paper.lower() if body.paper else None,
-                                          body.whole_canvas, body.page)
+                                          body.whole_canvas, body.page, select=body.select, theme=body.theme)
         try:
             made = await artifact_export.exporter_for(app.manager).export(artifact_id, request)
         except NotFound as exc:

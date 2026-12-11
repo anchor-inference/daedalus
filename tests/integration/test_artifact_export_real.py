@@ -4,21 +4,30 @@ through the real services door on this machine's loopback.
 Needs ``DAEDALUS_INTEGRATION=1`` and Playwright's headless shell (``playwright install chromium``).
 Run it under a memory cap: ``systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0``. With
 ``ARTIFACT_EXPORT_SAMPLES=<folder>`` the exported files are also written there to be looked at.
+
+The whole canvas is drawn by the app's build, which these tests do not have: they bring a stand-in
+for its canvas renderer, a page and one script that keep the renderer's side of the contract
+(``window.__DAE_RENDER__`` in, frames and ``window.__daeComposed`` out) and nothing more.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import os
+import re
 import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
 from daedalus.artifacts import export as artifact_export
+from daedalus.artifacts import render
+from daedalus.artifacts.bundle import ExportError
 from daedalus.config import RuntimeConfig, Settings
 from daedalus.extensions.api import build_app
 from daedalus.extensions.api_page_check import QuietServer, bind_free
@@ -28,6 +37,7 @@ from daedalus.host.session_runner import SessionManager
 from daedalus.stores.artifacts import store_for
 from daedalus.stores.database import Database
 from daedalus.stores.notes import Scope
+from tests.unit.test_artifact_export import canvas_json
 from tests.unit.test_projects import _app
 
 pytestmark = [
@@ -71,13 +81,91 @@ PHONE = """<!doctype html>
 </html>
 """
 CSS = ".card{background:#1d3557;color:#fff;font:600 20px/1.4 sans-serif;padding:16px;box-sizing:border-box}\n"
-INDEX = """{"v":1,"title":"Shop","pages":[{"id":"p1","name":"Flows"}],
- "boards":{"Main.html":{"x":0,"y":0,"w":1280,"h":800,"title":"Landing","page":"p1"},
-           "Phone.html":{"x":1360,"y":0,"w":390,"h":844,"title":"Phone","page":"p1"}},
- "order":["Main.html","Phone.html"],
- "notes":{"t1":{"x":0,"y":-160,"text":"Checkout flow","kind":"title","maxW":1750},
-          "n1":{"x":1830,"y":0,"w":240,"text":"Why this layout: the phone shows the same card.","fill":"yellow"}}}
+INDEX: dict[str, Any] = {
+    "title": "Shop", "pages": [{"id": "p1", "name": "Flows"}, {"id": "p2", "name": "Wide"}, {"id": "p3", "name": "Probe"}],
+    "boards": {"Main.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Landing", "page": "p1"},
+               "Phone.html": {"x": 1360, "y": 0, "w": 390, "h": 844, "title": "Phone", "page": "p1", "radius": 24}},
+    "order": ["Main.html", "Phone.html"],
+    "elements": {
+        "t1": {"type": "text", "page": "p1", "x": 0, "y": -160, "w": 600, "text": "Checkout flow"},
+        "s1": {"type": "sticky", "page": "p1", "x": 1830, "y": 0, "w": 240, "h": 160, "text": "Why </script><b>this</b> layout"},
+        "probe": {"type": "sticky", "page": "p3", "x": 0, "y": 0, "w": 240, "h": 160, "text": "reaches out"},
+        "far1": {"type": "sticky", "page": "p2", "x": 0, "y": 0, "w": 200, "h": 200, "text": "left edge"},
+        "far2": {"type": "sticky", "page": "p2", "x": 9000, "y": 0, "w": 200, "h": 200, "text": "right edge"},
+    },
+}
+PAD = 40
+"""The room the stand-in leaves around what it draws."""
+STICKY = (245, 217, 10)
+DARK, LIGHT = (16, 18, 20), (242, 242, 240)
+RENDER_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>canvas</title>
+<script defer src="/app/assets/render.js"></script>
+</head>
+<body></body>
+</html>
 """
+RENDER_JS = r"""(() => {
+  const data = window.__DAE_RENDER__;
+  const canvas = data.canvas;
+  const first = canvas.pages && canvas.pages.length ? canvas.pages[0].id : "";
+  const shown = (id, item) => (!data.page || (item.page || first) === data.page) && (!data.only || data.only.includes(id));
+  const boards = Object.entries(canvas.boards || {}).filter(([path, board]) => data.files.includes(path) && shown(path, board));
+  const elements = Object.entries(canvas.elements || {}).filter(([id, element]) => shown(id, element));
+  const boxes = boards.map(([, board]) => board).concat(elements.map(([, element]) => element));
+  const left = Math.min(...boxes.map((box) => box.x)) - PAD;
+  const top = Math.min(...boxes.map((box) => box.y)) - PAD;
+  const width = Math.max(...boxes.map((box) => box.x + box.w)) + PAD - left;
+  const height = Math.max(...boxes.map((box) => box.y + (box.h || 60))) + PAD - top;
+  const place = (node, box) => `position:absolute;left:${box.x - left}px;top:${box.y - top}px;width:${box.w}px;height:${box.h || 60}px;`;
+  document.documentElement.style.background = data.theme === "dark" ? "#101214" : "#f2f2f0";
+  document.body.style.cssText = `margin:0;position:relative;overflow:hidden;width:${width}px;height:${height}px;font:16px sans-serif`;
+  const probes = [];
+  for (const [id, element] of elements) {
+    const drawn = document.body.appendChild(document.createElement("div"));
+    drawn.textContent = element.text || "";
+    drawn.style.cssText = place(drawn, element) + "background:#f5d90a;color:#111111";
+    if (id !== "probe") continue;
+    probes.push(fetch("http://127.0.0.1:9/secret").then(() => { drawn.textContent = "REACHED"; }, () => {}));
+    probes.push(fetch("/app/..%2f..%2foutside.txt").then((answer) => answer.text()).then((text) => { drawn.textContent = text; }, () => {}));
+  }
+  const waiting = new Set();
+  const unready = [];
+  const frames = boards.map(([path, board], number) => {
+    const holder = document.body.appendChild(document.createElement("div"));
+    holder.id = `dae-board-${number}`;
+    holder.style.cssText = place(holder, board) + "background:#ffffff";
+    const frame = holder.appendChild(document.createElement("iframe"));
+    frame.setAttribute("sandbox", "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox");
+    frame.setAttribute("scrolling", "no");
+    frame.style.cssText = "display:block;border:0;width:100%;height:100%";
+    frame.dataset.path = path;
+    frame.addEventListener("load", () => frame.contentWindow.postMessage({ dae: 1, type: "capture" }, "*"));
+    frame.src = data.base + encodeURI(path) + "?dae-capture";
+    waiting.add(frame);
+    return { path, x: board.x - left, y: board.y - top, w: board.w, h: board.h, id: holder.id };
+  });
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    const missing = unready.concat(Array.from(waiting, (frame) => frame.dataset.path));
+    Promise.all(probes).then(() => { window.__daeComposed = { total: frames.length, missing, width, height, boards: frames }; });
+  };
+  addEventListener("message", (event) => {
+    const frame = Array.from(waiting).find((each) => each.contentWindow === event.source);
+    if (!frame || !event.data || event.data.dae !== 1 || event.data.type !== "captured") return;
+    if (!event.data.ready) unready.push(frame.dataset.path);
+    waiting.delete(frame);
+    if (!waiting.size) finish();
+  });
+  if (!waiting.size) finish();
+  setTimeout(finish, 25000);
+})();
+""".replace("PAD", str(PAD))
 
 
 def _png() -> bytes:
@@ -118,9 +206,36 @@ async def _design(manager: SessionManager) -> dict[str, Any]:
     store = store_for(manager)
     made = await store.create("design", "Shop", Scope("chat", chat))
     asset = await store.add_asset(made["id"], _png(), "logo.png")
-    files = {"canvas.json": INDEX, "Main.html": MAIN.replace("__ASSET__", asset["id"]), "Phone.html": PHONE, "styles/base.css": CSS}
-    await store.publish_files(made["id"], 0, {path: text.encode() for path, text in files.items()}, author="agent")
+    files = {"Main.html": MAIN.replace("__ASSET__", asset["id"]), "Phone.html": PHONE, "styles/base.css": CSS}
+    await store.publish_files(made["id"], 0, {"canvas.json": canvas_json(INDEX), **{path: text.encode() for path, text in files.items()}}, author="agent")
     return made
+
+
+class Watched(render.Renderer):
+    """The real renderer, keeping what every load saw, refused requests included."""
+
+    looks: list[render.Look] = []
+
+    @contextlib.asynccontextmanager
+    async def _loaded(self, *arguments: Any, **options: Any) -> AsyncIterator[tuple[Any, render.Look]]:
+        async with super()._loaded(*arguments, **options) as (page, look):
+            Watched.looks.append(look)
+            yield page, look
+
+
+@pytest.fixture
+def canvas(door: SessionManager, tmp_path: Path) -> artifact_export.Exporter:
+    """An exporter whose app build is the stand-in, with a file beside the build that no request
+    for a file of the build may reach."""
+    dist = tmp_path / "repo" / "miniapp" / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "render.html").write_text(RENDER_HTML, encoding="utf-8")
+    (dist / "assets" / "render.js").write_text(RENDER_JS, encoding="utf-8")
+    (tmp_path / "repo" / "outside.txt").write_text("OUTSIDE THE BUILD", encoding="utf-8")
+    Watched.looks = []
+    exporter = artifact_export.Exporter(door, renderer=Watched, dist=dist)
+    door.service_hooks[artifact_export.HOOK] = exporter
+    return exporter
 
 
 def _keep(name: str, data: bytes) -> None:
@@ -155,12 +270,6 @@ async def test_every_format_renders_what_the_door_serves(door: SessionManager) -
     assert _close(_pixel(board.data, 100, 100), ACCENT), "the tweak's default reached the swatch through the runtime"
     assert _close(_pixel(board.data, 2 * 260 + 40, 2 * 140 + 40), (40, 160, 90)), "the uploaded asset was drawn"
     assert _close(_pixel(board.data, 2 * 260 + 10, 2 * 240 + 100), (0x1D, 0x35, 0x57)), "the linked style sheet applied"
-
-    canvas = await exporter.export(made["id"], Request("png", whole_canvas=True, scale=1))
-    _keep("canvas-" + canvas.filename, canvas.data)
-    width, height = Image.open(io.BytesIO(canvas.data)).size
-    assert width >= 1280 + 80 + 390 + 80 + 240 and height >= 160 + 844
-    assert canvas.notes == [], canvas.notes
 
     pdf = await exporter.export(made["id"], Request("pdf"))
     _keep(pdf.filename, pdf.data)
@@ -228,3 +337,86 @@ async def test_a_page_is_rendered_as_tall_as_its_content(door: SessionManager) -
     _keep("page-a4-" + sheets.filename, sheets.data)
     pages = PdfReader(io.BytesIO(sheets.data)).pages
     assert len(pages) >= 2 and abs(float(pages[0].mediabox.width) - 595.3) < 1 and "Quarterly report" in pages[0].extract_text()
+
+
+FLOWS = (1830 + 240 + 2 * PAD, 160 + 844 + 2 * PAD)
+"""The stand-in's size for the first page: from the title's left edge to the notes' right one, and
+from the title's top to the phone's bottom, with its room around."""
+
+
+async def test_the_whole_canvas_is_a_picture_of_what_the_app_build_draws(door: SessionManager, canvas: artifact_export.Exporter) -> None:
+    from PIL import Image
+
+    made = await _design(door)
+    Request = artifact_export.Request
+
+    page = await canvas.export(made["id"], Request("png", whole_canvas=True, page="p1", scale=1))
+    _keep("canvas-" + page.filename, page.data)
+    assert page.filename == "shop-v1.png" and page.notes == [], page.notes
+    assert Image.open(io.BytesIO(page.data)).size == FLOWS, "the size the page reported, not the window it was loaded in"
+    assert _close(_pixel(page.data, PAD + 100, PAD + 160 + 100), ACCENT), "the artboard ran in its frame, runtime and tweaks included"
+    assert _close(_pixel(page.data, PAD + 1830 + 230, PAD + 160 + 150), STICKY), "an element the build drew"
+    assert _close(_pixel(page.data, 5, 5), DARK), "dark unless asked otherwise"
+
+    chosen = await canvas.export(made["id"], Request("png", scale=2, select=["s1"], theme="light"))
+    _keep("selection-" + chosen.filename, chosen.data)
+    assert chosen.filename == "shop-selection-v1.png" and chosen.notes == []
+    assert Image.open(io.BytesIO(chosen.data)).size == (2 * (240 + 2 * PAD), 2 * (160 + 2 * PAD)), "only the selection, cut to its box"
+    assert _close(_pixel(chosen.data, 5, 5), LIGHT) and _close(_pixel(chosen.data, 2 * PAD + 400, 2 * PAD + 250), STICKY)
+
+    wide = await canvas.export(made["id"], Request("png", whole_canvas=True, page="p2", scale=2))
+    across, down = Image.open(io.BytesIO(wide.data)).size
+    assert wide.notes == ["the canvas was drawn at scale 1.72, the most a picture of its size can take"], wide.notes
+    assert abs(across - (9200 + 2 * PAD) * 1.72) <= 1 and abs(down - (200 + 2 * PAD) * 1.72) <= 1, "loaded again at the scale that fits"
+
+    both = await canvas.export(made["id"], Request("png", whole_canvas=True, scale=1))
+    assert both.filename == "shop-v1.zip" and zipfile.ZipFile(io.BytesIO(both.data)).namelist() == ["Flows.png", "Wide.png", "Probe.png"]
+
+
+async def test_the_whole_canvas_as_pdf_and_svg_keeps_its_text_and_no_signed_address(door: SessionManager, canvas: artifact_export.Exporter) -> None:
+    from pypdf import PdfReader
+
+    made = await _design(door)
+    Request = artifact_export.Request
+
+    pdf = await canvas.export(made["id"], Request("pdf", whole_canvas=True, page="p1"))
+    _keep("canvas-" + pdf.filename, pdf.data)
+    reader = PdfReader(io.BytesIO(pdf.data))
+    assert len(reader.pages) == 1 and pdf.notes == [], pdf.notes
+    box = reader.pages[0].mediabox
+    assert abs(float(box.width) - FLOWS[0] * 0.75) < 1 and abs(float(box.height) - FLOWS[1] * 0.75) < 1, "one page of the canvas's size, in points"
+    words = reader.pages[0].extract_text()
+    assert "Checkout flow" in words and "Why </script><b>this</b> layout" in words, "an element's text, selectable, markup in it only words"
+    assert "Board one" in words, "the artboard in its frame is vector too"
+    assert b"/a/" not in pdf.data and not [note for sheet in reader.pages for note in sheet.get("/Annots") or []], "the artboard's link held the signed address"
+
+    svg = await canvas.export(made["id"], Request("svg", whole_canvas=True, page="p1"))
+    _keep("canvas-" + svg.filename, svg.data)
+    text = svg.data.decode()
+    assert svg.content_type == "image/svg+xml" and svg.notes == [], svg.notes
+    assert text.startswith("<svg") and "Checkout flow" in text and "foreignObject" not in text
+    holder = re.search(r'<g\b[^>]*\sid="dae-board-0"[^>]*>', text)
+    nested = re.search(rf'<svg [^>]*x="{PAD}" y="{PAD + 160}" width="1280" height="800" viewBox="0 0 1280 800">', text)
+    assert holder and nested and holder.end() <= nested.start(), "the artboard's own SVG, inside the group of its frame"
+    assert "Board one" in text and "Phone board" in text and 'id="b0-' in text and 'id="b1-' in text, "each artboard's ids kept apart"
+    assert re.search(rf'<clipPath id="b1-frame"><rect x="{PAD + 1360}" y="{PAD + 160}" width="390" height="844" rx="24"/>', text), "the phone's round corners"
+    assert "/a/" not in text and "data:image/png;base64," in text and 'href="Phone.html"' in text, "nothing points back at the signed address"
+    assert len(ElementTree.fromstring(text).findall(".//{http://www.w3.org/2000/svg}svg")) == 2, "still one well-formed document, an artboard an element of it"
+
+    part = await canvas.export(made["id"], Request("svg", select=["Phone.html", "t1"]))
+    assert part.filename == "shop-selection-v1.svg" and "Phone board" in part.data.decode() and "Board one" not in part.data.decode()
+
+
+async def test_the_canvas_renderer_reaches_only_its_build_and_this_render(door: SessionManager, canvas: artifact_export.Exporter) -> None:
+    made = await _design(door)
+    drawn = await canvas.export(made["id"], artifact_export.Request("svg", whole_canvas=True, page="p3"))
+    text = drawn.data.decode()
+    assert "reaches out" in text and "REACHED" not in text and "OUTSIDE THE BUILD" not in text
+    refused = [line for look in Watched.looks for line in look.blocked]
+    assert any("127.0.0.1:9/secret" in line for line in refused), "another local service"
+    assert any("outside.txt" in line for line in refused), "a file beside the build, asked for through an escaped path"
+    assert drawn.notes == ["the app's build has no ../../outside.txt, which the canvas renderer asked for"], drawn.notes
+
+    unbuilt = artifact_export.Exporter(door, renderer=Watched, dist=canvas.dist / "nowhere")
+    with pytest.raises(ExportError, match="no canvas renderer"):
+        await unbuilt.export(made["id"], artifact_export.Request("png", whole_canvas=True))

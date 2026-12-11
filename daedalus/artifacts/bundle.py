@@ -1,6 +1,6 @@
 """The parts of an export that need no browser: which files an export covers, the single-file HTML,
-the hand-off zip, the page that lays a design's artboards out as the canvas does, and the names a
-download is saved under.
+the hand-off zip, what the app's canvas renderer is told to draw and how its SVG takes the artboards
+in, and the names a download is saved under.
 
 Everything here works on bytes the caller already read from the store, so the same code serves the
 app's download and the agent's tool, and the tests need neither a database nor a browser.
@@ -12,7 +12,6 @@ import base64
 import html
 import io
 import json
-import math
 import posixpath
 import re
 import unicodedata
@@ -23,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, unquote
 
-from daedalus.artifacts.serving import RUNTIME_NAME, SANDBOX, place_first
+from daedalus.artifacts.serving import RUNTIME_NAME, place_first
 
 PAGE_SIZE = (1280, 800)
 """The window a page artifact is rendered in: a laptop's, the width the viewer most often has."""
@@ -466,23 +465,9 @@ def _readme(artifact: dict[str, Any], version: int, paths: list[str], assets: li
 
 # -- the whole canvas -------------------------------------------------------------------------------
 
-STRIP = 32
-"""Room above a board for its name, as the canvas draws it."""
-MARGIN = 80
-NOTE_FILLS = {
-    "gray": "#e7e7e4", "yellow": "#fdf0a6", "red": "#fbd3cf", "orange": "#fde0bd", "green": "#d4efcf",
-    "teal": "#c9ece8", "blue": "#d3e3fb", "purple": "#e3d8f8", "pink": "#f9d6e8",
-}
-TITLE_FONT = 44
-NOTE_FONT = 15
-
-
-@dataclass(frozen=True, slots=True)
-class Composition:
-    html: str
-    width: int
-    height: int
-    boards: int
+RENDER_PAGE = "render.html"
+"""The canvas renderer in the app's build: a page that draws a canvas it is handed and nothing else."""
+RENDER_GLOBAL = "__DAE_RENDER__"
 
 
 def canvas_pages(index: dict[str, Any]) -> list[dict[str, str]]:
@@ -492,120 +477,198 @@ def canvas_pages(index: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _on_page(item: dict[str, Any], page: str, first: str) -> bool:
-    """A board or note sits on the page it names; one that names none, or a page that does not exist,
-    sits on the first, which is where the canvas shows it too."""
+    """An artboard or element sits on the page it names; one that names none sits on the first,
+    which is where the canvas shows it too."""
     return page == "" or str(item.get("page") or first) == page
 
 
-def _note_box(note: dict[str, Any]) -> tuple[float, float]:
-    """A note's width and height as drawn, estimated: the canvas lays a note's text out itself, and
-    the composition must be sized before any layout runs. A note that comes out taller grows the
-    page, which the full-page screenshot takes in anyway."""
-    text = str(note.get("text") or "")
-    if note.get("kind") == "title":
-        width = float(note.get("maxW") or max(200, len(text) * TITLE_FONT * 0.6))
-        lines = max(1, math.ceil(len(text) * TITLE_FONT * 0.6 / max(width, 1)))
-        return width, lines * TITLE_FONT * 1.15
-    width = float(note.get("w") or 240)
-    per_line = max(1, int((width - 32) / (NOTE_FONT * 0.55)))
-    lines = sum(max(1, math.ceil(len(part) / per_line)) for part in text.split("\n"))
-    return width, lines * NOTE_FONT * 1.45 + 32
+def canvas_items(canvas: dict[str, Any], page: str, files: set[str]) -> list[str]:
+    """What one page of the canvas draws, by the names a selection uses: the artboards whose file
+    the version has (one without is left out rather than drawn as an error page), then the
+    elements. Read from ``canvas.json`` as stored, so a kind of element this code has never heard
+    of still counts as something on the page."""
+    first = canvas_pages(canvas)[0]["id"]
+    boards, elements = canvas.get("boards"), canvas.get("elements")
+    found = [name for name, board in (boards.items() if isinstance(boards, dict) else ())
+             if name in files and isinstance(board, dict) and _on_page(board, page, first)]
+    return found + [key for key, element in (elements.items() if isinstance(elements, dict) else ())
+                    if isinstance(element, dict) and _on_page(element, page, first)]
 
 
-def composition(index: dict[str, Any], base: str, page: str, paths: set[str]) -> Composition:
-    """A page that lays one canvas page out as the app draws it: each artboard an iframe of its own
-    file at its x and y, at its size, under a strip with its name, and the notes and titles where
-    the index puts them. ``base`` is the signed door address the frames load from; ``paths`` the
-    version's files, so a board without one is left out rather than drawn as an error page.
+def canvas_sheets(canvas: dict[str, Any], files: set[str], page: str | None,
+                  select: list[str] | None) -> tuple[list[tuple[dict[str, str], list[str] | None]], list[str]]:
+    """The pictures a whole-canvas export makes, each a page of the canvas and what of it to draw
+    (None for all of it), with notes on what was left out. ``page`` narrows it to one page;
+    ``select`` to the artboards and elements it names, on whichever pages they are.
 
-    When every frame has loaded, the page asks each to get ready for a capture (fonts, pictures,
-    the page's own ``daeReady``) and, once all have answered or the wait ran out, sets
-    ``window.__daeComposed`` for the renderer."""
-    first = canvas_pages(index)[0]["id"]
-    boards = [(name, index["boards"][name]) for name in board_order(index) if name in paths and _on_page(index["boards"][name], page, first)]
-    notes = [(key, note) for key, note in (index.get("notes") or {}).items() if isinstance(note, dict) and _on_page(note, page, first)]
-    if not boards and not notes:
-        raise ExportError("that page of the canvas has nothing on it to export")
-    boxes = [(float(b["x"]), float(b["y"]) - STRIP, float(b["x"]) + float(b["w"]), float(b["y"]) + float(b["h"])) for _, b in boards]
-    for _, note in notes:
-        width, height = _note_box(note)
-        boxes.append((float(note["x"]), float(note["y"]), float(note["x"]) + width, float(note["y"]) + height))
-    left, top = min(box[0] for box in boxes), min(box[1] for box in boxes)
-    right, bottom = max(box[2] for box in boxes), max(box[3] for box in boxes)
-    dx, dy = MARGIN - left, MARGIN - top
-    width, height = math.ceil(right - left + 2 * MARGIN), math.ceil(bottom - top + 2 * MARGIN)
+    Decided here, from the stored file, so that a page with nothing on it is refused in a sentence
+    before any browser starts."""
+    pages = canvas_pages(canvas)
+    if page is not None:
+        pages = [each for each in pages if each["id"] == page]
+        if not pages:
+            raise ExportError(f"the canvas has no page {page!r}")
+    wanted = None if select is None else set(select)
+    sheets: list[tuple[dict[str, str], list[str] | None]] = []
+    notes: list[str] = []
+    drawn: set[str] = set()
+    for each in pages:
+        items = canvas_items(canvas, each["id"], files)
+        if wanted is not None:
+            chosen = [item for item in items if item in wanted]
+            drawn.update(chosen)
+            if chosen:
+                sheets.append((each, chosen))
+        elif items:
+            sheets.append((each, None))
+        elif len(pages) > 1:
+            notes.append(f"the canvas page {each['name']!r} is empty and was left out")
+    where = "that page of the canvas" if page is not None else "the canvas"
+    if not sheets:
+        if select is not None:
+            raise ExportError(f"nothing of the selection is on {where}: {', '.join(select[:10])}")
+        raise ExportError("that page of the canvas has nothing on it to export" if len(pages) == 1 else "every page of the canvas is empty")
+    if select is not None:
+        absent = [name for name in select if name not in drawn]
+        if absent:
+            notes.append(f"not on {where}, so not in the picture: {', '.join(absent[:10])}")
+    return sheets, notes
 
-    parts = []
-    # Back to front, as ``order`` stacks them: a later board covers an earlier one where they overlap.
-    for name, board in boards:
-        x, y, w, h = float(board["x"]) + dx, float(board["y"]) + dy, int(board["w"]), int(board["h"])
-        label = html.escape(str(board.get("title") or name.rsplit("/", 1)[-1].removesuffix(".html")))
-        radius = float(board.get("radius") or 0)
-        parts.append(f'<div class="strip" style="left:{x:g}px;top:{y - STRIP:g}px;width:{w}px">{label}</div>')
-        parts.append(
-            f'<iframe sandbox="{SANDBOX}" referrerpolicy="no-referrer" scrolling="no" data-name="{html.escape(name)}" '
-            f'src="{html.escape(base + quote(name) + "?dae-capture")}" '
-            f'style="left:{x:g}px;top:{y:g}px;width:{w}px;height:{h}px;border-radius:{radius:g}px"></iframe>'
-        )
-    for _, note in notes:
-        x, y = float(note["x"]) + dx, float(note["y"]) + dy
-        text = html.escape(str(note.get("text") or ""))
-        if note.get("kind") == "title":
-            limit = f"max-width:{float(note['maxW']):g}px;" if note.get("maxW") else ""
-            parts.append(f'<div class="title" style="left:{x:g}px;top:{y:g}px;{limit}">{text}</div>')
+
+def render_page(template: str, payload: dict[str, Any]) -> str:
+    """The app's canvas renderer with what it is to draw: ``payload`` as ``window.__DAE_RENDER__``,
+    set by an inline script placed before the page's first script, so it is there when the
+    renderer's own code runs.
+
+    The JSON is written in ASCII with every ``<`` escaped: a note on the canvas that says
+    ``</script>`` would otherwise end the script and put the rest of the canvas into the page as
+    markup."""
+    data = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
+    script = f"<script>window.{RENDER_GLOBAL} = {data};</script>"
+    found = re.search(r"<script\b", template, re.I)
+    if found is None:
+        return place_first(template.encode("utf-8"), script.encode("ascii")).decode("utf-8")
+    return template[:found.start()] + script + template[found.start():]
+
+
+@dataclass(frozen=True, slots=True)
+class Nested:
+    """One artboard's own SVG and where the canvas has its frame."""
+
+    path: str
+    holder: str
+    """The id of the group the canvas's SVG drew for the element around the artboard's frame."""
+    x: float
+    y: float
+    width: float
+    height: float
+    view: tuple[int, int]
+    """The artboard's own size, which its SVG was drawn at."""
+    radius: float
+    svg: str
+
+
+_SVG_ROOT = re.compile(r"<svg\b[^>]*>")
+_GROUP = re.compile(r"<g\b[^>]*>|</g\s*>")
+_XML_TAG = re.compile(r"<[A-Za-z][^>]*>")
+_NAMESPACE = re.compile(r'\bxmlns(?::[\w.-]+)?="[^"]*"')
+_ID = re.compile(r'(?<![\w:.-])id="([^"]+)"')
+_LOCAL_URL = re.compile(r"url\(((?:&quot;|')?)#")
+_LOCAL_HREF = re.compile(r'((?:^|[\s:])href=")#')
+_NAMED_IDS = re.compile(r'(\saria-(?:owns|labelledby|describedby|controls)=")([^"]*)"')
+
+
+def _nested(number: int, board: Nested) -> str | None:
+    """The artboard's SVG as an ``<svg>`` element placed at its frame, or None when it is not an
+    SVG at all.
+
+    Every id in it gets a prefix of its own. dom-to-svg numbers the ids it makes (masks, clips,
+    labels) from the start in every document it draws, and ids are one name space for a whole file:
+    without the prefix the second artboard's ``url(#mask-for-div1)`` would find the first one's
+    mask. Only tags are rewritten, never text: an artboard that shows ``id="x"`` as words keeps
+    them."""
+    root = _SVG_ROOT.search(board.svg)
+    close = board.svg.rfind("</svg>")
+    if root is None or close < root.end():
+        return None
+    prefix = f"b{number}-"
+
+    def own(match: re.Match[str]) -> str:
+        tag = _ID.sub(lambda found: f'id="{prefix}{found.group(1)}"', match.group(0))
+        tag = _LOCAL_URL.sub(lambda found: f"url({found.group(1)}#{prefix}", tag)
+        tag = _NAMED_IDS.sub(lambda found: found.group(1) + " ".join(prefix + name for name in found.group(2).split()) + '"', tag)
+        return _LOCAL_HREF.sub(lambda found: f"{found.group(1)}#{prefix}", tag)
+
+    inner = _XML_TAG.sub(own, board.svg[root.end():close])
+    spaces = " ".join(_NAMESPACE.findall(root.group(0)))
+    placed = (f'<svg {spaces + " " if spaces else ""}x="{board.x:g}" y="{board.y:g}" width="{board.width:g}" height="{board.height:g}" '
+              f'viewBox="0 0 {board.view[0]} {board.view[1]}">{inner}</svg>')
+    if board.radius <= 0:
+        return placed
+    # The canvas rounds a frame's corners by clipping it; a nested <svg> clips only to its rectangle.
+    return (f'<clipPath id="{prefix}frame"><rect x="{board.x:g}" y="{board.y:g}" width="{board.width:g}" height="{board.height:g}" '
+            f'rx="{board.radius:g}"/></clipPath><g clip-path="url(#{prefix}frame)">{placed}</g>')
+
+
+def _into_group(text: str, holder: str, placed: str) -> str | None:
+    """``text``, a serialised SVG, with ``placed`` as the last child of the group whose id is
+    ``holder``; None when there is no such group. A serialiser writes a group with nothing in it
+    as an empty tag, which is opened here to take the child."""
+    opening = re.search(rf'<g\b[^>]*\sid="{re.escape(holder)}"[^>]*>', text) if holder else None
+    if opening is None:
+        return None
+    if opening.group(0).endswith("/>"):
+        return f"{text[:opening.end() - 2]}>{placed}</g>{text[opening.end():]}"
+    depth = 1
+    for tag in _GROUP.finditer(text, opening.end()):
+        if tag.group(0).startswith("</"):
+            depth -= 1
+            if depth == 0:
+                return text[:tag.start()] + placed + text[tag.start():]
+        elif not tag.group(0).endswith("/>"):
+            depth += 1
+    return None
+
+
+def nest_svg(outer: str, boards: list[Nested]) -> tuple[str, list[str]]:
+    """The canvas's SVG with each artboard's own SVG inside it, at its frame.
+
+    The renderer's page shows an artboard in a frame of another origin, which dom-to-svg cannot
+    read, so the canvas's SVG has an empty group where each artboard is. dom-to-svg gives a group
+    the id of the element it drew, so the artboard goes in as the last thing of the group of the
+    element around its frame: over that element's background, and at its place in the stacking.
+    An artboard whose group is not found is put last in the file instead, over everything, and a
+    note says so: at the wrong depth, but in the picture."""
+    notes: list[str] = []
+    loose: list[str] = []
+    for number, board in enumerate(boards):
+        placed = _nested(number, board)
+        if placed is None:
+            notes.append(f"{board.path} was not drawn as SVG and is missing from the canvas")
+            continue
+        held = _into_group(outer, board.holder, placed)
+        if held is None:
+            loose.append(placed)
+            notes.append(f"{board.path} had no place of its own in the canvas's SVG and is drawn over everything else")
         else:
-            fill = NOTE_FILLS.get(str(note.get("fill") or "yellow"), NOTE_FILLS["yellow"])
-            parts.append(f'<div class="note" style="left:{x:g}px;top:{y:g}px;width:{float(note.get("w") or 240):g}px;background:{fill}">{text}</div>')
-    return Composition(_COMPOSITION.replace("__WIDTH__", str(width)).replace("__HEIGHT__", str(height)).replace("__BODY__", "\n".join(parts)),
-                       width, height, len(boards))
+            outer = held
+    if loose:
+        end = outer.rfind("</svg>")
+        if end < 0:
+            raise ExportError("the canvas was not drawn as an SVG")
+        outer = outer[:end] + "".join(loose) + outer[end:]
+    return outer, notes
 
 
-_COMPOSITION = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>canvas</title>
-<style>
-html,body{margin:0;padding:0;background:#ededeb}
-body{position:relative;width:__WIDTH__px;height:__HEIGHT__px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-body>*{position:absolute;box-sizing:border-box}
-iframe{border:0;display:block;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 0 0 1px rgba(0,0,0,.06);overflow:hidden}
-.strip{height:24px;font-size:13px;line-height:24px;color:#6b6b68;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.title{font-size:44px;line-height:1.15;font-weight:700;color:#1d1d1b;letter-spacing:-.01em;white-space:pre-wrap}
-.note{padding:16px;font-size:15px;line-height:1.45;color:#2b2b28;border-radius:6px;box-shadow:0 1px 2px rgba(0,0,0,.1);white-space:pre-wrap;overflow-wrap:anywhere}
-</style>
-</head>
-<body>
-__BODY__
-<script>
-(() => {
-  const frames = Array.from(document.querySelectorAll("iframe"));
-  const waiting = new Set(frames);
-  const missing = [];
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    window.__daeComposed = { total: frames.length, missing: missing.concat(Array.from(waiting, (frame) => frame.dataset.name)) };
-  };
-  addEventListener("message", (event) => {
-    const frame = frames.find((each) => each.contentWindow === event.source);
-    const data = event.data;
-    if (!frame || !data || data.dae !== 1 || data.type !== "captured") return;
-    if (!data.ready) missing.push(frame.dataset.name);
-    waiting.delete(frame);
-    if (!waiting.size) finish();
-  });
-  for (const frame of frames) {
-    frame.addEventListener("load", () => frame.contentWindow.postMessage({ dae: 1, type: "capture" }, "*"));
-  }
-  if (!frames.length) finish();
-  setTimeout(finish, 25000);
-})();
-</script>
-</body>
-</html>
-"""
+def without_address(text: str, base: str) -> str:
+    """``text`` with nothing of the signed address left in it. :func:`localise_svg` rewrites every
+    reference it understands; this is the wall behind it, for a place it did not think of: the
+    address, and the token alone, are cut out, and a broken reference is the lesser harm."""
+    token = base.rstrip("/").rsplit("/", 1)[-1]
+    for secret in (base, token):
+        if secret:
+            text = text.replace(secret, "")
+    return text
 
 
 def notes_header(notes: list[str]) -> str:
@@ -615,6 +678,7 @@ def notes_header(notes: list[str]) -> str:
 
 
 __all__ = [
-    "PAGE_SIZE", "Composition", "ExportError", "Target", "board_order", "canvas_pages", "composition", "content_disposition",
-    "download_name", "handoff_zip", "localise_svg", "notes_header", "single_file", "targets",
+    "PAGE_SIZE", "RENDER_PAGE", "ExportError", "Nested", "Target", "board_order", "canvas_items", "canvas_pages", "canvas_sheets",
+    "content_disposition", "download_name", "handoff_zip", "localise_svg", "nest_svg", "notes_header", "render_page", "single_file",
+    "targets", "without_address",
 ]
