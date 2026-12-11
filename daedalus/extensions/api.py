@@ -1289,7 +1289,9 @@ def mask_provider_keys(settings_view: dict[str, Any]) -> dict[str, Any]:
         if isinstance(hook, dict):
             hook["secret_set"] = bool(hook.get("secret"))
             hook["secret"] = ""
-    settings_view["provider_kinds"] = list(PROVIDER_KINDS)
+    # The kinds a provider can be added as by hand. A native one is not: it stands for a vendor's own
+    # client, there are exactly three, and the first chat put on one writes it.
+    settings_view["provider_kinds"] = [kind for kind in PROVIDER_KINDS if kind != "native"]
     return settings_view
 
 

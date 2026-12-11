@@ -3196,7 +3196,7 @@ def _seed_presets(raw: dict[str, Any]) -> bool:
     return True
 
 
-SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model", "effort-top-is-max", "native-clients")
+SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model", "effort-top-is-max")
 """Every seed a config can have had applied, in the order they were introduced. The seeds that follow
 the setup wizard's environment (``voice-cloud``, ``local-model:<id>``) are not listed: a new file
 should get them, because the wizard's answers are about this installation."""
@@ -3251,7 +3251,11 @@ NATIVE_MODEL_SEEDS: dict[str, tuple[tuple[str, str, int], ...]] = {
 }
 """``(model id, label, context window)`` per vendor: what the pickers offer before a client has been
 run once and reported its own list, which then replaces this in the status page. A guess a client
-may refuse; the window is only what the app draws the meter against, since the client compacts itself."""
+may refuse; the window is only what the app draws the meter against, since the client compacts itself.
+
+Nothing puts these in a configuration on its own. An installation whose operator has none of the
+three clients would be handed three providers and eight models it cannot use; the provider and a
+model's preset are written the first time a chat is put on one (``NativeRuns.adopt``)."""
 
 
 def native_provider_entry(vendor: str) -> dict[str, Any]:
@@ -3266,28 +3270,6 @@ def native_preset_entry(provider_id: str, vendor: str, model: str, label: str, w
         "reasoning_effort": "medium", "images": True, "context_window": window, "context_window_source": "manual",
     }
 
-
-
-def _seed_native_clients(raw: dict[str, Any]) -> bool:
-    """Add the three native providers and a preset per seeded model, once, as the subscription seed does."""
-    seeded = raw.setdefault("seeded", [])
-    if not isinstance(seeded, list):
-        seeded = raw["seeded"] = []
-    if "native-clients" in seeded:
-        return False
-    seeded.append("native-clients")
-    providers = raw.setdefault("providers", {})
-    presets = raw.setdefault("presets", {})
-    if not isinstance(providers, dict) or not isinstance(presets, dict):
-        return True
-    for provider_id, vendor in NATIVE_PROVIDERS.items():
-        if provider_id not in providers:
-            providers[provider_id] = native_provider_entry(vendor)
-        for model, label, window in NATIVE_MODEL_SEEDS[vendor]:
-            preset_id = preset_id_for(provider_id, model)
-            if preset_id not in presets:
-                presets[preset_id] = native_preset_entry(provider_id, vendor, model, label, window)
-    return True
 
 
 def _seed_openai_anthropic_keys(raw: dict[str, Any]) -> bool:
@@ -3839,7 +3821,6 @@ def _migrate(raw: dict[str, Any]) -> bool:
     changed = _migrate_inbox_retention(raw) or changed
     changed = _migrate_keyproxy_base(raw) or changed
     changed = _seed_claude_subscription(raw) or changed
-    changed = _seed_native_clients(raw) or changed
     changed = _seed_openai_anthropic_keys(raw) or changed
     changed = _seed_provider_endpoints(raw) or changed
     changed = _seed_opencode_go_subscription(raw) or changed

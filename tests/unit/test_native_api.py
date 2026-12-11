@@ -230,19 +230,35 @@ async def test_switching_to_the_direct_route_stops_the_vendors_native_sessions(s
         await manager.close()
 
 
-async def test_choosing_the_client_gives_an_unseeded_installation_its_models(settings: Settings, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
-    manager, _ = await native_manager(settings, db, [])
+async def test_a_chat_put_on_a_model_the_client_offers_writes_its_preset(settings: Settings, db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The picker offers what a client reports, as ``native-<vendor>.<model>``; no configuration lists those ahead of time."""
+    manager, opened = await native_manager(settings, db, [[[TextDelta("b", "Hi."), TurnEnded()]]])
     try:
         del manager.config.providers["native-codex"]
         manager.config.presets = {key: preset for key, preset in manager.config.presets.items() if preset.provider != "native-codex"}
+        state = await manager.create_session("native")
+        session_id = state.session.id
+        # With nobody to save the configuration the id is as unknown as any other.
+        with pytest.raises(ValueError, match="no such model preset"):
+            await manager.set_model(session_id, preset="native-codex.gpt-6-luna")
         async with client_of(settings, db, manager, monkeypatch) as client:
-            assert (await client.put("/api/native/mode", json={"vendor": "codex", "mode": "native"}, headers=OPERATOR)).status_code == 200
+            manager.native.save_config = client.app.save_config  # type: ignore[attr-defined]
+            manager.native.models["codex"] = [{"id": "model-new", "label": "Model New"}]
+            await manager.set_model(session_id, preset="native-codex.model-new")
             config = client.app.saved[-1]  # type: ignore[attr-defined]
             assert config.providers["native-codex"].kind == "native" and config.providers["native-codex"].billing == "subscription"
-            assert [p.model for p in config.presets.values() if p.provider == "native-codex"]
-            # One that has its provider is left as the operator arranged it.
-            assert (await client.put("/api/native/mode", json={"vendor": "claude", "mode": "native"}, headers=OPERATOR)).status_code == 200
+            preset = config.presets["native-codex.model-new"]
+            assert (preset.provider, preset.model, preset.label) == ("native-codex", "model-new", "Model New (Codex)")
+            # One that is a preset already is only chosen, and a name that is no native model is refused as ever.
+            await manager.set_model(session_id, preset="native-claude.model-b")
             assert len(client.app.saved) == 1  # type: ignore[attr-defined]
+            for unknown in ("native-grok.model", "native-codex", "deepseek.nothing"):
+                with pytest.raises(ValueError, match="no such model preset"):
+                    await manager.set_model(session_id, preset=unknown)
+        await manager.set_model(session_id, preset="native-codex.model-new")
+        await manager.submit(session_id, "hello")
+        await settled(manager, session_id)
+        assert opened[0].vendor == "codex" and opened[0].started is not None and opened[0].started.model == "model-new"
     finally:
         await manager.close()
 

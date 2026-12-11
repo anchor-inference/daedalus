@@ -279,7 +279,9 @@ async def test_the_migration_turns_every_canvas_into_a_whiteboard_and_drops_the_
     (site / ".secret").write_text("never")
     (site / "имя.txt").write_text("a name an artifact cannot hold")
     migrations = schema.MIGRATIONS
-    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:-1])
+    # Up to the migration under test and no further: it is not the last one any more.
+    at = next(index for index, step in enumerate(migrations) if getattr(step, "step", None) is whiteboard_migration.canvases_to_whiteboards)
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:at])
     db = Database(path)
     await db.open()
     await db.close()

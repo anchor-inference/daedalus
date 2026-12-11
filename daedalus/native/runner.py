@@ -22,7 +22,7 @@ import re
 import secrets
 import shutil
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +30,14 @@ from typing import Any
 
 from protocore.contracts.types import IMAGE_REFS_METADATA_KEY, Message, MessageRole, TextBlock
 
-from daedalus.config import NATIVE_PROVIDERS, native_vendor
+from daedalus.config import (
+    NATIVE_MODEL_SEEDS,
+    NATIVE_PROVIDERS,
+    native_preset_entry,
+    native_provider_entry,
+    native_vendor,
+    preset_id_for,
+)
 from daedalus.host import attached_files, prompts
 from daedalus.host.engine_factory import TENANT
 from daedalus.native.approvals import HeldCalls
@@ -198,6 +205,9 @@ class NativeRuns:
         """The secret each open client's tool relay proves itself with, by session; gone when the client is."""
         self.hosts: dict[str, NativeToolHost] = {}
         self.models: dict[str, list[dict[str, Any]]] = {}
+        self.save_config: Callable[[Any], Awaitable[None]] | None = None
+        """How a configuration is saved, set by the application that owns the file. Without one a
+        native model the configuration does not hold cannot be taken up (:meth:`adopt`)."""
         """Each vendor's model list as its client last reported it, for the status page."""
         self.idle_seconds = IDLE_CLOSE_SECONDS
         self._reaper: asyncio.Task[None] | None = None
@@ -219,6 +229,27 @@ class NativeRuns:
             thinking = preset.thinking if preset is not None else True
         effort = str(overrides.get("reasoning_effort") or (preset.reasoning_effort if preset is not None else "") or "") or None
         return NativeTarget(vendor=vendor, provider_id=provider_id, model=model, effort=effort if thinking else None)  # type: ignore[arg-type]
+
+    async def adopt(self, preset_id: str) -> bool:
+        """Write the provider and the preset of a native model a chat was put on, if ``preset_id`` names one.
+
+        The pickers offer the models a client reports, as ``native-<vendor>.<model>``, and a client
+        reports more than any configuration lists. The first chat put on one is what makes it a
+        preset, so that everything that reads a chat's model reads this one as it reads any other."""
+        manager = self.manager
+        provider_id, _, slug = preset_id.partition(".")
+        vendor = native_vendor(provider_id)
+        if not vendor or not slug or self.save_config is None:
+            return False
+        known = [(str(m["id"]), str(m.get("label") or m["id"])) for m in self.models.get(vendor, ())]
+        known += [(model, label) for model, label, _window in NATIVE_MODEL_SEEDS[vendor]]
+        # A model id is not always its own slug; one that is neither reported nor seeded is taken as written.
+        model, label = next(((m, lab) for m, lab in known if preset_id_for(provider_id, m) == preset_id or m == slug), (slug, slug))
+        raw = manager.config.model_dump(mode="json")
+        raw.setdefault("providers", {}).setdefault(provider_id, native_provider_entry(vendor))
+        raw.setdefault("presets", {})[preset_id] = native_preset_entry(provider_id, vendor, model, label)
+        await self.save_config(type(manager.config).model_validate(raw))
+        return preset_id in manager.config.presets
 
     # -- the operator's choice per vendor -----------------------------------------------------------
 

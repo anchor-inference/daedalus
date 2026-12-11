@@ -26,14 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from daedalus.config import (
-    NATIVE_LABELS,
-    NATIVE_MODEL_SEEDS,
-    NATIVE_PROVIDERS,
-    native_preset_entry,
-    native_provider_entry,
-    preset_id_for,
-)
+from daedalus.config import NATIVE_LABELS, NATIVE_MODEL_SEEDS, NATIVE_PROVIDERS
 from daedalus.host.gitrun import child_environment
 from daedalus.native.contract import VENDORS, NativeToolCall
 from daedalus.native.runner import executable
@@ -190,23 +183,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe:
         if body.mode == "direct" and not body.acknowledge_risk:
             raise HTTPException(400, "the direct route signs requests with the client's login, which the vendor may suspend the account for; confirm with acknowledge_risk")
         closed = await runs().set_mode(body.vendor, body.mode, acknowledged=body.acknowledge_risk)
-        if body.mode == "native":
-            await ensure_models(body.vendor)
         logger.warning("%s now runs %s%s", body.vendor, "through its own client" if body.mode == "native" else "on the direct route (risk acknowledged)",
                        f"; {len(closed)} native session(s) stopped" if closed else "")
         return {"vendor": body.vendor, "mode": body.mode, "stopped_sessions": closed}
-
-    async def ensure_models(vendor: str) -> None:
-        """Give an installation that was never seeded the vendor's native provider and a preset per known
-        model, so choosing the client is all it takes to have a model to pick."""
-        provider_id = next(pid for pid, v in NATIVE_PROVIDERS.items() if v == vendor)
-        if provider_id in app.config.providers:
-            return
-        raw = app.config.model_dump(mode="json")
-        raw.setdefault("providers", {})[provider_id] = native_provider_entry(vendor)
-        for model, label, window in NATIVE_MODEL_SEEDS[vendor]:
-            raw.setdefault("presets", {}).setdefault(preset_id_for(provider_id, model), native_preset_entry(provider_id, vendor, model, label, window))
-        await app.save_config(type(app.config).model_validate(raw))
 
     def relay_host(session_id: str, token: str | None) -> Any:
         """The tool host of the chat whose relay is calling, once the relay has proved it is that chat's."""

@@ -5753,7 +5753,9 @@ class SessionManager:
             await self.live.clear_overrides(session_id)
             self.subscription_accounts.choose(session_id, "", "")
             return
-        if preset is not None and preset not in self.config.presets:
+        # A native client's model is offered before any configuration lists it; being chosen is what
+        # makes it a preset.
+        if preset is not None and preset not in self.config.presets and not await self.native.adopt(preset):
             raise ValueError(f"no such model preset {preset!r}")
         if provider is not None and provider not in self.providers.available():
             raise ValueError(f"unknown or unusable provider {provider!r}")
