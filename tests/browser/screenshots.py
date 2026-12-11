@@ -1533,7 +1533,8 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         # about; an empty body would leave the reader in its retry loop for the whole shot.
         return route.fulfill(status=200, content_type="text/event-stream", body=": keepalive\n\n")
     if rel == "/api/asr":
-        return respond(route, {"configured": False, "reason": "", "provider": "", "model": "", "max_seconds": 120, "autosend": False})
+        # The shared gate, off by default: a check that dictates turns it on there for the installation too.
+        return respond(route, GATES["/api/asr"])
     if rel == "/api/heartbeat":
         return respond(route, {"enabled": True, "armed": True, "interval_minutes": 60, "active_hours": "08:00-23:00", "preset": "", "effort": "", "max_runs_per_day": 24, "last_run": ago(minutes=35), "runs_today": 9, "session_id": None, "running": False, "file": "/srv/state/HEARTBEAT.md", "text": "Check the services and the board; write to the inbox only when something needs me."})
     if rel == "/api/capabilities":

@@ -34,6 +34,9 @@ export type VoiceNote = {
   cancel: () => void;
   retry: () => void;
   attach: () => void;
+  /** Whether the recording can become a file of the message; where nothing takes files the strip offers
+   *  only retry and discard, and the recording stays kept until one of them settles it. */
+  canAttach: boolean;
   discard: () => void;
   /** Whether the recording's meeting notes are written when it stops; offered only where a session keeps them. */
   meeting: boolean;
@@ -59,19 +62,24 @@ type Options = {
   /** The session the note is for; empty on the start page, where the message makes the session.
    *  It also names the note kept in this browser, so the start page keeps its own. */
   sessionId: string;
+  /** The name the note waiting in this browser is kept under, when it is not the session's: a question
+   *  card's field records beside the session's composer, and a failed note of one must not turn up in
+   *  the other, nor be forgotten when the other's words come in. */
+  keep?: string;
   asr: AsrStatus | null | undefined;
   /** The words, marked as a transcript, whether they go out at once, and the recogniser's own words with
    *  the model that tidied them when they were tidied. */
   onWords: (text: string, send: boolean, raw: string, by: string) => void;
-  /** The recording as a file in the pill, for when the operator gives up on the words. */
-  onAttach: (file: File) => void;
+  /** The recording as a file in the pill, for when the operator gives up on the words; absent where
+   *  nothing takes a file, as an answer to a question whose asker cannot be handed one. */
+  onAttach?: (file: File) => void;
   /** A long recording, or one marked for notes, with whether its notes are wanted and its words go out at
    *  once; absent on the start page, where there is no session to keep a job or a note in. */
   onLong?: (blob: Blob, notes: boolean, send: boolean) => void;
   toast: (text: string) => void;
 };
 
-export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast }: Options): VoiceNote {
+export function useVoiceNote({ sessionId, keep = sessionId, asr, onWords, onAttach, onLong, toast }: Options): VoiceNote {
   const [state, dispatch] = useReducer(noteStep, IDLE);
   const [meeting, setMeeting] = useState(false);
   const meetingMode = useRef(false);
@@ -87,8 +95,8 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
   // Whether ↑ rather than ■ ended the recording; read when the recorder has delivered its last bytes.
   const sendOnStop = useRef(false);
   const meter = useRef<{ ctx: AudioContext; timer: number } | null>(null);
-  const live = useRef({ sessionId, onWords, onAttach, onLong, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 });
-  live.current = { sessionId, onWords, onAttach, onLong, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 };
+  const live = useRef({ sessionId, keep, onWords, onAttach, onLong, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 });
+  live.current = { sessionId, keep, onWords, onAttach, onLong, toast, autosend: !!asr?.autosend, maxSeconds: asr?.max_seconds ?? 0 };
   const supported = typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
   const stopMeter = useCallback(() => {
@@ -115,7 +123,7 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
   useEffect(() => {
     let alive = true;
     audio.current = null;
-    void keptNote(sessionId).then((note) => {
+    void keptNote(keep).then((note) => {
       if (!alive || !note) return;
       audio.current = note.blob;
       dispatch({ type: "restored", error: note.error || t("voicenote.restored"), kept: note.kept });
@@ -126,9 +134,9 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
       dispatch({ type: "cancel" });
       dispatch({ type: "settled" });
     };
-  }, [sessionId, release]);
+  }, [sessionId, keep, release]);
 
-  const transcribe = useCallback(async (blob: Blob, kept: string, send: boolean, session: string) => {
+  const transcribe = useCallback(async (blob: Blob, kept: string, send: boolean, session: string, key: string) => {
     const controller = new AbortController();
     abort.current = controller;
     const post = async (name: string) => {
@@ -143,13 +151,13 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
       if (res.status === 404 && kept) res = await post("");
       if (!res.ok) {
         const refusal = readRefusal(res.status, await res.json().catch(() => null));
-        await keepNote(session, { blob, error: refusal.error, kept: refusal.kept, at: Date.now() });
+        await keepNote(key, { blob, error: refusal.error, kept: refusal.kept, at: Date.now() });
         dispatch({ type: "failed", error: refusal.error, kept: refusal.kept });
         haptic("error");
         return;
       }
       const body = (await res.json()) as { text: string; raw_text?: string; tidied_by?: string };
-      await forgetNote(session);
+      await forgetNote(key);
       audio.current = null;
       dispatch({ type: "heard" });
       live.current.onWords(body.text, send || live.current.autosend, body.raw_text ?? "", body.tidied_by ?? "");
@@ -157,7 +165,7 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
     } catch (e) {
       if (controller.signal.aborted) return;
       const error = errorText(e);
-      await keepNote(session, { blob, error, kept, at: Date.now() });
+      await keepNote(key, { blob, error, kept, at: Date.now() });
       dispatch({ type: "failed", error });
     } finally {
       if (abort.current === controller) abort.current = null;
@@ -179,6 +187,7 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
     const parts: Blob[] = [];
     // The session the recording belongs to, fixed now: by the time it stops the page may show another.
     const owner = live.current.sessionId;
+    const ownKey = live.current.keep;
     ending.current = "transcribe";
     r.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
     r.onstop = () => {
@@ -187,7 +196,7 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
       if (ending.current === "discard" || !parts.length) return;
       const blob = new Blob(parts, { type: r.mimeType || type || "audio/webm" });
       // Kept before anything is sent: whatever happens to the request, the recording outlives it.
-      void keepNote(owner, { blob, error: "", kept: "", at: Date.now() });
+      void keepNote(ownKey, { blob, error: "", kept: "", at: Date.now() });
       if (ending.current === "keep") return;
       const long = (Date.now() - began.current) / 1000 >= MEETING_AFTER_SECONDS;
       if (live.current.onLong && (long || meetingMode.current)) {
@@ -196,13 +205,13 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
         const notes = meetingMode.current;
         meetingMode.current = false;
         setMeeting(false);
-        void forgetNote(owner);
+        void forgetNote(ownKey);
         dispatch({ type: "cancel" });
         live.current.onLong(blob, notes, sendOnStop.current || live.current.autosend);
         return;
       }
       audio.current = blob;
-      void transcribe(blob, "", sendOnStop.current, owner);
+      void transcribe(blob, "", sendOnStop.current, owner, ownKey);
     };
     levels.current = [];
     try {
@@ -257,7 +266,7 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
     setMeeting(false);
     release("discard");
     audio.current = null;
-    void forgetNote(live.current.sessionId);
+    void forgetNote(live.current.keep);
     dispatch({ type: "cancel" });
   }, [release]);
 
@@ -265,19 +274,19 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
     const blob = audio.current;
     if (!blob) return;
     dispatch({ type: "retry", send: false });
-    void transcribe(blob, state.kept, false, live.current.sessionId);
+    void transcribe(blob, state.kept, false, live.current.sessionId, live.current.keep);
   }, [state.kept, transcribe]);
 
   const letGo = useCallback((kept: string) => {
     audio.current = null;
-    void forgetNote(live.current.sessionId);
+    void forgetNote(live.current.keep);
     if (kept) void api.delete(`${transcribeUrl(live.current.sessionId)}/${encodeURIComponent(kept)}`).catch(() => undefined);
     dispatch({ type: "settled" });
   }, []);
 
   const attach = useCallback(() => {
     const blob = audio.current;
-    if (!blob) return;
+    if (!blob || !live.current.onAttach) return;
     live.current.onAttach(new File([blob], recordingName(blob.type, new Date()), { type: blob.type || "audio/webm" }));
     letGo(state.kept);
   }, [letGo, state.kept]);
@@ -290,7 +299,7 @@ export function useVoiceNote({ sessionId, asr, onWords, onAttach, onLong, toast 
     setMeeting(meetingMode.current);
   }, []);
 
-  return { state, supported, startedAt, levels, start: () => void start(), stop, cancel, retry, attach, discard, meeting, canMeet: !!onLong, toMeeting };
+  return { state, supported, startedAt, levels, start: () => void start(), stop, cancel, retry, attach, canAttach: !!onAttach, discard, meeting, canMeet: !!onLong, toMeeting };
 }
 
 /** The microphone in the composer's row. It is there whether or not something is typed. */
@@ -349,7 +358,7 @@ export function VoiceNoteFailed({ note }: { note: VoiceNote }) {
       </span>
       <span className="voicenote-failed-actions">
         <button type="button" className="btn small primary" onClick={note.retry}>{t("voicenote.retry")}</button>
-        <button type="button" className="btn small" onClick={note.attach}>{t("voicenote.attach")}</button>
+        {note.canAttach && <button type="button" className="btn small" onClick={note.attach}>{t("voicenote.attach")}</button>}
         <button type="button" className="iconbtn flat small" onClick={note.discard} aria-label={t("voicenote.discard")} title={t("voicenote.discard")}>
           <Icon name="trash" size={15} />
         </button>
