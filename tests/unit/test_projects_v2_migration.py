@@ -179,7 +179,7 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
         "link_polls", "link_poll_entries", "link_cards", "link_subscriptions", "link_actions", "workspace_limits",
         "subscription_accounts", "subscription_upstreams",
         "session_shares", "session_share_visitors", "translating_inputs", "project_approval_rules",
-        "board_task_history",
+        "board_task_history", "remote_access", "remote_sessions",
         "atlas_raw_items", "atlas_clusters", "atlas_nodes", "atlas_embeddings", "atlas_edges", "atlas_drops",
         "atlas_revisions", "atlas_lint_issues", "atlas_reminders", "atlas_tg_sessions", "atlas_import_jobs",
         "atlas_vocabulary", "atlas_episode_items", "atlas_keys", "atlas_dates", "atlas_runs", "atlas_journal", "atlas_nudges",

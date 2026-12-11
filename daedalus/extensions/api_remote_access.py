@@ -268,11 +268,20 @@ class Remote:
 
     def __init__(self, app: Application) -> None:
         self.app = app
-        self.store = RemoteAccess(app.db, lambda: operator_secrets.load_key(app.settings.secrets_dir / operator_secrets.KEY_FILE))
+        self._store: RemoteAccess | None = None
         self.view: dict[str, Any] = {}
         self.asked: tuple[bool, str] | None = None
         self.lan: LanDoor | None = None
         """Set when the API server starts, which is what knows how to build a listener."""
+
+    @property
+    def store(self) -> RemoteAccess:
+        # Made on first use, as the two-factor store is: the routes are built before a stand-in application
+        # (many tests' own, with no database) has everything a request will find on it.
+        if self._store is None:
+            settings = self.app.settings
+            self._store = RemoteAccess(self.app.db, lambda: operator_secrets.load_key(settings.secrets_dir / operator_secrets.KEY_FILE))
+        return self._store
 
     async def changed(self) -> None:
         """After any change of the choice: the home network's door opens or closes now, the launcher hears on its tick."""
@@ -335,13 +344,15 @@ def register(
     over_https: Callable[[Request], bool],
 ) -> Remote:
     remote = Remote(app)
-    app.extensions[EXTENSION_KEY] = remote
+    extensions = getattr(app, "extensions", None)
+    if extensions is not None:  # a stand-in application in a test may have none; nothing reads it there
+        extensions[EXTENSION_KEY] = remote
     wrong_passwords = AddressAttempts()
 
     def tunnel() -> Any:
         from daedalus.extensions.tunnel_address import EXTENSION_KEY as TUNNEL_KEY  # Lazy: it imports this module
 
-        return app.extensions.get(TUNNEL_KEY)
+        return (getattr(app, "extensions", None) or {}).get(TUNNEL_KEY)
 
     async def view(request: Request) -> dict[str, Any]:
         choice = await remote.store.choice()

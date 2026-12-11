@@ -41,7 +41,10 @@ export function RemoteLoginForm({ onDone }: { onDone: () => void }) {
         /* a proxy's page: the status alone is left */
       }
       const retry = Number(response.headers.get("Retry-After"));
-      if (response.status === 429 && retry > 0) setError([said, t("login.remote.wait", { t: waitText(retry) })].filter(Boolean).join(" "));
+      // The two answers a person meets most are said in their language; the host's sentence, in English,
+      // is for the rest. Its own wording of a 429 named the same wait a second time.
+      if (response.status === 429 && retry > 0) setError(t("login.remote.wait", { t: waitText(retry) }));
+      else if (response.status === 400) setError(t("login.remote.wrong"));
       else setError(said || `${response.status}`);
       // A wrong password stays out of the page; the code is never right twice.
       setPassword("");

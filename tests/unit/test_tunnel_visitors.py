@@ -24,6 +24,7 @@ from daedalus.extensions.api_proxy import OWN_COOKIE_PREFIXES
 from daedalus.extensions.api_services_door import SCOPE_KEY, ServicesDoor
 from daedalus.extensions.services import PHONE_COOKIE_PREFIX, SHARE_COOKIE_PREFIX
 from daedalus.host.reveal import THROUGH_HEADER, came_through, is_local_client, is_local_request
+from daedalus.stores.remote_access import COOKIE as REMOTE_COOKIE
 from tests.unit.test_services_origin import FakeApp, Upstream, operator_cookie
 
 
@@ -220,7 +221,8 @@ def test_a_page_hears_none_of_this_doors_cookies_either(upstream: HTTPServer) ->
 
 
 def test_this_doors_cookie_names_are_the_ones_it_sets() -> None:
-    assert (SHARE_COOKIE_PREFIX, PHONE_COOKIE_PREFIX) == OWN_COOKIE_PREFIXES
+    # Its own two, and the remote session's, which no service may ever hear.
+    assert (SHARE_COOKIE_PREFIX, PHONE_COOKIE_PREFIX, REMOTE_COOKIE) == OWN_COOKIE_PREFIXES
 
 
 def test_an_underscored_header_does_not_reach_a_service(upstream: HTTPServer) -> None:

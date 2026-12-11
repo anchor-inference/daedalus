@@ -12434,6 +12434,7 @@ Object.assign(DICT, {
   "login.remote.sub": { en: "Type the app password and the code from your authenticator app.", ru: "Введите пароль приложения и код из приложения-аутентификатора." },
   "login.remote.password": { en: "Password", ru: "Пароль" },
   "login.remote.wait": { en: "Too many tries. Try again in {t}.", ru: "Слишком много попыток. Повторите через {t}." },
+  "login.remote.wrong": { en: "The password or the code is not right.", ru: "Неверный пароль или код." },
   "phone.open": { en: "Open on a phone", ru: "Открыть на телефоне" },
   "phone.again": { en: "New code", ru: "Новый код" },
   "phone.forget": { en: "Forget phones", ru: "Забыть телефоны" },

@@ -50,19 +50,19 @@ describe("the remote sign-in", () => {
     cleanup();
   });
 
-  it("shows the host's sentence and empties what was typed", async () => {
-    const { box, done, submit, cleanup } = await draw(json({ detail: "That did not work." }, 400));
+  it("says a wrong password or code in the page's language and empties what was typed", async () => {
+    const { box, done, submit, cleanup } = await draw(json({ detail: "the password or the code is not right" }, 400));
     await submit("wrong password!", "000000");
-    expect(box.querySelector("[role=alert]")!.textContent).toBe("That did not work.");
+    expect(box.querySelector("[role=alert]")!.textContent).toBe(t("login.remote.wrong"));
     expect(box.querySelector<HTMLInputElement>("#remote-login-password")!.value).toBe("");
     expect(done).not.toHaveBeenCalled();
     cleanup();
   });
 
-  it("says how long to wait when throttled", async () => {
+  it("says how long to wait when throttled, once", async () => {
     const { box, submit, cleanup } = await draw(json({ detail: "Too many tries." }, 429, { "Retry-After": "600" }));
     await submit("wrong password!", "000000");
-    expect(box.querySelector("[role=alert]")!.textContent).toBe(`Too many tries. ${t("login.remote.wait", { t: waitText(600) })}`);
+    expect(box.querySelector("[role=alert]")!.textContent).toBe(t("login.remote.wait", { t: waitText(600) }));
     expect(waitText(600)).toBe("10 minutes");
     cleanup();
   });
