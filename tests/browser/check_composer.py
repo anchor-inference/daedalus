@@ -272,9 +272,12 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
 
-def open_page(context, phone: bool = False, lang: str = "en") -> Page:  # type: ignore[no-untyped-def]
+def open_page(context, phone: bool = False, lang: str = "en", native: bool = True) -> Page:  # type: ignore[no-untyped-def]
+    """``native=False`` is a host without native mode, for the checks that count the picker's providers."""
     page = context.new_page()
     page.route("**/api/**", stub)
+    if not native:
+        page.route("**/api/native/status", lambda route: route.fulfill(status=404, content_type="application/json", body="{}"))
     page.goto(f"{BASE}/agents/{SESSION}?token=t&scheme=dark&lang={lang}")
     # A request waiting on the operator takes the pill's place, circle and all.
     page.wait_for_selector(".composer .roundbtn.primary, .composer .approval-card", timeout=15000)
@@ -795,9 +798,10 @@ def desktop(browser) -> list[str]:  # type: ignore[no-untyped-def]
     page.wait_for_selector(".composer .model-select", timeout=15000)
     page.locator(".composer .model-select").click()
     page.wait_for_selector(".model-picker [role=option]", timeout=5000)
+    # Three from the key proxy and the gateways, and the three vendors' own clients the stub reports installed.
     tabs = page.locator(".model-picker [role=tab][data-provider]")
-    if tabs.count() != 3:
-        problems.append(f"the picker has {tabs.count()} provider tabs, not 3")
+    if tabs.count() != 6:
+        problems.append(f"the picker has {tabs.count()} provider tabs, not 6")
     page.locator('.model-picker [role=tab][data-provider="claude"]').click()
     if not page.locator(".model-picker [role=option][aria-selected='true']", has_text="Claude Opus 5").count():
         problems.append("the current model is not marked within its provider")

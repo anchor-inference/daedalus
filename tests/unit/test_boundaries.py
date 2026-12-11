@@ -124,7 +124,10 @@ def test_environment_is_read_in_one_place() -> None:
     # config.py is the one place itself: a handful of defaults depend on what kind of installation this is —
     # a container or the operator's own machine — and that is decided before any configuration is read.
     # The Cursor bridge copies inherited variables into its child ACP process; it does not read settings.
-    allowed = {"daedalus/config.py", "daedalus/tools/shell.py", "daedalus/tools/verify.py", "daedalus/host/gitrun.py", "daedalus/harness/cursor_bridge.py"}
+    # The native MCP shim is a process of its own that agy starts: its environment is how it is told
+    # where the host is, and loading the settings would cost it the fast start it exists for.
+    allowed = {"daedalus/config.py", "daedalus/tools/shell.py", "daedalus/tools/verify.py", "daedalus/host/gitrun.py",
+               "daedalus/harness/cursor_bridge.py", "daedalus/native/mcp_stdio.py"}
     hits = []
     for path, tree in _modules(PKG):
         rel = path.relative_to(ROOT).as_posix()

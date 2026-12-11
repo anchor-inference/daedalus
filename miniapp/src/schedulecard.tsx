@@ -11,6 +11,7 @@ import { openSchedules } from "./schedules/host";
 import { invalidate, useQuery } from "./store";
 import type { Activity, ToolItem } from "./turns";
 import { errorText } from "./ui";
+import { type NativeVendor, unattendedNotice } from "./native";
 
 export type ScheduleProposalView = {
   id: string;
@@ -72,7 +73,9 @@ function stateOf(view: ScheduleCardView): State {
 }
 
 /** The card for one schedule or proposal id; ``initial`` skips the first read when the caller has the row. */
-export function ScheduleCard({ itemId, initial, onDecided, sessionId }: { itemId: string; initial?: ScheduleCardView; onDecided?: () => void; sessionId?: string | null }) {
+export function ScheduleCard({ itemId, initial, onDecided, sessionId, native = null }: { itemId: string; initial?: ScheduleCardView; onDecided?: () => void; sessionId?: string | null;
+  /** The vendor whose own client runs the chat; accepting then shows the unattended-use notice first. */
+  native?: NativeVendor | null }) {
   const [view, setView] = useState<ScheduleCardView | null | undefined>(initial);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -98,6 +101,7 @@ export function ScheduleCard({ itemId, initial, onDecided, sessionId }: { itemId
   async function decide(action: "accept" | "withdraw") {
     const proposal = view?.proposal;
     if (!proposal || view?.collection_revision == null) return;
+    if (action === "accept" && native && sessionId && !(await unattendedNotice(sessionId, native, "schedule"))) return;
     const body = {
       request_digest: proposal.request_digest,
       expected_proposal_revision: proposal.proposal_revision,

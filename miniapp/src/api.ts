@@ -1565,7 +1565,8 @@ export type MessageView = {
   translation?: MessageTranslation | null;
   text: string;
   thinking: string;
-  tool_calls: { id: string; name: string; arguments: Record<string, unknown> }[];
+  /** `origin` is "cli" on a call a native chat's client ran itself rather than Daedalus. */
+  tool_calls: { id: string; name: string; arguments: Record<string, unknown>; origin?: "cli" | "daedalus" }[];
   tool_results: { id: string; content: string; is_error: boolean; length?: number | null; clipped?: boolean; sources?: { url: string; title?: string; snippet?: string; image?: string }[]; images?: ToolImage[]; /** The files the operator's reply to a question carried, drawn with the answer. */ attachments?: MessageAttachment[] }[];
   created_at: string;
 };

@@ -90,6 +90,8 @@ import { deviceSaving, useBrowsers } from "../browser/data";
 import { ApprovalChip, chromeApprovalsShown } from "../browser/approvals";
 import { ApprovalsList } from "../approvallist";
 import { BypassMark } from "../bypass";
+import { CliBadge, NativeMark } from "../nativemode";
+import { type NativeVendor, nativeVendorOf, unattendedNotice, vendorName } from "../native";
 import { BrowserTab } from "../browser/BrowserPanel";
 import { BrowserPip } from "../browser/pip";
 import { BrowserHeadButton, BrowserNeedsRow, useFirstOpenToast } from "../browser/phone";
@@ -239,6 +241,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
   const [detail, setDetail] = useState<SessionDetail | null>(null);
+  // A chat on a vendor's own client: its history lives in that client, so the actions that rewrite
+  // history here are greyed out with the reason, and a goal or a schedule first shows the notice.
+  const native = nativeVendorOf(detail?.provider, detail?.effective_provider, detail?.model);
   // A live link's visitor is not shown the chat's artifacts: they are the operator's, as its notes are.
   const artifactsKey = visit ? null : artifactListKey({ session: id });
   const artifactsAnswer = useQuery<{ artifacts: Artifact[] }>(artifactsKey, { pollMs: 30000, staleMs: 0 }).data;
@@ -568,6 +573,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
   const turnAction = useCallback(
     async (kind: "revert" | "fork" | "retry", seq: number) => {
+      // Every way in (the answer's row, the failed run's button, the phone's menu) ends here, so a native
+      // chat refuses here once with the reason rather than in each of them.
+      if (native) {
+        toast(t("native.history.off", { vendor: vendorName(native) }));
+        return;
+      }
       try {
         if (kind === "retry") {
           if (busyRef.current) {
@@ -608,7 +619,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [id, toast, readSnapshots, detail?.project?.settings.snapshots, phone],
+    [id, toast, readSnapshots, detail?.project?.settings.snapshots, phone, native],
   );
 
   const [offline, setOffline] = useState(false);
@@ -1525,6 +1536,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     const name = line.slice(1).split(" ")[0].toLowerCase();
     const spec = commands.find((c) => c.name === name);
     if (spec?.confirm && !(await confirmAsync(t("session.command.confirm", { name })))) return;
+    // A goal that sets an objective runs the chat on with nobody watching; on a native model that is the
+    // riskiest use of the subscription, said once per chat before the first one.
+    if (native && name === "goal" && /^\/goal\s+(?!pause\b|resume\b|clear\b)\S/i.test(line.trim()) && !(await unattendedNotice(id, native, "goal"))) return;
     let r: { text: string };
     try {
       r = await api.post<{ text: string }>(`/api/sessions/${id}/command`, { line });
@@ -1893,8 +1907,9 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
       },
       reveal: revealReply,
       translateInto: detail?.translation?.operator,
+      native,
     }),
-    [id, detail?.workspace, paneFolders, openFromChat, panel.open, openBrowser, openSources, toast, link, detail?.pending?.questions, revealReply, detail?.translation?.operator],
+    [id, detail?.workspace, paneFolders, openFromChat, panel.open, openBrowser, openSources, toast, link, detail?.pending?.questions, revealReply, detail?.translation?.operator, native],
   );
   const shownSources = useMemo(() => {
     if (panel.state.tab !== "sources") return null;
@@ -2188,7 +2203,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           over={phoneOver}
           // The phone's bar has no room beside the title: the BYPASS mark rides at the head of the line
           // under it, so a session that asks nobody is told apart on a phone too.
-          sub={detail?.bypass ? <><BypassMark on /> {phoneSub}</> : phoneSub}
+          sub={detail?.bypass || native ? <>{detail?.bypass && <BypassMark on />}{native && <NativeMark vendor={native} />} {phoneSub}</> : phoneSub}
           back={main || focus?.kind === "member" ? onBack : undefined}
           onTitle={hasDetails ? () => { setDetailsFocus("session"); panel.open("details"); } : undefined}
           chip={phoneChip ?? headActions ?? undefined}
@@ -2247,6 +2262,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
               <span className="chat-title truncate" title={detail?.title}>{detail?.title ?? "…"}</span>
               <HostMark env={detail?.env} />
               <BypassMark on={!!detail?.bypass} />
+              <NativeMark vendor={native} />
               <PrivateBadge on={isPrivate(detail)} />
             </span>
           )}
@@ -2905,7 +2921,7 @@ function TurnSources({ turn }: { turn: Turn }) {
 }
 
 const TurnView = memo(function TurnView({ turn, live, latest = false, runStart = null, onTurnAction }: { turn: Turn; live: boolean; latest?: boolean; runStart?: number | null; onTurnAction?: (kind: "revert" | "fork" | "retry", seq: number) => void }) {
-  const { id: sessionId, workspace, folders, preview, toast, link, compose, translateInto } = useContext(SessionContext);
+  const { id: sessionId, workspace, folders, preview, toast, link, compose, translateInto, native } = useContext(SessionContext);
   const focusChat = useFocusChat();
   const [folded, setFolded] = useDisclosed(`${sessionId}:run:${turn.key}`, false);
   const split = useReplies() === "split";
@@ -2967,15 +2983,18 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
   const forkable = !inShare();
   // Copy (drawn by the row itself), retry and fork first, the three an answer always offers; then the
   // link, the translation and the reply; the one undoing action waits behind the menu.
+  // A native chat's history is the vendor client's: what would rewrite it here stays in the row, greyed
+  // out with the reason, rather than vanishing or pressing into nothing.
+  const historyOff = native ? t("native.history.off", { vendor: vendorName(native) }) : undefined;
   const answerActions = (text: string, answerSeq: number | undefined, translate?: MessageAction | null): MessageAction[] => [
-    ...(answerSeq && onTurnAction ? [{ icon: "reload" as IconName, label: t("turn.retry"), onSelect: () => onTurnAction("retry", answerSeq) }] : []),
-    ...(settled && forkable ? [{ icon: "fork" as IconName, label: t("session.fork.action"), onSelect: () => onTurnAction!("fork", seq!) }] : []),
+    ...(answerSeq && onTurnAction ? [{ icon: "reload" as IconName, label: t("turn.retry"), off: historyOff, onSelect: () => onTurnAction("retry", answerSeq) }] : []),
+    ...(settled && forkable ? [{ icon: "fork" as IconName, label: t("session.fork.action"), off: historyOff, onSelect: () => onTurnAction!("fork", seq!) }] : []),
     ...(seq ? [{ icon: "link" as IconName, label: t("turn.link"), ticks: true, onSelect: copyLink }] : []),
     ...(translate ? [translate] : []),
     ...(answerSeq && focusChat?.reply ? [{ icon: "reply" as IconName, label: t("reply.action"), onSelect: () => focusChat.reply!({ seq: answerSeq, excerpt: excerptOf(text) }) }] : []),
   ];
   const turnMenu: MenuItem[] | undefined = settled && canRevert
-    ? [{ label: t("session.revert.action.menu"), icon: "undo" as IconName, danger: true, onSelect: () => onTurnAction!("revert", seq!) }]
+    ? [{ label: t("session.revert.action.menu"), icon: "undo" as IconName, danger: true, disabled: !!historyOff, hint: historyOff, onSelect: () => onTurnAction!("revert", seq!) }]
     : undefined;
   const copyLink = async () => {
     const url = `${window.location.origin}${link}#m${seq}`;
@@ -3017,8 +3036,8 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
             actions={
               settled
                 ? ([
-                    ...(forkable ? [{ icon: "fork", label: t("session.fork.action"), onSelect: () => onTurnAction!("fork", seq!) }] : []),
-                    ...(canRevert ? [{ icon: "undo", label: t("session.revert.action.menu"), danger: true, onSelect: () => onTurnAction!("revert", seq!) }] : []),
+                    ...(forkable ? [{ icon: "fork", label: t("session.fork.action"), off: historyOff, onSelect: () => onTurnAction!("fork", seq!) }] : []),
+                    ...(canRevert ? [{ icon: "undo", label: t("session.revert.action.menu"), danger: true, off: historyOff, onSelect: () => onTurnAction!("revert", seq!) }] : []),
                   ] as MessageAction[])
                 : []
             }
@@ -3077,7 +3096,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
       {settingsChangeIds(turn.activity).map((id) => <SettingsChangeCard key={id} changeId={id} />)}
       {/* A schedule the agent set, or asks to set, is shown where it was made: a request nobody saw
           is a reminder that never rings, which is how proposals once sat unanswered for days. */}
-      {scheduleCardIds(turn.activity).map((id) => <ScheduleCard key={id} itemId={id} sessionId={sessionId} />)}
+      {scheduleCardIds(turn.activity).map((id) => <ScheduleCard key={id} itemId={id} sessionId={sessionId} native={native ?? null} />)}
       {files && <TurnFiles sessionId={sessionId} sent={files.sent} changed={files.changed} onOpen={preview} />}
       {/* A page the agent showed is drawn as soon as the call returns, not when the turn ends: the
           point of showing it is that the operator can open it while the agent goes on. */}
@@ -3568,7 +3587,8 @@ function useClock(ms: number): void {
   }, [ms]);
 }
 
-type MessageAction = { icon: IconName; label: string; danger?: boolean; ticks?: boolean; onSelect: () => unknown };
+/** `off` is why the action cannot be taken here: it is drawn greyed out with that reason as its title. */
+type MessageAction = { icon: IconName; label: string; danger?: boolean; ticks?: boolean; off?: string; onSelect: () => unknown };
 
 /**
  * When a message was sent or an answer given, as the row under it says it: an age while it is recent,
@@ -3605,7 +3625,8 @@ function MessageActions({ text, actions = [], more, lead, trail, shown = false }
     while (above && !above.classList.contains("answer")) above = above.previousElementSibling;
     context.current = controls.current?.closest<HTMLElement>(".msg-wrap") ?? (above as HTMLElement | null);
   });
-  useContextActions(context, [{ label:t("common.copy"), icon:"copy", onSelect:() => void copy() }, ...actions, ...(more ?? [])]);
+  const { toast } = useContext(SessionContext);
+  useContextActions(context, [{ label:t("common.copy"), icon:"copy", onSelect:() => void copy() }, ...actions.map(({ off, ...a }) => (off ? { ...a, disabled: true, hint: off } : a)), ...(more ?? [])]);
   return (
     <div ref={controls} className={`msg-actions ${shown ? "shown" : ""}`}>
       {lead}
@@ -3613,7 +3634,10 @@ function MessageActions({ text, actions = [], more, lead, trail, shown = false }
         <Icon name={copied ? "check" : "copy"} size={16} />
       </button>
       {actions.map((a) => (
-        <button key={a.label} className={`iconbtn small ${a.danger ? "danger" : ""}`} onClick={a.onSelect} aria-label={a.label} title={a.label}>
+        // aria-disabled rather than disabled: a disabled button shows no title in every browser, and the
+        // title is the reason. A press says it again in the corner, for a touch screen with no hover.
+        <button key={a.label} className={`iconbtn small ${a.danger ? "danger" : ""} ${a.off ? "off" : ""}`} onClick={a.off ? () => toast(a.off!) : a.onSelect}
+          aria-label={a.label} aria-disabled={a.off ? true : undefined} data-off={a.off ? "" : undefined} title={a.off ? `${a.label} · ${a.off}` : a.label}>
           <Icon name={a.icon} size={16} />
         </button>
       ))}
@@ -4103,7 +4127,7 @@ function AskUserRecord({ item }: { item: ToolItem }) {
 }
 
 function ToolRow({ item, nested }: { item: ToolItem; nested?: boolean }) {
-  const { id: sessionId, workspace, folders, preview, openJobs } = useContext(SessionContext);
+  const { id: sessionId, workspace, folders, preview, openJobs, native } = useContext(SessionContext);
   const [open, setOpen] = useDisclosed(`${sessionId}:tool:${item.id}`, false);
   const openSubagent = useContext(SubagentOpener);
   const subagentRef = SUBAGENT_STEPS.includes(item.name) ? subagentOfStep(item) : null;
@@ -4135,6 +4159,7 @@ function ToolRow({ item, nested }: { item: ToolItem; nested?: boolean }) {
           {WRITERS_COUNTED.includes(item.name) && !item.running && !item.error && <LineFigures lines={lineChange(item.name, item.args, item.result ?? "")} />}
           {/* A step imported from another program keeps the name it had there, beside Daedalus's own verb. */}
           {item.orig && item.orig !== d.verb && <span className="act-orig" title={t("imp.tool.orig", { name: item.orig })}>{item.orig}</span>}
+          {item.cli && <CliBadge vendor={native ?? null} />}
           {item.error && !item.running && <span className="failed">{t("turn.failed")}</span>}
           {item.name === "Verify" && !item.running && (
             <button type="button" className="receipt-link" onClick={(e) => { e.stopPropagation(); openJobs(); }}>{t("turn.receipt")}</button>
@@ -4251,7 +4276,9 @@ const NO_FOLDERS: SessionFolder[] = [];
  *  answered; absent where the transcript is not the conversation's own screen. */
 const SessionContext = createContext<{ id: string; workspace: string; folders: SessionFolder[]; preview: (src: PreviewSource) => void; openJobs: () => void; toast: (text: string) => void; link: string; asking: string; compose?: (text: string) => boolean; openSources?: (turnKey: string) => void; reveal?: (reply: SentReply) => void; openBrowser?: () => void;
   /** The operator's language, which "Translate" under the agent's texts asks for; only the conversation's own view offers it. */
-  translateInto?: string }>({
+  translateInto?: string;
+  /** The vendor whose own client runs the chat, when it is a native one. */
+  native?: NativeVendor | null }>({
   id: "",
   workspace: "",
   folders: NO_FOLDERS,

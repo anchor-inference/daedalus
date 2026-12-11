@@ -32,7 +32,8 @@ def main() -> int:
         for width, theme in ((1440, "dark"), (1128, "light"), (390, "dark")):
             composer.HOST = composer.Host()
             context = browser.new_context(viewport={"width": width, "height": 1000}, color_scheme=theme)
-            page = composer.open_page(context)
+            # A host without native mode: the vendors' own clients would add three providers to the count.
+            page = composer.open_page(context, native=False)
             trigger = page.locator(".composer .model-select")
             trigger.click()
             phone = width < 1024

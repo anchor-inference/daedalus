@@ -734,7 +734,34 @@ monthly one too, neither naming a tier, since neither vendor's usage answer has 
 
 
 
+NATIVE_STATUS: dict[str, object] = {"vendors": {
+    "claude": {"installed": True, "version": "2.1.3", "logged_in": True, "login_hint": "claude /login", "mode": "native", "direct_allowed": True,
+               "models": [{"id": "opus", "label": "Claude Opus", "efforts": ["low", "medium", "high"]}, {"id": "sonnet", "label": "Claude Sonnet", "efforts": ["low", "high"]}]},
+    "codex": {"installed": True, "version": "0.167.0", "logged_in": False, "login_hint": "codex login", "mode": "native", "direct_allowed": True,
+              "models": [{"id": "gpt-5.5", "label": "GPT-5.5", "efforts": ["low", "medium", "high"]}]},
+    "agy": {"installed": True, "version": "1.5.25", "logged_in": False, "login_hint": "agy acp --login", "mode": "native", "direct_allowed": False,
+            "models": [{"id": "gemini-3-pro", "label": "Gemini 3 Pro", "efforts": []}]},
+}}
+"""Native mode as `GET /api/native/status` reports it: Claude Code signed in, Codex installed but not
+signed in, Antigravity's agy installed and not signed in, every vendor on its native route. The
+models and the routes are the host's; check_native_mode.py answers the route switch itself."""
+
+
+def native_mode_answer(body: object) -> tuple[int, dict[str, object]]:
+    """`PUT /api/native/mode` as the host judges it: agy has no direct route, and direct needs the risk acknowledged."""
+    sent = body if isinstance(body, dict) else {}
+    if sent.get("vendor") not in ("claude", "codex"):
+        return 400, {"detail": "only Claude and Codex have a direct route"}
+    if sent.get("mode") not in ("native", "direct"):
+        return 400, {"detail": "mode is native or direct"}
+    if sent.get("mode") == "direct" and sent.get("acknowledge_risk") is not True:
+        return 400, {"detail": "the direct route needs acknowledge_risk"}
+    return 200, {"vendor": sent["vendor"], "mode": sent["mode"]}
+
+
 GATES: dict[str, object] = {
+    # Native mode: the vendors' own clients, read by the model picker on every page with a composer.
+    "/api/native/status": NATIVE_STATUS,
     "/api/terminals/envs": {"envs": [
         {"env": "container", "available": True, "sandbox": "ok", "containment": {"kind": "cgroup_v2", "available": True}},
         {"env": "host", "available": True, "sandbox": "ok", "containment": {"kind": "cgroup_v2", "available": True}},
@@ -2522,6 +2549,9 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         # Add a model asks what each level is sent as on the model being added; the host's own table answers.
         asked = dict(pair.split("=", 1) for pair in query.split("&") if "=" in pair)
         return 200, "application/json", json.dumps(EFFORT.plan("", unquote_plus(asked.get("model", ""))))
+    if method.upper() == "PUT" and path == "/api/native/mode":
+        status, answer = native_mode_answer(body)
+        return status, "application/json", json.dumps(answer)
     if method.upper() == "GET" and path == "/api/settings":
         # The sidebar reads the settings on every screen, to leave a mode that is switched off out of its
         # menu. A harness with settings of its own answers before it asks here; the rest have none to show.
@@ -3263,7 +3293,7 @@ def ask_turn(seq: int, call_id: str, questions: list[dict], answers: list[dict] 
     return rows
 
 
-__all__ = ["MEETINGS", "MEETING_NOTE", "MeetingStub", "meeting_job", "ASK_KINDS", "agent_message", "ask_turn", "CALENDAR", "CalendarStub", "ComputerStub", "MEMORY", "MemoryStub", "VOICE_NOTE_PREFIX", "CAPABILITIES", "CATALOG", "CLAUDE_ALIASES", "CLAUDE_VERSIONS", "HarnessesStub", "IMPORTS", "ImportStub", "answer_batch", "question_view", "DEFAULT_APP", "DEFAULT_PORT", "ENVIRONMENTS", "EVENTS", "FOCUS_WORDS", "GATES", "NOTIFICATION_CATEGORIES", "SAMPLE_PAGE", "TOOL_GROUP_CATALOGUE", "agent_usage", "terminal_agent", "BoardStub", "FocusStub", "TeamStub", "Unhandled", "answer_shared", "LIVE", "LiveLinks", "VisitDoor", "live_options", "event_stream_hello", "expect_app", "folder", "folders", "fulfil_shared", "job_log", "notification_preferences", "serve_shared_post", "session_tasks", "session_tool_groups", "terminal_load", "TRANSLATED_EXCHANGE", "session_translation", "translated_messages"]
+__all__ = ["MEETINGS", "MEETING_NOTE", "MeetingStub", "meeting_job", "ASK_KINDS", "agent_message", "ask_turn", "CALENDAR", "CalendarStub", "ComputerStub", "MEMORY", "MemoryStub", "VOICE_NOTE_PREFIX", "CAPABILITIES", "CATALOG", "CLAUDE_ALIASES", "CLAUDE_VERSIONS", "HarnessesStub", "IMPORTS", "ImportStub", "answer_batch", "question_view", "DEFAULT_APP", "DEFAULT_PORT", "ENVIRONMENTS", "EVENTS", "FOCUS_WORDS", "GATES", "NOTIFICATION_CATEGORIES", "SAMPLE_PAGE", "TOOL_GROUP_CATALOGUE", "agent_usage", "terminal_agent", "BoardStub", "FocusStub", "TeamStub", "Unhandled", "answer_shared", "LIVE", "LiveLinks", "NATIVE_STATUS", "native_mode_answer", "VisitDoor", "live_options", "event_stream_hello", "expect_app", "folder", "folders", "fulfil_shared", "job_log", "notification_preferences", "serve_shared_post", "session_tasks", "session_tool_groups", "terminal_load", "TRANSLATED_EXCHANGE", "session_translation", "translated_messages"]
 
 # What the harness manager reports for the container: Claude Code installed and signed in, Codex
 # installed but signed out, the rest absent. Enough for the hiring form to show one command-line agent

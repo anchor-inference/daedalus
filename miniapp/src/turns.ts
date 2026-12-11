@@ -12,7 +12,7 @@ import type { GoalEvent, MediaPresentation, MessageAttachment, MessageView, Mode
 
 /** A group of tools a run loaded, as `tool_group_loaded` said: which, how many, and how. */
 export type GroupLoad = { group: string; tools: number; via: string };
-export type LiveTool = { id: string; name: string; args: string; result?: string; error?: boolean; startedAt?: number; endedAt?: number; groups?: GroupLoad[]; images?: ToolImage[] };
+export type LiveTool = { id: string; name: string; args: string; result?: string; error?: boolean; startedAt?: number; endedAt?: number; groups?: GroupLoad[]; images?: ToolImage[]; /** Run by a native chat's client itself rather than by Daedalus. */ cli?: boolean };
 /**
  * `ended` is the model's own full stop: the last `message_stop` of the run said `end_turn`, so the
  * answer on the screen is the whole answer. The text stays until the written copy takes its place,
@@ -24,7 +24,7 @@ export type LiveTool = { id: string; name: string; args: string; result?: string
 export type LiveState = { runId?: string; text: string; thinking: string; tools: LiveTool[]; startedAt: number | null; stepAt?: number | null; lastActivityAt: number | null; ended: boolean; model: string; fallback: ModelFallback | null; groups?: GroupLoad[]; /** The model endpoint refused the connection and the run waits for it to come back. */ providerWait?: boolean; /** The run's call moved to another subscription account after the first was refused for its limit. */ account?: TurnAccount | null };
 export const EMPTY_LIVE: LiveState = { text: "", thinking: "", tools: [], startedAt: null, stepAt: null, lastActivityAt: null, ended: false, model: "", fallback: null };
 
-export type ToolItem = { kind: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean; length?: number; clipped?: boolean; /** How long the step took, when both ends of it are known. */ ms?: number; /** The groups a ToolSearch call loaded, while the run that made it streams. */ groups?: GroupLoad[]; /** The name the call had in the program it was imported from. */ orig?: string; /** The pages a web tool returned, as the host read them out of the result, which the listing carries only the start of. */ sources?: WebSource[]; /** The pictures the tool returned with its result, drawn as thumbnails under it. */ images?: ToolImage[]; /** The files the operator's reply to an AskUser question carried. */ attachments?: MessageAttachment[] };
+export type ToolItem = { kind: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean; length?: number; clipped?: boolean; /** How long the step took, when both ends of it are known. */ ms?: number; /** The groups a ToolSearch call loaded, while the run that made it streams. */ groups?: GroupLoad[]; /** The name the call had in the program it was imported from. */ orig?: string; /** The pages a web tool returned, as the host read them out of the result, which the listing carries only the start of. */ sources?: WebSource[]; /** The pictures the tool returned with its result, drawn as thumbnails under it. */ images?: ToolImage[]; /** The files the operator's reply to an AskUser question carried. */ attachments?: MessageAttachment[]; /** Run by a native chat's client itself (`origin: "cli"`), not by Daedalus. */ cli?: boolean };
 export type NoteItem = { kind: "note"; text: string; seq?: number; /** When the message that carried it was written. */ at?: number; /** Its translation, when the operator asked for one (or the answer it once was had one). */ translation?: MessageTranslation };
 export type ThinkItem = { kind: "thinking"; text: string };
 export type SummaryItem = { kind: "summary"; text: string; reason: string };
@@ -308,7 +308,7 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
       current.toolIds.push(c.id);
       const ms = r && at && r.at >= at ? r.at - at : undefined;
       const orig = m.imported?.tools?.[c.id];
-      current.activity.push({ kind: "tool", id: c.id, name: c.name, args: c.arguments, result: r?.content, error: r?.is_error, running, length: r?.length ?? undefined, clipped: r?.clipped, ms, ...(orig ? { orig } : {}), ...(r?.sources?.length ? { sources: r.sources } : {}), ...(r?.images?.length ? { images: r.images } : {}), ...(r?.attachments?.length ? { attachments: r.attachments } : {}) });
+      current.activity.push({ kind: "tool", id: c.id, name: c.name, args: c.arguments, result: r?.content, error: r?.is_error, running, length: r?.length ?? undefined, clipped: r?.clipped, ms, ...(orig ? { orig } : {}), ...(c.origin === "cli" ? { cli: true } : {}), ...(r?.sources?.length ? { sources: r.sources } : {}), ...(r?.images?.length ? { images: r.images } : {}), ...(r?.attachments?.length ? { attachments: r.attachments } : {}) });
       // The files count too: a view recomputed on the host can gain them while the reply's words stay the same.
       mark(`t${c.id}:${r ? `${r.content.length}${r.is_error ? "!" : ""}${r.images?.length ?? ""}${r.attachments?.length ? `+${r.attachments.length}` : ""}` : "-"}`);
     }
@@ -389,7 +389,7 @@ export function applyLive(base: Turn | null, live: LiveState, now: number): Turn
   for (const lt of fresh) {
     const running = lt.result === undefined;
     if (running) t.pendingTools++;
-    t.activity.push({ kind: "tool", id: lt.id, name: lt.name, args: parseArgs(lt.args), result: lt.result, error: lt.error, running, length: lt.result?.length, clipped: false, ms: lt.startedAt && lt.endedAt ? lt.endedAt - lt.startedAt : undefined, groups: lt.groups, ...(lt.images?.length ? { images: lt.images } : {}) });
+    t.activity.push({ kind: "tool", id: lt.id, name: lt.name, args: parseArgs(lt.args), result: lt.result, error: lt.error, running, length: lt.result?.length, clipped: false, ms: lt.startedAt && lt.endedAt ? lt.endedAt - lt.startedAt : undefined, groups: lt.groups, ...(lt.images?.length ? { images: lt.images } : {}), ...(lt.cli ? { cli: true } : {}) });
   }
   // A search's loads are on its own step; the rest — a held-back tool called by its name — get a line.
   // The run's seed is not announced here: carried groups would repeat the line at every message.
@@ -806,7 +806,7 @@ export function liveAfter(state: LiveState, event: string, p: Record<string, any
     if (d.type === "thinking_delta") return { ...state, providerWait: false, thinking: state.thinking + (d.text ?? ""), lastActivityAt: meaningful };
     return state;
   }
-  if (event === "tool_use_start") return { ...state, providerWait: false, tools: [...state.tools, { id: p.tool_call_id, name: p.tool_name, args: "", startedAt: meaningful }], lastActivityAt: meaningful };
+  if (event === "tool_use_start") return { ...state, providerWait: false, tools: [...state.tools, { id: p.tool_call_id, name: p.tool_name, args: "", startedAt: meaningful, ...(p.origin === "cli" ? { cli: true } : {}) }], lastActivityAt: meaningful };
   if (event === "tool_use_stop") return { ...state, tools: state.tools.map((t) => (t.id === p.tool_call_id ? { ...t, args: JSON.stringify(p.final_input ?? {}) } : t)), lastActivityAt: meaningful };
   if (event === "tool_group_loaded") {
     const load: GroupLoad = { group: String(p.group ?? ""), tools: Array.isArray(p.tools) ? p.tools.length : 0, via: String(p.via ?? "") };

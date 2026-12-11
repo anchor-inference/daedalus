@@ -101,6 +101,8 @@ def open_page(browser, width: int, height: int, theme: str = "dark", lang: str =
     page = browser.new_page(viewport={"width": width, "height": height}, color_scheme=theme)
     page.route("**/api/**", stub)
     page.route("**/api/settings", lambda route: route.fulfill(status=200, content_type="application/json", body=SETTINGS_BODY) if route.request.method == "GET" else stub(route))
+    # A host without native mode: the vendors' own clients would move the thirteenth provider down the column.
+    page.route("**/api/native/status", lambda route: route.fulfill(status=404, content_type="application/json", body="{}"))
     page.goto(f"{BASE}/agents/{S1}?token=t&lang={lang}&panel={1 if panel else 0}")
     expect(page.locator(".composer .model-select")).to_be_visible(timeout=15000)
     return page
