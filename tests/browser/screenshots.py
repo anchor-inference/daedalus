@@ -3079,11 +3079,11 @@ def run() -> int:
     modes = run_modes()
     voice = run_voice()
     notes = run_notes()
-    whiteboard = run_whiteboard()
+    canvas = run_canvas()
     features = run_features()
     candidate = run_candidate()
     atlas = run_atlas()
-    return candidate or atlas or run_focus() or whiteboard or features or notifications or phone or staff or harnesses or main or browser or imports or selfdev or details or modes or voice or notes
+    return candidate or atlas or run_focus() or canvas or features or notifications or phone or staff or harnesses or main or browser or imports or selfdev or details or modes or voice or notes
 
 
 def run_notes() -> int:
@@ -3174,13 +3174,14 @@ def menu_page() -> str:
     return MENU_PAGE % {"title": "Осеннее меню" if ru else "Autumn menu", "lead": "Сезонное — сверху, цены из таблицы владельца" if ru else "Seasonal first, prices from the owner's sheet", "items": cards}
 
 
-def run_whiteboard() -> int:
-    """A whiteboard (``ONLY=whiteboard``): cards in a group planning a page, a picture kept beside the
-    board, and the page itself live on it, as the agent left them. Only the desktop: a phone opens a
-    board this wide at a size its words can be read, which leaves the page off the screen."""
+def run_canvas() -> int:
+    """A design's canvas with no artboards on it (``ONLY=canvas``): cards in two sections planning a
+    launch, arrows between them, a picture, a sticky, and a page of the chat live beside them, as the
+    agent left them. Only the desktop: a phone opens a board this wide at a size its words cannot be
+    read at."""
     from artifacts_stub import ArtifactStub
 
-    board = ArtifactStub(S1, P1, whiteboard=True)
+    board = ArtifactStub(S1, P1, board=True)
     board.start("/".join(BASE.split("/")[:3]))
 
     def answer(route) -> None:  # type: ignore[no-untyped-def]
@@ -3193,16 +3194,15 @@ def run_whiteboard() -> int:
             desk = browser.new_context(viewport=DESK, device_scale_factor=2, color_scheme="dark")
             page = desk.new_page()
             page.route("**/api/**", answer)
-            page.goto(f"{BASE}/artifacts/{ArtifactStub.WHITEBOARD}?session={S1}&token=t&scheme=dark&lang={LANG}")
-            live = page.locator(".wb-node[data-node='live'] iframe")
-            live.wait_for(timeout=15000)
-            page.frame_locator(".wb-node[data-node='live'] iframe").locator(".plans").wait_for(timeout=15000)
-            page.locator(".wb-node[data-node='pic'] img.wb-image").wait_for(timeout=15000)
+            page.goto(f"{BASE}/artifacts/{ArtifactStub.BOARD}?session={S1}&token=t&scheme=dark&lang={LANG}")
+            page.locator("[data-el='live'] iframe").wait_for(timeout=15000)
+            page.frame_locator("[data-el='live'] iframe").locator(".plans").wait_for(timeout=15000)
+            page.wait_for_function("() => { const picture = document.querySelector(\"[data-el='pic'] img\"); return picture && picture.naturalWidth > 0; }", timeout=15000)
             # Off the sidebar, whose tooltips would otherwise sit in the picture.
-            page.mouse.move(1300, 840)
+            page.mouse.move(1300, 760)
             page.wait_for_timeout(700)
-            page.screenshot(path=str(OUT / "whiteboard.png"))
-            print("wrote whiteboard")
+            page.screenshot(path=str(OUT / "canvas.png"))
+            print("wrote canvas")
             desk.close()
             browser.close()
     finally:
@@ -3666,4 +3666,4 @@ if __name__ == "__main__":
     # Before anything is driven: is the address the built app, or whatever else holds the port?
     expect_app(BASE)
     only = os.environ.get("ONLY")
-    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_groups() if only == "groups" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_whiteboard() if only == "whiteboard" else run_features() if only == "features" else run())
+    sys.exit(run_atlas() if only == "atlas" else run_candidate() if only == "candidate" else run_pins() if only == "pins" else run_groups() if only == "groups" else run_imports() if only == "imports" else run_modes() if only == "modes" else run_browser() if only == "browser" else run_harnesses() if only == "harnesses" else run_accounts() if only == "accounts" else run_staff() if only == "staff" else run_details() if only == "details" else run_terminals() if only == "terminals" else run_focus() if only == "focus" else run_phone() if only == "phone" else run_main() if only == "main" else run_notifications() if only == "notifications" else run_composer() if only == "composer" else run_voice() if only == "voice" else run_selfdev() if only == "selfdev" else agents_shots() if only == "agents" else run_workspace() if only == "workspace" else run_notes() if only == "notes" else run_canvas() if only == "canvas" else run_features() if only == "features" else run())

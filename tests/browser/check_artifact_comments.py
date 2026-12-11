@@ -176,6 +176,9 @@ def comments(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         page.get_by_role("button", name=words["comment"], exact=True).click()
         expect(page.locator(".af-canvas.mode-comment")).to_be_visible()
         expect(page.locator(".af-board-shield")).to_have_count(0)
+        # The panel, asked for from the top row, lists the threads while comments are being left.
+        assert page.locator(".af-ed").count() == 0
+        page.locator(".cv-top [data-action='panel']").click()
         expect(page.locator(".af-ed[data-tab='comments']")).to_be_visible()
 
         # A press on the cart's heading opens the box there; the thread is pinned to the heading.
@@ -212,6 +215,14 @@ def comments(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         expect(page.locator(".af-cm-thread")).to_have_count(0)
         expect(page.locator(".af-cm-pin")).to_have_count(0)
         assert threads(stub)[0]["status"] == "resolved"
+        # The menu beside the Comment button shows the resolved pins on the canvas, and hides them.
+        more = page.locator(".cv-top [data-split='comments'] .cv-split-more")
+        more.click()
+        page.get_by_role("menuitemcheckbox").click()
+        expect(page.locator(".af-cm-pin[data-thread='t1']")).to_have_count(1)
+        page.get_by_role("menuitemcheckbox").click()
+        expect(page.locator(".af-cm-pin")).to_have_count(0)
+        page.keyboard.press("Escape")
         page.locator(".af-cm-filter button").nth(1).click()
         page.locator(".af-cm-rowitem[data-thread-row='t1']").click()
         expect(page.locator(".af-cm-thread[data-thread-card='t1']")).to_be_visible()
@@ -236,7 +247,11 @@ def comments(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         assert threads(stub)[1]["messages"][0]["sent_to_agent"] is True
         page.keyboard.press("Escape")
 
-        # `@agent` in the words sends it, and the box says so before it goes.
+        # `@agent` in the words sends it, and the box says so before it goes. The panel is put away
+        # first: it lies over the right edge, where the second artboard's heading is.
+        page.locator(".af-ed .af-ed-head .iconbtn").click()
+        expect(page.locator(".af-ed")).to_have_count(0)
+        expect(page.locator(".af-canvas.mode-comment")).to_be_visible()
         press(page, SHIPPING_FRAME, "h1")
         box = page.locator(".af-cm-new")
         expect(box).to_be_visible()
@@ -300,8 +315,16 @@ def export(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-un
     route(page, stub)
     try:
         open_design(page, lang)
-        # The cart chosen: "this artboard" is the cart.
-        page.locator(".af-board[data-board='Cart.html'] .af-board-shield").click()
+        # The button at the end of an artboard's strip downloads that artboard as a picture.
+        strip = page.locator(".af-strip[data-board='Shipping.html']")
+        strip.hover()
+        with page.expect_download() as caught:
+            strip.locator("[data-action='download']").click()
+        assert caught.value.suggested_filename == "checkout-flow-shipping-v2.png", caught.value.suggested_filename
+        assert stub.exports[-1] == {"format": "png", "scale": 2, "paths": ["Shipping.html"]}, stub.exports[-1]
+
+        # The cart chosen by its name: "this artboard" is the cart.
+        page.locator(".af-strip[data-board='Cart.html'] .af-strip-name").click()
         page.locator("[data-action='export']").click()
         menu = page.locator(".af-export")
         expect(menu).to_be_visible()
@@ -320,13 +343,20 @@ def export(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-un
         assert caught.value.suggested_filename == "checkout-flow-cart-v2.html", caught.value.suggested_filename
         assert b"Your cart" in Path(caught.value.path()).read_bytes()
 
-        # The whole canvas is one picture of the page on screen.
+        # The whole canvas is one drawing of the page on screen, artboards and elements, in the theme
+        # on screen: a picture, a PDF of one page its size, or an SVG. Never a paper size.
         menu.get_by_role("radio", name=words["whole"]).or_(menu.get_by_role("button", name=words["whole"])).first.click()
-        expect(menu.locator("[data-export^='pdf']")).to_have_count(0)
+        expect(menu.locator("[data-export='pdf']")).to_have_count(1)
+        expect(menu.locator("[data-export='pdf-a4'], [data-export='pdf-letter'], [data-export='html']")).to_have_count(0)
         with page.expect_download() as caught:
             menu.locator("[data-export='png1']").click()
-        assert stub.exports[-1] == {"format": "png", "scale": 1, "whole_canvas": True, "page": "p1"}, stub.exports[-1]
+        assert stub.exports[-1] == {"format": "png", "scale": 1, "whole_canvas": True, "page": "p1", "theme": SCHEME}, stub.exports[-1]
         assert caught.value.suggested_filename.endswith(".png")
+        with page.expect_download() as caught:
+            menu.locator("[data-export='pdf']").click()
+        assert stub.exports[-1] == {"format": "pdf", "whole_canvas": True, "page": "p1", "theme": SCHEME}, stub.exports[-1]
+        assert caught.value.suggested_filename == "checkout-flow-v2.pdf", caught.value.suggested_filename
+        assert Path(caught.value.path()).read_bytes()[:5] == b"%PDF-"
 
         # No browser: said plainly, and HTML and ZIP still work.
         stub.export_refusal = (503, {"error": "no_browser", "detail": "this installation has no headless browser"})
@@ -358,7 +388,9 @@ def play(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-unty
     route(page, stub)
     try:
         open_design(page, lang)
-        # Focused: the link to the cart moves there, Back returns.
+        # Focused, with the hand: the link to the cart moves there, Back returns.
+        page.locator(".af-canvas").focus()
+        page.keyboard.press("h")
         page.locator(".af-board[data-board='Done.html'] .af-board-shield").dblclick()
         stage = page.locator(".af-stage.focus")
         expect(stage.locator(".af-stage-name")).to_have_text("Done", timeout=5000)
@@ -416,7 +448,7 @@ def view_context(browser, lang: str, errors: list[str]) -> None:  # type: ignore
         page.goto(f"{BASE}/agents/{shots.S1}?panel=artifacts&artifact={DESIGN}&token=t&lang={lang}&scheme={SCHEME}")
         expect(page.locator(".af-pane .af-canvas")).to_be_visible(timeout=15000)
         expect(page.frame_locator(f".af-pane {CART_FRAME}").locator("h1")).to_have_text("Your cart", timeout=15000)
-        page.locator(".af-pane").get_by_role("button", name=words["select"]).click()
+        page.locator(".af-pane .cv-toolbar [data-tool='select']").click()
         press(page, f".af-pane {CART_FRAME}", "h1")
         chip = page.locator(".composer .af-context-chip")
         expect(chip).to_have_text(words["context"], timeout=5000)

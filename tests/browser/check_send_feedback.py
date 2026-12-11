@@ -31,7 +31,7 @@ def run() -> None:
         request = route.request
         path = urlsplit(request.url).path
         if path == "/api/artifacts" and "session_id=" in urlsplit(request.url).query:
-            item = {"id": "wb5r3t", "type": "whiteboard", "title": "Flow", "session_id": shots.S1, "project_id": None, "version": 1,
+            item = {"id": "wb5r3t", "type": "design", "title": "Flow", "session_id": shots.S1, "project_id": None, "version": 1,
                     "created_at": "2020-01-01T00:00:00Z", "updated_at": "2020-01-01T00:00:00Z", "link": "/app/artifacts/wb5r3t"}
             return route.fulfill(status=200, content_type="application/json", body=json.dumps({"artifacts": [item]}))
         if path == f"/api/sessions/{shots.S1}/messages" and request.method == "POST":

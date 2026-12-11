@@ -89,7 +89,7 @@ def serve(page) -> None:  # type: ignore[no-untyped-def]
                           project={**detail["project"], "name": PROJECT})
             return shots.respond(r, detail)
         if r.request.method == "GET" and path == "/api/artifacts":
-            items = [{"id": f"a{n}", "type": "whiteboard", "title": f"Receipts {n}", "session_id": shots.S1, "project_id": None, "version": 1,
+            items = [{"id": f"a{n}", "type": "design", "title": f"Receipts {n}", "session_id": shots.S1, "project_id": None, "version": 1,
                       "created_at": shots.ago(hours=n), "updated_at": shots.ago(hours=n), "link": f"/app/artifacts/a{n}"} for n in (1, 2)]
             return shots.respond(r, {"artifacts": items})
         if r.request.method == "GET" and path == "/api/computer":

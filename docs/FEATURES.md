@@ -176,11 +176,11 @@ account and can never write. Sensitive pages never leave the mode. See [ATLAS.md
 <td align="center"><sub>Projects — a folder you add is where its agents work, and the only place they can reach</sub></td>
 </tr>
 <tr>
-<td><img src="screenshots/whiteboard.png" alt="A whiteboard: cards in a group planning a pricing page, a picture beside them, and the page itself live on the board" /></td>
+<td><img src="screenshots/canvas.png" alt="A design canvas: cards in two sections planning a launch, arrows between them, a picture and a sticky, and the pricing page itself live beside them" /></td>
 <td><img src="screenshots/session-mcp.png" alt="A chat's side panel: the model, context and spend over its tabs, and the inspector opened on MCP servers, with a button that allows all of a server's tools for six hours, and a pasted command tried on the host machine before it is added" /></td>
 </tr>
 <tr>
-<td align="center"><sub>Whiteboard — the plan and the agent's page, live, on one board</sub></td>
+<td align="center"><sub>Design canvas — the plan and the agent's page, live, on one canvas</sub></td>
 <td align="center"><sub>The side panel — what a chat runs on and what it costs, over every tab; each part opens in place</sub></td>
 </tr>
 <tr>

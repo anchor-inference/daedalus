@@ -1,8 +1,8 @@
 """The artifact routes for the browser checks, answered the way the written contract says they are.
 
 Two artifacts of one chat: a page (an ``index.html`` and its stylesheet, three versions) and a design
-(``canvas.json`` with four artboards on two rows, a title note and a sticky, and a second page of the
-design with one more artboard; two versions). The frames are served by a door of their own on another
+(``canvas.json`` with four artboards on two rows, a title and a sticky among its elements, and a
+second page of the design with one more artboard; two versions). The frames are served by a door of their own on another
 port of 127.0.0.1, as the host's services listener serves ``/a/<token>/<path>``: the same sandbox and
 content security policy headers, the frame base from ``GET /api/artifacts/{id}/frame``, and the host's
 own ``support.js`` for any folder that has none. The token is the stub's own plain encoding, not a
@@ -12,10 +12,18 @@ signature: what is under test is the app's side.
 files that changed since ``base_version`` when any of the files it writes did, and a write that
 changes nothing makes no version.
 
-With ``whiteboard=True`` a third artifact joins them: a whiteboard whose ``board.json`` holds cards in a
-group, edges, a picture asset (``_blob/<id>``, read through ``GET /api/artifacts/{id}/assets/{asset}``)
-and a node that shows the pricing page live. ``/api/canvas-links/<old id>`` answers which whiteboard an
-old canvas became.
+With ``board=True`` a third artifact joins them: a design with no artboards at all, a board of cards
+in two sections joined by labelled arrows, with a picture (``_blob/<id>``, served by the door beside
+the files) and the pricing page shown live. ``/api/canvas-links/<old id>`` answers which design an
+old canvas became. ``CANVAS_SAMPLES``, a comma list of JSON files or folders of them, adds more
+designs: each file is ``{"title", "canvas", "assets": [{"id", "name", "content_type", "base64"}]}``,
+so a board converted from a database copy can be looked at here. Such files are for a scratch run
+and never belong in the tree.
+
+A link to an artifact is kept by the host's rules: ``POST …/share`` makes one (or changes which
+version an existing one shows), ``GET`` answers it or null, ``DELETE`` revokes it, and sharing
+again mints a new token. The public side, ``/share/<token>/`` with its ``meta`` and ``a/<path>``,
+is answered from the same memory, the shell from the app's own build.
 
 Comment threads are kept in memory by the host's rules as far as the app can see them: a thread is
 opened with its anchor and first message, a reply of the operator's reopens a resolved one, and a
@@ -27,10 +35,7 @@ also records an ``artifact.comments`` event payload in ``comment_events`` for a 
 page or a zip) with the host's headers, ``Content-Disposition`` and ``X-Export-Notes``, so the app's
 download path runs end to end; ``export_refusal`` makes it refuse instead, as an installation with no
 browser does. The messages the app sends to a chat are recorded in ``sent`` with their
-``artifact_context``, the upload's form fields among them. ``WHITEBOARD_BOARDS``, a comma list of JSON files, adds more whiteboards: each file is
-a board (``{nodes, edges}``) or ``{"title", "board", "assets": [{"id", "name", "content_type",
-"base64"}]}``, so a board exported from a database copy can be looked at here. Such files are for a
-scratch run and never belong in the tree.
+``artifact_context``, the upload's form fields among them.
 """
 
 from __future__ import annotations
@@ -154,19 +159,19 @@ DONE = phone(
 OLD_CART = desktop("Old cart", 0, '<section><h1 style="margin:0;font-size:40px">Cart (first draft)</h1></section>' + summary("Checkout"))
 
 DESIGN_INDEX_V1 = {
-    "v": 1,
+    "v": 2,
     "title": "Checkout flow",
     "launch": {"view": "canvas"},
     "boards": {
         "Cart.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Cart"},
         "Shipping.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "Shipping"},
     },
-    "order": ["Cart.html", "Shipping.html"],
-    "notes": {"t1": {"x": 0, "y": -300, "text": "Checkout, desktop", "kind": "title", "maxW": 2640}},
+    "elements": {"t1": {"type": "text", "x": 0, "y": -150, "text": "Checkout, desktop", "style": {"fontSize": 56, "fontWeight": 700}}},
+    "order": ["Cart.html", "Shipping.html", "t1"],
 }
 
 DESIGN_INDEX_V2 = {
-    "v": 1,
+    "v": 2,
     "title": "Checkout flow",
     "launch": {"view": "canvas"},
     "pages": [{"id": "p1", "name": "Checkout"}, {"id": "p2", "name": "Archive"}],
@@ -177,11 +182,11 @@ DESIGN_INDEX_V2 = {
         "Done.html": {"x": 470, "y": 920, "w": 390, "h": 844, "page": "p1", "radius": 24},
         "archive/OldCart.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Old cart", "page": "p2"},
     },
-    "order": ["Cart.html", "Shipping.html", "Payment.html", "Done.html", "archive/OldCart.html"],
-    "notes": {
-        "t1": {"x": 0, "y": -300, "text": "Checkout, desktop and phone", "kind": "title", "maxW": 2640},
-        "n1": {"x": 960, "y": 920, "w": 300, "text": "Phone frames follow the same steps; Payment is interactive so the button can be tried.", "fill": "yellow"},
+    "elements": {
+        "t1": {"type": "text", "page": "p1", "x": 0, "y": -150, "text": "Checkout, desktop and phone", "style": {"fontSize": 56, "fontWeight": 700}},
+        "n1": {"type": "sticky", "page": "p1", "x": 960, "y": 920, "w": 300, "h": 200, "text": "Phone frames follow the same steps; Payment is interactive so the button can be tried.", "style": {"fill": "yellow"}},
     },
+    "order": ["Cart.html", "Shipping.html", "Payment.html", "Done.html", "archive/OldCart.html", "t1", "n1"],
     "kept_by_every_writer": True,
 }
 
@@ -208,25 +213,40 @@ PICTURE = (
     '<circle cx="80" cy="90" r="44" fill="#e8251a"/><rect x="150" y="56" width="130" height="18" rx="9" fill="#3a2a1c"/>'
     '<rect x="150" y="96" width="96" height="14" rx="7" fill="#8a5a2b"/></svg>'
 )
-"""The picture an asset node of the seeded whiteboard shows."""
+"""The picture an image element of the seeded board shows."""
 
 BOARD = {
-    "nodes": [
-        {"id": "grp", "type": "group", "label": "Launch plan", "x": -40, "y": -60, "width": 760, "height": 300, "color": "5"},
-        {"id": "idea", "type": "text", "text": "## Idea\nA pricing page for the team plan", "x": 0, "y": 0, "width": 280, "height": 120},
-        {"id": "draft", "type": "text", "text": "**Draft** the page", "x": 400, "y": 0, "width": 280, "height": 120, "color": "4"},
-        {"id": "pic", "type": "file", "file": "_blob/as7mock", "x": 0, "y": 320, "width": 320, "height": 180},
-        {"id": "live", "type": "artifact", "artifact": "pg7k2m", "x": 820, "y": -60, "width": 640, "height": 420},
-    ],
-    "edges": [
-        {"id": "e1", "fromNode": "idea", "fromSide": "right", "toNode": "draft", "toSide": "left", "label": "then"},
-        {"id": "e2", "fromNode": "draft", "fromSide": "right", "toNode": "live", "toSide": "left"},
-    ],
+    "v": 2,
+    "title": "Launch board",
+    "launch": {"view": "canvas"},
+    "pages": [{"id": "p1", "name": "Page 1"}],
+    "boards": {},
+    "elements": {
+        "head": {"type": "text", "page": "p1", "x": 0, "y": -170, "text": "Launch plan", "style": {"fontSize": 48, "fontWeight": 700}},
+        "plan": {"type": "section", "page": "p1", "x": -30, "y": -30, "w": 1100, "h": 250, "title": "Plan: ready", "style": {"fill": "green", "stroke": "green"}},
+        "idea": {"type": "shape", "shape": "rect", "page": "p1", "x": 0, "y": 30, "w": 280, "h": 120, "text": "## Idea\nA pricing page for the team plan", "style": {"fill": "green", "stroke": "green", "align": "left", "valign": "top"}},
+        "draft": {"type": "shape", "shape": "rect", "page": "p1", "x": 380, "y": 30, "w": 280, "h": 120, "text": "**Draft** the page\n- three plans\n- one accent", "style": {"align": "left", "valign": "top"}},
+        "review": {"type": "shape", "shape": "rect", "page": "p1", "x": 760, "y": 30, "w": 280, "h": 120, "text": "**Review** with the team", "style": {"fill": "blue", "stroke": "blue", "align": "left", "valign": "top"}},
+        "ship": {"type": "section", "page": "p1", "x": -30, "y": 320, "w": 1100, "h": 300, "title": "Ship: needs a decision", "style": {"fill": "yellow", "stroke": "yellow"}},
+        "price": {"type": "shape", "shape": "diamond", "page": "p1", "x": 20, "y": 380, "w": 240, "h": 180, "text": "Price set?", "style": {"fill": "yellow", "stroke": "yellow"}},
+        "launch": {"type": "shape", "shape": "ellipse", "page": "p1", "x": 400, "y": 410, "w": 240, "h": 120, "text": "Launch", "style": {"fill": "teal", "stroke": "teal"}},
+        "pic": {"type": "image", "page": "p1", "x": 740, "y": 380, "w": 320, "h": 180, "asset": "as7mock", "name": "preview.svg"},
+        "note": {"type": "sticky", "page": "p1", "x": 1140, "y": 330, "w": 220, "h": 200, "text": "Ask legal about the trial wording", "style": {"fill": "pink"}},
+        "live": {"type": "embed", "page": "p1", "x": 1140, "y": -30, "w": 560, "h": 320, "artifact": "pg7k2m"},
+        "a1": {"type": "arrow", "page": "p1", "from": {"id": "idea", "side": "right"}, "to": {"id": "draft", "side": "left"}, "label": "then", "style": {"curve": "smooth", "head": "arrow", "tail": "none"}},
+        "a2": {"type": "arrow", "page": "p1", "from": {"id": "draft", "side": "right"}, "to": {"id": "review", "side": "left"}, "style": {"curve": "smooth", "head": "arrow", "tail": "none"}},
+        "a3": {"type": "arrow", "page": "p1", "from": {"id": "review", "side": "bottom"}, "to": {"id": "price", "side": "top"}, "label": "approved", "style": {"curve": "smooth", "head": "arrow", "tail": "none"}},
+        "a4": {"type": "arrow", "page": "p1", "from": {"id": "price", "side": "right"}, "to": {"id": "launch", "side": "left"}, "label": "yes", "style": {"curve": "elbow", "head": "arrow", "tail": "dot"}},
+        "a5": {"type": "arrow", "page": "p1", "from": {"id": "launch", "side": "right"}, "to": {"id": "pic", "side": "left"}, "style": {"curve": "straight", "head": "arrow", "tail": "none", "strokeStyle": "dashed"}},
+        "pen1": {"type": "path", "page": "p1", "x": 420, "y": 560, "points": [[0, 0], [40, 18], [80, -6], [120, 16], [160, 0], [200, 12]], "style": {"stroke": "red", "strokeWidth": 3}},
+    },
+    "order": ["plan", "ship", "head", "idea", "draft", "review", "price", "launch", "pic", "note", "live", "a1", "a2", "a3", "a4", "a5", "pen1"],
 }
-"""The seeded whiteboard: a group round two cards, a picture, and the pricing page live beside them."""
+"""The seeded board: a design with no artboards, cards in two sections joined by labelled arrows, a
+picture, a sticky, a pen stroke, and the pricing page live beside them."""
 
 OLD_CANVAS = "0123456789abcdef0123456789abcdef"
-"""The id an old canvas had, which ``/api/canvas-links`` maps to the seeded whiteboard."""
+"""The id an old canvas had, which ``/api/canvas-links`` maps to the seeded board."""
 
 
 def tiny_png() -> bytes:
@@ -311,6 +331,10 @@ class Door:
                     return self.reply(404, "text/plain", b"no such artifact")
                 if path in files:
                     return self.reply(200, content_type(path), door.stub.blobs[files[path]])
+                if path.startswith("_blob/"):
+                    asset = door.stub.assets.get(data["id"], {}).get(path.removeprefix("_blob/"))
+                    if asset is not None:
+                        return self.reply(200, asset[1], asset[2])
                 if path == "support.js" or path.endswith("/support.js"):
                     return self.reply(200, "text/javascript; charset=utf-8", SUPPORT_JS.encode())
                 return self.reply(404, "text/plain", b"not found")
@@ -346,10 +370,10 @@ class ArtifactStub:
 
     PAGE = "pg7k2m"
     DESIGN = "dz4q8n"
-    WHITEBOARD = "wb5r3t"
+    BOARD = "cv5r3t"
     ASSET = "as7mock"
 
-    def __init__(self, session_id: str, project_id: str = "proj-1", *, door: bool = True, whiteboard: bool = False) -> None:
+    def __init__(self, session_id: str, project_id: str = "proj-1", *, door: bool = True, board: bool = False) -> None:
         self.session_id = session_id
         # Without a door the host has no services address: every frame is refused with ``needs_door``.
         self.has_door = door
@@ -362,7 +386,7 @@ class ArtifactStub:
         self.door: Door | None = None
         # Uploaded pictures and files by artifact: asset id to (name, content type, bytes).
         self.assets: dict[str, dict[str, tuple[str, str, bytes]]] = {}
-        # Which whiteboard each old canvas became.
+        # Which design each old canvas became.
         self.canvas_links: dict[str, str] = {}
         self.publishes: list[dict[str, Any]] = []
         # Comment threads by artifact, oldest first, and what a send to the agent comes to.
@@ -374,9 +398,13 @@ class ArtifactStub:
         self.export_refusal: tuple[int, dict[str, Any]] | None = None
         # What the app sent to a chat: ``(session id, body)``; an upload's form fields as a dict.
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        # The link in force by artifact (``{"token", "version"}``, version None follows the live one),
+        # and every token ever minted, so a revoked one stays dead.
+        self.shares: dict[str, dict[str, Any]] = {}
+        self.minted = 0
         self.seed()
-        if whiteboard:
-            self.seed_whiteboards()
+        if board:
+            self.seed_boards()
 
     # -- the data -----------------------------------------------------------------------------
 
@@ -411,28 +439,26 @@ class ArtifactStub:
         self.commit(self.DESIGN, {"canvas.json": json.dumps(DESIGN_INDEX_V1), "Cart.html": CART, "Shipping.html": SHIPPING}, minutes=55, label="Desktop steps")
         self.commit(self.DESIGN, {"canvas.json": json.dumps(DESIGN_INDEX_V2), "Payment.html": PAYMENT, "Done.html": DONE, "archive/OldCart.html": OLD_CART}, minutes=12, label="Phone frames")
 
-    def seed_whiteboards(self) -> None:
-        self.create(self.WHITEBOARD, "whiteboard", "Launch board", 30)
-        self.assets[self.WHITEBOARD] = {self.ASSET: ("preview.svg", "image/svg+xml", PICTURE.encode())}
-        self.commit(self.WHITEBOARD, {"board.json": board_text(BOARD)}, minutes=5)
-        self.canvas_links[OLD_CANVAS] = self.WHITEBOARD
-        for number, path in enumerate(filter(None, os.environ.get("WHITEBOARD_BOARDS", "").split(",")), start=1):
+    def seed_boards(self) -> None:
+        self.create(self.BOARD, "design", "Launch board", 30)
+        self.assets[self.BOARD] = {self.ASSET: ("preview.svg", "image/svg+xml", PICTURE.encode())}
+        self.commit(self.BOARD, {"canvas.json": json.dumps(BOARD)}, minutes=5)
+        self.canvas_links[OLD_CANVAS] = self.BOARD
+        for number, path in enumerate(sample_files(os.environ.get("CANVAS_SAMPLES", "")), start=1):
             loaded = json.loads(open(path, encoding="utf-8").read())
-            board = loaded if "nodes" in loaded else loaded.get("board", {"nodes": [], "edges": []})
-            id_ = f"wbextra{number}"
-            self.create(id_, "whiteboard", str(loaded.get("title") or os.path.basename(path)), 1)
-            self.assets[id_] = {str(item["id"]): (str(item["name"]), str(item["content_type"]), base64.b64decode(item["base64"])) for item in loaded.get("assets", [])}
-            self.commit(id_, {"board.json": board_text(board)}, minutes=1)
+            id_ = f"sample{number}"
+            self.create(id_, "design", str(loaded.get("title") or os.path.basename(path)), 1)
+            self.assets[id_] = {str(item["id"]): (str(item["name"]), str(item["content_type"]), base64.b64decode(item["base64"])) for item in loaded.get("assets") or []}
+            canvas = loaded.get("canvas") or {}
+            self.commit(id_, {"canvas.json": canvas if isinstance(canvas, str) else json.dumps(canvas, ensure_ascii=False)}, minutes=1)
 
-    def agent_writes_board(self, change) -> int:  # type: ignore[no-untyped-def]
-        """The agent saving the seeded whiteboard: ``change`` takes the live board and returns the new one."""
-        files = self.files_of(self.WHITEBOARD, "live") or {}
-        board = json.loads(self.blobs[files["board.json"]])
-        return self.commit(self.WHITEBOARD, {"board.json": board_text(change(board))}, author="agent")
+    def agent_writes_canvas(self, change, id_: str | None = None) -> int:  # type: ignore[no-untyped-def]
+        """The agent saving a design's index: ``change`` takes the live canvas and returns the new one."""
+        return self.commit(id_ or self.BOARD, {"canvas.json": json.dumps(change(self.canvas(id_)), ensure_ascii=False)}, author="agent")
 
-    def board(self, id_: str | None = None) -> dict[str, Any]:
-        files = self.files_of(id_ or self.WHITEBOARD, "live") or {}
-        return json.loads(self.blobs[files["board.json"]]) if "board.json" in files else {"nodes": [], "edges": []}
+    def canvas(self, id_: str | None = None) -> dict[str, Any]:
+        files = self.files_of(id_ or self.BOARD, "live") or {}
+        return json.loads(self.blobs[files["canvas.json"]]) if "canvas.json" in files else {"v": 2, "boards": {}, "elements": {}}
 
     def files_of(self, id_: str, version: int | str) -> dict[str, str] | None:
         rows = self.versions.get(id_)
@@ -448,7 +474,51 @@ class ArtifactStub:
         return None
 
     def view(self, found: dict[str, Any]) -> dict[str, Any]:
-        return {**found, "link": f"/app/artifacts/{found['id']}"}
+        return {**found, "link": f"/app/artifacts/{found['id']}", "shared": found["id"] in self.shares}
+
+    def share_view(self, id_: str) -> dict[str, Any] | None:
+        link = self.shares.get(id_)
+        return None if link is None else {"token": link["token"], "url_path": f"/share/{link['token']}/", "version": link["version"], "created_at": stamp(0)}
+
+    def shared(self, token: str) -> tuple[dict[str, Any], int] | None:
+        """The artifact a token opens and the version it shows; None for a token never minted or revoked."""
+        for id_, link in self.shares.items():
+            if link["token"] == token and id_ in self.artifacts:
+                return self.artifacts[id_], int(link["version"] or self.artifacts[id_]["version"])
+        return None
+
+    def public(self, method: str, path: str) -> tuple[int, Any, str] | tuple[int, Any, str, dict[str, str]]:
+        """``/share/<token>/…``: the shell, what it draws from, and the artifact's files, with no credential asked."""
+        token, _, rest = path.removeprefix("/share/").partition("/")
+        found = self.shared(token)
+        gone = (404, "this link does not exist or has been turned off", "text/plain")
+        if found is None or method not in ("GET", "HEAD"):
+            return gone
+        artifact, n = found
+        files = self.files_of(artifact["id"], n) or {}
+        if rest == "":
+            shell = Path(__file__).resolve().parents[2] / "miniapp" / "dist" / "share.html"
+            return 200, shell.read_text(encoding="utf-8"), "text/html", {"X-Robots-Tag": "noindex, nofollow, noarchive", "Cache-Control": "no-store"}
+        if rest == "meta":
+            index = json.loads(self.blobs[files["canvas.json"]]) if artifact["type"] == "design" and "canvas.json" in files else None
+            return 200, {
+                "title": artifact["title"], "type": artifact["type"], "version": n,
+                "files": [{"path": name, "size": len(self.blobs[sha]), "content_type": content_type(name).split(";")[0]} for name, sha in sorted(files.items())],
+                "assets": [{"id": key, "name": name, "content_type": mime, "url": f"_blob/{key}"} for key, (name, mime, _data) in self.assets.get(artifact["id"], {}).items()],
+                "canvas": index, "base": f"/share/{token}/a/",
+            }, "application/json"
+        if rest.startswith("a/"):
+            name = unquote(rest[2:])
+            headers = {"Content-Security-Policy": f"default-src 'self' 'unsafe-inline' data: blob:; sandbox {SANDBOX}", "X-Robots-Tag": "noindex, nofollow, noarchive", "Cache-Control": "no-store"}
+            if name in files:
+                return 200, self.blobs[files[name]], content_type(name), headers
+            if name == "support.js" or name.endswith("/support.js"):
+                return 200, SUPPORT_JS, "text/javascript; charset=utf-8", headers
+            if name.startswith("_blob/"):
+                asset = self.assets.get(artifact["id"], {}).get(name.removeprefix("_blob/"))
+                if asset is not None:
+                    return 200, asset[2], asset[1], headers
+        return 404, "not found", "text/plain"
 
     def version_view(self, id_: str, row: dict[str, Any], files: bool) -> dict[str, Any]:
         out = {key: row.get(key) for key in ("n", "author", "label", "session_id", "created_at")}
@@ -471,10 +541,12 @@ class ArtifactStub:
         if sending and method == "POST":
             self.sent.append((unquote(sending.group(1)), dict(body or {})))
             return 200, {"receipt": {"status": "consumed"}}, "application/json"
+        if parts.path.startswith("/share/"):
+            return self.public(method, parts.path)
         if parts.path.startswith("/api/canvas-links/") and method == "GET":
             old = unquote(parts.path.rsplit("/", 1)[-1])
             if old not in self.canvas_links:
-                return 404, {"detail": "no whiteboard was made from that canvas"}, "application/json"
+                return 404, {"detail": "no design was made from that canvas"}, "application/json"
             made = self.canvas_links[old]
             return 200, {"id": made, "link": f"/app/artifacts/{made}"}, "application/json"
         if not parts.path.startswith("/api/artifacts"):
@@ -512,7 +584,24 @@ class ArtifactStub:
                 return 200, self.view(found), "application/json"
             if method == "DELETE":
                 del self.artifacts[id_]
+                self.shares.pop(id_, None)
                 return 200, {"ok": True}, "application/json"
+        if rest[1:] == ["share"]:
+            if method == "GET":
+                return 200, self.share_view(id_), "application/json"
+            if method == "POST":
+                pinned = (body or {}).get("version")
+                if pinned is not None and not any(row["n"] == pinned for row in self.versions[id_]):
+                    return 400, {"error": "artifact", "detail": "a shared version is a version number from 1, or null to follow the live version"}, "application/json"
+                # Changing which version a link shows keeps its address; a link made anew gets a new one.
+                if id_ in self.shares:
+                    self.shares[id_]["version"] = pinned
+                else:
+                    self.minted += 1
+                    self.shares[id_] = {"token": f"shr{self.minted}{hashlib.sha256(f'{id_}{self.minted}'.encode()).hexdigest()[:28]}", "version": pinned}
+                return 200, self.share_view(id_), "application/json"
+            if method == "DELETE":
+                return 200, {"revoked": self.shares.pop(id_, None) is not None}, "application/json"
         if rest[1:] == ["versions"] and method == "GET":
             return 200, {"versions": [self.version_view(id_, row, False) for row in reversed(self.versions[id_])]}, "application/json"
         if rest[1:] == ["frame"] and method == "GET":
@@ -615,8 +704,9 @@ class ArtifactStub:
                 if unknown:
                     return 422, {"detail": f"unknown anchor keys {sorted(unknown)}"}, "application/json"
                 if anchor.get("address"):
-                    if not re.fullmatch(r"[A-Za-z0-9_.~()!*'%-]{1,200}\.html#\d{1,4}:\d{1,2}(?:/\d{1,2}){0,8}", anchor["address"]):
-                        return 400, {"detail": "the address is not of the form <file>#<tid>:<path>"}, "application/json"
+                    # An element of an artboard by its place in the page, or one of the canvas by its id.
+                    if not re.fullmatch(r"[A-Za-z0-9_.~()!*'%-]{1,200}\.html#\d{1,4}:\d{1,2}(?:/\d{1,2}){0,8}|canvas\.json#[A-Za-z0-9_-]{1,64}", anchor["address"]):
+                        return 400, {"detail": "the address is not of the form <file>#<tid>:<path> or canvas.json#<element id>"}, "application/json"
                     anchor["file"] = unquote(anchor["address"].split("#", 1)[0])
                     if not (0 <= anchor.get("x", 0) <= 1 and 0 <= anchor.get("y", 0) <= 1):
                         return 400, {"detail": "with an address, x and y are fractions of the element's box"}, "application/json"
@@ -669,12 +759,10 @@ class ArtifactStub:
         kind = data.get("format")
         if kind not in ("png", "pdf", "svg", "html", "zip"):
             return 422, {"detail": "format is one of png, pdf, svg, html, zip"}, "application/json"
-        if found["type"] == "whiteboard" and kind != "zip":
-            return 400, {"error": "export", "detail": "a whiteboard is exported as zip"}, "application/json"
         if self.export_refusal and kind in ("png", "pdf", "svg"):
             return self.export_refusal[0], self.export_refusal[1], "application/json"
-        if data.get("whole_canvas") and kind != "png":
-            return 400, {"error": "export", "detail": "the whole canvas is exported as png"}, "application/json"
+        if data.get("whole_canvas") and kind not in ("png", "pdf", "svg"):
+            return 400, {"error": "export", "detail": "the whole canvas is exported as png, pdf or svg"}, "application/json"
         files = self.files_of(found["id"], "live") or {}
         name = re.sub(r"[^a-z0-9]+", "-", found["title"].lower()).strip("-") or "artifact"
         version = found["version"]
@@ -747,15 +835,16 @@ def form_fields(data: bytes, content_type: str) -> dict[str, Any]:
     return out
 
 
-def board_text(board: dict[str, Any]) -> str:
-    """board.json as the host and the app write it: one item per line, tabs, no newline at the end."""
-    def item(entry: dict[str, Any]) -> str:
-        if not any(isinstance(value, (dict, list)) for value in entry.values()):
-            return "\t\t" + json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
-        inner = ",\n".join(f"\t\t\t{json.dumps(key)}:{json.dumps(value, ensure_ascii=False, separators=(',', ':'))}" for key, value in entry.items())
-        return "\t\t{\n" + inner + "\n\t\t}"
-    lines = [f'\t"{key}":[\n' + ",\n".join(item(entry) for entry in board.get(key, [])) + "\n\t]" if board.get(key) else f'\t"{key}":[]' for key in ("nodes", "edges")]
-    return "{\n" + ",\n".join(lines) + "\n}"
+def sample_files(spec: str) -> list[str]:
+    """The files a ``CANVAS_SAMPLES`` list names: each entry a JSON file, or a folder whose ``*.json``
+    are taken (not the ``*.canvas.json`` beside them, which are the same canvases alone)."""
+    out: list[str] = []
+    for entry in filter(None, spec.split(",")):
+        if os.path.isdir(entry):
+            out += sorted(str(found) for found in Path(entry).glob("*.json") if not found.name.endswith(".canvas.json"))
+        else:
+            out.append(entry)
+    return out
 
 
-__all__ = ["ArtifactStub", "OLD_CANVAS", "SUPPORT_JS", "board_text"]
+__all__ = ["ArtifactStub", "BOARD", "OLD_CANVAS", "SUPPORT_JS", "sample_files"]

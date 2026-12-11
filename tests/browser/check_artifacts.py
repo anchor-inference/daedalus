@@ -2,11 +2,12 @@
 
 What it holds the app to: the list shows a chat's artifacts newest first and filters them by kind; a
 page opens as one frame with exactly the sandbox the contract names, loaded from the frame base the
-host gave; a design opens as a canvas of its artboards, each a live frame with its name on a strip,
-the index's title and sticky drawn between them, its pages switchable; the view zooms (buttons, Ctrl
-and the wheel around the cursor), fits, and pans by a drag; zoomed in, the artboards far from the
-window are placeholders rather than frames; an artboard is chosen with a click, focused with Enter or a
-double click and left with Escape; Present runs through them with the arrows; an error a frame reports
+host gave; a design opens as a canvas of its artboards, each a live frame with its numbered name on a
+strip, the index's heading and sticky drawn between them, its pages switchable from the page's name;
+the view zooms (the menu on the percentage, the keys, Ctrl and the wheel around the cursor), fits,
+and pans by a drag with the hand; zoomed in, the artboards far from the window are placeholders
+rather than frames; an artboard is chosen with a click, focused with Enter, a double click or the
+button on its strip, and left with Escape; Present runs through them with the arrows; an error a frame reports
 lands on its strip; an older version is shown read only and restored; the event `artifact.changed`
 brings the new version in and reloads only the artboard that changed; the chat's Artifacts tab lists
 them and opens one beside the conversation. Nothing scrolls sideways at 1440 or at 390, where the
@@ -82,7 +83,12 @@ def no_sideways(page: Page, where: str) -> None:
 
 
 def zoom_value(page: Page) -> int:
-    return int(page.locator(".af-zoom").inner_text().strip().rstrip("%"))
+    return int(page.locator(".cv-zoom").inner_text().strip().rstrip("%"))
+
+
+def zoom_menu(page: Page, item: str) -> None:
+    page.locator(".cv-zoom").click()
+    page.get_by_role("menuitem", name=item).click()
 
 
 def world_transform(page: Page) -> str:
@@ -150,9 +156,17 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         boards = page.locator(".af-board")
         expect(boards).to_have_count(4)
         expect(page.locator(".af-strip")).to_have_count(4)
-        expect(page.locator(".af-strip[data-board='Done.html'] .af-strip-name")).to_have_text("Done")
-        expect(page.locator(".af-note-title")).to_have_text("Checkout, desktop and phone")
-        expect(page.locator(".af-sticky[data-fill='yellow']")).to_be_visible()
+        # The strips number the artboards in the order the index lists them.
+        expect(page.locator(".af-strip[data-board='Cart.html'] .af-strip-name")).to_have_text("1. Cart")
+        expect(page.locator(".af-strip[data-board='Done.html'] .af-strip-name")).to_have_text("4. Done")
+        expect(page.locator("[data-el='t1'][data-type='text']")).to_have_text("Checkout, desktop and phone")
+        expect(page.locator("[data-el='n1'][data-type='sticky']")).to_be_visible()
+        # The tools at the foot, and the hand for what follows: this check looks, the others edit.
+        expect(page.locator(".cv-toolbar [data-tool]")).to_have_count(7)
+        expect(page.locator(".cv-toolbar [data-action='ask-agent']")).to_be_visible()
+        canvas.focus()
+        page.keyboard.press("h")
+        expect(page.locator(".cv-toolbar [data-tool='hand']")).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".af-board.live iframe")).to_have_count(4)
         for iframe in page.locator(".af-board iframe").all():
             assert iframe.get_attribute("sandbox") == "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
@@ -163,11 +177,11 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         no_sideways(page, "the design at 1440")
         shot(page, f"artifacts-design-{lang}-{SCHEME}")
 
-        # Zoom: the button, Ctrl and the wheel around the cursor, and the fit back.
+        # Zoom: the menu on the percentage, Ctrl and the wheel around the cursor, and the fit back.
         fitted = zoom_value(page)
-        page.get_by_role("button", name=words["zoom_in"]).click()
+        zoom_menu(page, words["zoom_in"])
         assert zoom_value(page) > fitted, (fitted, zoom_value(page))
-        page.get_by_role("button", name=words["fit"]).click()
+        zoom_menu(page, words["fit"])
         assert zoom_value(page) == fitted
         box = canvas.bounding_box()
         assert box
@@ -178,21 +192,23 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         page.keyboard.down("Control")
         page.mouse.wheel(0, -300)
         page.keyboard.up("Control")
-        page.wait_for_function(f"parseInt(document.querySelector('.af-zoom').textContent) > {fitted}")
+        page.wait_for_function(f"parseInt(document.querySelector('.cv-zoom').textContent) > {fitted}")
         after = page.locator(".af-board[data-board='Cart.html']").bounding_box()
         assert after and after["width"] > cart["width"]
         # The point under the cursor stays under it: the cart's middle is where it was.
         assert abs(after["x"] + after["width"] / 2 - point[0]) < 4 and abs(after["y"] + after["height"] / 2 - point[1]) < 4, (point, after)
 
         # Zoomed far into the middle, the artboards far from the window are placeholders, not frames.
-        page.get_by_role("button", name=words["fit"]).click()
+        canvas.focus()
+        page.keyboard.press("Shift+Digit1")
+        assert zoom_value(page) == fitted
         for _ in range(12):
-            page.get_by_role("button", name=words["zoom_in"]).click()
+            page.keyboard.press("=")
         assert zoom_value(page) == 400, zoom_value(page)
         expect(page.locator(".af-board.waiting")).not_to_have_count(0)
         assert page.locator(".af-board.waiting iframe").count() == 0
         expect(page.locator(".af-board.waiting .af-board-wait").first).not_to_be_empty()
-        page.get_by_role("button", name=words["fit"]).click()
+        page.keyboard.press("Shift+Digit1")
         expect(page.locator(".af-board.live iframe")).to_have_count(4)
 
         # A drag on the canvas pans it.
@@ -203,7 +219,7 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         page.mouse.move(start[0] - 120, start[1] - 40, steps=6)
         page.mouse.up()
         assert world_transform(page) != before, "the drag did not pan"
-        page.get_by_role("button", name=words["fit"]).click()
+        page.keyboard.press("Shift+Digit1")
 
         # Choose an artboard, focus it with Enter, step with the arrows, leave with Escape.
         page.locator(".af-board[data-board='Cart.html'] .af-board-shield").click()
@@ -224,6 +240,14 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         expect(page.locator(".af-stage.focus .af-stage-name")).to_have_text("Done")
         page.keyboard.press("Escape")
         expect(page.locator(".af-stage")).to_have_count(0)
+        # And so does the button at the end of an artboard's strip.
+        strip = page.locator(".af-strip[data-board='Shipping.html']")
+        strip.hover()
+        strip.locator("[data-action='focus']").click()
+        expect(page.locator(".af-stage.focus .af-stage-name")).to_have_text("Shipping")
+        page.keyboard.press("Escape")
+        expect(page.locator(".af-stage")).to_have_count(0)
+        page.locator(".af-board[data-board='Done.html'] .af-board-shield").click()
 
         # Present runs through the artboards in order over the whole window.
         # From the artboard last focused (Done, the fourth), as the canvas chose it on the way out.
@@ -241,13 +265,16 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         page.keyboard.press("Escape")
         expect(show).to_have_count(0)
 
-        # The design's pages.
-        tabs = page.locator(".af-pages [role='tab']")
-        expect(tabs).to_have_count(2)
-        tabs.filter(has_text=words["archive"]).click()
+        # The design's pages, from the page's name at the top.
+        pages = page.locator(".cv-top [data-action='pages']")
+        expect(pages).to_have_text("Checkout")
+        pages.click()
+        page.get_by_role("menuitem", name=words["archive"]).click()
         expect(boards).to_have_count(1)
-        expect(page.locator(".af-strip .af-strip-name")).to_have_text("Old cart")
-        tabs.first.click()
+        expect(pages).to_have_text(words["archive"])
+        expect(page.locator(".af-strip .af-strip-name")).to_have_text("1. Old cart")
+        pages.click()
+        page.get_by_role("menuitem", name="Checkout").click()
         expect(boards).to_have_count(4)
 
         # A new version arrives by the event: only the artboard that changed reloads.

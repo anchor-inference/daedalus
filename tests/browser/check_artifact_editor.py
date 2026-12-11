@@ -1,11 +1,12 @@
 """The design editor in a browser, end to end against the stub: choose an element, change it, save.
 
-What it holds the app to. In Select mode the artboards' pages stop taking presses and say which
-element the pointer chose; the panel shows it. A fill typed into the panel shows in the page at once,
+What it holds the app to. With the Select tool, the one a design opens with beside a wide window, the
+artboards' pages stop taking presses and say which element the pointer chose; the panel opens over
+the canvas's edge and shows it, the artboard's layers above its properties. A fill typed into the panel shows in the page at once,
 without the page loading again, and a moment later the stub holds a new version whose source carries
 the new inline style exactly where the element's style was, every other byte as written. A number
 steps with the arrows. Undo walks both back, in the page and in the published source. Words are
-edited in place with a double click. The layers list chooses, hides and reorders; Delete, Ctrl+D and
+edited in place with a double click. The layers tree chooses, hides and reorders; Delete, Ctrl+D and
 Ctrl+G remove, copy and wrap; a tweak is turned live and saved as the default; the Code tab saves the
 whole text with Ctrl+S. The panel's layout, padding, size, shadow and colour picker each write the
 inline style the design skill teaches. A save that meets the agent's own change to the same artboard is made again
@@ -13,8 +14,8 @@ on the agent's text, and neither side's change is lost; Undo then takes the oper
 agent's text and leaves the agent's. A save that did not reach the host is tried again from the bar.
 A real browser numbers the elements of a document full of what trips a count exactly as the list
 written beside it says, which is the list the source's parser is held to, and an edit of one of three
-identical cards lands on that one. On a phone the panel is a sheet under the canvas, and the artboards
-are fitted into what it leaves. With SHOTS set, the pictures go there.
+identical cards lands on that one. On a phone the design opens with the hand; the Select tool taken
+from the bar brings the panel as a sheet under the canvas, the artboards fitted into what it leaves. With SHOTS set, the pictures go there.
 """
 
 from __future__ import annotations
@@ -164,25 +165,33 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         open_design(page, lang)
         cart = page.frame_locator(CART_FRAME)
 
-        # Viewing: no panel, every artboard under its shield, and the Comment mode ready to be chosen.
+        # With the hand every artboard is under its shield and there is no panel.
+        tools = page.locator(".cv-toolbar")
+        tools.locator("[data-tool='hand']").click()
         assert page.locator(".af-ed").count() == 0
-        expect(page.get_by_role("button", name=words["comment"])).to_be_enabled()
-        assert page.locator(".af-board-shield").count() == 4
+        expect(page.locator(".af-board-shield")).to_have_count(4)
 
-        # Select: the pages answer the pointer themselves, and the panel stands beside the canvas.
-        page.get_by_role("button", name=words["select"]).click()
+        # Select, the tool a design opens with: the pages answer the pointer themselves. The panel
+        # waits for something to be chosen.
+        tools.locator("[data-tool='select']").click()
+        expect(tools.locator("[data-tool='select']")).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".af-canvas.mode-select")).to_be_visible()
         expect(page.locator(".af-board-shield")).to_have_count(0)
         panel = page.locator(".af-ed")
-        expect(panel).to_be_visible()
-        canvas_box, panel_box = page.locator(".af-canvas").bounding_box(), panel.bounding_box()
-        assert canvas_box and panel_box and canvas_box["x"] + canvas_box["width"] <= panel_box["x"] + 1, "the panel covers the canvas"
+        assert panel.count() == 0
+        before = page.locator(".af-board[data-board='Cart.html']").bounding_box()
 
         # A press in the page chooses the element under it; nothing of the page's own happens.
         cart.locator("html").evaluate("() => { window.__same = 1; }")
         src = page.locator(CART_FRAME).get_attribute("src")
         press(page, "h1")
         expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
+        # The panel is a card over the canvas's right edge, under the top row: opening it moved nothing.
+        canvas_box, panel_box, top_box = page.locator(".af-canvas").bounding_box(), panel.bounding_box(), page.locator(".cv-top").bounding_box()
+        assert canvas_box and panel_box and top_box
+        assert panel_box["x"] > canvas_box["x"] + canvas_box["width"] / 2 and panel_box["x"] + panel_box["width"] <= canvas_box["x"] + canvas_box["width"], (canvas_box, panel_box)
+        assert panel_box["y"] >= top_box["y"] + top_box["height"] and panel_box["y"] + panel_box["height"] <= canvas_box["y"] + canvas_box["height"], (top_box, panel_box)
+        assert page.locator(".af-board[data-board='Cart.html']").bounding_box() == before, "opening the panel moved the canvas"
         expect(page.locator(".af-board.selected")).to_have_attribute("data-board", "Cart.html")
         expect(page.locator(".af-board.dim")).to_have_count(3)
         expect(page.locator(".af-strip.dim")).to_have_count(3)
@@ -219,6 +228,8 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         # Dragging a field's label changes its value, and writes it once at the end.
         writes = len(publishes(stub))
         label = panel.locator(".af-ed-num", has=page.get_by_role("textbox", name=words["width"], exact=True)).locator(".af-ed-num-label")
+        # The properties scroll under the layers: the label is brought into view before it is pressed.
+        label.scroll_into_view_if_needed()
         box = label.bounding_box()
         assert box
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -270,9 +281,9 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         page.keyboard.press("Escape")
         expect(panel.locator(".af-ed-tag")).to_have_text("aside")
 
-        # Layers: the artboard's elements in order; a row chooses, the eye hides and shows.
-        panel.get_by_role("tab", name=words["layers"]).click()
-        rows = panel.locator(".af-ed-layer")
+        # Layers, above the properties: the artboard's elements in order; a row chooses, the eye hides
+        # and shows.
+        rows = panel.locator(".af-ed-tree .af-ed-layer")
         total = cart.locator("body *").count()
         expect(rows).to_have_count(total)
         expect(panel.locator(".af-ed-layer.selected .af-ed-layer-tag")).to_have_text("aside")
@@ -428,7 +439,6 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         page.locator(".af-canvas").focus()
         page.keyboard.press("v")
         panel = page.locator(".af-ed")
-        expect(panel).to_be_visible()
 
         # A heading with no width of its own is as wide as its column, and the panel says so. Told to
         # hug, it is given the one width that does; told to fill again, it is given none.
@@ -605,7 +615,6 @@ def numbering(browser, errors: list[str]) -> None:  # type: ignore[no-untyped-de
         page.locator(".af-canvas").focus()
         page.keyboard.press("v")
         panel = page.locator(".af-ed")
-        expect(panel).to_be_visible()
         # The second of three cards written alike: the change is in the second, and only there.
         price = '<b class="price" style="font-size:20px">$9</b>'
         press(page, ".card:nth-child(2) .price", SHIPPING_FRAME)
@@ -656,7 +665,10 @@ def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-unt
         page.goto(f"{BASE}/artifacts/{DESIGN}?token=t&lang={lang}&scheme={SCHEME}")
         expect(page.locator(".af-canvas")).to_be_visible(timeout=15000)
         expect(page.locator(".af-board.live iframe")).not_to_have_count(0)
-        page.get_by_role("button", name=words["select"]).tap()
+        # A design opens with the hand here, where a finger pans; choosing is asked for from the bar.
+        tools = page.locator(".cv-toolbar")
+        expect(tools.locator("[data-tool='hand']")).to_have_attribute("aria-pressed", "true")
+        tools.locator("[data-tool='select']").tap()
         sheet = page.locator(".af-ed.sheet")
         expect(sheet).to_be_visible()
         # The sheet stands under the canvas, which keeps the room above it. Measured once the screen
