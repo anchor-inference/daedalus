@@ -129,7 +129,7 @@ def test_identifiers_are_indexed_by_code() -> None:
     assert "/noise/from/results/only.txt" not in index and "- 2026" not in index
 
 
-def _writer(text: str, *, every: float, then_silent: bool = False) -> Any:
+def _writer(text: str, *, every: float, then_silent: bool = False, finish: str = "stop") -> Any:
     """A streamed answer that arrives four characters at a time, ``every`` seconds apart; ``then_silent`` stops half-way and never ends."""
 
     async def stream(request: Any) -> Any:
@@ -139,7 +139,7 @@ def _writer(text: str, *, every: float, then_silent: bool = False) -> Any:
                 await asyncio.sleep(3600)
             await asyncio.sleep(every)
             yield ProviderDelta(kind=ProviderDeltaKind.text, content=piece)
-        yield ProviderDelta(kind=ProviderDeltaKind.finish, finish_reason="stop")
+        yield ProviderDelta(kind=ProviderDeltaKind.finish, finish_reason=finish)
 
     return stream
 
@@ -195,6 +195,26 @@ async def test_a_call_that_goes_quiet_half_way_is_asked_again_and_its_retry_used
     answers = iter([_writer(SECTIONED, every=0.01, then_silent=True), _writer(SECTIONED, every=0.01)])
     provider.stream_with_tools = lambda request: next(answers)(request)  # type: ignore[method-assign]
     assert await manager._summary_call(provider, "m", "prompt", "body", None) == SECTIONED  # type: ignore[arg-type]
+    await manager.close()
+
+
+async def test_a_summary_cut_at_its_cap_is_asked_again_shorter(settings: Settings, db: Database) -> None:
+    """Asked again with the same budget, a summary that ran into its output cap was cut at the same place,
+    and kept without its last sections at every compaction of a 1M-token session."""
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    provider = manager.providers.get(manager.providers.available()[0])
+    asked: list[str] = []
+    answers = iter([_writer(SECTIONED, every=0, finish="length"), _writer(SECTIONED, every=0)])
+
+    def stream(request: Any) -> Any:
+        asked.append(request.messages[0].content_blocks[0].text)
+        return next(answers)(request)
+
+    provider.stream_with_tools = stream  # type: ignore[method-assign]
+    assert await manager._summary_call(provider, "m", "prompt", "body", None, max_tokens=32_000, words=8000) == SECTIONED  # type: ignore[arg-type]
+    assert "ran out of room" not in asked[0]
+    assert "ran out of room before it ended (cut at 32000 output tokens)" in asked[1] and "at most 4800 words" in asked[1]
     await manager.close()
 
 
@@ -632,8 +652,11 @@ async def test_a_summary_written_ahead_is_dropped_when_the_history_was_rewritten
     await manager.close()
 
 
-async def test_a_summary_written_ahead_is_dropped_when_its_prefix_changed_without_a_rewrite_mark(settings: Settings, db: Database) -> None:
-    """The core's own compaction inside a run replaces messages without the host's rewrite counter."""
+async def test_a_summary_written_ahead_is_dropped_when_its_prefix_changed_without_a_rewrite_mark(settings: Settings, db: Database, caplog: pytest.LogCaptureFixture) -> None:
+    """The core's own compaction inside a run replaces messages without the host's rewrite counter.
+
+    The drop is a warning that names the first message that differs: a finished summary thrown away
+    once cost the operator six minutes and the log, at its default level, said nothing about why."""
     manager, state, _provider, calls, _release, _events = await _ahead(settings, db, "core-compacted")
     await _measured(manager, state, 40_000, "r1")
     await manager._maybe_auto_compact(state)
@@ -645,4 +668,6 @@ async def test_a_summary_written_ahead_is_dropped_when_its_prefix_changed_withou
     await _measured(manager, state, 60_000, "r2")
     await manager._maybe_auto_compact(state)
     assert len(calls) == 2 and "the core's summary of the first turns" in calls[1]
+    dropped = [r for r in caplog.records if "dropped the summary written ahead" in r.getMessage()]
+    assert dropped and dropped[0].levelname == "WARNING" and "message 1 of the" in dropped[0].getMessage()
     await manager.close()

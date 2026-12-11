@@ -129,7 +129,7 @@ def test_the_summary_has_a_section_per_thread_and_carries_instructions_forward()
     assert "<previous-summary>" not in summaries.compact_prompt(language="English", max_words=4000, has_base=False)
     assert summaries.validate_summary_sections(SECTIONED) == ""
     assert summaries.summary_words(1200, 1_000_000) == 8000 and summaries.summary_words(1200, 400_000) == 4000 and summaries.summary_words(1200, 64_000) == 1200
-    assert summaries.summary_max_tokens(8000) == 25_000
+    assert summaries.summary_max_tokens(8000) == 32_000 and summaries.summary_max_tokens(4000) == 17_000
 
 
 def _manager_with(settings: Settings, db: Database, config: RuntimeConfig | None = None) -> SessionManager:

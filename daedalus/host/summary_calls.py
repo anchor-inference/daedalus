@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from typing import Any
 
 from protocore.contracts.llm import LLMRateLimitError, LLMRequest, LLMTimeoutError, ProviderDeltaKind
@@ -36,8 +37,19 @@ def ceiling_for(max_tokens: int, silence: float) -> float:
     return silence + max_tokens / SUMMARY_MIN_TOKENS_PER_SECOND
 
 
-async def stream_text(provider: Any, request: LLMRequest, *, silence: float, ceiling: float) -> str:
+@dataclass(frozen=True, slots=True)
+class Streamed:
+    """What one summariser call wrote, and whether it stopped at its output cap rather than at its end."""
+
+    text: str
+    cut: bool = False
+
+
+async def stream_text(provider: Any, request: LLMRequest, *, silence: float, ceiling: float) -> Streamed:
     """The text of one streamed call; raises :class:`SummaryStalled` when it went quiet or ran past ``ceiling``.
+
+    ``cut`` is the provider's own word that the answer ran into ``max_tokens``. A summary that did was
+    once taken for one that forgot its last sections, asked again identically and cut at the same place.
 
     Every delta counts as life, a keep-alive or a reasoning token included: a model that thinks before
     it writes (Grok spends four to six thousand reasoning tokens on a part) is not silent while it does.
@@ -46,6 +58,7 @@ async def stream_text(provider: Any, request: LLMRequest, *, silence: float, cei
     started = loop.time()
     hard = started + ceiling
     pieces: list[str] = []
+    cut = False
     heard = False
     stream: AsyncIterator[Any] = provider.stream_with_tools(request)
     try:
@@ -55,6 +68,8 @@ async def stream_text(provider: Any, request: LLMRequest, *, silence: float, cei
                 limit.reschedule(min(loop.time() + silence, hard))
                 if delta.kind is ProviderDeltaKind.text and delta.content:
                     pieces.append(delta.content)
+                elif delta.kind is ProviderDeltaKind.finish:
+                    cut = getattr(delta, "finish_reason", None) == "length"
     except TimeoutError as exc:
         if not limit.expired():
             raise  # the provider's own timeout, which it reports itself
@@ -69,7 +84,7 @@ async def stream_text(provider: Any, request: LLMRequest, *, silence: float, cei
         closing = getattr(stream, "aclose", None)
         if closing is not None:
             await closing()
-    return "".join(pieces)
+    return Streamed("".join(pieces), cut)
 
 
 def _stated_wait(exc: LLMRateLimitError) -> float | None:
@@ -152,4 +167,4 @@ async def all_or_nothing[R](coros: Iterable[Awaitable[R]]) -> list[R]:
         raise
 
 
-__all__ = ["SummaryGate", "SummaryStalled", "all_or_nothing", "ceiling_for", "stream_text"]
+__all__ = ["Streamed", "SummaryGate", "SummaryStalled", "all_or_nothing", "ceiling_for", "stream_text"]

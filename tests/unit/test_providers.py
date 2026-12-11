@@ -9,7 +9,7 @@ from protocore.contracts.llm import LLMObservabilityContext, LLMRateLimitError, 
 from protocore.contracts.types import Message, MessageRole, TextBlock, ToolDefinition, ToolParameterSchema
 from protocore.providers.openai_compat import ReasoningReplay
 
-from daedalus.host.summary_calls import stream_text
+from daedalus.host.summary_calls import Streamed, stream_text
 from daedalus.providers.openai_compat import (
     OpenAICompatibleProvider,
     ProviderEndpoint,
@@ -622,8 +622,15 @@ async def test_a_streamed_summary_is_not_booked_as_the_sessions_prompt() -> None
         max_tokens=100,
         observability=LLMObservabilityContext(tenant_id="t", session_id="s", call_purpose="compaction", call_category="compaction"),
     )
-    assert await stream_text(provider, request, silence=5, ceiling=30) == "## Threads\nx"
+    assert await stream_text(provider, request, silence=5, ceiling=30) == Streamed("## Threads\nx", cut=False)
     assert [(r.purpose, r.session_id, r.normalized["input_tokens"]) for r in sink.records] == [("compaction", "s", 30_000)]
+
+
+async def test_a_summary_that_ran_into_its_cap_says_so() -> None:
+    """The proxy reports Anthropic's ``max_tokens`` stop as ``length``; the summariser must hear it."""
+    provider = _provider(_sse([_chunk({"content": "## Standing instructions\nhalf"}, finish="length")]))
+    request = LLMRequest(model="m", messages=[Message(role=MessageRole.user, content_blocks=[TextBlock(text="summarise")])], max_tokens=100)
+    assert await stream_text(provider, request, silence=5, ceiling=30) == Streamed("## Standing instructions\nhalf", cut=True)
 
 
 def test_a_strict_tool_schema_stays_strict_on_the_wire() -> None:

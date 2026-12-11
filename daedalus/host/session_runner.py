@@ -367,9 +367,23 @@ class PreparedCompaction:
     task: asyncio.Task[str]
 
     def applies_to(self, history: Sequence[Message], gen: int) -> bool:
-        if gen != self.gen or len(history) < len(self.keys):
-            return False
-        return [SqliteSessionStore.transcript_key(m) for m in history[: len(self.keys)]] == self.keys
+        return not self.mismatch(history, gen)
+
+    def mismatch(self, history: Sequence[Message], gen: int) -> str:
+        """Why the summary no longer fits ``history`` (``""`` when it does), precise enough for the log.
+
+        A summary finished in the background was once thrown away at the trigger and the whole history
+        summarised again, six minutes of the operator's wait, and the log said only "the history
+        changed under it": nothing told a rewrite of the history from a message rewritten in place."""
+        if gen != self.gen:
+            return f"the history was rewritten (generation {self.gen} → {gen})"
+        if len(history) < len(self.keys):
+            return f"the history is shorter than the {len(self.keys)} messages summarised ({len(history)})"
+        for index, (message, key) in enumerate(zip(history, self.keys, strict=False)):
+            found = SqliteSessionStore.transcript_key(message)
+            if found != key:
+                return f"message {index + 1} of the {len(self.keys)} summarised is now {found}, was {key}"
+        return ""
 
     def summary(self) -> str | None:
         """The finished summary, or ``None`` while it is written, after it failed, or once it was cancelled."""
@@ -2941,9 +2955,10 @@ class SessionManager:
         cfg = self.config.compaction
         prepared = state.prepared_compaction
         if prepared is not None:
-            if prepared.applies_to(await self._working_history(state), state.persist_gen):
+            changed = prepared.mismatch(await self._working_history(state), state.persist_gen)
+            if not changed:
                 return
-            self._drop_prepared(state, "the history changed under it")
+            self._drop_prepared(state, changed)
         window = int(status["window"] or 0)
         if cfg.background_share <= 0 or not window or status["messages"] < cfg.min_messages or state.compacting is not None:
             return
@@ -2981,12 +2996,16 @@ class SessionManager:
         prepared = state.prepared_compaction
         if prepared is None:
             return None
-        if prepared.applies_to(await self._working_history(state), state.persist_gen):
+        changed = prepared.mismatch(await self._working_history(state), state.persist_gen)
+        if not changed:
             await asyncio.gather(asyncio.shield(prepared.task), return_exceptions=True)
             if prepared.summary() is not None and state.prepared_compaction is prepared:
                 return prepared
+            # Waiting for it let a turn land; what it found is what decides.
+            changed = prepared.mismatch(await self._working_history(state), state.persist_gen)
         if state.prepared_compaction is prepared:
-            self._drop_prepared(state, "it failed" if prepared.task.done() and not prepared.task.cancelled() else "the history changed under it")
+            failed = prepared.task.done() and not prepared.task.cancelled() and prepared.task.exception() is not None
+            self._drop_prepared(state, f"it failed: {prepared.task.exception()}" if failed else changed or "it was cancelled")
         return None
 
     def _drop_prepared(self, state: SessionState, why: str) -> None:
@@ -2995,7 +3014,8 @@ class SessionManager:
             return
         state.prepared_compaction = None
         prepared.drop()
-        logger.info("session %s: dropped the summary written ahead: %s", state.session.id, why)
+        # A summary that was paid for and is thrown away is worth a line the default log level keeps.
+        (logger.info if why == "used" else logger.warning)("session %s: dropped the summary written ahead: %s", state.session.id, why)
 
     async def _working_history(self, state: SessionState) -> list[Message]:
         if state.engine is not None:
@@ -3029,9 +3049,10 @@ class SessionManager:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)  # no straggler may write the old history later
         full = await self._working_history(state)
-        written = prepared.summary() if prepared is not None and prepared.applies_to(full, state.persist_gen) else None
+        changed = prepared.mismatch(full, state.persist_gen) if prepared is not None else ""
+        written = prepared.summary() if prepared is not None and not changed else None
         # Whatever was written ahead is spent now: used here, or outdated by the rewrite this makes.
-        self._drop_prepared(state, "used" if written is not None else "outdated by this compaction")
+        self._drop_prepared(state, "used" if written is not None else changed or "outdated by this compaction")
         if written is not None:
             assert prepared is not None
             cut = len(prepared.keys)
@@ -3294,7 +3315,7 @@ class SessionManager:
         await report(parts_total=len(parts), parts_done=0, stage="summarising")
         if len(parts) == 1:
             prompt = summaries.compact_prompt(language=language, max_words=words, has_base=bool(base)) + focus
-            return await summary_calls.SummaryGate(1).call(lambda: self._summary_call(provider, model, prompt, summaries.with_base(base, rendered.transcript), observability, max_tokens=summaries.summary_max_tokens(words)))
+            return await summary_calls.SummaryGate(1).call(lambda: self._summary_call(provider, model, prompt, summaries.with_base(base, rendered.transcript), observability, max_tokens=summaries.summary_max_tokens(words), words=words))
         part_words = max(400, words // 2)
         # Wide enough that thirty parts are three waves rather than five, never wider than the parts
         # themselves; the gate narrows itself when the provider answers with a rate limit.
@@ -3324,17 +3345,30 @@ class SessionManager:
             notes = await summary_calls.all_or_nothing(note(prompt, summaries.joined_notes(group)) if len(group) > 1 else asyncio.sleep(0, group[0]) for group in groups)
         await report(stage="merging")
         prompt = summaries.merge_prompt(language=language, max_words=words, has_base=bool(base)) + focus
-        return await gate.call(lambda: self._summary_call(provider, model, prompt, summaries.with_base(base, summaries.joined_notes(notes)), observability, max_tokens=summaries.summary_max_tokens(words)))
+        return await gate.call(lambda: self._summary_call(provider, model, prompt, summaries.with_base(base, summaries.joined_notes(notes)), observability, max_tokens=summaries.summary_max_tokens(words), words=words))
 
-    async def _summary_call(self, provider: Any, model: str, prompt: str, body: str, observability: LLMObservabilityContext, *, strict: bool = True, max_tokens: int = 6000) -> str:
+    async def _summary_call(self, provider: Any, model: str, prompt: str, body: str, observability: LLMObservabilityContext, *, strict: bool = True, max_tokens: int = 6000, words: int = 0) -> str:
         """One summariser call; ``strict`` is the final summary, checked for its sections and asked again once.
 
         A part's note or a merge of notes (``strict`` false) is never checked: it has none of the final
-        summary's sections by design, and checking it logged a rejection and an acceptance for every part."""
+        summary's sections by design, and checking it logged a rejection and an acceptance for every part.
+
+        A final summary that ran into its output cap is asked again for a shorter one (``words`` is the
+        budget it was given). Asking again with the same words cut it at the same place: a 1M-token
+        session's summary hit 25,000 tokens on both attempts at every compaction for days and was kept
+        without its closed threads, unknowns and identifiers."""
         candidate = ""
         problem = ""
+        cut = False
         for attempt in range(2 if strict else 1):
-            reminder = f"\n\nYour previous attempt was rejected: {problem}. Produce every section, each exactly once, in the given order." if problem else ""
+            if cut:
+                shorter = max(200, int((words or max_tokens // summaries.SUMMARY_TOKENS_PER_WORD) * SUMMARY_RETRY_SHARE))
+                reminder = (
+                    f"\n\nYour previous attempt ran out of room before it ended ({problem}). Write the whole summary again in at "
+                    f"most {shorter} words: keep every section, each exactly once, in the given order, and make the threads shorter."
+                )
+            else:
+                reminder = f"\n\nYour previous attempt was rejected: {problem}. Produce every section, each exactly once, in the given order." if problem else ""
             request = LLMRequest(
                 model=model,
                 messages=[Message(role=MessageRole.user, content_blocks=[TextBlock(text=prompt + reminder + "\n\n" + body)])],
@@ -3343,10 +3377,13 @@ class SessionManager:
                 extra=task_effort.helper_extra(self.config.compaction.effort),
                 observability=observability,
             )
-            candidate = (await self._summary_request(provider, request)).strip()
+            answer = await self._summary_request(provider, request)
+            candidate, cut = answer.text.strip(), answer.cut
             if not strict:
                 break
             problem = summaries.validate_summary_sections(candidate)
+            if cut:
+                problem = f"cut at {request.max_tokens} output tokens" + (f"; {problem}" if problem else "")
             if not problem:
                 return candidate
             logger.warning("compaction summary rejected (attempt %d): %s", attempt + 1, problem)
@@ -3356,7 +3393,7 @@ class SessionManager:
             logger.warning("compaction summary accepted without the fixed sections: %s", problem)
         return candidate  # a usable summary beats a session the operator cannot compact
 
-    async def _summary_request(self, provider: Any, request: LLMRequest) -> str:
+    async def _summary_request(self, provider: Any, request: LLMRequest) -> summary_calls.Streamed:
         """One streamed summariser call, asked again when it stalled or failed in a way that passes.
 
         A compaction once died on a single HTTP 500 from the provider and the session went on
@@ -10072,6 +10109,8 @@ class SessionManager:
 VERBATIM_TAIL_MESSAGES = 3
 SUMMARY_RETRY_PAUSES = (5.0, 20.0)
 """The pauses before a failed summariser call is asked again, one per retry."""
+SUMMARY_RETRY_SHARE = 0.6
+"""Share of its word budget a summary that ran into its output cap is asked again in."""
 COMPACTION_RETRY_GROWTH = 0.1
 """After an automatic compaction that failed or freed almost nothing, the prompt must grow by this share of
 the window before the next one is tried: about twenty turns of an orchestrator on a 490k window."""

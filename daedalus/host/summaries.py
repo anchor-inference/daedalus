@@ -98,8 +98,10 @@ SUMMARY_WORDS_PER_WINDOW = 100
 summary is the only memory of everything it replaces; 1,200 words for a session of five parallel tasks
 was the budget that kept only the latest one."""
 SUMMARY_WORDS_CAP = 8000
-SUMMARY_TOKENS_PER_WORD = 3
-"""Output tokens one summary word may take: Russian runs at about two and a half."""
+SUMMARY_TOKENS_PER_WORD = 4
+"""Output tokens one summary word may take. Russian runs at about two and a half, but a summary is not
+plain prose: paths, ids and commands cost more, and the model writes past its word budget. At three,
+an 8,000-word summary in Russian reached its 25,000-token cap unfinished at every compaction."""
 SUMMARY_MAX_OUTPUT_TOKENS = 32_000
 MERGE_ROUNDS_MAX = 4
 

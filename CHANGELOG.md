@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **A long session's summary is no longer cut short.** On a 1M-token window the summary is allowed 8,000 words, and in Russian with its paths and ids that ran past the 25,000-token output cap: the model stopped before the closed threads, the unknowns and the identifiers, was asked again in the same words, stopped at the same place, and the cut summary was kept. Each compaction took two calls of nearly three minutes for that. The summary now has room for 32,000 tokens, and one that still runs out is asked again for a shorter text with every section, so the second answer is complete. A summary written ahead in the background and then thrown away is now logged with the reason.
+
 ## 2026-12-11 — desktop-v1.0.0-rc.5
 
 - **Native mode: a Claude, Codex or Antigravity subscription runs through the vendor's own client.** A chat on a subscription is no longer a request the key proxy dresses up as the vendor's CLI: Daedalus starts the client you signed in to and drives it, Claude Code through the Agent SDK, Codex through `codex app-server`, Antigravity through `agy acp`. Daedalus's own tools reach it as an MCP server (or Codex's dynamic tools), with the chat's policy, approvals and question cards as before, and the conversation, usage and plan limits show as in any chat; the client's own tools (its Bash, Read and Edit) are marked as the client's. The models are offered as **Claude Code**, **Codex** and **Antigravity** in the pickers, and native mode is the default. Settings → Models lists the clients, whether each is installed and signed in, and lets you put Claude or Codex back on the key proxy's direct route behind a warning that the vendor may limit or block an account used that way; Antigravity has no direct route. While a vendor is native, the proxy refuses its direct route, and at the first start every chat on a `claude.*` or `codex.*` preset moves to the same model's native one; a helper setting on such a preset (the action review, a fallback) moves to the default model, since a helper cannot run on a client's agent loop.

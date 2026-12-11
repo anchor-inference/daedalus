@@ -27,6 +27,7 @@ from daedalus.extensions.companion import Companion
 from daedalus.host import action_rules, task_effort
 from daedalus.host import translation as translation_module
 from daedalus.host.session_runner import SessionManager
+from daedalus.host.summary_calls import Streamed
 from daedalus.memory.synthesis import ModelChoice, Synthesizer
 from daedalus.stores.database import Database
 from daedalus.stores.projects import OrchestratorSettings
@@ -182,9 +183,9 @@ async def test_the_memory_classifier_and_the_memory_pass_send_their_efforts(mana
 async def test_the_summariser_sends_its_effort(manager: SessionManager) -> None:
     sent: list[LLMRequest] = []
 
-    async def summary_request(_provider: Any, request: LLMRequest) -> str:
+    async def summary_request(_provider: Any, request: LLMRequest) -> Streamed:
         sent.append(request)
-        return "a note"
+        return Streamed("a note")
 
     manager._summary_request = summary_request  # type: ignore[method-assign]
     observability = LLMObservabilityContext(call_purpose="compaction")
