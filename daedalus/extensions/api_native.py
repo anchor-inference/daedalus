@@ -105,24 +105,20 @@ def parse_version(text: str) -> str:
     return found.group(0) if found else ""
 
 
-def parse_agy_models(text: str) -> list[dict[str, Any]]:
-    """``agy models`` prints one ``id<TAB>label`` line per model, after a line that says it is fetching."""
-    models: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        model_id, tab, label = line.partition("\t")
-        if tab and model_id.strip() and " " not in model_id.strip():
-            models.append({"id": model_id.strip(), "label": label.strip() or model_id.strip(), "efforts": []})
-    return models
+def lists_models(text: str) -> bool:
+    """Whether ``agy models`` printed a model: one ``id<TAB>label`` line each, after a line that says it
+    is fetching. Only that is read from it. The ids it prints carry a level after the model's name and
+    are not the ones a session is offered, so the pickers do not get their list from here."""
+    return any(tab and model_id.strip() and " " not in model_id.strip() for model_id, tab, _label in (line.partition("\t") for line in text.splitlines()))
 
 
 async def read_client(vendor: str, path: str | None, probe: Probe) -> dict[str, Any]:
-    """What ``vendor``'s client says of itself: installed, its version, signed in or not, its models if it lists them."""
+    """What ``vendor``'s client says of itself: installed, its version, signed in or not."""
     if path is None:
-        return {"installed": False, "version": "", "logged_in": False, "login_hint": INSTALL_HINTS[vendor], "models": []}
+        return {"installed": False, "version": "", "logged_in": False, "login_hint": INSTALL_HINTS[vendor]}
     code, out = await probe([path, "--version"])
     version = parse_version(out) if code == 0 else ""
     logged_in: bool | None
-    models: list[dict[str, Any]] = []
     if vendor == "claude":
         code, out = await probe([path, "auth", "status"])
         try:
@@ -135,13 +131,12 @@ async def read_client(vendor: str, path: str | None, probe: Probe) -> dict[str, 
         logged_in = None if code == -1 else code == 0
     else:
         code, out = await probe([path, "models"])
-        models = parse_agy_models(out) if code == 0 else []
         # Its list of models is the one thing this client only tells an account that is signed in.
-        logged_in = None if code == -1 else bool(models)
+        logged_in = None if code == -1 else code == 0 and lists_models(out)
     # ``logged_in`` is null when the client could not be asked: unknown until its first turn, which says so
     # itself if it is not. The hint is the command alone either way, since the app offers it to be copied.
     hint = "" if logged_in else LOGIN_HINTS[vendor]
-    return {"installed": True, "version": version, "logged_in": logged_in, "login_hint": hint, "models": models}
+    return {"installed": True, "version": version, "logged_in": logged_in, "login_hint": hint}
 
 
 def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe: Probe | None = None) -> None:
@@ -155,10 +150,10 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe:
             raise HTTPException(503, "native mode is not kept by this process")
         return found
 
-    def models_of(vendor: str, read: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The models the pickers offer: the client's own list once it has given one, else the presets
-        the operator has for it, else the seed."""
-        reported = read or runs().models.get(vendor) or []
+    def models_of(vendor: str) -> list[dict[str, Any]]:
+        """The models the pickers offer: the list the client gave a session of this process, once one has
+        run, else the presets the operator has for it, else the seed."""
+        reported = runs().models.get(vendor) or []
         if reported:
             return [{"id": m["id"], "label": m["label"], "efforts": m.get("efforts") or EFFORTS[vendor]} for m in reported]
         provider_id = next(pid for pid, v in NATIVE_PROVIDERS.items() if v == vendor)
@@ -180,7 +175,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe:
         for vendor, read in (await clients(refresh)).items():
             vendors[vendor] = {
                 **read,
-                "models": models_of(vendor, read["models"]),
+                "models": models_of(vendor),
                 "mode": modes[vendor] if vendor in DIRECT_VENDORS else "native",
                 "direct_allowed": vendor in DIRECT_VENDORS,
             }
@@ -236,4 +231,4 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe:
         return {"content": list(result.content), "is_error": result.is_error}
 
 
-__all__ = ["EFFORTS", "LOGIN_HINTS", "parse_agy_models", "parse_version", "read_client", "register", "run_probe"]
+__all__ = ["EFFORTS", "LOGIN_HINTS", "lists_models", "parse_version", "read_client", "register", "run_probe"]

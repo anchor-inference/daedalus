@@ -3244,9 +3244,10 @@ NATIVE_MODEL_SEEDS: dict[str, tuple[tuple[str, str, int], ...]] = {
     "claude": (("claude-opus-5-5", "Claude Opus 5.5", 1_000_000), ("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000),
                ("claude-fable-5-2", "Claude Fable 5.2", 1_000_000), ("claude-haiku-5-5", "Claude Haiku 5.5", 200_000)),
     "codex": (("gpt-6-luna", "GPT-6 Luna", 400_000),),
-    # Antigravity's model ids carry the effort: there is one id per model and level.
-    "agy": (("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", 1_000_000), ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", 1_000_000),
-            ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", 1_000_000)),
+    # The ids the client offers a session, which are not the ones its ``models`` command prints: those
+    # carry a level after the name, and a session asked for one of them keeps its own model instead.
+    "agy": (("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000), ("gemini-4-carbon", "Gemini 4 Carbon", 1_000_000),
+            ("gemini-4-neon", "Gemini 4 Neon", 1_000_000)),
 }
 """``(model id, label, context window)`` per vendor: what the pickers offer before a client has been
 run once and reported its own list, which then replaces this in the status page. A guess a client

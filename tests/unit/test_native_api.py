@@ -127,9 +127,13 @@ async def test_the_status_is_what_the_clients_say_of_themselves_and_reads_no_log
             assert vendors["claude"]["installed"] is True and vendors["claude"]["version"] == "2.1.345" and vendors["claude"]["logged_in"] is True
             assert vendors["codex"]["version"] == "0.167.0" and vendors["codex"]["logged_in"] is True and vendors["codex"]["login_hint"] == ""
             assert vendors["agy"]["version"] == "1.5.25" and vendors["agy"]["logged_in"] is True
-            # Antigravity lists its own models; the others offer the operator's presets until a client reports.
-            assert vendors["agy"]["models"] == [{"id": "model-one-high", "label": "Model One (High)", "efforts": []}, {"id": "model-one-low", "label": "Model One (Low)", "efforts": []}]
+            # The operator's presets until a client has run and reported its own list, the seed where there are none.
             assert [m["id"] for m in vendors["claude"]["models"]] == ["model-a", "model-b"] and "high" in vendors["claude"]["models"][0]["efforts"]
+            # Never the ids ``agy models`` prints: a session is offered other ones, without the level.
+            assert [m["id"] for m in vendors["agy"]["models"]] == ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"] and vendors["agy"]["models"][0]["efforts"] == []
+            manager.native.models["agy"] = [{"id": "model-one", "label": "Model One"}]
+            again = (await client.get("/api/native/status", headers=OPERATOR)).json()["vendors"]
+            assert again["agy"]["models"] == [{"id": "model-one", "label": "Model One", "efforts": []}]
             assert vendors["claude"]["mode"] == "native" and vendors["claude"]["direct_allowed"] is True
             assert vendors["agy"]["mode"] == "native" and vendors["agy"]["direct_allowed"] is False
             # The account the client named in its answer goes no further than the one field read from it.
