@@ -17,6 +17,11 @@ package main
 // with this configuration, and "started tunnel" is the one line only a real account can show.
 //
 // The token goes in a config file of this daemon's, 0600, and never on a command line.
+//
+// The app's address is a second ngrok, with no domain named, which takes the account's own. A free account
+// has one agent session and one domain, so beside the router's it is turned down, with ERR_NGROK_108 for
+// the session or ERR_NGROK_334 for the domain, and that is said as the plan allowing one address rather
+// than as a token refused. Alone, with the router's address off, it is the one address and it comes up.
 
 import (
 	"context"
@@ -33,18 +38,26 @@ import (
 // A token refused or a plan that does not allow this is not going to change by trying again.
 var ngrokRefusal = regexp.MustCompile(`ERR_NGROK_(105|106|107|108|120|121|334|4018)\b|authentication failed`)
 
+// ngrokOneAddress is a second session or a second endpoint on the one domain, which is what a plan that
+// allows one address says to the app's.
+var ngrokOneAddress = regexp.MustCompile(`ERR_NGROK_(108|334)\b`)
+
 type ngrok struct {
 	binary string
 	token  string
 	dir    string
+	app    bool
 
 	mu      sync.Mutex
 	refused string
-	session bool
+	// oneAddress is kept apart from refused: ngrok words a session refused as "authentication failed"
+	// too, on the line beside its code, and whichever came last would otherwise decide.
+	oneAddress bool
+	session    bool
 }
 
-func (n *ngrok) Visitor() VisitorOf    { return lastPublicForwarded }
-func (n *ngrok) NeedsRouterPort() bool { return true }
+func (n *ngrok) Visitor() VisitorOf   { return lastPublicForwarded }
+func (n *ngrok) NeedsLocalPort() bool { return true }
 
 func (n *ngrok) config() string {
 	return fmt.Sprintf("version: \"3\"\nagent:\n  authtoken: %s\n  web_addr: false\n  update_check: false\n  console_ui: false\n", strconv.Quote(n.token))
@@ -55,6 +68,7 @@ func (n *ngrok) read(line string, t *Tunnel) {
 	if refused := ngrokRefusal.FindString(line); refused != "" {
 		n.mu.Lock()
 		n.refused = refused
+		n.oneAddress = n.oneAddress || ngrokOneAddress.MatchString(line)
 		n.mu.Unlock()
 	}
 	var entry struct {
@@ -88,24 +102,31 @@ func (n *ngrok) Run(ctx context.Context, t *Tunnel) error {
 		return fatal(CodeNotConfigured, "no ngrok token")
 	}
 	n.mu.Lock()
-	n.refused, n.session = "", false
+	n.refused, n.oneAddress, n.session = "", false, false
 	n.mu.Unlock()
 	home := filepath.Join(n.dir, "ngrok")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	file := filepath.Join(home, "ngrok.yml")
+	name := "ngrok.yml"
+	if n.app {
+		name = "ngrok-app.yml"
+	}
+	file := filepath.Join(home, name)
 	if err := os.WriteFile(file, []byte(n.config()), 0o600); err != nil {
 		return err
 	}
 	defer os.Remove(file)
-	args := []string{"http", t.Router, "--inspect=false", "--config", file, "--log", "stdout", "--log-format", "json"}
+	args := []string{"http", t.Front, "--inspect=false", "--config", file, "--log", "stdout", "--log-format", "json"}
 	err := runClient(ctx, t, n.binary, args, clientEnv(home), func(line string) { n.read(line, t) })
 	n.mu.Lock()
-	refused := n.refused
+	refused, oneAddress := n.refused, n.oneAddress
 	n.session = false
 	n.mu.Unlock()
 	if refused != "" && ctx.Err() == nil {
+		if n.app && oneAddress {
+			return fatal(CodePlanOneAddress, "ngrok allows this account no second address beside the first (%s)", refused)
+		}
 		return fatal(CodeTokenRejected, "ngrok refused this token or plan (%s)", refused)
 	}
 	return err

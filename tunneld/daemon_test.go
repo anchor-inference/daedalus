@@ -25,8 +25,8 @@ type fakeProvider struct {
 	address   string
 }
 
-func (f *fakeProvider) Visitor() VisitorOf    { return nil }
-func (f *fakeProvider) NeedsRouterPort() bool { return true }
+func (f *fakeProvider) Visitor() VisitorOf   { return nil }
+func (f *fakeProvider) NeedsLocalPort() bool { return true }
 func (f *fakeProvider) Connected(context.Context) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -68,7 +68,8 @@ func quickTimings() timings {
 func newTestDaemon(t *testing.T, provider Provider) (*Daemon, string) {
 	t.Helper()
 	dir := t.TempDir()
-	d := NewDaemon(provider, Config{Provider: "fake", DoorPort: "1", ServicesPort: "2"}, dir, t.Logf)
+	config := Config{Provider: "fake", Router: true, DoorPort: "1", ServicesPort: "2"}
+	d := newRouterDaemon(provider, config, newStatusFile(dir, config, t.Logf), dir, t.Logf)
 	d.timing = quickTimings()
 	d.prove = func(context.Context, string) bool { return true }
 	return d, dir
@@ -260,7 +261,7 @@ func fakeTunnel(t *testing.T, dir string) (*Tunnel, chan string, *[]int) {
 	t.Helper()
 	up := make(chan string, 4)
 	pids := &[]int{}
-	return &Tunnel{Router: "http://127.0.0.1:1", Dir: dir, Logf: t.Logf, Up: func(a string) { up <- a }, SignIn: func(string) {}, Child: func(p int) { *pids = append(*pids, p) }, Port: func(string) {}}, up, pids
+	return &Tunnel{Front: "http://127.0.0.1:1", Dir: dir, Logf: t.Logf, Up: func(a string) { up <- a }, SignIn: func(string) {}, Child: func(p int) { *pids = append(*pids, p) }, Port: func(string) {}}, up, pids
 }
 
 func TestAMissingClientWaitsForAPerson(t *testing.T) {
@@ -377,7 +378,7 @@ echo '[I] [client/control.go:174] [abc] [daedalus] start proxy success'
 exec sleep 30
 `)
 	tunnel, up, _ := fakeTunnel(t, dir)
-	tunnel.Router = "http://127.0.0.1:40123"
+	tunnel.Front = "http://127.0.0.1:40123"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -466,12 +467,15 @@ func TestFunnelRefusalsAreWordedForAPerson(t *testing.T) {
 
 func TestEveryProviderIsKnownAndAnUnknownOneWaitsForAPerson(t *testing.T) {
 	for _, name := range []string{"ngrok", "tailscale", "cloudflare", "frp"} {
-		provider, err := newProvider(Config{Provider: name}, Secrets{}, t.TempDir())
-		if err != nil || provider == nil {
+		router, app, err := newProviders(Config{Provider: name, AppReach: ReachPublic}, Secrets{}, t.TempDir())
+		if err != nil || router == nil || app == nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		if _, refused := app.(refusing); refused {
+			t.Fatalf("%s: a public app address is every provider's to give", name)
+		}
 	}
-	if _, err := newProvider(Config{Provider: "other"}, Secrets{}, t.TempDir()); failureOf(err).Code != CodeNotConfigured {
+	if _, _, err := newProviders(Config{Provider: "other"}, Secrets{}, t.TempDir()); failureOf(err).Code != CodeNotConfigured {
 		t.Fatalf("%v", err)
 	}
 }
@@ -479,7 +483,7 @@ func TestEveryProviderIsKnownAndAnUnknownOneWaitsForAPerson(t *testing.T) {
 // With no router port, an embedded client serves the handler on its own listener: no local port at all,
 // and the visitor comes from the connection. Stands in for tsnet, which needs an account.
 func TestAProviderThatHandsOverConnectionsOpensNoPort(t *testing.T) {
-	if (&tailscale{}).NeedsRouterPort() {
+	if (&tailscale{}).NeedsLocalPort() {
 		t.Fatal("Funnel hands connections over")
 	}
 	d, _ := newTestDaemon(t, &fakeProvider{})
@@ -526,5 +530,204 @@ func TestAStatusWriteWaitsOutAReader(t *testing.T) {
 	}
 	if body, _ := os.ReadFile(path); string(body) != "after" {
 		t.Fatalf("%q", body)
+	}
+}
+
+// twoAddresses is a router's daemon and an app's sharing one status, as tunneld runs them.
+func twoAddresses(t *testing.T, router, app Provider, config Config) (*Daemon, *Daemon, string) {
+	t.Helper()
+	dir := t.TempDir()
+	config.Provider, config.DoorPort, config.ServicesPort = "fake", "1", "2"
+	status := newStatusFile(dir, config, t.Logf)
+	var routerDaemon, appDaemon *Daemon
+	if config.Router {
+		routerDaemon = newRouterDaemon(router, config, status, dir, t.Logf)
+		routerDaemon.timing = quickTimings()
+		routerDaemon.prove = func(context.Context, string) bool { return true }
+	}
+	if config.AppPort != "" {
+		appDaemon = newAppDaemon(app, config, status, dir, t.Logf)
+		appDaemon.timing = quickTimings()
+		appDaemon.prove = func(context.Context, string) bool { return true }
+	}
+	return routerDaemon, appDaemon, dir
+}
+
+func TestTheAppsAddressHasAPartOfItsOwnInTheStatus(t *testing.T) {
+	router := &fakeProvider{address: "https://links.example"}
+	app := &fakeProvider{address: "https://app.example/", errs: []error{nil}}
+	routerDaemon, appDaemon, dir := twoAddresses(t, router, app, Config{Router: true, AppPort: "3", AppReach: ReachPublic})
+	var asked atomic.Value
+	appDaemon.prove = func(_ context.Context, url string) bool {
+		asked.Store(url)
+		return true
+	}
+	run(t, routerDaemon)
+	run(t, appDaemon)
+	waitFor(t, "both up", func() bool { s := readStatus(t, dir); return s.Confirmed && s.AppConfirmed })
+	s := readStatus(t, dir)
+	if s.State != StateUp || s.Address != "https://links.example" || !s.App || s.AppReach != ReachPublic || s.AppState != StateUp || s.AppAddress != "https://app.example" {
+		t.Fatalf("%+v", s)
+	}
+	url := asked.Load().(string)
+	if !strings.HasPrefix(url, "https://app.example/.well-known/daedalus-") || strings.HasSuffix(url, routerDaemon.front.probePath()) {
+		t.Fatalf("the app's address is proved by its own front's probe: %s", url)
+	}
+}
+
+func TestAnAppAddressThatFailsLeavesTheRoutersAlone(t *testing.T) {
+	router := &fakeProvider{address: "https://links.example"}
+	app := &fakeProvider{errs: []error{fatal(CodePlanOneAddress, "one address"), fatal(CodePlanOneAddress, "one address")}}
+	routerDaemon, appDaemon, dir := twoAddresses(t, router, app, Config{Router: true, AppPort: "3"})
+	appDaemon.timing.fatalWait = time.Hour
+	run(t, routerDaemon)
+	run(t, appDaemon)
+	waitFor(t, "the app failed", func() bool { return readStatus(t, dir).AppState == StateFailed })
+	waitFor(t, "the router up", func() bool { return readStatus(t, dir).Confirmed })
+	s := readStatus(t, dir)
+	if s.AppCode != CodePlanOneAddress || s.AppAddress != "" || s.AppConfirmed || s.State != StateUp || s.Code != "" {
+		t.Fatalf("%+v", s)
+	}
+	if router.started() != 1 {
+		t.Fatal("the router's client was started again for the app's failure")
+	}
+}
+
+func TestAnAppAloneLeavesTheRouterOff(t *testing.T) {
+	_, appDaemon, dir := twoAddresses(t, nil, &fakeProvider{address: "https://app.example"}, Config{AppPort: "3"})
+	if s := readStatus(t, dir); s.State != "" {
+		t.Fatalf("nothing is written before a daemon runs: %+v", s)
+	}
+	appDaemon.countsWakes = true
+	run(t, appDaemon)
+	waitFor(t, "the app up", func() bool { return readStatus(t, dir).AppConfirmed })
+	s := readStatus(t, dir)
+	if s.State != StateOff || s.Address != "" || s.AppReach != ReachTailnet {
+		t.Fatalf("a reach nobody named is the narrow one, and the router is off: %+v", s)
+	}
+}
+
+func TestEveryClientOfBothAddressesIsListed(t *testing.T) {
+	routerDaemon, appDaemon, dir := twoAddresses(t, &fakeProvider{}, &fakeProvider{}, Config{Router: true, AppPort: "3"})
+	routerDaemon.tunnel("").Child(4242)
+	routerDaemon.tunnel("").Port("40123")
+	appDaemon.tunnel("").Child(4343)
+	appDaemon.tunnel("").Port("40124")
+	s := readStatus(t, dir)
+	if len(s.PIDs) != 3 || len(s.Ports) != 2 || s.Ports[0] != 40123 || s.Ports[1] != 40124 {
+		t.Fatalf("the host seals every client's port from the agent: %+v", s)
+	}
+	appDaemon.dropChildren()
+	s = readStatus(t, dir)
+	if len(s.PIDs) != 2 || len(s.Ports) != 1 || s.Ports[0] != 40123 {
+		t.Fatalf("the app's client went and the router's stays: %+v", s)
+	}
+}
+
+func TestOnlyTailscaleKeepsTheAppInsideATailnet(t *testing.T) {
+	for _, name := range []string{"cloudflare", "ngrok", "frp"} {
+		for _, reach := range []string{ReachTailnet, ""} {
+			_, app, err := newProviders(Config{Provider: name, AppReach: reach}, Secrets{}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failure := failureOf(app.Run(context.Background(), nil)); failure.Code != CodeTailnetNeedsTailscale || !failure.Fatal {
+				t.Fatalf("%s %q: %v", name, reach, failure)
+			}
+		}
+	}
+	router, app, _ := newProviders(Config{Provider: "tailscale", AppReach: ReachTailnet}, Secrets{}, t.TempDir())
+	if inside := app.(*tailscale); !inside.app || !inside.tailnetOnly || inside.node != router.(*tailscale).node {
+		t.Fatal("one node, the app on its other port, inside the tailnet")
+	}
+	_, app, _ = newProviders(Config{Provider: "tailscale", AppReach: ReachPublic}, Secrets{}, t.TempDir())
+	if app.(*tailscale).tailnetOnly {
+		t.Fatal("public is Funnel")
+	}
+}
+
+func TestTheAppWaitsForTheRouterWhereThePlanHoldsOneAddress(t *testing.T) {
+	status := newStatusFile(t.TempDir(), Config{Router: true, AppPort: "3"}, t.Logf)
+	done := make(chan struct{})
+	go func() {
+		routerSettled(context.Background(), status, time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("the router is still starting")
+	case <-time.After(50 * time.Millisecond):
+	}
+	status.change(routerSide, func(e *Endpoint) { e.State = StateUp })
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the router is up and the app still waits")
+	}
+}
+
+func TestNgrokSaysThePlanAllowsOneAddressOnlyOfTheApps(t *testing.T) {
+	// Lines as ngrok words a second session on a free account.
+	refusal := `echo '{"lvl":"eror","msg":"failed to reconnect session","err":"authentication failed: Your account is limited to 1 simultaneous ngrok agent sessions.\n\nERR_NGROK_108\n"}'
+echo 'ERROR:  ERR_NGROK_108'
+echo 'ERROR:  authentication failed: Your account is limited to 1 simultaneous ngrok agent sessions.'
+exit 1
+`
+	for _, app := range []bool{true, false} {
+		dir := t.TempDir()
+		script := writeScript(t, "ngrok", `ls "$(dirname "$5")" > `+filepath.Join(dir, "config-name")+"\n"+refusal)
+		tunnel, _, _ := fakeTunnel(t, dir)
+		err := (&ngrok{binary: script, token: "t", dir: dir, app: app}).Run(context.Background(), tunnel)
+		want := CodeTokenRejected
+		if app {
+			want = CodePlanOneAddress
+		}
+		if failure := failureOf(err); failure.Code != want || !failure.Fatal {
+			t.Fatalf("app %v: %v", app, err)
+		}
+		name, _ := os.ReadFile(filepath.Join(dir, "config-name"))
+		if app != strings.Contains(string(name), "ngrok-app.yml") {
+			t.Fatalf("app %v wrote %s: the two clients' files must not be one", app, name)
+		}
+	}
+}
+
+func TestFrpGivesTheAppAProxyAndANameOfItsOwn(t *testing.T) {
+	f := &frp{domain: "agent.example", token: "t", app: true}
+	config := f.config("vps.example", "7000", "40124")
+	for _, want := range []string{`name = "daedalus-app"`, `customDomains = ["app.agent.example"]`, "localPort = 40124"} {
+		if !strings.Contains(config, want) {
+			t.Fatalf("no %q in\n%s", want, config)
+		}
+	}
+	up := make(chan string, 1)
+	f.read(`[I] [client/control.go:174] [abc] [daedalus-app] start proxy success`, &Tunnel{Up: func(a string) { up <- a }}, nil)
+	if got := <-up; got != "https://app.agent.example" {
+		t.Fatal(got)
+	}
+	if router := (&frp{domain: "agent.example"}).config("vps.example", "7000", "1"); !strings.Contains(router, `name = "daedalus"`) || strings.Contains(router, "app.") {
+		t.Fatalf("%s", router)
+	}
+}
+
+func TestASecondQuickTunnelHasAHomeOfItsOwn(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "home")
+	script := writeScript(t, "cloudflared", `echo "$HOME" > `+marker+`
+echo "INF |  https://other-words.trycloudflare.com  |" >&2
+exec sleep 30
+`)
+	tunnel, up, _ := fakeTunnel(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- (&cloudflare{binary: script, dir: dir, app: true}).Run(ctx, tunnel) }()
+	if address := <-up; address != "https://other-words.trycloudflare.com" {
+		t.Fatal(address)
+	}
+	cancel()
+	<-done
+	home, _ := os.ReadFile(marker)
+	if strings.TrimSpace(string(home)) != filepath.Join(dir, "cloudflared-app") {
+		t.Fatalf("%s", home)
 	}
 }

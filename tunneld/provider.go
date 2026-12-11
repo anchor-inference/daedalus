@@ -1,7 +1,12 @@
 package main
 
 // A provider is one way of getting a public address. Adding one is writing this interface and a line
-// in newProvider; nothing else here, in the launcher or in the host knows how any of them works.
+// in newProviders; nothing else here, in the launcher or in the host knows how any of them works.
+//
+// A daemon may hold two addresses through one provider: the router's, and the app's, which is its own
+// origin so that what an agent wrote under the router's never runs beside the operator's cookie. Each
+// has a provider value of its own, so that one address's client failing or starting again leaves the
+// other's alone: a quick tunnel started again comes back with a new name.
 
 import (
 	"context"
@@ -18,9 +23,9 @@ import (
 type Provider interface {
 	// Visitor is how this provider states who connected.
 	Visitor() VisitorOf
-	// NeedsRouterPort is true of a client that dials, and so needs the router on a loopback port. One
-	// that hands connections over serves the router itself and leaves no port open at all.
-	NeedsRouterPort() bool
+	// NeedsLocalPort is true of a client that dials, and so needs what it shows on a loopback port. One
+	// that hands connections over serves it itself and leaves no port open at all.
+	NeedsLocalPort() bool
 	// Run opens the tunnel, reports through t, and returns when ctx ends or the tunnel is lost.
 	Run(ctx context.Context, t *Tunnel) error
 	// Connected says whether the client holds a connection this moment, which is what tells the truth
@@ -28,11 +33,16 @@ type Provider interface {
 	Connected(ctx context.Context) bool
 }
 
+// prover is a provider whose address the open internet cannot reach, and which proves it its own way.
+type prover interface {
+	Prove(ctx context.Context, url string) bool
+}
+
 // Tunnel is what a provider is given to work with, and how it reports.
 type Tunnel struct {
-	// Router is http://127.0.0.1:<port>, for a client that dials.
-	Router string
-	// Serve hands a listener to the router, for a client that hands over connections.
+	// Front is http://127.0.0.1:<port>, for a client that dials: the router, or the app's front.
+	Front string
+	// Serve hands a listener to the same, for a client that hands over connections.
 	Serve func(net.Listener) error
 	// Up says what the public address is. Called again if it changes.
 	Up func(address string)
@@ -72,9 +82,15 @@ func failureOf(err error) *Failure {
 // Config is config.json, which the launcher writes. Secrets are in another file, and the only fields
 // here that name a place outside this daemon are the program to run and the operator's own server.
 type Config struct {
-	Provider     string `json:"provider"`
+	Provider string `json:"provider"`
+	// Router says the router's address is wanted: agent links and shared services.
+	Router       bool   `json:"router"`
 	DoorPort     string `json:"door_port"`
 	ServicesPort string `json:"services_port"`
+	// AppPort is the host's remote door, which the app's front alone knows; empty when no app is wanted.
+	AppPort string `json:"app_port,omitempty"`
+	// AppReach is ReachTailnet or ReachPublic.
+	AppReach string `json:"app_reach,omitempty"`
 	// Binary is the client program for a provider that has one.
 	Binary string `json:"binary,omitempty"`
 	// FrpServer is host:port of the operator's frps, and FrpDomain the name it serves.
@@ -89,19 +105,49 @@ type Secrets struct {
 	FrpToken   string `json:"frp_token,omitempty"`
 }
 
-func newProvider(config Config, secrets Secrets, dir string) (Provider, error) {
+// reach is the app's reach, the narrower one when none was said: an address the operator did not ask to
+// be public is not made so by a field left out.
+func (c Config) reach() string {
+	if c.AppReach == ReachPublic {
+		return ReachPublic
+	}
+	return ReachTailnet
+}
+
+// newProviders is a provider for the router's address and another for the app's. Tailscale's two share
+// one node: one sign-in, one name, two ports.
+func newProviders(config Config, secrets Secrets, dir string) (router, app Provider, err error) {
 	switch config.Provider {
 	case "ngrok":
-		return &ngrok{binary: config.Binary, token: secrets.NgrokToken, dir: dir}, nil
+		router = &ngrok{binary: config.Binary, token: secrets.NgrokToken, dir: dir}
+		app = &ngrok{binary: config.Binary, token: secrets.NgrokToken, dir: dir, app: true}
 	case "tailscale":
-		return &tailscale{dir: dir}, nil
+		node := &tailnetNode{dir: dir}
+		router = &tailscale{node: node}
+		app = &tailscale{node: node, app: true, tailnetOnly: config.reach() == ReachTailnet}
 	case "cloudflare":
-		return &cloudflare{binary: config.Binary, dir: dir}, nil
+		router = &cloudflare{binary: config.Binary, dir: dir}
+		app = &cloudflare{binary: config.Binary, dir: dir, app: true}
 	case "frp":
-		return &frp{binary: config.Binary, server: config.FrpServer, domain: config.FrpDomain, token: secrets.FrpToken, dir: dir}, nil
+		router = &frp{binary: config.Binary, server: config.FrpServer, domain: config.FrpDomain, token: secrets.FrpToken, dir: dir}
+		app = &frp{binary: config.Binary, server: config.FrpServer, domain: config.FrpDomain, token: secrets.FrpToken, dir: dir, app: true}
+	default:
+		return nil, nil, fatal(CodeNotConfigured, "no provider named %q", config.Provider)
 	}
-	return nil, fatal(CodeNotConfigured, "no provider named %q", config.Provider)
+	if config.reach() == ReachTailnet && config.Provider != "tailscale" {
+		// Every other provider's address is on the open internet. Said rather than quietly made public.
+		app = refusing{fatal(CodeTailnetNeedsTailscale, "only Tailscale can keep the app inside a tailnet")}
+	}
+	return router, app, nil
 }
+
+// refusing is a provider that cannot do what was asked, and says so each time it is started.
+type refusing struct{ failure *Failure }
+
+func (r refusing) Visitor() VisitorOf                 { return nil }
+func (r refusing) NeedsLocalPort() bool               { return false }
+func (r refusing) Run(context.Context, *Tunnel) error { return r.failure }
+func (r refusing) Connected(context.Context) bool     { return false }
 
 // freeLoopbackPort asks the system for a port a client's local API can sit on. The small race with a
 // program that takes it first ends in the client failing to start, and the next start asks again.

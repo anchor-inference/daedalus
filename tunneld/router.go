@@ -96,9 +96,7 @@ type Router struct {
 
 	door     *httputil.ReverseProxy
 	services *httputil.ReverseProxy
-	mu       sync.Mutex
-	open     map[string]int
-	total    map[string]int
+	gate     *gate
 	// nameless is set once a request arrives with no visitor named: every such visitor then shares one
 	// slot, and the door's limits one address, which the status says rather than hides.
 	nameless atomic.Bool
@@ -111,8 +109,7 @@ func NewRouter(doorPort, servicesPort, probe string, visitor VisitorOf) *Router 
 		Services: &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", servicesPort)},
 		Probe:    probe,
 		Visitor:  visitor,
-		open:     map[string]int{},
-		total:    map[string]int{},
+		gate:     newGate(inFlightLimit, perVisitorLimit),
 	}
 	rt.door = rt.proxy(rt.Door)
 	rt.services = rt.proxy(rt.Services)
@@ -215,27 +212,42 @@ func slotOf(visitor string) string {
 	return prefix.String()
 }
 
-func (rt *Router) hold(route, visitor string) bool {
+// gate counts what is held open, for each route and each visitor's slot in it.
+type gate struct {
+	mu         sync.Mutex
+	open       map[string]int
+	total      map[string]int
+	most, each int
+}
+
+func newGate(most, each int) *gate {
+	return &gate{open: map[string]int{}, total: map[string]int{}, most: most, each: each}
+}
+
+func (g *gate) hold(route, visitor string) bool {
 	slot := route + slotOf(visitor)
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if rt.total[route] >= inFlightLimit || rt.open[slot] >= perVisitorLimit {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.total[route] >= g.most || g.open[slot] >= g.each {
 		return false
 	}
-	rt.total[route]++
-	rt.open[slot]++
+	g.total[route]++
+	g.open[slot]++
 	return true
 }
 
-func (rt *Router) release(route, visitor string) {
+func (g *gate) release(route, visitor string) {
 	slot := route + slotOf(visitor)
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	rt.total[route]--
-	if rt.open[slot]--; rt.open[slot] <= 0 {
-		delete(rt.open, slot)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.total[route]--
+	if g.open[slot]--; g.open[slot] <= 0 {
+		delete(g.open, slot)
 	}
 }
+
+func (rt *Router) hold(route, visitor string) bool { return rt.gate.hold(route, visitor) }
+func (rt *Router) release(route, visitor string)   { rt.gate.release(route, visitor) }
 
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt.Probe != "" && r.URL.Path == rt.Probe {
@@ -333,6 +345,9 @@ func (rt *Router) Server(connContext func(context.Context, net.Conn) context.Con
 		ConnContext:       connContext,
 	}
 }
+
+func (rt *Router) probePath() string { return rt.Probe }
+func (rt *Router) namesNobody() bool { return rt.nameless.Load() }
 
 // edgeHeader reads a visitor from a header only the tunnel's edge writes.
 func edgeHeader(name string) VisitorOf {

@@ -1,6 +1,8 @@
 package main
 
-// The daemon: one provider, kept alive, and an honest status.
+// The daemon: one address through one provider's client, kept alive, and an honest status. A tunneld
+// holding both the router's address and the app's runs two, which share the status file and, with
+// Tailscale, the one node.
 //
 // Nothing is documented about how these clients behave after a laptop sleeps, and a process that is still
 // running says nothing about whether it holds a connection. So the state comes from asking the client,
@@ -21,7 +23,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,14 +61,31 @@ func backoff(n int, most time.Duration) time.Duration {
 	return delay
 }
 
-// Daemon holds one tunnel.
+// front is what an address shows: the router, or the app's front.
+type front interface {
+	http.Handler
+	Server(connContext func(context.Context, net.Conn) context.Context) *http.Server
+	probePath() string
+	namesNobody() bool
+}
+
+// Daemon holds one address: one provider's client, kept alive, and that address's part of the status.
 type Daemon struct {
 	provider Provider
 	status   *statusFile
-	router   *Router
+	side     endpointSide
+	front    front
 	dir      string
 	timing   timings
 	logf     func(string, ...any)
+	// countsWakes is set on one daemon of the two, so that one sleep is counted once.
+	countsWakes bool
+	// saysSignIn puts this address in the sign_in state while a person is needed. The router's does;
+	// the app's stays starting, and the page is in the one sign_in field the two share, because it is
+	// the one node's sign-in either way.
+	saysSignIn bool
+	// before, when set, is waited on before the first start.
+	before func(ctx context.Context)
 	// addresses names this machine's network, and is a variable for the tests.
 	addresses func() string
 	// prove fetches a URL through the public address, and is a variable for the tests.
@@ -76,6 +94,7 @@ type Daemon struct {
 	mu        sync.Mutex
 	stopRun   context.CancelFunc
 	children  map[int]bool
+	ports     []int
 	listener  net.Listener
 	downSince time.Time
 	proving   context.CancelFunc
@@ -89,12 +108,12 @@ func randomPath() string {
 	return "/.well-known/daedalus-" + hex.EncodeToString(b)
 }
 
-// NewDaemon wires a provider to a router and a status file.
-func NewDaemon(provider Provider, config Config, dir string, logf func(string, ...any)) *Daemon {
-	return &Daemon{
+func newDaemon(provider Provider, side endpointSide, shown front, status *statusFile, dir string, logf func(string, ...any)) *Daemon {
+	d := &Daemon{
 		provider:  provider,
-		status:    newStatusFile(dir, config.Provider, logf),
-		router:    NewRouter(config.DoorPort, config.ServicesPort, randomPath(), provider.Visitor()),
+		status:    status,
+		side:      side,
+		front:     shown,
 		dir:       dir,
 		timing:    defaultTimings(),
 		logf:      logf,
@@ -102,6 +121,22 @@ func NewDaemon(provider Provider, config Config, dir string, logf func(string, .
 		prove:     proveAddress,
 		children:  map[int]bool{},
 	}
+	if p, ok := provider.(prover); ok {
+		d.prove = p.Prove
+	}
+	return d
+}
+
+// newRouterDaemon holds the router's address: agent links and shared services.
+func newRouterDaemon(provider Provider, config Config, status *statusFile, dir string, logf func(string, ...any)) *Daemon {
+	d := newDaemon(provider, routerSide, NewRouter(config.DoorPort, config.ServicesPort, randomPath(), provider.Visitor()), status, dir, logf)
+	d.countsWakes, d.saysSignIn = true, true
+	return d
+}
+
+// newAppDaemon holds the app's address, in front of the host's remote door.
+func newAppDaemon(provider Provider, config Config, status *statusFile, dir string, logf func(string, ...any)) *Daemon {
+	return newDaemon(provider, appSide, NewAppFront(config.AppPort, randomPath(), provider.Visitor()), status, dir, logf)
 }
 
 var proofClient = &http.Client{
@@ -112,6 +147,12 @@ var proofClient = &http.Client{
 }
 
 func proveAddress(ctx context.Context, url string) bool {
+	return proveThrough(ctx, proofClient, url)
+}
+
+// proveThrough is a proof by one client: a request to the probe's path that comes back with the 204
+// only this process gives.
+func proveThrough(ctx context.Context, client *http.Client, url string) bool {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return false
@@ -119,7 +160,7 @@ func proveAddress(ctx context.Context, url string) bool {
 	// A vendor's page for browsers must not stand between this and the router.
 	request.Header.Set("User-Agent", "daedalus-tunneld")
 	request.Header.Set("ngrok-skip-browser-warning", "1")
-	answer, err := proofClient.Do(request)
+	answer, err := client.Do(request)
 	if err != nil {
 		return false
 	}
@@ -155,19 +196,22 @@ func machineAddresses() string {
 	return strings.Join(found, ",")
 }
 
-// Run holds the tunnel until ctx ends, and leaves the status saying so.
+// Run holds the address until ctx ends, and leaves the status saying so.
 func (d *Daemon) Run(ctx context.Context) error {
-	router := ""
-	if d.provider.NeedsRouterPort() {
+	local := ""
+	if d.provider.NeedsLocalPort() {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
 		}
 		d.listener = listener
-		server := d.router.Server(nil)
+		server := d.front.Server(nil)
 		go func() { _ = server.Serve(listener) }()
 		defer server.Close()
-		router = "http://" + listener.Addr().String()
+		local = "http://" + listener.Addr().String()
+	}
+	if d.before != nil {
+		d.before(ctx)
 	}
 	go d.watch(ctx)
 	starts := 0
@@ -177,7 +221,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.stopRun = stop
 		d.mu.Unlock()
 		started := time.Now()
-		err := d.provider.Run(runContext, d.tunnel(router))
+		err := d.provider.Run(runContext, d.tunnel(local))
 		stop()
 		d.endProof()
 		d.dropChildren()
@@ -192,13 +236,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 		wait := backoff(starts, d.timing.maxBackoff)
 		if failure.Fatal {
 			wait = d.timing.fatalWait
-			d.status.update(func(s *Status) {
-				s.State, s.Code, s.Detail, s.Confirmed, s.SignIn = StateFailed, failure.Code, failure.Detail, false, ""
+			d.status.change(d.side, func(e *Endpoint) {
+				e.State, e.Code, e.Detail, e.Confirmed = StateFailed, failure.Code, failure.Detail, false
 			})
+			d.status.update(func(s *Status) { s.SignIn = "" })
 		} else {
-			d.status.update(func(s *Status) { s.State, s.Detail, s.Confirmed = StateReconnecting, failure.Detail, false })
+			d.status.change(d.side, func(e *Endpoint) { e.State, e.Detail, e.Confirmed = StateReconnecting, failure.Detail, false })
 		}
-		d.logf("the tunnel stopped (%s); trying again in %s", redactLine(failure.Detail), wait)
+		d.logf("%s stopped (%s); trying again in %s", d.side.name, redactLine(failure.Detail), wait)
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
@@ -214,33 +259,41 @@ func orLost(err error) error {
 	return err
 }
 
-func (d *Daemon) tunnel(router string) *Tunnel {
+func (d *Daemon) tunnel(local string) *Tunnel {
 	return &Tunnel{
-		Router: router,
-		Dir:    d.dir,
-		Logf:   d.logf,
+		Front: local,
+		Dir:   d.dir,
+		Logf:  d.logf,
 		Serve: func(listener net.Listener) error {
-			return d.router.Server(d.connContext()).Serve(listener)
+			return d.front.Server(d.connContext()).Serve(listener)
 		},
 		Up: func(address string) {
-			d.status.update(func(s *Status) {
-				s.State, s.Address, s.SignIn, s.Code, s.Detail, s.Confirmed = StateUp, strings.TrimRight(address, "/"), "", "", "", false
+			d.status.change(d.side, func(e *Endpoint) {
+				e.State, e.Address, e.Code, e.Detail, e.Confirmed = StateUp, strings.TrimRight(address, "/"), "", "", false
 			})
+			d.status.update(func(s *Status) { s.SignIn = "" })
 			d.startProof()
 		},
 		SignIn: func(url string) {
-			d.status.update(func(s *Status) { s.State, s.SignIn = StateSignIn, url })
+			d.status.update(func(s *Status) { s.SignIn = url })
+			if d.saysSignIn {
+				d.status.change(d.side, func(e *Endpoint) { e.State = StateSignIn })
+			}
 		},
 		Child: func(pid int) {
 			d.mu.Lock()
 			d.children[pid] = true
-			pids := d.pids()
+			pids, ports := d.pids(), d.ports
 			d.mu.Unlock()
-			d.status.update(func(s *Status) { s.PIDs = pids })
+			d.status.clients(d.side, pids, ports)
 		},
 		Port: func(port string) {
 			if number, err := strconv.Atoi(port); err == nil {
-				d.status.update(func(s *Status) { s.Ports = []int{number} })
+				d.mu.Lock()
+				d.ports = []int{number}
+				pids := d.pids()
+				d.mu.Unlock()
+				d.status.clients(d.side, pids, []int{number})
 			}
 		},
 	}
@@ -248,13 +301,14 @@ func (d *Daemon) tunnel(router string) *Tunnel {
 
 func (d *Daemon) connContext() func(context.Context, net.Conn) context.Context {
 	if _, ok := d.provider.(*tailscale); ok {
-		return funnelContext
+		return nodeContext
 	}
 	return nil
 }
 
+// pids are this address's client processes. Called with the lock held.
 func (d *Daemon) pids() []int {
-	pids := []int{os.Getpid()}
+	var pids []int
 	for pid := range d.children {
 		pids = append(pids, pid)
 	}
@@ -264,10 +318,9 @@ func (d *Daemon) pids() []int {
 
 func (d *Daemon) dropChildren() {
 	d.mu.Lock()
-	d.children = map[int]bool{}
-	pids := d.pids()
+	d.children, d.ports = map[int]bool{}, nil
 	d.mu.Unlock()
-	d.status.update(func(s *Status) { s.PIDs, s.Ports = pids, nil })
+	d.status.clients(d.side, nil, nil)
 }
 
 // startProof sends a request out through the public address and waits for it to come back to the router,
@@ -278,14 +331,14 @@ func (d *Daemon) startProof() {
 	d.mu.Lock()
 	d.proving = stop
 	d.mu.Unlock()
-	address := d.status.read().Address
+	address := d.status.endpoint(d.side).Address
 	go func() {
 		wait := d.timing.proofEvery
 		for try := 0; try < d.timing.proofTries; try++ {
-			if d.prove(ctx, address+d.router.Probe) {
-				d.status.update(func(s *Status) {
-					if s.State == StateUp && s.Address == address {
-						s.Confirmed = true
+			if d.prove(ctx, address+d.front.probePath()) {
+				d.status.change(d.side, func(e *Endpoint) {
+					if e.State == StateUp && e.Address == address {
+						e.Confirmed = true
 					}
 				})
 				return
@@ -297,7 +350,7 @@ func (d *Daemon) startProof() {
 			}
 			wait *= 2
 		}
-		d.logf("the address did not answer through the tunnel yet")
+		d.logf("%s did not answer through the tunnel yet", d.side.name)
 	}()
 }
 
@@ -333,10 +386,13 @@ func (d *Daemon) watch(ctx context.Context) {
 				d.logf("the machine slept or changed network; looking at the tunnel again")
 				// Measured: for some seconds after a thaw the address is dead and the last proof still
 				// says otherwise, so what was proved before is not carried across.
-				d.status.update(func(s *Status) { s.Wakes, s.Confirmed = s.Wakes+1, false })
+				d.status.change(d.side, func(e *Endpoint) { e.Confirmed = false })
+				if d.countsWakes {
+					d.status.update(func(s *Status) { s.Wakes++ })
+				}
 			}
 			d.look(ctx, slept || moved)
-			if d.router.nameless.Load() && !d.status.read().VisitorUnknown {
+			if d.front.namesNobody() && !d.status.read().VisitorUnknown {
 				d.logf("the provider names no visitor: everyone through it counts as one address")
 				d.status.update(func(s *Status) { s.VisitorUnknown = true })
 			}
@@ -347,7 +403,7 @@ func (d *Daemon) watch(ctx context.Context) {
 // look reads the client's own state into the status. Only a tunnel that has been up is judged: one that
 // is starting, waiting for a sign-in or failed has its own state.
 func (d *Daemon) look(ctx context.Context, jolted bool) {
-	state := d.status.read().State
+	state := d.status.endpoint(d.side).State
 	if state != StateUp && state != StateReconnecting {
 		return
 	}
@@ -360,7 +416,7 @@ func (d *Daemon) look(ctx context.Context, jolted bool) {
 		d.downSince = time.Time{}
 		d.mu.Unlock()
 		if state != StateUp || jolted {
-			d.status.update(func(s *Status) { s.State, s.Detail = StateUp, "" })
+			d.status.change(d.side, func(e *Endpoint) { e.State, e.Detail = StateUp, "" })
 			// Whether the address still answers is exactly what a sleep puts in doubt.
 			d.startProof()
 		}
@@ -371,7 +427,7 @@ func (d *Daemon) look(ctx context.Context, jolted bool) {
 		}
 		since, stop := d.downSince, d.stopRun
 		d.mu.Unlock()
-		d.status.update(func(s *Status) { s.State, s.Confirmed = StateReconnecting, false })
+		d.status.change(d.side, func(e *Endpoint) { e.State, e.Confirmed = StateReconnecting, false })
 		if time.Since(since) > d.timing.graceAfter && stop != nil {
 			d.logf("the client did not recover by itself; starting it again")
 			d.mu.Lock()

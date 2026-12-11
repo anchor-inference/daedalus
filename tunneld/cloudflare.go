@@ -9,6 +9,9 @@ package main
 //
 // Its visitor's address is in Cf-Connecting-Ip, and the edge is why that can be believed: tried on a live
 // tunnel, a request that forged the header was turned away there with a 403 and never arrived.
+//
+// The app's address is a second quick tunnel, a second cloudflared with its own metrics port and its own
+// home, so that the two names come and go apart: one client restarted does not rename the other.
 
 import (
 	"context"
@@ -29,13 +32,14 @@ var (
 type cloudflare struct {
 	binary string
 	dir    string
+	app    bool
 
 	mu      sync.Mutex
 	metrics string
 }
 
-func (c *cloudflare) Visitor() VisitorOf    { return edgeHeader("Cf-Connecting-Ip") }
-func (c *cloudflare) NeedsRouterPort() bool { return true }
+func (c *cloudflare) Visitor() VisitorOf   { return edgeHeader("Cf-Connecting-Ip") }
+func (c *cloudflare) NeedsLocalPort() bool { return true }
 
 func (c *cloudflare) Run(ctx context.Context, t *Tunnel) error {
 	port, err := freeLoopbackPort()
@@ -47,10 +51,13 @@ func (c *cloudflare) Run(ctx context.Context, t *Tunnel) error {
 	c.mu.Unlock()
 	t.Port(port)
 	home := filepath.Join(c.dir, "cloudflared")
+	if c.app {
+		home = filepath.Join(c.dir, "cloudflared-app")
+	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	args := []string{"tunnel", "--no-autoupdate", "--loglevel", "info", "--metrics", c.metrics, "--url", t.Router}
+	args := []string{"tunnel", "--no-autoupdate", "--loglevel", "info", "--metrics", c.metrics, "--url", t.Front}
 	found := make(chan string, 1)
 	go c.askAddress(ctx, found)
 	go func() {

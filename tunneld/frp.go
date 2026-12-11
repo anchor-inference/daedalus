@@ -13,6 +13,10 @@ package main
 // needs it: the client's log says all of it, and these are its words, read from frpc 0.72 against a real
 // frps that was stopped and started again.
 //
+// The app's address is a second frpc with a second proxy, named app.<domain>: the operator's Caddy and DNS
+// must answer for that name too. A process of its own, so that one proxy refused or restarted leaves the
+// other's alone.
+//
 // The link to the server is TLS, and frpc does not verify the server's certificate unless it is given a CA
 // (transport.tls.trustedCaFile). The token is not sent in the clear, but someone on the path could stand
 // in for the server and read the traffic. The settings say so; a CA of one's own is the operator's to set up.
@@ -34,6 +38,7 @@ type frp struct {
 	domain string
 	token  string
 	dir    string
+	app    bool
 
 	mu        sync.Mutex
 	connected bool
@@ -45,12 +50,27 @@ const (
 	frpLoginRefused = "token in login doesn't match"
 )
 
-func (f *frp) Visitor() VisitorOf    { return lastPublicForwarded }
-func (f *frp) NeedsRouterPort() bool { return true }
+func (f *frp) Visitor() VisitorOf   { return lastPublicForwarded }
+func (f *frp) NeedsLocalPort() bool { return true }
+
+// name is this address's proxy on the server, and host the name it answers to.
+func (f *frp) name() string {
+	if f.app {
+		return "daedalus-app"
+	}
+	return "daedalus"
+}
+
+func (f *frp) host() string {
+	if f.app {
+		return "app." + f.domain
+	}
+	return f.domain
+}
 
 // config writes a client that keeps trying: after a sleep, or while the server restarts, frpc reconnects
 // by itself rather than exiting, and a login that fails at first is one of those moments.
-func (f *frp) config(host, port, routerPort string) string {
+func (f *frp) config(host, port, localPort string) string {
 	return fmt.Sprintf(`serverAddr = %s
 serverPort = %s
 loginFailExit = false
@@ -61,12 +81,12 @@ log.level = "info"
 log.disablePrintColor = true
 
 [[proxies]]
-name = "daedalus"
+name = %s
 type = "http"
 localIP = "127.0.0.1"
 localPort = %s
 customDomains = [%s]
-`, strconv.Quote(host), port, strconv.Quote(f.token), routerPort, strconv.Quote(f.domain))
+`, strconv.Quote(host), port, strconv.Quote(f.token), strconv.Quote(f.name()), localPort, strconv.Quote(f.host()))
 }
 
 // read follows the client's own account of its connection. A token the server turns down is said here
@@ -75,7 +95,7 @@ func (f *frp) read(line string, t *Tunnel, refuse func()) {
 	switch {
 	case strings.Contains(line, frpProxyUp):
 		f.setConnected(true)
-		t.Up("https://" + f.domain)
+		t.Up("https://" + f.host())
 	case strings.Contains(line, frpTrying):
 		f.setConnected(false)
 	case strings.Contains(line, frpLoginRefused):
@@ -97,7 +117,7 @@ func (f *frp) Run(ctx context.Context, t *Tunnel) error {
 	if host == "" || f.domain == "" || f.token == "" {
 		return fatal(CodeNotConfigured, "the server, its domain and its token are all needed")
 	}
-	_, routerPort, err := net.SplitHostPort(trimScheme(t.Router))
+	_, localPort, err := net.SplitHostPort(trimScheme(t.Front))
 	if err != nil {
 		return err
 	}
@@ -105,8 +125,8 @@ func (f *frp) Run(ctx context.Context, t *Tunnel) error {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	file := filepath.Join(home, "frpc.toml")
-	if err := os.WriteFile(file, []byte(f.config(host, port, routerPort)), 0o600); err != nil {
+	file := filepath.Join(home, f.name()+".toml")
+	if err := os.WriteFile(file, []byte(f.config(host, port, localPort)), 0o600); err != nil {
 		return err
 	}
 	defer os.Remove(file)
