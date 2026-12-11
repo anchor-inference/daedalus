@@ -78,6 +78,8 @@ const GRID_STEP = 8;
 /** How near, in the window's pixels, an edge comes to another before it snaps to it. */
 const SNAP_PX = 6;
 const HIT_PX = 6;
+/** The room the tools' bar takes at the foot of the plane, its gap from the edge included. */
+const TOOLBAR_ROOM = 56;
 const NO_IDS: string[] = [];
 
 function typing(target: EventTarget | null): boolean {
@@ -133,7 +135,7 @@ export type DesignCanvasProps = {
   /** Hands what is chosen to the chat; absent where there is no chat to ask. */
   onAsk?: () => void;
   /** Saves one artboard as a picture; absent where nothing can be exported. */
-  onDownload?: (path: string) => void;
+  onDownload?: (path: string, part?: { format: "png" | "svg"; element?: string }) => void;
   /** How another artifact placed on the canvas is drawn. */
   embed?: (element: CanvasElement) => ReactNode;
 };
@@ -275,6 +277,9 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, Point>());
   const fittedFor = useRef<string | null>(null);
+  /** The view the last fit made, and the room it was made for: see the effect that fits. */
+  const fitted = useRef<View | null>(null);
+  const fittedRoom = useRef("");
   const space = useRef(false);
   const clip = useRef<{ clip: Clip; pastes: number } | null>(null);
 
@@ -331,8 +336,11 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
   const fit = useCallback(() => {
     const element = root.current;
     if (!element) return;
-    setView(fitView(content, element.clientWidth, element.clientHeight, compact ? 16 : 64));
-  }, [compact, content]);
+    // The tools' bar lies over the foot of the plane: what is fitted is fitted above it.
+    const next = fitView(content, element.clientWidth, element.clientHeight, compact ? 16 : 64, editing ? TOOLBAR_ROOM : 0);
+    fitted.current = next;
+    setView(next);
+  }, [compact, content, editing]);
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -347,12 +355,55 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
 
   // Fitted once for each page when it is first shown with a size to fit into. A new version of the same
   // page keeps the view: the agent writing must not pull the canvas from under the operator.
+  // A view nobody has moved since it was fitted is fitted again when the plane's room changes: the
+  // panel coming to stand beside the plane would otherwise leave the canvas cut at the panel's edge,
+  // and there is no chosen view to lose. Only the room does this; what is on the canvas changing
+  // does not. With something chosen the view is not fitted again but moved just enough to keep
+  // that thing in sight, and only after the press that chose it is over: the panel comes up on
+  // the press, and a canvas that slid then would take the element out from under the pointer
+  // before the pointer was let go.
   useLayoutEffect(() => {
     const key = page ?? "";
-    if (!size.width || !size.height || fittedFor.current === key) return;
+    if (!size.width || !size.height) return;
+    const room = `${size.width}x${size.height}`;
+    const resized = fittedRoom.current !== room;
+    fittedRoom.current = room;
+    const holding = chosen.length > 0 || !!hub.selection?.items.length;
+    if (fittedFor.current === key) {
+      if (!resized) return;
+      if (holding) {
+        const timer = window.setTimeout(() => keepInSight.current(), 240);
+        return () => window.clearTimeout(timer);
+      }
+      if (viewRef.current !== fitted.current) return;
+    }
     fittedFor.current = key;
     fit();
-  }, [fit, page, size]);
+  }, [fit, page, size]); // eslint-disable-line react-hooks/exhaustive-deps
+
+
+  /** Slide the view until what is chosen is inside the plane again: left when the panel has come
+   *  to stand beside the plane, up when it has come as a sheet under it. Never so far that the
+   *  thing's near edge leaves on the other side. Called through a ref: it reads what is chosen
+   *  when it runs, a moment after the room changed. */
+  const keepInSight = useRef<() => void>(() => undefined);
+  keepInSight.current = () => {
+    const element = root.current;
+    if (!element || gesture.current || pointers.current.size) return;
+    const picked = hub.selection;
+    const board = picked?.live ? boardsRef.current.find((item) => item.path === picked.board) : null;
+    const boxes = board && picked?.live
+      ? [{ x: board.x + picked.live.rect.x, y: board.y + picked.live.rect.y, w: picked.live.rect.w, h: picked.live.rect.h }]
+      : chosen.flatMap((id) => { const box = sceneRef.current.boxOf(id); return box ? [box] : []; });
+    const box = unionBox(boxes);
+    if (!box) return;
+    const now = viewRef.current;
+    const margin = 24;
+    const back = (far: number, near: number, room: number, head: number) => Math.max(0, Math.min(far - (room - margin), near - head));
+    const dx = back(now.x + (box.x + box.w) * now.zoom, now.x + box.x * now.zoom, element.clientWidth, margin);
+    const dy = back(now.y + (box.y + box.h) * now.zoom, now.y + box.y * now.zoom, element.clientHeight - (editing ? TOOLBAR_ROOM : 0), margin + STRIP_H);
+    if (dx > 0 || dy > 0) setView({ ...now, x: now.x - dx, y: now.y - dy });
+  };
 
   const zoomBy = useCallback((factor: number, clientX?: number, clientY?: number) => {
     const element = root.current;
@@ -1322,7 +1373,17 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
   const chosenBoards = chosen.flatMap((id) => { const board = boards.find((item) => item.path === id); return board ? [board] : []; });
   const canvasBody = chosenElements.length
     ? <ElementProperties elements={chosenElements} count={chosen.length} boxOf={scene.boxOf} apply={(ops) => { commit(ops); }} onAlign={align} onDistribute={distribute} onStack={stack} />
-    : chosenBoards.length ? <BoardsChosen boards={chosenBoards} apply={(ops) => { commit(ops); }} onAlign={align} onDistribute={distribute} /> : null;
+    // One artboard chosen is also the artboard in hand, and a press on an element inside it chooses
+    // both: the panel is then about the element, and about the artboard only when nothing in it is.
+    : chosenBoards.length > 1 || (chosenBoards.length === 1 && !hub.selection?.items.length) ? <BoardsChosen boards={chosenBoards} apply={(ops) => { commit(ops); }} onAlign={align} onDistribute={distribute} onExport={onDownload ? (path, format) => { void hub.flush().then(() => onDownload(path, { format })); } : undefined} /> : null;
+  // The chosen element of an artboard as a file of its own. What is being typed is saved first:
+  // the host draws the version it has, not the page as it stands in this window.
+  const exportElement = onDownload ? (format: "png" | "svg") => {
+    const chosenNow = hub.selection;
+    const item = chosenNow?.items[chosenNow.items.length - 1];
+    if (!chosenNow || !item) return;
+    void hub.flush().then(() => onDownload(chosenNow.board, { format, element: item.path }));
+  } : undefined;
   const addPage = editing ? () => {
     const taken = new Set(design.pages.map((item) => item.id));
     let n = design.pages.length + 1;
@@ -1334,6 +1395,22 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
 
   return (
     <div ref={wrap} className={`af-canvas-wrap ${compact ? "stacked" : ""}`} onPointerMove={onOutside}>
+      {/* The row of the page's name and the canvas's actions is a row of its own above the plane
+          and the panel, not a layer over the plane: the panel stands beside the plane, and what is
+          on the canvas is never under either. */}
+      <TopBar
+        pages={design.pages}
+        page={page}
+        onPage={(id) => { setPage(id); choose([]); }}
+        onAddPage={addPage}
+        canPlay={boards.length > 0}
+        onPresent={() => startPresent(null)}
+        onPlayHere={selected ? () => startPresent(selected) : undefined}
+        panel={editing ? { open: showPanel, toggle: () => { if (tool === "hand") { setTool("select"); panelShut.current = false; setPanelOpen(true); } else { panelShut.current = showPanel; setPanelOpen(!showPanel); } } } : undefined}
+        comments={editing && comments ? { on: tool === "comment", toggle: () => pickTool(tool === "comment" ? "select" : "comment"), count: threads?.filter((thread) => thread.status === "open").length ?? 0, resolved: showResolved, setResolved: setShowResolved } : undefined}
+        actions={actions}
+      />
+     <div className="af-canvas-main">
      <div className="af-canvas-area">
       <div
         ref={root}
@@ -1427,18 +1504,6 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
         />
         {!boards.length && !elements.length && <div className="af-canvas-empty">{t(editing ? "artifacts.design.empty.edit" : "artifacts.design.empty")}</div>}
       </div>
-      <TopBar
-        pages={design.pages}
-        page={page}
-        onPage={(id) => { setPage(id); choose([]); }}
-        onAddPage={addPage}
-        canPlay={boards.length > 0}
-        onPresent={() => startPresent(null)}
-        onPlayHere={selected ? () => startPresent(selected) : undefined}
-        panel={editing ? { open: showPanel, toggle: () => { if (tool === "hand") { setTool("select"); panelShut.current = false; setPanelOpen(true); } else { panelShut.current = showPanel; setPanelOpen(!showPanel); } } } : undefined}
-        comments={editing && comments ? { on: tool === "comment", toggle: () => pickTool(tool === "comment" ? "select" : "comment"), count: threads?.filter((thread) => thread.status === "open").length ?? 0, resolved: showResolved, setResolved: setShowResolved } : undefined}
-        actions={actions}
-      />
       {editing && <Toolbar tool={tool} shape={shapeTool} onPick={pickTool} onAsk={onAsk} />}
       <div className="cv-corner" data-ui="">
         {editing && <HistoryCluster canUndo={editor.canUndo || !!hub.editor(hub.active)?.canUndo} canRedo={editor.canRedo || !!hub.editor(hub.active)?.canRedo} onUndo={undo} onRedo={redo} state={saveState} onRetry={() => { void hub.flush(); void editor.flush(); }} />}
@@ -1487,7 +1552,8 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
         document.body,
       )}
      </div>
-      {showPanel && <EditorPanel hub={hub} store={tweaks} sheet={compact} readOnlyCode={compact} onClose={() => { panelShut.current = true; setPanelOpen(false); }} comments={comments} where={where} commenting={mode === "comment"} canvas={canvasBody} />}
+      {showPanel && <EditorPanel hub={hub} onExport={exportElement} store={tweaks} sheet={compact} readOnlyCode={compact} onClose={() => { panelShut.current = true; setPanelOpen(false); }} comments={comments} where={where} commenting={mode === "comment"} canvas={canvasBody} />}
+     </div>
     </div>
   );
 }

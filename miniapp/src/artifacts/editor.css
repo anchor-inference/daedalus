@@ -6,7 +6,6 @@
 /* The canvas and what floats over it, apart from the panel: the bars keep to the canvas's own edge
    whether the panel stands beside it or under it. */
 .af-canvas-area { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.af-canvas-wrap.stacked { flex-direction: column; }
 .af-canvas.mode-select { cursor: default; }
 .af-save { display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--space-2) 0 var(--space-1); color: var(--fg-3); font-size: var(--fs-12); white-space: nowrap; }
 .af-save-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--live); }
@@ -26,9 +25,10 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 
 /* -- the panel ----------------------------------------------------------------------------------- */
 .af-ed { position: relative; z-index: 3; flex: none; display: flex; flex-direction: column; width: 320px; max-width: 50%; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); color: var(--fg); font-size: var(--fs-13); }
-/* Beside a wide canvas the panel is a card over its right edge, under the top row: opening it moves
-   nothing on the canvas. */
-.af-canvas-wrap:not(.stacked) > .af-ed { position: absolute; top: calc(var(--space-3) * 2 + var(--ctl-h-sm)); right: var(--space-3); bottom: var(--space-3); max-width: calc(100% - var(--space-3) * 2); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); box-shadow: var(--shadow-pop); overflow: hidden; }
+/* Beside a wide canvas the panel is a card standing at its right edge, under the top row. The
+   plane ends where the card begins: what is on the canvas is never under the panel, and fitting the
+   canvas to the window fits it to what is left. */
+.af-canvas-wrap:not(.stacked) .af-canvas-main > .af-ed { margin: 0 var(--space-3) var(--space-3) 0; max-width: calc(100% - var(--space-3) * 2); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); overflow: hidden; }
 /* Code wants a longer line than a row of fields does. */
 .af-ed[data-tab="code"] { width: 480px; }
 .af-ed.sheet, .af-ed.sheet[data-tab="code"] { max-width: none; }
@@ -53,8 +53,21 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 .af-ed-tag { flex: none; padding: 1px 6px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--accent); font-family: var(--mono); font-size: var(--fs-12); }
 .af-ed-what-text { flex: 1; min-width: 0; margin: 0 var(--space-2); overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); text-overflow: ellipsis; white-space: nowrap; }
 .af-ed-section { display: flex; flex-direction: column; gap: 6px; padding: var(--space-2) var(--space-3) var(--space-3); }
-.af-ed-section-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--ctl-h-sm); }
-.af-ed-section-head h4 { margin: 0; color: var(--fg-2); font-size: var(--fs-12); font-weight: 600; }
+.af-ed-section + .af-ed-section { border-top: 1px solid var(--line); }
+.af-ed-section.shut { padding-bottom: var(--space-2); }
+.af-ed-section-head { display: flex; align-items: center; gap: 2px; min-height: var(--ctl-h-sm); }
+.af-ed-section-head h4 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-12); font-weight: 600; }
+/* The title is what shuts and opens the section: the whole of the head's free width answers. */
+.af-ed-section-title { display: block; width: 100%; min-height: var(--ctl-h-sm); padding: 0; border: 0; background: none; color: var(--fg-2); font: inherit; text-align: left; cursor: pointer; }
+.af-ed-section-title:hover { color: var(--fg); }
+.af-ed-section-title:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-xs); }
+.af-ed-section-head .iconbtn { flex: none; width: var(--ctl-h-sm); height: var(--ctl-h-sm); margin-right: calc(var(--space-1) * -1); color: var(--fg-3); }
+.af-ed-section-head .iconbtn:hover { color: var(--fg); }
+/* The app's chevron points down, which is what an open section's does; shut, it points at the title. */
+.af-ed-fold .ic { transform: rotate(-90deg); transition: transform .12s ease; }
+.af-ed-fold.open .ic { transform: none; }
+/* Four values that are not one, said in a row where the one field would stand. */
+.af-ed-mixed { flex: 1; min-width: 0; color: var(--fg-3); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .af-ed-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; align-items: center; }
 /* A size and how it is set: the number needs less room than the words beside it. */
 .af-ed-pair.size { grid-template-columns: 96px minmax(0, 1fr); }
@@ -62,7 +75,35 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 .af-ed-linked { display: flex; align-items: center; gap: 4px; }
 .af-ed-linked > .af-ed-num { flex: 1; }
 .af-ed-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--ctl-h-sm); }
-.af-ed-row-label { flex: none; width: 104px; overflow: hidden; color: var(--fg-3); font-size: var(--fs-12); text-overflow: ellipsis; white-space: nowrap; }
+/* The names' column is as wide as the longest name the panel has in either language: a name is
+   never cut, which a check holds it to. */
+.af-ed-row-label { flex: none; width: 84px; color: var(--fg-3); font-size: var(--fs-12); line-height: var(--ctl-h-sm); white-space: nowrap; }
+.af-ed-row > .af-ed-quad { flex: 1; }
+/* A number with how it is set beside it: the number keeps to what four figures need, the words get the rest. */
+.af-ed-row > .af-ed-num:has(+ .af-ed-mode) { flex: 0 0 76px; }
+.af-ed-row > .af-ed-num + .af-ed-slider { flex: 1; }
+.af-ed-row > .af-ed-num:has(+ .af-ed-slider) { flex: 0 0 64px; }
+.af-ed-row > .iconbtn { flex: none; }
+.af-ed-actions { display: flex; gap: 6px; }
+.af-ed-actions .btn { flex: 1; }
+/* An attribute by its own name, which may be long: the name above, written whole, its value under it. */
+.af-ed-attr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 4px; align-items: center; }
+.af-ed-attr code { grid-column: 1 / -1; color: var(--fg-3); font-family: var(--mono); font-size: var(--fs-12); overflow-wrap: anywhere; }
+/* A line as it would be drawn: none, solid, dashes, dots. */
+.af-ed-stroke { display: block; width: 18px; height: 0; border-top: 2px solid currentColor; }
+.af-ed-stroke.dashed { border-top-style: dashed; }
+.af-ed-stroke.dotted { border-top-style: dotted; }
+.af-ed-stroke.none { width: 12px; height: 12px; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 50%; background: linear-gradient(to top right, transparent 44%, currentColor 44%, currentColor 56%, transparent 56%); }
+.af-ed-choice button { display: inline-flex; align-items: center; justify-content: center; }
+/* Opacity dragged: a track filled as far as the value. */
+.af-ed-slider { min-width: 0; height: var(--ctl-h-sm); margin: 0; appearance: none; background: none; cursor: pointer; }
+.af-ed-slider::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--fg-3) var(--at), var(--card) var(--at)); }
+.af-ed-slider::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--fg-3) var(--at), var(--card) var(--at)); }
+.af-ed-slider::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 1px var(--line-strong); }
+.af-ed-slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 1px var(--line-strong); }
+.af-ed-slider:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: var(--radius-xs); }
+/* No colour at all: the chip is the chequer that stands for nothing, and the field says so in words. */
+.af-ed-color.empty .af-ed-chip span { background: repeating-conic-gradient(color-mix(in srgb, var(--fg-3) 35%, transparent) 0% 25%, transparent 0% 50%) 50% / 8px 8px !important; }
 .af-ed-row > :not(.af-ed-row-label) { min-width: 0; }
 .af-ed-row > .af-ed-color, .af-ed-row > .af-ed-text, .af-ed-row > .dropdown, .af-ed-row > .af-ed-num { flex: 1; }
 /* A choice takes the whole of the row or the cell it stands in, its options sharing it evenly: a
@@ -182,17 +223,21 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
    dashed; one whose element is gone from the live version is greyed with a mark. */
 .af-cm-pins { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .af-cm-pin {
-  position: absolute; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; box-sizing: border-box;
-  padding: 0 6px; transform: translate(-2px, -100%); border: 2px solid var(--bg); border-radius: 12px 12px 12px 2px;
-  background: var(--primary); color: #fff; font-family: inherit; font-size: var(--fs-12); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+  position: absolute; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; box-sizing: border-box;
+  padding: 0; transform: translate(-2px, -100%); border: 2px solid var(--bg); border-radius: 50%;
+  background: var(--primary); color: #fff; font-family: inherit; font-size: var(--fs-12); font-weight: 600; line-height: 1;
   box-shadow: 0 1px 4px rgb(0 0 0 / .3); cursor: pointer; pointer-events: auto;
 }
+/* The agent's threads are the text colour turned inside out: told from the operator's at a glance,
+   in either scheme, without a second accent. */
+.af-cm-pin.agent, .af-cm-face.agent { background: var(--fg); color: var(--bg); }
+.af-cm-face { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff; font-size: var(--fs-12); font-weight: 600; line-height: 1; }
 .af-cm-pin:hover, .af-cm-pin.on { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 35%, transparent), 0 1px 4px rgb(0 0 0 / .3); }
 .af-cm-pin:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .af-cm-pin.resolved { background: var(--fg-3); }
 .af-cm-pin.free { border-style: dashed; }
 .af-cm-pin.changed { background: var(--surface-2); color: var(--fg-2); border-color: var(--fg-3); }
-.af-cm-pin.changed::after { content: "!"; margin-left: 3px; color: var(--attention); }
+.af-cm-pin.changed::after { content: "!"; position: absolute; right: -4px; top: -6px; color: var(--attention); font-weight: 700; }
 
 /* The boxes over the view: a new comment, and a thread. A card of the app's own popover look. */
 .af-cm-card {

@@ -1,19 +1,35 @@
 // The properties of the chosen element: its size, where it sits, how it lays out what it holds, how
-// it is painted, its type and its effects. Every control reads the element's inline style from the
-// source where it has one, and the page's resolved value where it has none (drawn quieter: it comes
-// from a rule or a parent, and setting it here writes it inline); every change is one edit of that
-// inline style, made on all the chosen elements at once.
+// it is painted, its type, its effects, where it leads, and its attributes as written. Every control
+// reads the element's inline style from the source where it has one, and the page's resolved value
+// where it has none (drawn quieter: it comes from a rule or a parent, and setting it here writes it
+// inline); every change is one edit of that inline style, made on all the chosen elements at once.
+//
+// The panel is rows of a name and its field under headed sections. A section's title shuts it, its
+// plus brings out the fields most elements leave alone (the least and most a size may be, the
+// margins, how a row spreads its items), and the two that are errands rather than properties
+// (Export, Advanced) stay shut until asked for.
 
 import { useState, type ReactNode } from "react";
 import { Icon, type IconName } from "../icons";
 import { plural, t } from "../i18n";
-import { IconButton, Segmented, Select, Switch } from "../ui/primitives";
+import { Button, IconButton, Select, Switch } from "../ui/primitives";
 import { blurOf, formatShadow, gridCount, gridTemplate, gridUniform, parseColor, parseShadow, readQuantity, trimNumber, withBlur, type Shadow } from "./cssvalues";
 import type { EditorHub, LiveElement } from "./editor";
-import { ColorField, NumberField, Section } from "./fields";
-import { inlineValue, type ElementNode } from "./source";
+import { Glyph, type GlyphName } from "./canvas/glyphs";
+import { ColorField, NumberField, Section, Slider } from "./fields";
+import { addressOf, applySplices, attrOf, inlineValue, parseSource, type ElementNode } from "./source";
 
-type Props = { hub: EditorHub; node: ElementNode; live: LiveElement | null; count: number; caption: string; palette: readonly string[]; fonts: readonly string[] };
+type Props = {
+  hub: EditorHub;
+  node: ElementNode;
+  live: LiveElement | null;
+  count: number;
+  caption: string;
+  palette: readonly string[];
+  fonts: readonly string[];
+  /** Save the chosen element as a file; absent where the artifact cannot be exported. */
+  onExport?: (format: "png" | "svg") => void;
+};
 
 type StyleProps = Record<string, string | null>;
 
@@ -55,8 +71,32 @@ function AlignPad({ column, justify, align, onChange }: { column: boolean; justi
 }
 
 function Row({ label, children }: { label?: string; children: ReactNode }) {
-  return <div className="af-ed-row">{label && <span className="af-ed-row-label">{label}</span>}{children}</div>;
+  return <div className="af-ed-row">{label && <span className="af-ed-row-label" title={label}>{label}</span>}{children}</div>;
 }
+
+/** A line of text written once it is left or Enter is pressed: a font, an address, a class. */
+function TextField({ name, value, placeholder, list, onCommit }: { name: string; value: string; placeholder?: string; list?: string; onCommit: (value: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      className="af-ed-text"
+      aria-label={name}
+      list={list}
+      value={draft ?? value}
+      placeholder={placeholder}
+      spellCheck={false}
+      autoComplete="off"
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => { if (draft !== null && draft.trim() !== value) onCommit(draft.trim()); setDraft(null); }}
+      onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); else if (event.key === "Escape") { event.stopPropagation(); setDraft(null); } }}
+    />
+  );
+}
+
+const ATTRIBUTE_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]*$/;
+/** What the anchor an element is wrapped in is given, so that being a link changes nothing else
+ *  about it: no box of its own between the element and its parent's layout, no colour, no line. */
+const LINK_STYLE = "display: contents; color: inherit; text-decoration: none;";
 
 function px(value: string | undefined): number {
   return readQuantity(value)?.n ?? 0;
@@ -66,24 +106,28 @@ const SIDES = ["top", "right", "bottom", "left"] as const;
 const CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
 const CORNER_KEYS = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"] as const;
 const SIDE_KEYS = ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"] as const;
+const MARGIN_KEYS = ["marginTop", "marginRight", "marginBottom", "marginLeft"] as const;
 
 type SizeMode = "fixed" | "hug" | "fill";
 
-export function PropertiesTab({ hub, node, live, count, caption, palette, fonts }: Props) {
+export function PropertiesTab({ hub, node, live, count, caption, palette, fonts, onExport }: Props) {
   const computed = live?.computed ?? {};
   const inline = (name: string) => inlineValue(node, name);
   const has = (name: string) => inline(name) !== null;
   const shown = (name: string, key: string) => inline(name) ?? computed[key] ?? "";
   const preview = (props: StyleProps) => hub.preview(props);
   const commit = (props: StyleProps) => { hub.edit((targets) => ({ kind: "style", targets, props })); };
-  const num = (label: ReactNode, name: string, css: string, key: string, options: { unit?: string; min?: number; max?: number; step?: number; base?: number; normal?: string } = {}) => {
+  const num = (label: ReactNode, name: string, css: string, key: string, options: { unit?: string; min?: number; max?: number; step?: number; base?: number; normal?: string; after?: boolean } = {}) => {
     // What the page resolved is a measurement, to a thousandth of a pixel (`695.078px`); shown
     // for an element that sets nothing of its own, it is rounded to what anyone would type.
     const measured = readQuantity(computed[key]);
     const raw = inline(css) ?? (measured && measured.unit === "px" ? `${Math.round(measured.n * 10) / 10}px` : computed[key] ?? "");
+    // A unit drawn after the value is the value's own: `100%` is not followed by `px`, nor is `auto`.
+    const own = readQuantity(raw);
+    const mark = options.after && typeof label === "string" && label === (options.unit ?? "px") ? (own && own.unit === label ? label : "") : label;
     return (
       <NumberField
-        label={label}
+        label={mark}
         name={name}
         value={options.normal !== undefined && (raw === "normal" || raw === "auto" || raw === "none") ? options.normal : raw}
         set={has(css)}
@@ -92,6 +136,7 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
         max={options.max}
         step={options.step}
         base={options.base}
+        after={options.after}
         onPreview={(value) => preview({ [css]: value })}
         onCommit={(value) => commit({ [css]: value })}
       />
@@ -167,7 +212,6 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
   const justify = inline("justify-content") ?? computed.justifyContent ?? "normal";
   const columns = inline("grid-template-columns");
   const ownColumns = columns !== null && !gridUniform(columns);
-  const [template, setTemplate] = useState<string | null>(null);
   const paddings = SIDES.map((side, index) => inline(`padding-${side}`) ?? computed[SIDE_KEYS[index]] ?? "0px");
   const [splitPadding, setSplitPadding] = useState<boolean | null>(null);
   const paddingSplit = splitPadding ?? !paddings.every((value) => value === paddings[0]);
@@ -203,7 +247,6 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
   // -- typography and effects -------------------------------------------------------------------------
   const textAlign = (inline("text-align") ?? computed.textAlign ?? "start").replace("start", "left").replace("end", "right");
   const weight = String(readQuantity(inline("font-weight") ?? computed.fontWeight)?.n ?? ((inline("font-weight") ?? computed.fontWeight) === "bold" ? 700 : 400));
-  const [family, setFamily] = useState<string | null>(null);
   const familyValue = inline("font-family") ?? computed.fontFamily ?? "";
   const shadow = parseShadow(inline("box-shadow") ?? computed.boxShadow);
   const setShadow = (next: Partial<Shadow>, write: (props: StyleProps) => void) => write({ "box-shadow": formatShadow({ ...(shadow ?? { x: 0, y: 4, blur: 12, spread: 0, color: "rgba(0, 0, 0, 0.2)", inset: false }), ...next }) });
@@ -212,6 +255,70 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
     <NumberField label={label} name={name} value={`${shadow?.[key] ?? 0}px`} unit="px" min={min}
       onPreview={(value) => setShadow({ [key]: px(value) }, preview)} onCommit={(value) => setShadow({ [key]: px(value ?? "0") }, commit)} />
   );
+
+  // -- growing, margins, and where the element sits in its parent ---------------------------------
+  // `flex: 1` written by the agent is kept in its own words: a grow typed here changes the number
+  // in it and leaves the rest of the shorthand as it was.
+  const flexShort = inline("flex");
+  const growShown = inline("flex-grow") ?? (flexShort && /^\d*\.?\d+$/.test(flexShort.trim()) ? flexShort.trim() : computed.flexGrow ?? "0");
+  const writeGrow = (value: string | null): StyleProps => {
+    const n = value === null ? null : trimNumber(Math.max(0, px(value)));
+    if (flexShort && /^\d*\.?\d+$/.test(flexShort.trim())) return { flex: n === null || n === "0" ? null : n, "flex-grow": null };
+    return { "flex-grow": n };
+  };
+  const margins = SIDES.map((side, index) => inline(`margin-${side}`) ?? computed[MARGIN_KEYS[index]] ?? "0px");
+  const parentColumn = parentFlex && live!.parent!.flexDirection.startsWith("column");
+  /** The element put at one edge or the middle of its parent, across or down. Along a row's run
+   *  that is done with the free room (an `auto` margin takes it), across it with `align-self`; one
+   *  placed by hand is pinned to the edge. Down a plain block nothing can be said: its children
+   *  follow one another, so those three are not offered. */
+  const place = (axis: "x" | "y", to: "start" | "center" | "end"): StyleProps => {
+    const [before, after] = axis === "x" ? ["left", "right"] : ["top", "bottom"];
+    if (absolute) {
+      return to === "center"
+        ? { [before]: "0px", [after]: "0px", [`margin-${before}`]: "auto", [`margin-${after}`]: "auto" }
+        : { [before]: to === "start" ? "0px" : "auto", [after]: to === "end" ? "0px" : "auto", [`margin-${before}`]: null, [`margin-${after}`]: null };
+    }
+    const along = parentFlex ? (axis === "x") !== parentColumn : axis === "x";
+    if (along) return { [`margin-${before}`]: to === "start" ? null : "auto", [`margin-${after}`]: to === "end" ? null : "auto" };
+    return { "align-self": to === "start" ? "flex-start" : to === "end" ? "flex-end" : "center" };
+  };
+  const placeable = (axis: "x" | "y") => absolute || parentFlex || axis === "x";
+  const places: { how: string; glyph: GlyphName; axis: "x" | "y"; to: "start" | "center" | "end" }[] = [
+    { how: "left", glyph: "align-left", axis: "x", to: "start" }, { how: "center", glyph: "align-center", axis: "x", to: "center" }, { how: "right", glyph: "align-right", axis: "x", to: "end" },
+    { how: "top", glyph: "align-top", axis: "y", to: "start" }, { how: "middle", glyph: "align-middle", axis: "y", to: "center" }, { how: "bottom", glyph: "align-bottom", axis: "y", to: "end" },
+  ];
+
+  // -- where it leads, and its attributes as written -----------------------------------------------
+  const board = hub.selection?.board ?? null;
+  const doc = board ? hub.editor(board)?.doc ?? null : null;
+  /** The anchor the element is, or the nearest one it is inside: a link is that anchor's address. */
+  const anchor = (() => {
+    for (let at: ElementNode | null = node; at; at = at.parent !== null && doc ? doc.elements[at.parent] ?? null : null) if (at.tag === "a") return at;
+    return null;
+  })();
+  const destination = anchor ? attrOf(anchor, "href") ?? "" : "";
+  const setDestination = (value: string) => {
+    if (!board || !doc) return;
+    if (anchor) { hub.apply(board, { kind: "attr", targets: [addressOf(anchor)], name: "href", value: value || null }); return; }
+    if (!value || node.implied || !node.sound) return;
+    // Not an anchor and not inside one: it is wrapped in one, in the source, and the page read
+    // again. The wrap is refused when HTML would read the result as another tree (an anchor
+    // around a table's row), exactly as the editor's own wraps are.
+    const open = `<a href="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" style="${LINK_STYLE}">`;
+    const source = applySplices(doc.source, [{ start: node.start, end: node.start, text: open }, { start: node.end, end: node.end, text: "</a>" }]);
+    const next = parseSource(source);
+    const wrapper = next.elements[node.tid];
+    if (next.elements.length !== doc.elements.length + 1 || !wrapper || wrapper.tag !== "a" || wrapper.size !== node.size + 1) { hub.refuse("reparse"); return; }
+    hub.apply(board, { kind: "replace", source });
+  };
+  const setAttribute = (name: string, value: string | null) => { hub.edit((targets) => ({ kind: "attr", targets, name, value })); };
+  const others = node.attrs.filter((attr) => !["style", "class", "id"].includes(attr.name.toLowerCase()) && !(node === anchor && attr.name.toLowerCase() === "href"));
+  const addAttribute = (text: string) => {
+    const match = /^([^\s=]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|(.*)))?$/.exec(text);
+    if (!match || !ATTRIBUTE_NAME.test(match[1]) || match[1].toLowerCase() === "style") return;
+    setAttribute(match[1], match[2] ?? match[3] ?? match[4] ?? "");
+  };
 
   const alignOptions = [
     { id: "flex-start", label: t("artifacts.edit.align.start") },
@@ -232,6 +339,10 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
     return options.some((option) => option.id === clean) ? clean : fallback;
   };
 
+  const borderOn = border.style !== "none" && px(border.width) > 0;
+  const borderStyles = ["none", "solid", "dashed", "dotted"] as const;
+  const texty = node.text !== null || !!live?.editable;
+
   return (
     <div className="af-ed-props">
       <div className="af-ed-what">
@@ -242,183 +353,220 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
         <IconButton icon="grid" size={28} label={t("artifacts.edit.wrap.grid")} onClick={() => { hub.edit((targets) => ({ kind: "wrap", targets, css: WRAP_GRID })); }} />
         <IconButton icon="trash" size={28} label={t("artifacts.edit.delete")} kbd="Del" onClick={() => { hub.edit((targets) => ({ kind: "remove", targets })); }} />
       </div>
-
-      <Section title={t("artifacts.edit.size")}>
-        {(["width", "height"] as const).map((axis) => (
-          <div className="af-ed-pair size" key={axis}>
-            {num(axis === "width" ? "W" : "H", t(axis === "width" ? "artifacts.edit.width" : "artifacts.edit.height"), axis, axis, { min: 0, base: axis === "width" ? live?.rect.w : live?.rect.h })}
-            <Select value={sizeMode(axis)} options={sizeOptions} onChange={(mode) => setSize(axis, mode)} label={t(axis === "width" ? "artifacts.edit.width.mode" : "artifacts.edit.height.mode")} />
-          </div>
+      <div className="cv-align" role="group" aria-label={t("artifacts.edit.place")} data-place-row="">
+        {places.map((item) => (
+          <button key={item.how} type="button" className="cv-align-btn" disabled={!placeable(item.axis)} aria-label={t(`artifacts.align.${item.how}`)} title={t(`artifacts.align.${item.how}`)} data-place={item.how} onClick={() => commit(place(item.axis, item.to))}>
+            <Glyph name={item.glyph} />
+          </button>
         ))}
-        <div className="af-ed-pair">
-          {num(t("artifacts.edit.min.w"), t("artifacts.edit.width.min"), "min-width", "minWidth", { min: 0, normal: "" })}
-          {num(t("artifacts.edit.max.w"), t("artifacts.edit.width.max"), "max-width", "maxWidth", { min: 0, normal: "" })}
-        </div>
-        <div className="af-ed-pair">
-          {num(t("artifacts.edit.min.h"), t("artifacts.edit.height.min"), "min-height", "minHeight", { min: 0, normal: "" })}
-          {num(t("artifacts.edit.max.h"), t("artifacts.edit.height.max"), "max-height", "maxHeight", { min: 0, normal: "" })}
-        </div>
-      </Section>
+      </div>
 
-      <Section title={t("artifacts.edit.position")}>
-        <Segmented
-          value={absolute ? "absolute" : "inline"}
-          options={[{ id: "inline", label: t("artifacts.edit.position.inline") }, { id: "absolute", label: t("artifacts.edit.position.absolute") }]}
-          onChange={(next) => commit(next === "absolute" ? { position: "absolute", left: inline("left") ?? "0px", top: inline("top") ?? "0px" } : { position: null, left: null, top: null, right: null, bottom: null })}
-          label={t("artifacts.edit.position")}
-          className="af-ed-wide"
-        />
+      <Section
+        name="size"
+        title={t("artifacts.edit.size")}
+        moreOpen={["min-width", "max-width", "min-height", "max-height"].some(has)}
+        more={
+          <>
+            <Row label={t("artifacts.edit.min")}>
+              {num("W", t("artifacts.edit.width.min"), "min-width", "minWidth", { min: 0, normal: "" })}
+              {num("H", t("artifacts.edit.height.min"), "min-height", "minHeight", { min: 0, normal: "" })}
+            </Row>
+            <Row label={t("artifacts.edit.max")}>
+              {num("W", t("artifacts.edit.width.max"), "max-width", "maxWidth", { min: 0, normal: "" })}
+              {num("H", t("artifacts.edit.height.max"), "max-height", "maxHeight", { min: 0, normal: "" })}
+            </Row>
+          </>
+        }
+      >
+        {(["width", "height"] as const).map((axis) => (
+          <Row key={axis} label={t(axis === "width" ? "artifacts.edit.width" : "artifacts.edit.height")}>
+            {num("px", t(axis === "width" ? "artifacts.edit.width" : "artifacts.edit.height"), axis, axis, { min: 0, after: true, base: axis === "width" ? live?.rect.w : live?.rect.h })}
+            <Select value={sizeMode(axis)} options={sizeOptions} onChange={(mode) => setSize(axis, mode)} label={t(axis === "width" ? "artifacts.edit.width.mode" : "artifacts.edit.height.mode")} className="af-ed-mode" />
+          </Row>
+        ))}
+        <Row label={t("artifacts.edit.position")}>
+          <Select
+            value={absolute ? "absolute" : "inline"}
+            options={[{ id: "inline", label: t("artifacts.edit.position.inline") }, { id: "absolute", label: t("artifacts.edit.position.absolute") }]}
+            onChange={(next) => commit(next === "absolute" ? { position: "absolute", left: inline("left") ?? "0px", top: inline("top") ?? "0px" } : { position: null, left: null, top: null, right: null, bottom: null })}
+            label={t("artifacts.edit.position")}
+          />
+        </Row>
         {absolute && (
-          <div className="af-ed-pair">
+          <Row label={t("artifacts.edit.offset")}>
             {num("X", t("artifacts.edit.left"), "left", "left", { normal: "0px" })}
             {num("Y", t("artifacts.edit.top"), "top", "top", { normal: "0px" })}
-          </div>
+          </Row>
         )}
+        <Row label={t("artifacts.edit.grow")}>
+          <NumberField label="" name={t("artifacts.edit.grow.name")} value={growShown} set={has("flex-grow") || has("flex")} unit="" min={0} step={1}
+            onPreview={(value) => preview(writeGrow(value))} onCommit={(value) => commit(writeGrow(value))} />
+        </Row>
       </Section>
 
-      <Section title={t("artifacts.edit.layout")}>
-        <Segmented
-          value={layout}
-          options={[{ id: "block", label: t("artifacts.edit.layout.block") }, { id: "flex", label: t("artifacts.edit.layout.flex") }, { id: "grid", label: t("artifacts.edit.layout.grid") }]}
-          onChange={(next) => commit(next === "grid"
-            ? { display: "grid", "grid-template-columns": has("grid-template-columns") ? inline("grid-template-columns") : gridTemplate(2) }
-            : { display: next })}
-          label={t("artifacts.edit.layout")}
-          className="af-ed-wide"
-        />
+      <Section
+        name="layout"
+        title={t("artifacts.edit.layout")}
+        moreOpen={SIDES.some((side) => has(`margin-${side}`)) || has("margin") || has("flex-wrap") || ownColumns}
+        more={
+          <>
+            <div className="af-ed-row"><span className="af-ed-row-label">{t("artifacts.edit.margin")}</span></div>
+              <div className="af-ed-quad">
+                {SIDES.map((side, index) => (
+                  <NumberField key={side} label={SIDE_LETTERS[index]} name={t(`artifacts.edit.margin.${side}`)} value={margins[index]} set={has("margin") || has(`margin-${side}`)} unit="px"
+                    onPreview={(value) => preview({ [`margin-${side}`]: value })} onCommit={(value) => commit({ [`margin-${side}`]: value })} />
+                ))}
+              </div>
+            {layout === "flex" && (
+              <>
+                <Row label={t("artifacts.edit.align")}>
+                  <Select value={known(align, alignOptions, "stretch")} options={alignOptions} onChange={(next) => commit({ "align-items": next })} label={t("artifacts.edit.align")} />
+                </Row>
+                <Row label={t("artifacts.edit.justify")}>
+                  <Select value={known(justify, justifyOptions, "flex-start")} options={justifyOptions} onChange={(next) => commit({ "justify-content": next })} label={t("artifacts.edit.justify")} />
+                </Row>
+                <Row label={t("artifacts.edit.wrap.short")}>
+                  <Switch checked={wraps} onChange={(next) => commit({ "flex-wrap": next ? "wrap" : null })} label={t("artifacts.edit.wrap")} />
+                </Row>
+              </>
+            )}
+            {layout === "grid" && ownColumns && (
+              // Tracks the agent wrote its own way (`1fr 360px`) are more than a count: they are
+              // shown as written and edited as text, and the count above replaces them only when asked.
+              <Row label={t("artifacts.edit.columns.own")}>
+                <TextField name={t("artifacts.edit.columns.own.name")} value={columns ?? ""} onCommit={(next) => { if (next) commit({ "grid-template-columns": next }); }} />
+              </Row>
+            )}
+          </>
+        }
+      >
+        <Row label={t("artifacts.edit.layout")}>
+          <Select
+            value={layout}
+            options={[{ id: "block", label: t("artifacts.edit.layout.block") }, { id: "flex", label: t("artifacts.edit.layout.flex") }, { id: "grid", label: t("artifacts.edit.layout.grid") }]}
+            onChange={(next) => commit(next === "grid"
+              ? { display: "grid", "grid-template-columns": has("grid-template-columns") ? inline("grid-template-columns") : gridTemplate(2) }
+              : { display: next })}
+            label={t("artifacts.edit.layout")}
+          />
+        </Row>
         {layout === "flex" && (
           <>
-            <div className="af-ed-flex">
+            <Row label={t("artifacts.edit.direction")}>
+              <IconChoice
+                value={direction}
+                options={[{ id: "row", icon: "down", turn: -90, name: t("artifacts.edit.direction.row") }, { id: "column", icon: "down", name: t("artifacts.edit.direction.column") }]}
+                onChange={(next) => commit({ "flex-direction": next })}
+                label={t("artifacts.edit.direction")}
+              />
+            </Row>
+            <Row label={t("artifacts.edit.inside")}>
               <AlignPad column={direction === "column"} justify={known(justify, justifyOptions, "flex-start")} align={known(align, alignOptions, "stretch")} onChange={(main, cross) => commit({ "justify-content": main, "align-items": cross })} />
-              <div className="af-ed-flex-side">
-                <IconChoice
-                  value={direction}
-                  options={[{ id: "row", icon: "down", turn: -90, name: t("artifacts.edit.direction.row") }, { id: "column", icon: "down", name: t("artifacts.edit.direction.column") }]}
-                  onChange={(next) => commit({ "flex-direction": next })}
-                  label={t("artifacts.edit.direction")}
-                />
-                {num(t("artifacts.edit.gap"), t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px" })}
-              </div>
-            </div>
-            <Row label={t("artifacts.edit.align")}>
-              <Select value={known(align, alignOptions, "stretch")} options={alignOptions} onChange={(next) => commit({ "align-items": next })} label={t("artifacts.edit.align")} />
             </Row>
-            <Row label={t("artifacts.edit.justify")}>
-              <Select value={known(justify, justifyOptions, "flex-start")} options={justifyOptions} onChange={(next) => commit({ "justify-content": next })} label={t("artifacts.edit.justify")} />
-            </Row>
-            <Row label={t("artifacts.edit.wrap.short")}>
-              <Switch checked={wraps} onChange={(next) => commit({ "flex-wrap": next ? "wrap" : null })} label={t("artifacts.edit.wrap")} />
+            <Row label={t("artifacts.edit.gap")}>
+              {num("px", t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px", after: true })}
             </Row>
           </>
         )}
         {layout === "grid" && (
           <>
-            <div className="af-ed-pair">
-              <NumberField label={t("artifacts.edit.columns")} name={t("artifacts.edit.columns.name")} value={String(gridCount(inline("grid-template-columns") ?? computed.gridTemplateColumns) || 1)} set={has("grid-template-columns")} unit="" min={1} max={24}
+            <Row label={t("artifacts.edit.columns")}>
+              <NumberField label="" name={t("artifacts.edit.columns.name")} value={String(gridCount(inline("grid-template-columns") ?? computed.gridTemplateColumns) || 1)} set={has("grid-template-columns")} unit="" min={1} max={24}
                 onPreview={(value) => preview({ "grid-template-columns": gridTemplate(px(value)) })} onCommit={(value) => commit({ "grid-template-columns": value === null ? null : gridTemplate(px(value)) })} />
-              <NumberField label={t("artifacts.edit.rows")} name={t("artifacts.edit.rows.name")} value={has("grid-template-rows") ? String(gridCount(inline("grid-template-rows"))) : ""} set={has("grid-template-rows")} unit="" min={1} max={24} base={gridCount(computed.gridTemplateRows) || 1}
+            </Row>
+            <Row label={t("artifacts.edit.rows")}>
+              <NumberField label="" name={t("artifacts.edit.rows.name")} value={has("grid-template-rows") ? String(gridCount(inline("grid-template-rows"))) : ""} set={has("grid-template-rows")} unit="" min={1} max={24} base={gridCount(computed.gridTemplateRows) || 1}
                 onPreview={(value) => preview({ "grid-template-rows": gridTemplate(px(value)) })} onCommit={(value) => commit({ "grid-template-rows": value === null ? null : gridTemplate(px(value)) })} />
-            </div>
-            {ownColumns && (
-              // Tracks the agent wrote its own way (`1fr 360px`) are more than a count: they are
-              // shown as written and edited as text, and the count above replaces them only when asked.
-              <Row label={t("artifacts.edit.columns.own")}>
-                <input
-                  className="af-ed-text"
-                  aria-label={t("artifacts.edit.columns.own.name")}
-                  value={template ?? columns ?? ""}
-                  spellCheck={false}
-                  onChange={(event) => setTemplate(event.target.value)}
-                  onBlur={() => { if (template !== null && template.trim() && template.trim() !== columns) commit({ "grid-template-columns": template.trim() }); setTemplate(null); }}
-                  onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); else if (event.key === "Escape") { event.stopPropagation(); setTemplate(null); } }}
-                />
-              </Row>
-            )}
-            <div className="af-ed-pair">
-              {num(t("artifacts.edit.gap"), t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px" })}
-              <span />
-            </div>
+            </Row>
+            <Row label={t("artifacts.edit.gap")}>
+              {num("px", t("artifacts.edit.gap.name"), "gap", "columnGap", { min: 0, normal: "0px", after: true })}
+            </Row>
           </>
         )}
-        <div className="af-ed-linked">
-          {paddingSplit ? (
-            <div className="af-ed-quad">
-              {SIDES.map((side, index) => (
-                <NumberField key={side} label={SIDE_LETTERS[index]} name={t(`artifacts.edit.padding.${side}`)} value={paddings[index]} set={has("padding") || has(`padding-${side}`)} unit="px" min={0}
-                  onPreview={(value) => preview({ [`padding-${side}`]: value })}
-                  onCommit={(value) => commit(writePadding(paddings.map((current, at) => (at === index ? value ?? "0px" : current))))} />
-              ))}
-            </div>
-          ) : (
-            <NumberField label={t("artifacts.edit.padding")} name={t("artifacts.edit.padding.name")} value={paddings[0]} set={has("padding")} unit="px" min={0}
+        <Row label={t("artifacts.edit.padding")}>
+          {paddingSplit ? <span className="af-ed-mixed">{paddings.map((value) => trimNumber(px(value))).join(" · ")}</span> : (
+            <NumberField label="px" after name={t("artifacts.edit.padding.name")} value={paddings[0]} set={has("padding")} unit="px" min={0}
               onPreview={(value) => preview({ padding: value })} onCommit={(value) => commit(value === null ? { padding: null, "padding-top": null, "padding-right": null, "padding-bottom": null, "padding-left": null } : writePadding([value, value, value, value]))} />
           )}
           <IconButton icon={paddingSplit ? "unlink" : "link"} size={28} pressed={!paddingSplit} label={t("artifacts.edit.padding.link")} onClick={() => setSplitPadding(!paddingSplit)} />
-        </div>
-      </Section>
-
-      <Section title={t("artifacts.edit.appearance")}>
-        <Row label={t("artifacts.edit.fill")}>
-          <ColorField name={t("artifacts.edit.fill")} value={fill} resolved={computed.backgroundColor} set={has(fillIn)} palette={palette} onPreview={(value) => preview({ [fillIn]: value })} onCommit={(value) => commit({ [fillIn]: value })} />
         </Row>
-        <Row label={t("artifacts.edit.opacity")}>
-          <NumberField label="%" after name={t("artifacts.edit.opacity")} value={`${opacity}%`} set={has("opacity")} unit="%" min={0} max={100}
-            onPreview={(value) => preview({ opacity: trimNumber(px(value) / 100) })} onCommit={(value) => commit({ opacity: value === null || px(value) >= 100 ? null : trimNumber(px(value) / 100) })} />
-        </Row>
-        <div className="af-ed-linked">
-          {radiusSplit ? (
-            <div className="af-ed-quad">
-              {CORNERS.map((corner, index) => (
-                <NumberField key={corner} label={CORNER_MARKS[index]} name={t(`artifacts.edit.radius.${corner}`)} value={radii[index]} set={radiusWhole !== null || has(`border-${corner}-radius`)} unit="px" min={0}
-                  onPreview={(value) => preview({ [`border-${corner}-radius`]: value })}
-                  onCommit={(value) => commit(writeRadius(radii.map((current, at) => (at === index ? value ?? "0px" : current))))} />
-              ))}
-            </div>
-          ) : (
-            <NumberField label={t("artifacts.edit.radius")} name={t("artifacts.edit.radius.name")} value={radiusWhole && !readQuantity(radiusWhole) && !radiusWhole.includes(" ") ? radiusWhole : radii[0]} set={radiusWhole !== null} unit="px" min={0}
-              onPreview={(value) => preview({ "border-radius": value })} onCommit={(value) => commit(value === null ? { "border-radius": null } : writeRadius([value, value, value, value]))} />
-          )}
-          <IconButton icon={radiusSplit ? "unlink" : "link"} size={28} pressed={!radiusSplit} label={t("artifacts.edit.radius.link")} onClick={() => setSplitRadius(!radiusSplit)} />
-        </div>
-        <div className="af-ed-pair">
-          <NumberField label={t("artifacts.edit.border")} name={t("artifacts.edit.border.width")} value={border.width} set={has("border") || has("border-width")} unit="px" min={0}
-            onPreview={(value) => preview(writeBorder({ width: value }))} onCommit={(value) => commit(writeBorder({ width: value ?? "0px" }))} />
-          <Select
-            value={["none", "solid", "dashed", "dotted"].includes(border.style) ? border.style : "solid"}
-            options={[{ id: "none", label: t("artifacts.edit.border.none") }, { id: "solid", label: t("artifacts.edit.border.solid") }, { id: "dashed", label: t("artifacts.edit.border.dashed") }, { id: "dotted", label: t("artifacts.edit.border.dotted") }]}
-            onChange={(next) => commit(writeBorder({ style: next, width: px(border.width) > 0 || next === "none" ? border.width : "1px" }))}
-            label={t("artifacts.edit.border.style")}
-          />
-        </div>
-        {border.style !== "none" && px(border.width) > 0 && (
-          <Row label={t("artifacts.edit.border.color")}>
-            <ColorField name={t("artifacts.edit.border.color")} value={border.color} palette={palette} onPreview={(value) => preview(writeBorder({ color: value }))} onCommit={(value) => commit(writeBorder({ color: value ?? "currentColor" }))} />
-          </Row>
+        {paddingSplit && (
+          <div className="af-ed-quad">
+            {SIDES.map((side, index) => (
+              <NumberField key={side} label={SIDE_LETTERS[index]} name={t(`artifacts.edit.padding.${side}`)} value={paddings[index]} set={has("padding") || has(`padding-${side}`)} unit="px" min={0}
+                onPreview={(value) => preview({ [`padding-${side}`]: value })}
+                onCommit={(value) => commit(writePadding(paddings.map((current, at) => (at === index ? value ?? "0px" : current))))} />
+            ))}
+          </div>
         )}
       </Section>
 
-      <Section title={t("artifacts.edit.type")}>
+      <Section name="appearance" title={t("artifacts.edit.appearance")}>
+        <Row label={t("artifacts.edit.fill")}>
+          <ColorField name={t("artifacts.edit.fill")} value={fill} resolved={computed.backgroundColor} set={has(fillIn)} palette={palette} none={t("artifacts.edit.fill.none")} onPreview={(value) => preview({ [fillIn]: value })} onCommit={(value) => commit({ [fillIn]: value })} />
+        </Row>
+        <Row label={t("artifacts.edit.opacity")}>
+          <NumberField label="%" after name={t("artifacts.edit.opacity.name")} value={`${opacity}%`} set={has("opacity")} unit="%" min={0} max={100}
+            onPreview={(value) => preview({ opacity: trimNumber(px(value) / 100) })} onCommit={(value) => commit({ opacity: value === null || px(value) >= 100 ? null : trimNumber(px(value) / 100) })} />
+          <Slider name={t("artifacts.edit.opacity.slider")} value={opacity} onPreview={(value) => preview({ opacity: trimNumber(value / 100) })} onCommit={(value) => commit({ opacity: value >= 100 ? null : trimNumber(value / 100) })} />
+        </Row>
+        <Row label={t("artifacts.edit.radius")}>
+          {radiusSplit ? <span className="af-ed-mixed">{radii.map((value) => trimNumber(px(value))).join(" · ")}</span> : (
+            <NumberField label="px" after name={t("artifacts.edit.radius.name")} value={radiusWhole && !readQuantity(radiusWhole) && !radiusWhole.includes(" ") ? radiusWhole : radii[0]} set={radiusWhole !== null} unit="px" min={0}
+              onPreview={(value) => preview({ "border-radius": value })} onCommit={(value) => commit(value === null ? { "border-radius": null } : writeRadius([value, value, value, value]))} />
+          )}
+          <IconButton icon={radiusSplit ? "unlink" : "link"} size={28} pressed={!radiusSplit} label={t("artifacts.edit.radius.link")} onClick={() => setSplitRadius(!radiusSplit)} />
+        </Row>
+        {radiusSplit && (
+          <div className="af-ed-quad">
+            {CORNERS.map((corner, index) => (
+              <NumberField key={corner} label={CORNER_MARKS[index]} name={t(`artifacts.edit.radius.${corner}`)} value={radii[index]} set={radiusWhole !== null || has(`border-${corner}-radius`)} unit="px" min={0}
+                onPreview={(value) => preview({ [`border-${corner}-radius`]: value })}
+                onCommit={(value) => commit(writeRadius(radii.map((current, at) => (at === index ? value ?? "0px" : current))))} />
+            ))}
+          </div>
+        )}
+        <Row label={t("artifacts.edit.border")}>
+          <div className="segmented inline sm af-ed-choice af-ed-border" role="radiogroup" aria-label={t("artifacts.edit.border.style")}>
+            {borderStyles.map((style) => {
+              const on = (borderOn ? border.style : "none") === style;
+              return (
+                <button key={style} type="button" role="radio" aria-checked={on} aria-label={t(`artifacts.edit.border.${style}`)} title={t(`artifacts.edit.border.${style}`)} className={on ? "on" : ""} data-value={style}
+                  onClick={() => commit(writeBorder({ style, width: px(border.width) > 0 || style === "none" ? border.width : "1px" }))}>
+                  <span className={`af-ed-stroke ${style}`} />
+                </button>
+              );
+            })}
+          </div>
+        </Row>
+        {borderOn && (
+          <>
+            <Row label={t("artifacts.edit.border.width.short")}>
+              <NumberField label="px" after name={t("artifacts.edit.border.width")} value={border.width} set={has("border") || has("border-width")} unit="px" min={0}
+                onPreview={(value) => preview(writeBorder({ width: value }))} onCommit={(value) => commit(writeBorder({ width: value ?? "0px" }))} />
+            </Row>
+            <Row label={t("artifacts.edit.color")}>
+              <ColorField name={t("artifacts.edit.border.color")} value={border.color} palette={palette} onPreview={(value) => preview(writeBorder({ color: value }))} onCommit={(value) => commit(writeBorder({ color: value ?? "currentColor" }))} />
+            </Row>
+          </>
+        )}
+      </Section>
+
+      <Section name="type" title={t("artifacts.edit.type")} fold={!texty} key={texty ? "type-open" : "type-shut"}>
         <Row label={t("artifacts.edit.font")}>
-          <input
-            className="af-ed-text"
-            aria-label={t("artifacts.edit.font")}
-            list="af-ed-fonts"
-            value={family ?? familyValue}
-            spellCheck={false}
-            onChange={(event) => setFamily(event.target.value)}
-            onBlur={() => { if (family !== null && family.trim() !== familyValue) commit({ "font-family": family.trim() || null }); setFamily(null); }}
-            onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); else if (event.key === "Escape") { event.stopPropagation(); setFamily(null); } }}
-          />
+          <TextField name={t("artifacts.edit.font")} list="af-ed-fonts" value={familyValue} onCommit={(next) => commit({ "font-family": next || null })} />
           <datalist id="af-ed-fonts">{fonts.map((font) => <option key={font} value={font} />)}</datalist>
         </Row>
-        <div className="af-ed-pair">
-          {num(t("artifacts.edit.font.size"), t("artifacts.edit.font.size.name"), "font-size", "fontSize", { min: 1 })}
-          <Select value={WEIGHTS.includes(weight) ? weight : "400"} options={WEIGHTS.map((id) => ({ id, label: t(`artifacts.edit.weight.${id}`) }))} onChange={(next) => commit({ "font-weight": next })} label={t("artifacts.edit.weight")} />
-        </div>
-        <div className="af-ed-pair">
-          {num(t("artifacts.edit.line"), t("artifacts.edit.line.name"), "line-height", "lineHeight", { unit: "", min: 0, step: 0.1, base: 1.4 })}
-          {num(t("artifacts.edit.tracking"), t("artifacts.edit.tracking.name"), "letter-spacing", "letterSpacing", { step: 0.1, normal: "0px" })}
-        </div>
+        <Row label={t("artifacts.edit.font.size")}>
+          {num("px", t("artifacts.edit.font.size.name"), "font-size", "fontSize", { min: 1, after: true })}
+          <Select value={WEIGHTS.includes(weight) ? weight : "400"} options={WEIGHTS.map((id) => ({ id, label: t(`artifacts.edit.weight.${id}`) }))} onChange={(next) => commit({ "font-weight": next })} label={t("artifacts.edit.weight")} className="af-ed-mode" />
+        </Row>
+        <Row label={t("artifacts.edit.line")}>
+          {num("", t("artifacts.edit.line.name"), "line-height", "lineHeight", { unit: "", min: 0, step: 0.1, base: 1.4 })}
+        </Row>
+        <Row label={t("artifacts.edit.tracking")}>
+          {num("px", t("artifacts.edit.tracking.name"), "letter-spacing", "letterSpacing", { step: 0.1, normal: "0px", after: true })}
+        </Row>
         <Row label={t("artifacts.edit.color")}>
           <ColorField name={t("artifacts.edit.color")} value={shown("color", "color")} resolved={computed.color} set={has("color")} palette={palette} onPreview={(value) => preview({ color: value })} onCommit={(value) => commit({ color: value })} />
         </Row>
@@ -438,6 +586,7 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
       </Section>
 
       <Section
+        name="effects"
         title={t("artifacts.edit.effects")}
         action={shadow
           ? <IconButton icon="minus" size={28} label={t("artifacts.edit.shadow.remove")} onClick={() => commit({ "box-shadow": null })} />
@@ -445,24 +594,61 @@ export function PropertiesTab({ hub, node, live, count, caption, palette, fonts 
       >
         {shadow && (
           <>
-            <div className="af-ed-pair">
+            <Row label={t("artifacts.edit.shadow.offset")}>
               {shadowNum("X", t("artifacts.edit.shadow.x"), "x")}
               {shadowNum("Y", t("artifacts.edit.shadow.y"), "y")}
-            </div>
-            <div className="af-ed-pair">
-              {shadowNum(t("artifacts.edit.shadow.blur"), t("artifacts.edit.shadow.blur.name"), "blur", 0)}
-              {shadowNum(t("artifacts.edit.shadow.spread"), t("artifacts.edit.shadow.spread.name"), "spread")}
-            </div>
-            <Row label={t("artifacts.edit.shadow")}>
+            </Row>
+            <Row label={t("artifacts.edit.shadow.blur")}>
+              {shadowNum("", t("artifacts.edit.shadow.blur.name"), "blur", 0)}
+            </Row>
+            <Row label={t("artifacts.edit.shadow.spread")}>
+              {shadowNum("", t("artifacts.edit.shadow.spread.name"), "spread")}
+            </Row>
+            <Row label={t("artifacts.edit.color")}>
               <ColorField name={t("artifacts.edit.shadow.color")} value={shadow.color} palette={palette} onPreview={(value) => setShadow({ color: value }, preview)} onCommit={(value) => setShadow({ color: value ?? "rgba(0, 0, 0, 0.2)" }, commit)} />
             </Row>
           </>
         )}
-        <div className="af-ed-pair">
-          <NumberField label={t("artifacts.edit.blur")} name={t("artifacts.edit.blur.name")} value={`${blurOf(filter)}px`} set={has("filter")} unit="px" min={0}
-            onPreview={(value) => preview({ filter: withBlur(filter, px(value)) })} onCommit={(value) => commit({ filter: withBlur(filter, px(value ?? "0")) })} />
-          <span />
-        </div>
+        {(shadow || blurOf(filter) > 0 || has("filter")) && (
+          <Row label={t("artifacts.edit.blur")}>
+            <NumberField label="px" after name={t("artifacts.edit.blur.name")} value={`${blurOf(filter)}px`} set={has("filter")} unit="px" min={0}
+              onPreview={(value) => preview({ filter: withBlur(filter, px(value)) })} onCommit={(value) => commit({ filter: withBlur(filter, px(value ?? "0")) })} />
+          </Row>
+        )}
+      </Section>
+
+      <Section name="link" title={t("artifacts.edit.link")}>
+        <Row label={t("artifacts.edit.link.to")}>
+          <TextField name={t("artifacts.edit.link.name")} value={destination} placeholder="https://…" onCommit={setDestination} />
+        </Row>
+      </Section>
+
+      {onExport && (
+        <Section name="export" title={t("artifacts.edit.export")} fold>
+          <div className="af-ed-actions">
+            <Button size="sm" icon="download" data-export-element="png" onClick={() => onExport("png")}>PNG</Button>
+            <Button size="sm" icon="download" data-export-element="svg" onClick={() => onExport("svg")}>SVG</Button>
+          </div>
+        </Section>
+      )}
+
+      <Section name="advanced" title={t("artifacts.edit.advanced")} fold>
+        <Row label={t("artifacts.edit.attr.class")}>
+          <TextField name={t("artifacts.edit.attr.class.name")} value={attrOf(node, "class") ?? ""} onCommit={(next) => setAttribute("class", next || null)} />
+        </Row>
+        <Row label={t("artifacts.edit.attr.id")}>
+          <TextField name={t("artifacts.edit.attr.id.name")} value={attrOf(node, "id") ?? ""} onCommit={(next) => setAttribute("id", next || null)} />
+        </Row>
+        {others.map((attr) => (
+          <div className="af-ed-attr" key={attr.name} data-attr={attr.name}>
+            <code>{attr.name}</code>
+            <TextField name={t("artifacts.edit.attr.value", { name: attr.name })} value={attr.value} onCommit={(next) => setAttribute(attr.name, next)} />
+            <IconButton icon="close" size={28} label={t("artifacts.edit.attr.remove", { name: attr.name })} onClick={() => setAttribute(attr.name, null)} />
+          </div>
+        ))}
+        <Row label={t("artifacts.edit.attr.add")}>
+          <TextField key={others.length} name={t("artifacts.edit.attr.add.name")} value="" placeholder={'name="value"'} onCommit={addAttribute} />
+        </Row>
       </Section>
     </div>
   );

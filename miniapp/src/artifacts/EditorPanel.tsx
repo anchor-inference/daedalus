@@ -37,6 +37,8 @@ export type EditorPanelProps = {
   commenting?: boolean;
   /** The properties of what is chosen on the canvas itself, in place of an artboard's element's. */
   canvas?: ReactNode;
+  /** Save the chosen element of an artboard as a picture or an SVG. */
+  onExport?: (format: "png" | "svg") => void;
 };
 
 const GENERIC = ["system-ui, sans-serif", "Georgia, serif", "ui-monospace, monospace"];
@@ -51,7 +53,7 @@ function fontsOf(source: string): string[] {
   return [...found, ...GENERIC.filter((value) => !found.has(value))].slice(0, 12);
 }
 
-export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments, where, commenting = false, canvas = null }: EditorPanelProps) {
+export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments, where, commenting = false, canvas = null, onExport }: EditorPanelProps) {
   const [tab, setTab] = useState<Tab>(commenting && comments ? "comments" : "properties");
   useEffect(() => {
     if (commenting && comments) setTab("comments");
@@ -85,7 +87,7 @@ export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments
       <>
         <div className="af-ed-tree"><LayersTab hub={hub} board={board} doc={doc} /></div>
         {node
-          ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} caption={caption(doc, node)} palette={palette} fonts={fonts} />
+          ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} caption={caption(doc, node)} palette={palette} fonts={fonts} onExport={onExport} />
           : nothing}
       </>
     );

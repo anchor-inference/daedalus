@@ -541,6 +541,12 @@ export class EditorHub {
     return this.after(path, result);
   }
 
+  /** Say why an edit was not made, for one the panel itself had to refuse before it was an
+   *  operation (a wrap in a link that HTML would read as another tree). */
+  refuse(reason: Refusal): void {
+    this.env.notify(reason);
+  }
+
   /** The same, for an edit of what is chosen. */
   edit(make: (targets: Address[]) => Op | null): boolean {
     if (!this.selection) return false;

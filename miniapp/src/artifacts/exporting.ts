@@ -41,7 +41,7 @@ export function scopesFor(type: string, board: string | null, chosen = 0): Expor
   return [...(board ? ["board" as const] : []), ...(chosen > 0 ? ["selection" as const] : []), "canvas", "all"];
 }
 
-export type ExportBody = { format: ExportFormat; scale?: number; paper?: "a4" | "letter"; paths?: string[]; whole_canvas?: boolean; page?: string; select?: string[]; theme?: "dark" | "light" };
+export type ExportBody = { format: ExportFormat; scale?: number; paper?: "a4" | "letter"; paths?: string[]; whole_canvas?: boolean; page?: string; select?: string[]; theme?: "dark" | "light"; element?: string };
 
 export type ExportPlace = { board: string | null; page: string | null; chosen?: readonly string[]; theme?: "dark" | "light" };
 

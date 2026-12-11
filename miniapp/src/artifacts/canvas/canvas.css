@@ -66,9 +66,8 @@
 .af-strip-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 /* The top row: the page on the left, what is done with the whole canvas on the right. */
-.cv-top { position: absolute; left: var(--space-3); right: var(--space-3); top: var(--space-3); z-index: 2; display: flex; align-items: center; gap: var(--space-2); pointer-events: none; }
-.cv-top > * { pointer-events: auto; }
-.cv-top-gap { flex: 1; pointer-events: none; }
+.cv-top { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3); }
+.cv-top-gap { flex: 1; }
 .cv-page { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 50%; height: var(--ctl-h-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: inherit; font-size: var(--fs-13); font-weight: 500; cursor: pointer; }
 .cv-page span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-page .ic { flex: none; color: var(--fg-3); }
@@ -117,9 +116,7 @@
 .cv-align-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
 .cv-align-btn:disabled { opacity: .35; cursor: default; }
 .cv-align-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.cv-props .af-ed-section + .af-ed-section { border-top: 1px solid var(--line); }
 .cv-props .af-ed-row { align-items: flex-start; }
-.cv-props .af-ed-row-label { width: 76px; line-height: var(--ctl-h-sm); }
 .cv-paint { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .cv-swatches { display: flex; flex-wrap: wrap; gap: 4px; }
 .cv-swatch { flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent); cursor: pointer; }
@@ -130,16 +127,16 @@
 /* A phone and a column as narrow as the chat's panel: the tools stay one bar, drawn tighter, and
    the row's words give way to their icons. */
 @media (max-width: 1023px) {
-  .cv-top { left: var(--space-2); right: var(--space-2); top: var(--space-2); }
+  .cv-top { padding: var(--space-2); }
   .cv-toolbar { bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); gap: 0; padding: 3px; }
   .cv-ask span { display: none; }
   .cv-ask { padding: 0 var(--space-2); }
-  .cv-corner { top: calc(var(--space-3) * 2 + var(--ctl-h-sm)); bottom: auto; }
+  .cv-corner { top: var(--space-1); bottom: auto; }
   .cv-handle { width: 13px; height: 13px; margin: -7px 0 0 -7px; }
   .cv-knob { width: 15px; height: 15px; margin: -8px 0 0 -8px; }
 }
 .af-canvas-wrap.stacked .cv-ask span { display: none; }
 .af-canvas-wrap.stacked .cv-ask { padding: 0 var(--space-2); }
 /* Where the tools take the whole foot, Undo and the zoom stand under the page's name instead. */
-.af-canvas-wrap.stacked .cv-corner { top: calc(var(--space-3) * 2 + var(--ctl-h-sm)); bottom: auto; }
+.af-canvas-wrap.stacked .cv-corner { top: var(--space-1); bottom: auto; }
 .af-canvas-wrap.stacked .cv-toolbar { gap: 0; padding: 3px; bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); }

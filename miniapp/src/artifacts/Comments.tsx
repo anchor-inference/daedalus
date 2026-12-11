@@ -1,5 +1,5 @@
-// Comments on an artifact, as the viewer draws them: numbered pins over the artboards (or the page),
-// a small box to write a new comment where the operator pressed, a thread's card with its messages,
+// Comments on an artifact, as the viewer draws them: round pins with their author's letter over the
+// artboards (or the page), a small box to write a new comment where the operator pressed, a thread's card with its messages,
 // the reply field and what became of a message sent to the agent, and the list of every thread in
 // the editor's panel. The pins' places are the canvas's to work out (it knows where the artboards
 // are); everything here draws at the places it is given.
@@ -117,6 +117,19 @@ export function useCommentFlow(artifactId: string, sessionId: string | null, toa
 // -- pins ---------------------------------------------------------------------------------------
 
 /** A pin where the canvas put it, in the pin layer's pixels. */
+/** Whether the agent began the thread; anyone else is the operator. */
+function byAgent(thread: Thread): boolean {
+  return thread.messages[0]?.author === "agent";
+}
+
+/** The letter on a thread's round mark: the first of the word the app calls its author by. The
+ *  thread's number is for the list in the panel, where threads are told apart; on the canvas a
+ *  pin says who is speaking, and the two colours say whether it is the operator or the agent. */
+function initial(thread: Thread): string {
+  const word = t(byAgent(thread) ? "artifacts.who.agent" : "artifacts.who.you");
+  return (Array.from(word)[0] ?? "").toUpperCase();
+}
+
 export type PlacedPin = { thread: Thread; number: number; left: number; top: number; free: boolean; changed: boolean };
 
 export function PinLayer({ pins, openId, onOpen }: { pins: readonly PlacedPin[]; openId: string | null; onOpen: (id: string) => void }) {
@@ -129,7 +142,8 @@ export function PinLayer({ pins, openId, onOpen }: { pins: readonly PlacedPin[];
           <button
             key={pin.thread.id}
             type="button"
-            className={`af-cm-pin ${pin.thread.status} ${pin.free ? "free" : ""} ${pin.changed ? "changed" : ""} ${openId === pin.thread.id ? "on" : ""}`}
+            className={`af-cm-pin ${byAgent(pin.thread) ? "agent" : "operator"} ${pin.thread.status} ${pin.free ? "free" : ""} ${pin.changed ? "changed" : ""} ${openId === pin.thread.id ? "on" : ""}`}
+            data-author={byAgent(pin.thread) ? "agent" : "operator"}
             style={{ left: pin.left, top: pin.top }}
             data-thread={pin.thread.id}
             aria-label={label}
@@ -138,7 +152,7 @@ export function PinLayer({ pins, openId, onOpen }: { pins: readonly PlacedPin[];
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => onOpen(pin.thread.id)}
           >
-            {pin.number}
+            {initial(pin.thread)}
           </button>
         );
       })}
@@ -240,7 +254,7 @@ export function ThreadCard({ flow, thread, left, top, room, about }: { flow: Com
   return (
     <div className="af-cm-card af-cm-thread" data-ui="" data-thread-card={thread.id} role="dialog" aria-label={t("artifacts.comments.pin", { n: number })} style={placeBox(left, top, room, 320)} onPointerDown={(event) => event.stopPropagation()}>
       <div className="af-cm-head">
-        <span className="af-cm-num">{number}</span>
+        <span className={`af-cm-face ${byAgent(thread) ? "agent" : "operator"}`} aria-hidden="true">{initial(thread)}</span>
         <span className="af-cm-about" title={about}>{about || t("artifacts.comments.whole")}</span>
         <span className="af-cm-gap" />
         <IconButton icon={resolved ? "undo" : "check"} size={28} label={resolved ? t("artifacts.comments.reopen") : t("artifacts.comments.resolve")} onClick={() => void flow.setStatus(thread.id, resolved ? "open" : "resolved")} />

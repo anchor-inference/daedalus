@@ -3,18 +3,75 @@
 // which only the page sees) and writes it once at the end (`onCommit`, one step of Undo), so a drag
 // across a hundred values is one edit of the source and not a hundred.
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Icon } from "../icons";
 import { t } from "../i18n";
 import { Popover } from "../ui/primitives";
 import { formatColor, fromHsv, hexOf, parseColor, readQuantity, shownValue, toHsv, typedValue, writeQuantity, type Hsv, type Rgba } from "./cssvalues";
 
-export function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
+export type SectionProps = {
+  title: string;
+  children?: ReactNode;
+  /** A control of the section's own in its head: add a shadow, take it away. */
+  action?: ReactNode;
+  /** What the plus in the head brings out: the fields most elements leave alone. */
+  more?: ReactNode;
+  /** The extra fields start out shown, because one of them is set. */
+  moreOpen?: boolean;
+  /** Shut until asked for, with a chevron in the head: a section that is an errand, not a property. */
+  fold?: boolean;
+  /** What a check finds the section by, whatever language its title is in. */
+  name?: string;
+};
+
+/** One group of the panel's fields. Its title shuts and opens it; a plus brings out the fields it
+ *  keeps back. What is shut or brought out is remembered only while the panel shows this element. */
+export function Section({ title, children, action, more, moreOpen = false, fold = false, name }: SectionProps) {
+  const [open, setOpen] = useState(!fold);
+  const [extra, setExtra] = useState(moreOpen);
   return (
-    <section className="af-ed-section" aria-label={title}>
-      <div className="af-ed-section-head"><h4>{title}</h4>{action}</div>
-      {children}
+    <section className={`af-ed-section ${open ? "" : "shut"}`} aria-label={title} data-section={name}>
+      <div className="af-ed-section-head">
+        <h4><button type="button" className="af-ed-section-title" aria-expanded={open} onClick={() => setOpen(!open)}>{title}</button></h4>
+        {open && action}
+        {open && more !== undefined && (
+          <button type="button" className="iconbtn af-ed-more" aria-label={t(extra ? "artifacts.edit.less" : "artifacts.edit.more", { name: title })} title={t(extra ? "artifacts.edit.less" : "artifacts.edit.more", { name: title })} aria-pressed={extra} data-more="" onClick={() => setExtra(!extra)}>
+            <Icon name={extra ? "minus" : "plus"} size={16} />
+          </button>
+        )}
+        {fold && (
+          <button type="button" className={`iconbtn af-ed-fold ${open ? "open" : ""}`} aria-hidden="true" tabIndex={-1} onClick={() => setOpen(!open)}>
+            <Icon name="chevron" size={16} />
+          </button>
+        )}
+      </div>
+      {open && children}
+      {open && extra && more}
     </section>
+  );
+}
+
+/** A value from nothing to all of something, dragged: the opacity beside its number. It shows the
+ *  value while it moves and writes it once, as the number fields do. */
+export function Slider({ name, value, min = 0, max = 100, onPreview, onCommit }: { name: string; value: number; min?: number; max?: number; onPreview?: (value: number) => void; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const shown = draft ?? value;
+  const done = () => { if (draft !== null) { onCommit(draft); setDraft(null); } };
+  return (
+    <input
+      type="range"
+      className="af-ed-slider"
+      aria-label={name}
+      min={min}
+      max={max}
+      step={1}
+      value={shown}
+      style={{ "--at": `${((shown - min) / Math.max(1, max - min)) * 100}%` } as CSSProperties}
+      onChange={(event) => { const next = Number(event.target.value); setDraft(next); onPreview?.(next); }}
+      onPointerUp={done}
+      onKeyUp={done}
+      onBlur={done}
+    />
   );
 }
 
@@ -246,18 +303,20 @@ export type ColorFieldProps = {
   resolved?: string;
   set?: boolean;
   palette: readonly string[];
+  /** What the field says when there is no colour at all, in place of the keyword. */
+  none?: string;
   onPreview?: (value: string) => void;
   onCommit: (value: string | null) => void;
 };
 
-export function ColorField({ name, value, resolved, set = true, palette, onPreview, onCommit }: ColorFieldProps) {
+export function ColorField({ name, value, resolved, set = true, palette, none, onPreview, onCommit }: ColorFieldProps) {
   const [shown, hold] = useHeld(value);
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const swatch = useRef<HTMLButtonElement>(null);
   const parsed = parseColor(draft ?? shown);
   // No colour at all reads as the keyword, not as four zeros.
-  const display = parsed ? (parsed.a >= 0.999 ? hexOf(parsed).toUpperCase() : parsed.a === 0 ? "transparent" : formatColor(parsed)) : shown;
+  const display = parsed ? (parsed.a >= 0.999 ? hexOf(parsed).toUpperCase() : parsed.a === 0 ? none ?? "transparent" : formatColor(parsed)) : shown || (none ?? "");
   const write = (text: string | null) => {
     hold(text ?? "");
     setDraft(null);
@@ -273,10 +332,14 @@ export function ColorField({ name, value, resolved, set = true, palette, onPrevi
     // Six bare digits are a hex colour somebody typed without its sign.
     write(clean ? (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(clean) ? `#${clean}` : clean) : null);
   };
+  // What the chip is painted with: the value when it is a colour, else what the element resolved
+  // it to (a variable of the artboard's), else a gradient as written. Nothing at all is the chequer.
+  const paint = parsed ? (draft ?? shown) : draft === null && parseColor(resolved) ? resolved ?? "" : /^(linear|radial|conic)/.test(shown) ? shown : "transparent";
+  const nothing = (parseColor(paint)?.a ?? 1) === 0;
   return (
-    <div className={`af-ed-color ${set ? "" : "quiet"}`}>
+    <div className={`af-ed-color ${set ? "" : "quiet"} ${nothing ? "empty" : ""}`}>
       <button ref={swatch} type="button" className="af-ed-chip" aria-label={t("artifacts.edit.pick", { name })} title={t("artifacts.edit.pick", { name })} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
-        <span style={{ background: parsed ? (draft ?? shown) : draft === null && parseColor(resolved) ? resolved : /^(linear|radial|conic)/.test(shown) ? shown : "transparent" }} />
+        <span style={{ background: paint }} />
       </button>
       <input
         aria-label={name}

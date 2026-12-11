@@ -68,12 +68,14 @@ export function bounds(boxes: readonly Box[]): Box | null {
 
 /** The view that shows `box` whole in a `width`×`height` window with `pad` pixels around it, never
  *  closer than 1:1: a single phone frame fitted into a desktop window is a phone frame, not a poster. */
-export function fitView(box: Box | null, width: number, height: number, pad: number): View {
+export function fitView(box: Box | null, width: number, height: number, pad: number, foot = 0): View {
   if (!box || width <= 0 || height <= 0) return { x: width / 2, y: height / 2, zoom: 1 };
-  // The strip above the topmost artboard is drawn in screen pixels and needs its room too.
+  // The strip above the topmost artboard is drawn in screen pixels and needs its room too; `foot`
+  // is the room something lying over the bottom of the window takes (the tools' bar).
   const top = pad + STRIP_H;
-  const zoom = clampZoom(Math.min(1, (width - pad * 2) / Math.max(1, box.w), (height - top - pad) / Math.max(1, box.h)));
-  return { zoom, x: width / 2 - (box.x + box.w / 2) * zoom, y: top + (height - top - pad) / 2 - (box.y + box.h / 2) * zoom };
+  const room = Math.max(1, height - top - pad - foot);
+  const zoom = clampZoom(Math.min(1, (width - pad * 2) / Math.max(1, box.w), room / Math.max(1, box.h)));
+  return { zoom, x: width / 2 - (box.x + box.w / 2) * zoom, y: top + room / 2 - (box.y + box.h / 2) * zoom };
 }
 
 /** The view after zooming by `factor` around a point of the window: the point under it stays there. */

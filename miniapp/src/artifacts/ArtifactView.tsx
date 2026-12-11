@@ -312,9 +312,12 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
     return { board: state?.board ?? null, boardName: state?.boardName ?? "", page: state?.page ?? null, chosen: state?.elements ?? [] };
   }, [probe]);
 
-  /** One artboard saved as a picture, from the icon on its name. */
-  const download = useCallback((path: string) => {
-    runExport(id, { format: "png", scale: 2, paths: [path] }, `${fileName(path)}.png`)
+  /** One artboard saved as a picture, from the icon on its name; or with `part`, from the panel,
+   *  as a picture or an SVG, and cut to one of its elements when `part` names one. */
+  const download = useCallback((path: string, part?: { format: "png" | "svg"; element?: string }) => {
+    const format = part?.format ?? "png";
+    const body = { format, paths: [path], ...(format === "png" ? { scale: 2 } : {}), ...(part?.element ? { element: part.element } : {}) };
+    runExport(id, body, `${fileName(path)}.${format}`)
       .then((made) => saveBlob(made.blob, made.name))
       .catch((error) => {
         const failure = failureOf(error);
@@ -452,7 +455,7 @@ type ContentProps = {
   probe?: CanvasProbe;
   actions?: ReactNode;
   onAsk?: () => void;
-  onDownload?: (path: string) => void;
+  onDownload?: (path: string, part?: { format: "png" | "svg"; element?: string }) => void;
   embed?: (element: CanvasElement) => ReactNode;
   pageCommenting?: boolean;
   onPageWords?: (text: string) => void;

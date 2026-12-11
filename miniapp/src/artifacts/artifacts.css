@@ -92,7 +92,11 @@
 .af-viewer.narrow .af-bar .btn { width: var(--ctl-h); padding: 0; justify-content: center; }
 
 /* -- the design canvas -------------------------------------------------------------------------- */
-.af-canvas-wrap { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+/* A column: the row of the page's name and the canvas's actions, then the plane with the panel
+   beside it. The whole is the plane's colour, so the row and the gaps round the panel read as canvas. */
+.af-canvas-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background-color: var(--surface-1); }
+.af-canvas-main { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.af-canvas-wrap.stacked .af-canvas-main { flex-direction: column; }
 .af-canvas {
   position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; outline: none; touch-action: none; user-select: none; cursor: grab;
   background-color: var(--surface-1);

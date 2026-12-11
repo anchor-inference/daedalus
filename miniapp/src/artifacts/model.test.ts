@@ -19,6 +19,16 @@ describe("the canvas's geometry", () => {
     expect(small.zoom).toBe(1);
   });
 
+  it("fits above what lies over the foot of the window", () => {
+    const box = { x: 0, y: 0, w: 400, h: 2000 };
+    const whole = fitView(box, 1000, 700, 40);
+    const above = fitView(box, 1000, 700, 40, 56);
+    // The bar of tools takes 56 of the height: the content is smaller by that, and ends above it.
+    expect(above.zoom).toBeLessThan(whole.zoom);
+    expect(above.y + (box.y + box.h) * above.zoom).toBeCloseTo(700 - 40 - 56, 5);
+    expect(whole.y + (box.y + box.h) * whole.zoom).toBeCloseTo(700 - 40, 5);
+  });
+
   it("keeps the point under the cursor in place while zooming, within the limits", () => {
     const view = { x: 10, y: 20, zoom: 1 };
     const next = zoomAround(view, 2, 110, 120);
