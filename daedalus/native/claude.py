@@ -166,8 +166,8 @@ class ClaudeAdapter:
             self.version = await self._installed_version(start)
             if self.version and _parse(self.version) < MINIMUM_VERSION:
                 raise _Unavailable(f"Claude Code {self.version} is too old for native mode; {'.'.join(map(str, MINIMUM_VERSION))} or later is needed (written against {TARGET_VERSION})")
-            # A new session gets its id from the host, so the host can store it before the first
-            # turn; a resumed one keeps the id it had.
+            # A new session's id is chosen here and handed to the client, so the host can store it
+            # before the first turn; a resumed one keeps the id it had.
             self._session_id = start.resume_id or str(uuid.uuid4())
             await self._connect(resume=start.resume_id)
         except _Unavailable as exc:
@@ -248,6 +248,7 @@ class ClaudeAdapter:
         except TimeoutError:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
+            await process.wait()
             logger.warning("claude --version did not answer within %g s; going on without the check", VERSION_TIMEOUT_S)
             return ""
         found = re.search(r"(\d+\.\d+\.\d+)", out.decode("utf-8", "replace"))
