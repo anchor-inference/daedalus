@@ -201,8 +201,8 @@
     {
       "id": "address", "group": "integrations", "icon": "share",
       "title": { "en": "Public address", "ru": "Публичный адрес" },
-      "about": { "en": "Only in the desktop app: a tunnel that opens agent links and shared services to the internet, never the app itself.", "ru": "Только в настольном приложении: туннель, который открывает в интернет ссылки для агентов и общие сервисы, но не само приложение." },
-      "synonyms": ["tunnel", "ngrok", "tailscale", "funnel", "cloudflare", "cloudflared", "frp", "public url", "port forwarding", "туннель", "публичная ссылка", "проброс портов", "белый адрес"]
+      "about": { "en": "Only in the desktop app: a tunnel that opens agent links and shared services to the internet, and, if you turn it on, the whole app behind a password and a two-factor code.", "ru": "Только в настольном приложении: туннель, который открывает в интернет ссылки для агентов и общие сервисы, а по вашему включению и всё приложение за паролем и кодом." },
+      "synonyms": ["tunnel", "ngrok", "tailscale", "funnel", "cloudflare", "cloudflared", "frp", "public url", "port forwarding", "remote access", "tailnet", "удалённый доступ", "туннель", "публичная ссылка", "проброс портов", "белый адрес"]
     },
     {
       "id": "security", "group": "system", "icon": "key",
@@ -241,6 +241,12 @@
       "title": { "en": "Tunnel provider", "ru": "Провайдер туннеля" },
       "about": { "en": "How the address is opened: ngrok, Tailscale Funnel, a Cloudflare quick tunnel, or your own VPS with frp.", "ru": "Чем открывается адрес: ngrok, Tailscale Funnel, быстрый туннель Cloudflare или свой VPS с frp." },
       "synonyms": ["ngrok", "tailscale", "funnel", "cloudflare", "cloudflared", "frp", "frpc", "vps"]
+    },
+    {
+      "section": "address", "anchor": "remote_access.enabled", "config": null,
+      "title": { "en": "Remote access to the whole app", "ru": "Удалённый доступ ко всему приложению" },
+      "about": { "en": "Opens the whole app to your phone through the tunnel, signed in with an app password and a two-factor code; reach, session length, idle time and the signed-in devices are here. Only in the desktop app, and the switch moves only on the computer itself.", "ru": "Открывает всё приложение на телефоне через туннель, вход по паролю приложения и коду двухфакторной защиты; здесь же способ доступа, длительность сессии, простой и вошедшие устройства. Только в настольном приложении, а переключатель двигается только на самом компьютере." },
+      "synonyms": ["remote", "phone", "tailnet", "app password", "sessions", "sign out devices", "удалённо", "с телефона", "пароль приложения", "сессии", "выйти на устройствах"]
     },
     {
       "section": "devices", "anchor": "devices.pair", "config": null,

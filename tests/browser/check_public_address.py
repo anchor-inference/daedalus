@@ -43,7 +43,7 @@ WORDS = {
     "en": {
         "title": "Public address", "off": "Off", "answering": "Answering", "checking": "Connected, checking from outside", "reconnecting": "Reconnecting…",
         "installing": "Downloading the tunnel program…", "starting": "Starting…", "sign_in": "Waiting for you to sign in", "signin": "Sign in",
-        "notapp": "The app itself is not exposed.", "down": "When the tunnel is down or the app is closed, the address does not answer.",
+        "notapp": "The app itself stays closed unless you turn on remote access below.", "down": "When the tunnel is down or the app is closed, the address does not answer.",
         "saved": "Saved", "replace": "Replace", "forget": "Forget", "save": "Save", "signout": "Sign out", "old": "The desktop app needs updating before it can open a public address.",
         "tunneld": "This desktop app has no tunnel program: update the app.", "launcher": "The public address needs the desktop app running beside this installation.",
         "access": "Access", "wifi": "Same Wi-Fi", "tunnel": "Through the public address", "open": "Open on a phone", "terms": "The code works once, for 10 minutes; that phone then keeps access for 12 hours.",
@@ -56,7 +56,7 @@ WORDS = {
     "ru": {
         "title": "Публичный адрес", "off": "Выключен", "answering": "Отвечает", "checking": "Подключён, проверяем снаружи", "reconnecting": "Переподключается…",
         "installing": "Скачиваем программу туннеля…", "starting": "Запускается…", "sign_in": "Ждём, пока вы войдёте", "signin": "Войти",
-        "notapp": "Само приложение остаётся закрытым.", "down": "Когда туннель упал или приложение закрыто, адрес не отвечает.",
+        "notapp": "Само приложение остаётся закрытым, пока вы не включите удалённый доступ ниже.", "down": "Когда туннель упал или приложение закрыто, адрес не отвечает.",
         "saved": "Сохранён", "replace": "Заменить", "forget": "Забыть", "save": "Сохранить", "signout": "Выйти", "old": "Чтобы открыть публичный адрес, обновите настольное приложение.",
         "tunneld": "В этом настольном приложении нет программы туннеля: обновите приложение.", "launcher": "Для публичного адреса рядом с этой установкой должно работать настольное приложение.",
         "access": "Доступ", "wifi": "В той же сети Wi-Fi", "tunnel": "Через публичный адрес", "open": "Открыть на телефоне", "terms": "Код сработает один раз в течение 10 мин, а телефон сохранит доступ на 12 ч.",

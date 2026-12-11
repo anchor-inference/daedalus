@@ -34,6 +34,8 @@ function host(view: PublicAddress, after?: (body: Record<string, unknown>) => Pu
   let now = view;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const headers = { "content-type": "application/json" };
+    // Remote access has its own tests: here the block is not asked for, and draws nothing.
+    if (String(url).includes("/api/remote-access")) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404, headers });
     if (String(url).includes("/api/capabilities")) return new Response(JSON.stringify({ reveal: { available: true, platform: "windows" } }), { status: 200, headers });
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;

@@ -599,6 +599,103 @@ class PublicAddressStub:
         return True
 
 
+class RemoteAccessStub:
+    """Settings → Public address → Remote access to the whole app, and the remote door's sign-in.
+
+    It answers as the host does: the whole view after every write, a 409 with a sentence when the switch
+    is turned on before a password and two-factor are set, a 403 for a write from away (``local`` false),
+    and for the login a 400 sentence, or a 429 with ``Retry-After`` while ``throttle`` is set. Writes are
+    kept in ``puts`` and every login attempt in ``logins``."""
+
+    ADDRESS = "https://node.example.test:8443"
+    LAN_ADDRESS = "https://192.0.2.7:8770"
+    FINGERPRINT = "AB:CD:EF:01:23:45:67:89"
+    PASSWORD = "a long enough password"
+    CODE = "123456"
+
+    def __init__(self, **view: object) -> None:
+        self.puts: list[tuple[str, str, object]] = []
+        self.logins: list[dict] = []
+        self.throttle = 0
+        self.signed_in = False
+        self.view: dict[str, object] = {
+            "available": True, "local": True, "enabled": False, "reach": "tailnet", "tunnel": True, "lan": False, "ttl_hours": 12, "idle_hours": 2,
+            "lan_state": "off", "lan_address": "", "lan_qr": [], "lan_fingerprint": "", "lan_detail": "",
+            "password_set": False, "totp_enabled": False, "provider": "tailscale", "sees_traffic": False, "state": "off",
+            "address": "", "code": "", "detail": "", "qr": [], "sessions": [],
+        }
+        self.view.update(view)
+
+    def answer(self, method: str, path: str, body: object) -> tuple[int, object] | None:
+        if not path.startswith("/api/remote-access"):
+            return None
+        sent = body if isinstance(body, dict) else {}
+        if path == "/api/remote-access/login":
+            self.logins.append(sent)
+            if self.throttle:
+                return 429, {"detail": "Too many attempts."}
+            if sent.get("password") != self.PASSWORD or sent.get("code") != self.CODE:
+                return 400, {"detail": "That password or code is not right."}
+            self.signed_in = True
+            return 200, {"ok": True}
+        if path == "/api/remote-access/logout" and method == "POST":
+            self.puts.append((method, path, sent))
+            return 200, {"ok": True}
+        if method == "GET":
+            return 200, self.view
+        self.puts.append((method, path, sent))
+        if method == "DELETE":
+            sessions = self.view["sessions"]
+            keep = [] if path == "/api/remote-access/sessions" else [x for x in sessions if x["id"] != path.rsplit("/", 1)[1]]  # type: ignore[index]
+            self.view["sessions"] = keep
+            return 200, self.view
+        if not self.view["local"]:
+            return 403, {"detail": "This changes only from the computer itself.", "local_only": True}
+        if path == "/api/remote-access/password" and method == "POST":
+            if len(str(sent.get("password", ""))) < 10:
+                return 400, {"detail": "The password needs at least 10 characters."}
+            self.view.update(password_set=True, sessions=[])
+            return 200, self.view
+        if method == "PUT":
+            for key in ("reach", "ttl_hours", "idle_hours", "tunnel", "lan"):
+                if key in sent:
+                    self.view[key] = sent[key]
+            if sent.get("enabled") is True:
+                if not (self.view["password_set"] and self.view["totp_enabled"]):
+                    return 409, {"detail": "Set a password and turn on two-factor before opening the app."}
+                if not self.view["lan"] and not (self.view["tunnel"] and self.view["provider"]):
+                    return 409, {"detail": "Choose a tunnel provider or turn on the home network first."}
+                self.view["enabled"] = True
+            if sent.get("enabled") is False:
+                self.view.update(enabled=False, sessions=[])
+            self.settle()
+            return 200, self.view
+        return None
+
+    def settle(self) -> None:
+        """What each way is doing now: a way that is wanted while the door is open comes up."""
+        on = bool(self.view["enabled"])
+        tunnel = on and bool(self.view["tunnel"])
+        lan = on and bool(self.view["lan"])
+        self.view.update(
+            state="up" if tunnel else "off", address=self.ADDRESS if tunnel else "", qr=qr_rows(self.ADDRESS) if tunnel else [],
+            lan_state="up" if lan else "off", lan_address=self.LAN_ADDRESS if lan else "", lan_qr=qr_rows(self.LAN_ADDRESS) if lan else [],
+            lan_fingerprint=self.FINGERPRINT if lan else "",
+        )
+
+    def fulfil(self, route) -> bool:  # type: ignore[no-untyped-def]
+        request = route.request
+        path = request.url.split("?", 1)[0]
+        path = path[path.index("/api/"):] if "/api/" in path else path
+        body = json.loads(request.post_data) if request.post_data and request.method in ("POST", "PUT") else None
+        answered = self.answer(request.method, path, body)
+        if answered is None:
+            return False
+        headers = {"Retry-After": str(self.throttle)} if answered[0] == 429 else {}
+        route.fulfill(status=answered[0], content_type="application/json", body=json.dumps(answered[1]), headers=headers)
+        return True
+
+
 def qr_rows(text: str, size: int = 29) -> list[str]:
     """Rows of a QR-shaped picture of ``text``, as the host's ``qr_rows`` shapes them: the three corner
     squares and a scatter the text decides. It is for the eye and the drawing code, no scanner reads it."""
@@ -885,6 +982,11 @@ GATES: dict[str, object] = {
     # Settings → Public address is the native application's alone too: here a server, which has an
     # address of its own. check_public_address.py installs PublicAddressStub for the native case.
     "/api/public-address": {"native": False},
+    # Remote access is the native application's too: a server answers that it is not offered. check_remote_access.py
+    # installs RemoteAccessStub for the native case.
+    "/api/remote-access": {"available": False, "local": True, "enabled": False, "reach": "tailnet", "tunnel": True, "lan": False, "lan_state": "off",
+                           "lan_address": "", "lan_qr": [], "lan_fingerprint": "", "lan_detail": "", "ttl_hours": 12, "idle_hours": 2, "password_set": False,
+                           "totp_enabled": False, "provider": "", "sees_traffic": False, "state": "off", "address": "", "code": "", "detail": "", "qr": [], "sessions": []},
     # Settings → Rules: the categories and levels the host knows, and two review decisions to list.
     "/api/action-rules": ACTION_RULES,
     # Remote identity is optional and empty until a real host is paired.

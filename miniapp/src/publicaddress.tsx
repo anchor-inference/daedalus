@@ -17,6 +17,7 @@ import { Row, SetBlock, SetGroup, TextBlock } from "./settingsrow";
 import { go, useMedia } from "./shell";
 import { prime, useQuery } from "./store";
 import { QrCode } from "./twofactor";
+import { RemoteAccessBlock } from "./remoteaccess";
 import type { Capabilities } from "./capabilities";
 import "./publicaddress.css";
 
@@ -282,7 +283,17 @@ export function PublicAddressPanel() {
   if (!data.native) return null;
   if (!data.available || !data.tunneld) {
     const reason = data.available ? "no_tunneld" : data.reason === "old_launcher" ? "old_launcher" : "no_launcher";
-    return <SetGroup data-address-unavailable={reason}><SetBlock><span className="set-hint">{t(`address.unavailable.${reason}`)}</span></SetBlock></SetGroup>;
+    return (
+      <>
+        <SetGroup data-address-unavailable={reason}><SetBlock><span className="set-hint">{t(`address.unavailable.${reason}`)}</span></SetBlock></SetGroup>
+        <RemoteAccessBlock />
+      </>
+    );
   }
-  return <Tunnelled view={data} />;
+  return (
+    <>
+      <Tunnelled view={data} />
+      <RemoteAccessBlock />
+    </>
+  );
 }

@@ -7,6 +7,7 @@
 .address-detail > summary { cursor: pointer; color: var(--fg-2); font-size: var(--fs-12); }
 .address-detail code { display: block; margin-top: 4px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--inset); box-shadow: var(--shadow-ring); color: var(--fg-2); font-size: var(--fs-12); overflow-wrap: anywhere; }
 /* The address and its Copy are one line of the card, the field taking what the button leaves. */
+.address-fingerprint { display: block; margin-top: 4px; font-size: var(--fs-12); color: var(--fg-2); overflow-wrap: anywhere; }
 .address-card .share-field { display: flex; align-items: center; gap: 8px; margin: 0; }
 .address-card .share-field .field { flex: 1; min-width: 0; margin: 0; }
 

@@ -7,6 +7,7 @@ import { Button, Field } from "../ui/primitives";
 import { errorText } from "../ui";
 import { t, useLang } from "../i18n";
 import { LangPicker } from "../ui/index";
+import { RemoteLoginForm } from "../remotelogin";
 
 declare global {
   interface Window {
@@ -21,6 +22,8 @@ export type AuthConfig = {
   pairing: boolean;
   /** This browser is past the first way in and owes the two-factor code. */
   second_factor: boolean;
+  /** Set only on a remote door, where the app password and a code are the one way in. */
+  remote?: boolean;
 };
 
 /** When the window last asked its launcher for a link, so a link that does not sign in cannot loop. */
@@ -159,15 +162,16 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
       <div className="login" role="main" aria-labelledby="login-title">
         <img className="login-logo" src="/app/icons/icon-192.png" alt="" width={40} height={40} />
         <h1 id="login-title">{t("login.title")}</h1>
-        <p className="sub">{t("login.sub")}</p>
+        <p className="sub">{conf?.remote ? t("login.remote.sub") : t("login.sub")}</p>
         {conf === null && !error && <div className="sub">{t("common.loading")}</div>}
-        {desktop && (
+        {conf?.remote && <RemoteLoginForm onDone={() => window.location.reload()} />}
+        {desktop && !conf?.remote && (
           <div className="login-methods">
             <Button variant="primary" icon="key" className="login-wide" disabled={busy} onClick={viaLauncher}>{t("login.desktop")}</Button>
             <p className="sub small">{t("login.desktop.hint")}</p>
           </div>
         )}
-        {conf !== null && !desktop && owesCode && (
+        {conf !== null && !conf.remote && !desktop && owesCode && (
           <form className="login-pair login-code" onSubmit={(e) => void withCode(e)}>
             <div className="login-step">{t("login.code.title")}</div>
             <p className="sub small">{t("login.code.sub")}</p>
@@ -177,7 +181,7 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
             <Button variant="quiet" className="login-wide" onClick={() => void startOver()}>{t("login.code.restart")}</Button>
           </form>
         )}
-        {conf !== null && !desktop && !owesCode && (
+        {conf !== null && !conf.remote && !desktop && !owesCode && (
           <div className="login-methods">
             {bot && <div ref={slot} className="login-widget" />}
             {methods > 0 && <div className="login-or">{t("login.or")}</div>}
@@ -190,7 +194,7 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
         )}
         {busy && <div className="sub">{t("login.busy")}</div>}
         {error && <div className="login-error" role="alert"><Icon name="alert" size={14} />{error}</div>}
-        {!desktop && <p className="sub small login-foot">{t("login.install")}</p>}
+        {!desktop && !conf?.remote && <p className="sub small login-foot">{t("login.install")}</p>}
       </div>
     </div>
   );
