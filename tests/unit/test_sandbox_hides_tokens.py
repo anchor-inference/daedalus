@@ -42,6 +42,10 @@ def installation(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("DAEDALUS_NATIVE", "1")
     monkeypatch.delenv("DAEDALUS_SECRETS", raising=False)
+    # A home of its own: in a container the sandbox also covers the native clients' login folders under
+    # the home, and the machine's own are not this test's to find.
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     yield tmp_path
     shutil.rmtree(tmp_path, ignore_errors=True)
 

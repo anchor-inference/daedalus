@@ -489,6 +489,11 @@ desktop daemon's sees the screens, the guest door's admits strangers."""
 CONTAINER_PRIVATE_FOLDERS = ("/var/lib/telegram-bot-api",)
 """What the agent's container holds that no command of it needs: the local Bot API server's files, in a folder
 named after the bot's token. The host copies a file it was sent from there into the workspace's inbox itself."""
+CLIENT_LOGIN_FOLDERS = (".claude", ".codex", ".gemini/antigravity-cli")
+"""The folders, under the home, the native clients keep their logins in. The agent's container has them
+mounted so that the clients it starts are signed in; the tokens in them are the clients' and no command of
+the agent's has a use for them, nor for the history of the operator's own work with those clients that lies
+beside them. Whole folders, because a client saves a refreshed token by renaming a new file over the old."""
 STATE_SHOWN_BACK = ("skill-drafts",)
 """Folders of the state folder a sandboxed command is shown again, read-only, under the cover: the skill drafts
 (:data:`daedalus.host.skills.DRAFTS_DIR`), which SkillDraft writes there and then tells the agent to copy into a
@@ -523,6 +528,9 @@ def hidden_everywhere(state: str) -> tuple[list[Path], list[Path], list[Path]]:
         socket = os.environ.get("SUPERVISOR_SOCKET", "").strip()
         parent = Path(socket).parent if socket else None
         named += [str(parent) if parent is not None and parent not in (Path("/"), Path("/run"), Path("/var/run"), Path("/tmp")) else "", *CONTAINER_PRIVATE_FOLDERS]
+        # Natively the home is the operator's own and these folders are theirs to use from any command; in
+        # the container they are there for the clients alone.
+        named += [str(Path.home() / folder) for folder in CLIENT_LOGIN_FOLDERS]
     folders += [Path(raw).resolve() for raw in named if raw and Path(raw).is_absolute() and Path(raw).is_dir()]
     checkout = os.environ.get("BOT_REPO_DIR", "").strip()
     if checkout and (Path(checkout) / ".env").is_file():

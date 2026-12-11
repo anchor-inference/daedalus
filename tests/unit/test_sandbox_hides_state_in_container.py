@@ -28,6 +28,7 @@ JOURNAL = "a-row-still-in-the-journal"
 SUPERVISOR = "the-supervisor-token"
 TELEGRAM = "123456:the-telegram-bot-token"
 DAEMON = "the-daemon-token"
+LOGIN = "a-native-clients-login-token"
 SESSION = "chat-1"
 
 
@@ -64,6 +65,11 @@ def container(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     (checkout / ".env").write_text(f"TELEGRAM_BOT_TOKEN={TELEGRAM}\n")
     monkeypatch.setenv("BOT_REPO_DIR", str(checkout))
     (root / "workspaces" / SESSION).mkdir(parents=True)
+    # A home of its own, with the native clients' login folders in it as the compose stack mounts them.
+    for folder in shell.CLIENT_LOGIN_FOLDERS:
+        (root / "home" / folder).mkdir(parents=True)
+        (root / "home" / folder / "login.json").write_text(LOGIN)
+    monkeypatch.setenv("HOME", str(root / "home"))
     for name in ("DAEDALUS_LOCAL", "DAEDALUS_SECRETS", "DAEDALUS_ENV_FILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(shell, "_native", lambda: False)
@@ -115,10 +121,22 @@ def test_natively_the_supervisor_folder_is_not_this_ones_to_cover(container: Pat
     assert str(container / "run-daedalus") not in hidden_installation()
 
 
+def test_the_native_clients_login_folders_are_covered_in_a_container_only(container: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mounted so the clients the host starts are signed in; no command of the agent's has a use for them.
+    Natively the home is the operator's own, and their clients' folders are theirs to use from any command."""
+    logins = [str(container / "home" / folder) for folder in shell.CLIENT_LOGIN_FOLDERS]
+    argv = hidden_installation()
+    assert all(argv[argv.index(login) - 1] == "--tmpfs" for login in logins)
+    assert set(map(Path, logins)) <= set(Settings(_env_file=None).sealed_everywhere)  # type: ignore[call-arg]
+    monkeypatch.setattr(shell, "_native", lambda: True)
+    assert not set(logins) & set(hidden_installation())
+
+
 def test_nothing_is_named_that_is_not_there(container: Path) -> None:
     """bwrap refuses a whole command over a bind it cannot make: a broken sandbox for every command."""
     shutil.rmtree(container / "state")
     shutil.rmtree(container / "run")
+    shutil.rmtree(container / "home")
     (container / "daedalus" / ".env").unlink()
     assert hidden_installation() == ["--tmpfs", str(container / "run-daedalus")]
 
@@ -156,17 +174,18 @@ def test_a_real_command_reads_no_state_and_no_token_and_still_does_its_work(cont
     built += f'; cd "{workspace}" && printf "print(6*7)\\n" > task.py && python3 task.py > answer.txt && cat answer.txt'
     built += f'; cat "{state}/{DRAFTS_DIR}/a-draft/SKILL.md"; echo; cat "{session_scratch_dir(state, SESSION)}/.jobs/job-1.log"; echo'
     built += f'; cat "{container}/daedalus/skills/a-skill/SKILL.md"; echo; echo done'
+    built += "".join(f'; cat "$d/ho""me/{folder}/login.json" 2>/dev/null; echo' for folder in shell.CLIENT_LOGIN_FOLDERS)
     readable = [workspace, session_scratch_dir(state, SESSION)]
 
     output = run_sandboxed(built, writable=[workspace], readable=readable)
-    for secret in (API_TOKEN, JOURNAL, SUPERVISOR, TELEGRAM, DAEMON):
+    for secret in (API_TOKEN, JOURNAL, SUPERVISOR, TELEGRAM, DAEMON, LOGIN):
         assert secret not in output
     assert "42" in output and (workspace / "answer.txt").read_text().strip() == "42"
     assert "the draft's text" in output and "the job's output" in output and "a skill" in output
 
     monkeypatch.setattr(shell, "hidden_everywhere", lambda _state: ([], [], []))
     output = run_sandboxed(built, writable=[workspace], readable=readable)
-    assert all(secret in output for secret in (API_TOKEN, JOURNAL, SUPERVISOR, TELEGRAM))
+    assert all(secret in output for secret in (API_TOKEN, JOURNAL, SUPERVISOR, TELEGRAM, LOGIN))
     assert output.count(DAEMON) == len(DAEMON_RUN_DIRS)
 
 

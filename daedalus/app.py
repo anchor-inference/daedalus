@@ -175,6 +175,9 @@ class Application:
             await self.db.close()
             raise
         self.manager = SessionManager(self.settings, self.config, db=self.db, execution_store=self.executions)
+        # A chat put on a native client's model the configuration does not list yet writes its preset,
+        # and the file is this object's to save.
+        self.manager.native.save_config = self.save_config
         await self.manager.start()
         self.search.manager = self.manager
         # The agent's ChatSearch asks the same service the app's search box does, so it ranks with

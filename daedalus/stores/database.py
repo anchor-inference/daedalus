@@ -5367,6 +5367,36 @@ MIGRATIONS.append(DataMigration(CANVAS_LINKS_SQL, canvases_to_designs))
 # (``artifact_shares``), a new table only.
 MIGRATIONS.append(DataMigration(ARTIFACT_SHARES_MIGRATION, boards_to_canvases))
 
+# Native mode (daedalus/native): a chat on a subscription model runs through the vendor's own client.
+# ``native_sessions`` is what a chat needs to go on with the same client conversation after a restart —
+# the client's own session id, where it ran and on which model — plus the run it has open, so a start
+# can tell a turn the last process died in from one that ended. ``native_modes`` is the operator's
+# choice per vendor between the client and the key proxy's direct route; no row means native. It is a
+# table and not a line of the configuration because the key proxy has to read it to close its direct
+# route, and the one thing of the host's it can read is this database. New tables only.
+MIGRATIONS.append("""
+CREATE TABLE IF NOT EXISTS native_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    vendor TEXT NOT NULL CHECK (vendor IN ('claude', 'codex', 'agy')),
+    provider_session_id TEXT NOT NULL DEFAULT '',
+    cwd TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT '',
+    context_digest TEXT NOT NULL DEFAULT '',
+    last_run_id TEXT NOT NULL DEFAULT '',
+    open_run_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS native_sessions_open ON native_sessions(open_run_id) WHERE open_run_id != '';
+CREATE TABLE IF NOT EXISTS native_modes (
+    vendor TEXT PRIMARY KEY CHECK (vendor IN ('claude', 'codex', 'agy')),
+    mode TEXT NOT NULL CHECK (mode IN ('native', 'direct')),
+    acknowledged_at TEXT,
+    updated_at TEXT NOT NULL
+);
+""")
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

@@ -161,6 +161,11 @@ services:
       DAEDALUS_CHROMIUM_GPU: "1"
       GITHUB_DAEDALUS_TOKEN: ${GITHUB_DAEDALUS_TOKEN:-}
       DAEDALUS_GITHUB_ORG: ${DAEDALUS_GITHUB_ORG:-}
+      # Where the native clients are mounted (volumes below), and one named outright when it is elsewhere.
+      DAEDALUS_CLIENTS_DIR: /opt/native
+      DAEDALUS_CLAUDE_BIN: ${DAEDALUS_CLAUDE_BIN:-}
+      DAEDALUS_CODEX_BIN: ${DAEDALUS_CODEX_BIN:-}
+      DAEDALUS_AGY_BIN: ${DAEDALUS_AGY_BIN:-}
       # Provider keys live in the key proxy, not here (see the note at the top of this file).
       DEEPSEEK_API_KEY: ""
       OPENROUTER_API_KEY: ""
@@ -200,6 +205,24 @@ services:
       # container dials the door through them, and that is the only connection between the two.
       - guest-run:/run/daedalus-guest
       - guest-token:/run/daedalus-guest-token
+      # Native mode: a chat on a Claude, Codex or Antigravity subscription runs through that vendor's
+      # own client, started in this container. The folders the clients keep their logins in, read-write
+      # because a client refreshes its own token; Daedalus never reads them, and they are covered from
+      # the agent's commands (daedalus.tools.shell.CLIENT_LOGIN_FOLDERS). Sign in on the server itself
+      # (`claude auth login`, `codex login`, `agy`).
+      - ${DAEDALUS_HARNESS_HOME:-~}/.claude:/root/.claude
+      - ${DAEDALUS_HARNESS_HOME:-~}/.codex:/root/.codex
+      - ${DAEDALUS_HARNESS_HOME:-~}/.gemini/antigravity-cli:/root/.gemini/antigravity-cli
+      # The clients themselves are the server's own installs, mounted read-only, not copies baked into
+      # the image: the one that runs is the one the operator signed in with and keeps up to date, and
+      # an update on the server reaches the next chat with no rebuild. Looked up under /opt/native
+      # (DAEDALUS_CLIENTS_DIR): Claude Code's versions folder, the Node tree a global `npm install` of
+      # Codex lands in (its self-contained binary is used; the image has no Node), and ~/.local/bin for
+      # Antigravity. A client installed elsewhere is named outright: DAEDALUS_CLAUDE_BIN,
+      # DAEDALUS_CODEX_BIN, DAEDALUS_AGY_BIN, with its folder mounted by an override file.
+      - ${DAEDALUS_HARNESS_HOME:-~}/.local/share/claude:/opt/native/claude:ro
+      - ${DAEDALUS_HARNESS_HOME:-~}/.nvm/versions/node:/opt/native/node:ro
+      - ${DAEDALUS_HARNESS_HOME:-~}/.local/bin:/opt/native/bin:ro
     entrypoint: ["python3", "/opt/launcher/state_mount_guard.py", "--", "python3", "/opt/launcher/supervisor.py"]
     # The GPU for the agent's own commands: a browser test a script runs draws WebGL on it rather than on
     # the processor. Off unless .env names it: by default the device is /dev/null, which every container

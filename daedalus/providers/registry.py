@@ -20,6 +20,7 @@ from daedalus.config import (
     first_byte_timeout_for,
     keyproxy_upstream,
     login_route,
+    native_vendor,
     reasoning_replay_for,
 )
 from daedalus.host.setting_refs import provider_key
@@ -27,6 +28,7 @@ from daedalus.providers.accounts import AccountRouter
 from daedalus.providers.admission import InferenceAdmission
 from daedalus.providers.context_window import windows_from_catalog
 from daedalus.providers.image_fit import FittedImages
+from daedalus.providers.native import NATIVE_SCHEME, NativeProvider
 from daedalus.providers.openai_compat import (
     ImageLoader,
     OpenAICompatibleProvider,
@@ -162,7 +164,9 @@ class ProviderRegistry:
                 continue
             if existing is not None:
                 self._retired.append(existing)
-            fresh[provider_id] = OpenAICompatibleProvider(
+            # A native provider is no endpoint: its place here is a stand-in that refuses single requests.
+            adapter = NativeProvider if pc.kind == "native" else OpenAICompatibleProvider
+            fresh[provider_id] = adapter(
                 endpoint,
                 client=httpx.AsyncClient(
                     timeout=httpx.Timeout(endpoint.timeout_seconds, connect=30.0), verify=shared_context()
@@ -225,6 +229,13 @@ class ProviderRegistry:
         # A per-endpoint key stored in config.toml wins; otherwise fall back to the
         # environment key of the built-in kinds. Self-hosted endpoints need no key at all.
         api_key = pc.api_key or env_keys.get(pc.kind, "")
+        if pc.kind == "native":
+            vendor = native_vendor(provider_id)
+            if not vendor:
+                return None  # a native provider under any other id names no client
+            # A plan whatever the entry says: the client spends the operator's subscription, and a price
+            # here would turn its token counts into money nobody was charged.
+            return ProviderEndpoint(id=provider_id, kind=pc.kind, base_url=NATIVE_SCHEME + vendor, timeout_seconds=pc.timeout_seconds, subscription=True)
         if not base_url:
             return None
         if pc.kind in ("deepseek", "openrouter", "opencode") and not api_key and _is_vendor_host(pc.kind, base_url):

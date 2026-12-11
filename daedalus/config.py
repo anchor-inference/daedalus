@@ -216,10 +216,22 @@ ApprovalMode = Literal["manual", "auto"]
 ScheduleTopicMode = Literal["per_task", "per_run"]
 TelegramMode = Literal["topics", "private"]
 
-ProviderKind = Literal["deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat"]
-PROVIDER_KINDS: tuple[ProviderKind, ...] = ("deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat")
+ProviderKind = Literal["deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat", "native"]
+PROVIDER_KINDS: tuple[ProviderKind, ...] = ("deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat", "native")
 """``opencode`` is the OpenCode Go / Zen gateway: OpenAI-compatible, wants a stable session id per conversation in
-``x-opencode-session`` for routing and prompt caching, and passes DeepSeek's thinking fields through as they are."""
+``x-opencode-session`` for routing and prompt caching, and passes DeepSeek's thinking fields through as they are.
+``native`` is not an endpoint at all: a chat on it runs its turns through the vendor's own client
+(:mod:`daedalus.native`), which signs in by itself, so no request and no login of it passes through here."""
+
+NATIVE_PROVIDERS: dict[str, str] = {"native-claude": "claude", "native-codex": "codex", "native-agy": "agy"}
+"""The provider ids whose chats run through a vendor's own client, and which client each one is. Fixed
+ids rather than a field of the provider: there is one client per vendor on a machine, and the key
+proxy, the app and the status page all name a vendor by the same word."""
+
+
+def native_vendor(provider_id: str | None) -> str:
+    """The vendor whose own client runs ``provider_id``'s chats, "" for every ordinary endpoint."""
+    return NATIVE_PROVIDERS.get(provider_id or "", "")
 ProviderBilling = Literal["metered", "subscription"]
 ContextWindowSource = Literal["manual", "provider", "catalog", "table", "error", "default"]
 
@@ -266,6 +278,13 @@ class Settings(BaseSettings):
     """A token for the agent's own GitHub organisation (repositories it creates for its work)."""
     daedalus_github_org: str = ""
     """That organisation's login; empty = the agent has no organisation of its own."""
+    daedalus_clients_dir: Path = Path("/opt/native")
+    """Where a container has the operator's own installs of the native clients mounted (``bin``, ``claude``,
+    ``node``); looked in after ``PATH`` and the home (:func:`daedalus.native.runner.executable`)."""
+    daedalus_claude_bin: str = ""
+    daedalus_codex_bin: str = ""
+    daedalus_agy_bin: str = ""
+    """The executable of a native client, named outright, for an install none of the usual places hold."""
     telegram_api_hash: str = Field(default="", repr=False)
     """Only the local Bot API server needs it; the bot reads it so the redactor can mask it."""
 
@@ -526,9 +545,16 @@ class Settings(BaseSettings):
         unlike the rest of the sealed set, a container is no boundary for them: the directories are
         mounted into this container precisely so the app can reach the daemons. The guest door's token
         admits strangers and revokes links: an agent holding it could wave its own guest through.
+        In a container, also the folders the native clients keep their logins in
+        (:data:`daedalus.tools.shell.CLIENT_LOGIN_FOLDERS`).
         """
         dirs = (self.terminals_container_dir, self.terminals_host_dir, self.browser_container_dir, self.browser_host_dir, self.browser_user_dir, self.computer_host_dir, self.guest_run_dir, self.guest_token_dir)
-        return tuple(p for p in dirs if p is not None)
+        from daedalus.tools.shell import CLIENT_LOGIN_FOLDERS  # Lazy: the tools package imports this module
+
+        # In a container the native clients' login folders are mounted for the clients alone, and a
+        # command that names one is after a token or the operator's own history with that client.
+        logins = () if self.native else tuple(folder for name in CLIENT_LOGIN_FOLDERS if (folder := Path.home() / name).is_dir())
+        return (*(p for p in dirs if p is not None), *logins)
 
     @property
     def skills_dir(self) -> Path:
@@ -3212,6 +3238,40 @@ def _seed_claude_subscription(raw: dict[str, Any]) -> bool:
     return changed
 
 
+NATIVE_LABELS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
+
+NATIVE_MODEL_SEEDS: dict[str, tuple[tuple[str, str, int], ...]] = {
+    "claude": (("claude-opus-5-5", "Claude Opus 5.5", 1_000_000), ("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000),
+               ("claude-fable-5-2", "Claude Fable 5.2", 1_000_000), ("claude-haiku-5-5", "Claude Haiku 5.5", 200_000)),
+    "codex": (("gpt-6-luna", "GPT-6 Luna", 400_000),),
+    # The ids the client offers a session, which are not the ones its ``models`` command prints: those
+    # carry a level after the name, and a session asked for one of them keeps its own model instead.
+    "agy": (("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000), ("gemini-4-carbon", "Gemini 4 Carbon", 1_000_000),
+            ("gemini-4-neon", "Gemini 4 Neon", 1_000_000)),
+}
+"""``(model id, label, context window)`` per vendor: what the pickers offer before a client has been
+run once and reported its own list, which then replaces this in the status page. A guess a client
+may refuse; the window is only what the app draws the meter against, since the client compacts itself.
+
+Nothing puts these in a configuration on its own. An installation whose operator has none of the
+three clients would be handed three providers and eight models it cannot use; the provider and a
+model's preset are written the first time a chat is put on one (``NativeRuns.adopt``)."""
+
+
+def native_provider_entry(vendor: str) -> dict[str, Any]:
+    """The provider entry of ``vendor``'s own client: a plan and nothing else, since the client is the
+    vendor's, signed in to the operator's own subscription."""
+    return {"kind": "native", "name": f"{NATIVE_LABELS[vendor]} (its own client)", "billing": "subscription"}
+
+
+def native_preset_entry(provider_id: str, vendor: str, model: str, label: str, window: int = 1_000_000) -> dict[str, Any]:
+    return {
+        "provider": provider_id, "model": model, "label": f"{label} ({NATIVE_LABELS[vendor]})", "thinking": True,
+        "reasoning_effort": "medium", "images": True, "context_window": window, "context_window_source": "manual",
+    }
+
+
+
 def _seed_openai_anthropic_keys(raw: dict[str, Any]) -> bool:
     """Add the ``openai`` and ``anthropic`` providers, whose keys the key proxy holds, once.
 
@@ -3791,6 +3851,7 @@ __all__ = [
     "NO_MODEL_MESSAGE",
     "NoModelConfigured",
     "preset_id_for",
+    "native_vendor",
     "ApprovalMode",
     "AgentSettingsConfig",
     "BalanceConfig",
@@ -3803,6 +3864,7 @@ __all__ = [
     "ModelPresetConfig",
     "KNOWN_TOOL_LIMITS",
     "ON_DEMAND_GROUPS_OFF",
+    "NATIVE_PROVIDERS",
     "PROVIDER_KINDS",
     "PromptConfig",
     "ProviderConfig",
