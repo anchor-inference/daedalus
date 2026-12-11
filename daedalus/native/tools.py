@@ -162,6 +162,10 @@ def trimmed(text: str, limit: int = RESULT_MAX_CHARS) -> str:
     return f"{text[:head]}\n\n[… {len(text) - head - tail:,} characters left out of this result …]\n\n{text[-tail:]}"
 
 
+def _arguments_key(arguments: dict[str, Any] | None) -> str:
+    return json.dumps(arguments or {}, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _text_result(text: str, *, is_error: bool = False) -> NativeToolResult:
     return NativeToolResult(content=({"type": "text", "text": text},), is_error=is_error)
 
@@ -175,9 +179,10 @@ class NativeToolHost:
         self.vendor = vendor
         self.held = held
         self.run_state = RunScopedState()
-        self.results: dict[str, ToolResult] = {}
-        """Each finished call's own result, for the run to draw: the client is handed text and pictures,
-        and the app is shown what the tool said of itself as well (its panel, its picture references)."""
+        self.results: list[tuple[str, str, str, ToolResult]] = []
+        """Each finished call's own result, for the run to draw, with the id, the name and the arguments
+        the client called it by: the client is handed text and pictures, and the app is shown what the
+        tool said of itself as well (its panel, its picture references). See :meth:`claim`."""
 
     # -- what the client is offered -------------------------------------------------------------
 
@@ -211,8 +216,21 @@ class NativeToolHost:
         if tool is None:
             return _text_result(f"{name or 'that'} is not a tool of this chat", is_error=True)
         result = await self._run(tool, call.call_id, arguments)
-        self.results[call.call_id] = result
+        self.results.append((call.call_id, call.name, _arguments_key(call.arguments), result))
         return await self._handed_over(result)
+
+    def claim(self, call_id: str, name: str, arguments: dict[str, Any] | None) -> ToolResult | None:
+        """The result this host produced for the call a client reports finished, taken once.
+
+        By id when the client called with the id it reports. A client that takes the tools through its
+        relay calls with an id of the relay's own, which the id in its report has nothing to do with;
+        that call is found by its tool and its arguments, oldest first, and one that matches neither
+        is drawn from the client's own report alone."""
+        wanted = _arguments_key(arguments)
+        by_id = next((index for index, kept in enumerate(self.results) if kept[0] == call_id), None)
+        by_call = next((index for index, kept in enumerate(self.results) if kept[1] == name and kept[2] == wanted), None)
+        index = by_id if by_id is not None else by_call
+        return self.results.pop(index)[3] if index is not None else None
 
     def _searched(self, arguments: dict[str, Any]) -> NativeToolResult:
         found = search(self.admitted(), str(arguments.get("query") or ""), limit=int(arguments.get("limit") or 8))

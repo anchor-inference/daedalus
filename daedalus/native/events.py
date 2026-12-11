@@ -14,6 +14,7 @@ and the model starts on something new, which is where the core would have made i
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -97,22 +98,25 @@ class _Step:
 class EventMapper:
     """One run's deltas in, its session events and transcript messages out.
 
-    ``stamp`` is what each assistant message says of the model that wrote it. ``rich`` is the tool host's
-    own record of the results it produced, by call id: a Daedalus tool's result carries more than the
-    text the client was handed (its pictures, what its panel draws), and the app is shown that.
+    ``stamp`` is what each assistant message says of the model that wrote it. ``rich`` hands over the
+    tool host's own record of a result it produced, given the call's id, name and arguments: a Daedalus
+    tool's result carries more than the text the client was handed (its pictures, what its panel
+    draws), and the app is shown that.
     """
 
     def __init__(self, run_id: str, model: str, *, stamp: dict[str, Any] | None = None, stamp_key: str = "daedalus.model",
-                 rich: dict[str, ToolResult] | None = None) -> None:
+                 rich: Callable[[str, str, dict[str, Any] | None], ToolResult | None] | None = None) -> None:
         self.run_id = run_id
         self.model = model
         self.stamp = dict(stamp or {})
         self.stamp_key = stamp_key
-        self.rich = rich if rich is not None else {}
+        self.rich = rich
         self.totals = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
         self.status = ""
         """How the run ended, once it has: ``completed``, ``cancelled`` or ``failed``."""
         self.answered = False
+        self.spoke = False
+        """Whether the client produced anything at all in this run: a word, a thought or a tool call."""
         self.error = ""
         self.login_hint = ""
         self._steps = 0
@@ -130,6 +134,8 @@ class EventMapper:
     # -- deltas -------------------------------------------------------------------------------------
 
     def feed(self, delta: NativeDelta) -> list[TurnEvent]:
+        if isinstance(delta, TextDelta | ThinkingDelta | ToolStarted):
+            self.spoke = True
         if isinstance(delta, TextDelta):
             return self._content(delta.block_id, "text", delta.text)
         if isinstance(delta, ThinkingDelta):
@@ -244,7 +250,7 @@ class EventMapper:
         if call.done:
             return events
         call.done = True
-        rich = self.rich.pop(delta.call_id, None)
+        rich = self.rich(delta.call_id, call.name, call.arguments) if self.rich is not None and call.origin == "daedalus" else None
         text = rich.content if rich is not None and isinstance(rich.content, str) else delta.output
         is_error = bool(rich.is_error) if rich is not None else delta.is_error
         payload: dict[str, Any] = {

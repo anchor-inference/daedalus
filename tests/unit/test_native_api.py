@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 import pytest
+import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
 from daedalus.config import PolicyRuleConfig, Settings
@@ -26,7 +27,9 @@ from daedalus.extensions import api_native
 from daedalus.extensions.api import build_app
 from daedalus.host.session_runner import SessionManager
 from daedalus.native.contract import NativeApproval, TextDelta, TurnEnded
+from daedalus.native.runner import INSTALL_PATTERNS
 from daedalus.stores.database import Database
+from daedalus.tools.shell import CLIENT_LOGIN_FOLDERS
 from tests.unit.test_native_runner import native_manager, settled, until
 
 KEYPROXY_DIR = Path(__file__).resolve().parents[2] / "deploy" / "keyproxy"
@@ -163,7 +166,7 @@ async def test_a_client_that_will_not_answer_is_unknown_until_its_first_turn() -
         return -1, ""
 
     read = await api_native.read_client("codex", "/clients/codex", silent)
-    assert read["installed"] is True and read["logged_in"] is None and read["version"] == "" and "unknown until its first turn" in read["login_hint"]
+    assert read["installed"] is True and read["logged_in"] is None and read["version"] == "" and read["login_hint"] == "codex login"
     assert api_native.parse_version("codex-cli 0.167.0-beta.2\n") == "0.167.0-beta.2" and api_native.parse_version("nothing") == ""
 
 
@@ -402,3 +405,27 @@ async def test_the_operators_choice_is_what_the_key_proxy_reads(settings: Settin
             assert proxy.native_vendors() == frozenset({"claude", "codex"})
     finally:
         await manager.close()
+
+
+# -- the stack ------------------------------------------------------------------------------------
+
+
+def test_the_stack_mounts_the_logins_for_the_clients_and_the_clients_read_only() -> None:
+    compose = yaml.safe_load((Path(__file__).resolve().parents[2] / "deploy" / "compose.yaml").read_text())
+    mounts = {}
+    for volume in compose["services"]["daedalus"]["volumes"]:
+        # From the right: a source may hold a colon of its own (``${NAME:-default}``).
+        head, _, last = volume.rpartition(":")
+        mode = [last] if last in ("ro", "rw") else []
+        source, _, target = head.rpartition(":") if mode else (head, ":", last)
+        mounts[target] = (source, mode)
+    home = "${DAEDALUS_HARNESS_HOME:-~}"
+    # A client refreshes its own token, so its login folder is writable; each is one the sandbox covers.
+    for folder in CLIENT_LOGIN_FOLDERS:
+        assert mounts[f"/root/{folder}"] == (f"{home}/{folder}", [])
+    installs = {target: source for target, (source, mode) in mounts.items() if target.startswith("/opt/native/") and mode == ["ro"]}
+    assert installs == {"/opt/native/claude": f"{home}/.local/share/claude", "/opt/native/node": f"{home}/.nvm/versions/node", "/opt/native/bin": f"{home}/.local/bin"}
+    assert compose["services"]["daedalus"]["environment"]["DAEDALUS_CLIENTS_DIR"] == "/opt/native"
+    # The place the lookup globs under is the place the stack mounts them at.
+    assert str(Settings.model_fields["daedalus_clients_dir"].default) == "/opt/native"
+    assert {pattern.split("/")[0] for patterns in INSTALL_PATTERNS.values() for pattern in patterns[1::2]} == {"claude", "node", "bin"}

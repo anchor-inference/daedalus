@@ -138,7 +138,9 @@ async def read_client(vendor: str, path: str | None, probe: Probe) -> dict[str, 
         models = parse_agy_models(out) if code == 0 else []
         # Its list of models is the one thing this client only tells an account that is signed in.
         logged_in = None if code == -1 else bool(models)
-    hint = "" if logged_in else (LOGIN_HINTS[vendor] if logged_in is False else f"unknown until its first turn; if that fails: {LOGIN_HINTS[vendor]}")
+    # ``logged_in`` is null when the client could not be asked: unknown until its first turn, which says so
+    # itself if it is not. The hint is the command alone either way, since the app offers it to be copied.
+    hint = "" if logged_in else LOGIN_HINTS[vendor]
     return {"installed": True, "version": version, "logged_in": logged_in, "login_hint": hint, "models": models}
 
 

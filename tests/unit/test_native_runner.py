@@ -606,3 +606,59 @@ async def test_idle_clients_are_closed(settings: Settings, db: Database) -> None
         assert state.session.id not in manager.native.clients and ("close", None) in opened[0].calls
     finally:
         await manager.close()
+
+
+async def test_a_usage_report_with_no_counts_writes_no_row(settings: Settings, db: Database) -> None:
+    script = [Usage(0, 0, raw={"used": 1200, "size": 200000}), TextDelta("b", "Hi."), Usage(40, 7, 100, 0, raw={}), TurnEnded()]
+    manager, _ = await native_manager(settings, db, [[script]])
+    try:
+        state = await manager.create_session("native")
+        await manager.submit(state.session.id, "hello")
+        await settled(manager, state.session.id)
+        rows = await db.fetchall("SELECT input_tokens, output_tokens, cost_usd FROM usage_events WHERE session_id = ? AND purpose = 'native'", (state.session.id,))
+        assert [(row["input_tokens"], row["output_tokens"], row["cost_usd"]) for row in rows] == [(140, 7, 0.0)]
+    finally:
+        await manager.close()
+
+
+async def test_a_turn_the_client_refused_ends_failed_and_the_conversation_goes_on(settings: Settings, db: Database) -> None:
+    # A refusal is a failure with no end of turn after it; the next message takes the same conversation up.
+    manager, opened = await native_manager(settings, db, [[[TextDelta("b", "One."), TurnEnded()], [Failed("the prompt was refused")]], [[TextDelta("b", "Three."), TurnEnded()]]])
+    try:
+        state = await manager.create_session("native")
+        session_id = state.session.id
+        for text in ("first", "second"):
+            await manager.submit(session_id, text)
+            await settled(manager, session_id)
+        runs = await db.fetchall("SELECT status FROM runs WHERE session_id = ? ORDER BY created_at, rowid", (session_id,))
+        assert [row["status"] for row in runs] == ["completed", "error"]
+        row = await db.fetchone("SELECT provider_session_id, open_run_id FROM native_sessions WHERE session_id = ?", (session_id,))
+        assert row["provider_session_id"] == f"fake-{session_id}" and row["open_run_id"] == ""
+        await manager.submit(session_id, "third")
+        await settled(manager, session_id)
+        assert opened[1].started is not None and opened[1].started.resume_id == f"fake-{session_id}"
+        assert HISTORY_OPEN not in prompt_text(opened[1], 0)
+    finally:
+        await manager.close()
+
+
+async def test_a_conversation_that_fails_the_moment_it_is_resumed_is_started_anew(settings: Settings, db: Database) -> None:
+    manager, opened = await native_manager(settings, db, [[[TextDelta("b", "One."), TurnEnded()]], [[Failed("no such conversation")]], [[TextDelta("b", "Three."), TurnEnded()]]])
+    try:
+        state = await manager.create_session("native")
+        session_id = state.session.id
+        await manager.submit(session_id, "first")
+        await settled(manager, session_id)
+        await manager.native.close(session_id)
+        await manager.submit(session_id, "second")
+        await settled(manager, session_id)
+        assert opened[1].started is not None and opened[1].started.resume_id == f"fake-{session_id}"
+        row = await db.fetchone("SELECT provider_session_id FROM native_sessions WHERE session_id = ?", (session_id,))
+        assert row["provider_session_id"] == ""
+        await manager.submit(session_id, "third")
+        await settled(manager, session_id)
+        # Not resumed a second time: a new conversation, told what the chat has said so far.
+        assert opened[2].started is not None and opened[2].started.resume_id is None
+        assert HISTORY_OPEN in prompt_text(opened[2], 0) and "third" in prompt_text(opened[2], 0)
+    finally:
+        await manager.close()

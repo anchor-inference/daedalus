@@ -149,7 +149,11 @@ async def test_a_tool_runs_from_a_context_the_host_builds_with_no_core_loop(sett
         assert written.is_error is False, text_of(written)
         listed = await host.call(NativeToolCall("c2", "NotesList", {}))
         assert "plan" in text_of(listed) and listed.is_error is False
-        assert host.results["c2"].tool_call_id == "c2"
+        # The run draws the tool's own result: found by the id the client reports, or, for a client whose
+        # relay calls under an id of its own, by the tool and its arguments; and handed over once.
+        assert host.claim("another-id", "NoteWrite", {"title": "plan", "body": "ship it"}).tool_call_id == "c1"
+        assert host.claim("c2", "anything", None).tool_call_id == "c2"
+        assert host.claim("c2", "NotesList", {}) is None and host.results == []
         missing = await host.call(NativeToolCall("c3", "Exec", {"command": "echo no"}))
         assert missing.is_error is True and "not a tool of this chat" in text_of(missing)
         bad = await host.call(NativeToolCall("c4", "NoteWrite", {"nonsense": 1}))

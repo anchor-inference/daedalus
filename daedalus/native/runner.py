@@ -177,6 +177,10 @@ class NativeClient:
     resume_id: str = ""
     context_digest: str = ""
     running: bool = False
+    resumed: bool = False
+    """Opened on a conversation the client was asked to take up again, rather than a new one."""
+    turns: int = 0
+    """The turns this client has ended without failing."""
     retired: bool = False
     """Closed as soon as its turn ends: the vendor was moved to the direct route under it."""
     last_used: float = field(default_factory=time.monotonic)
@@ -305,7 +309,7 @@ class NativeRuns:
                 # The working history a later core run would read holds the operator's message too.
                 await manager.persist_native(state, [message])
             client, preface = await self._client(state, run_id, target, message)
-            mapper.rich = client.host.results
+            mapper.rich = client.host.claim
             client.running = True
             client.host.begin_run()
             blocks = await self._blocks(state, client, message, preface)
@@ -342,13 +346,22 @@ class NativeRuns:
                 client.running = False
                 client.last_used = time.monotonic()
         if client is not None:
-            if mapper.status == "failed" or client.retired:
-                # A client that said it cannot go on is not one to send the next message to.
+            failed = mapper.status == "failed"
+            if failed or client.retired:
+                # A client that said it cannot go on is not one to send the next message to: some
+                # failures end the client and some only the turn, and nothing in a failure says which.
+                # The conversation is kept either way, and the next turn takes it up in a new client.
                 await self._drop(client)
-            if client.resume_id:
+            # Except a conversation that failed the moment it was taken up again, with nothing said and
+            # no sign-in asked for: it is one the client no longer has, and resuming it would fail every
+            # turn after this one. The next turn starts a new one from the chat's own history.
+            lost = failed and client.resumed and client.turns == 0 and not mapper.spoke and not mapper.login_hint
+            if not failed:
+                client.turns += 1
+            if client.resume_id and not lost:
                 await self._save(client, open_run_id="", last_run_id=run_id)
             else:
-                await manager.db.execute("UPDATE native_sessions SET open_run_id = '' WHERE session_id = ?", (session_id,))
+                await manager.db.execute("UPDATE native_sessions SET open_run_id = '', provider_session_id = '' WHERE session_id = ?", (session_id,))
         await self._close_idle()
         return mapper.status
 
@@ -380,6 +393,10 @@ class NativeRuns:
     async def _record_usage(self, state: Any, client: NativeClient, run_id: str, usage: Usage) -> None:
         # The client reports fresh input and cached input apart; the usage table counts both as input
         # and names the cached share beside it, as every other provider's rows do.
+        if not (usage.input_tokens or usage.output_tokens or usage.cache_read_tokens or usage.cache_write_tokens):
+            # A client that reports how full its context is and no counts (Antigravity) has said nothing
+            # this table holds, and a row of zeros would read as a turn that cost nothing.
+            return
         normalized = {
             "input_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
             "output_tokens": usage.output_tokens,
@@ -452,6 +469,7 @@ class NativeRuns:
         client = NativeClient(
             session_id=session_id, target=target, cwd=cwd, adapter=adapter, host=host, stream=adapter.events().__aiter__(),
             resume_id=resume_id, context_digest=str(row["context_digest"]) if resume_id and row is not None else "",
+            resumed=bool(resume_id),
         )
         self.clients[session_id] = client
         self._note_models(target.vendor, adapter)
