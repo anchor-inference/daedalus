@@ -3231,18 +3231,33 @@ def _seed_claude_subscription(raw: dict[str, Any]) -> bool:
     return changed
 
 
+NATIVE_LABELS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
+
 NATIVE_MODEL_SEEDS: dict[str, tuple[tuple[str, str, int], ...]] = {
     "claude": (("claude-opus-5-5", "Claude Opus 5.5", 1_000_000), ("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000),
                ("claude-fable-5-2", "Claude Fable 5.2", 1_000_000), ("claude-haiku-5-5", "Claude Haiku 5.5", 200_000)),
     "codex": (("gpt-6-luna", "GPT-6 Luna", 400_000),),
-    "agy": (("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000), ("gemini-4-carbon", "Gemini 4 Carbon", 1_000_000),
-            ("gemini-4-neon", "Gemini 4 Neon", 1_000_000)),
+    # Antigravity's model ids carry the effort: there is one id per model and level.
+    "agy": (("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", 1_000_000), ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", 1_000_000),
+            ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", 1_000_000)),
 }
 """``(model id, label, context window)`` per vendor: what the pickers offer before a client has been
 run once and reported its own list, which then replaces this in the status page. A guess a client
 may refuse; the window is only what the app draws the meter against, since the client compacts itself."""
 
-NATIVE_LABELS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
+
+def native_provider_entry(vendor: str) -> dict[str, Any]:
+    """The provider entry of ``vendor``'s own client: a plan and nothing else, since the client is the
+    vendor's, signed in to the operator's own subscription."""
+    return {"kind": "native", "name": f"{NATIVE_LABELS[vendor]} (its own client)", "billing": "subscription"}
+
+
+def native_preset_entry(provider_id: str, vendor: str, model: str, label: str, window: int = 1_000_000) -> dict[str, Any]:
+    return {
+        "provider": provider_id, "model": model, "label": f"{label} ({NATIVE_LABELS[vendor]})", "thinking": True,
+        "reasoning_effort": "medium", "images": True, "context_window": window, "context_window_source": "manual",
+    }
+
 
 
 def _seed_native_clients(raw: dict[str, Any]) -> bool:
@@ -3259,15 +3274,11 @@ def _seed_native_clients(raw: dict[str, Any]) -> bool:
         return True
     for provider_id, vendor in NATIVE_PROVIDERS.items():
         if provider_id not in providers:
-            # A plan and nothing else: the client is the vendor's, signed in to the operator's own subscription.
-            providers[provider_id] = {"kind": "native", "name": f"{NATIVE_LABELS[vendor]} (its own client)", "billing": "subscription"}
+            providers[provider_id] = native_provider_entry(vendor)
         for model, label, window in NATIVE_MODEL_SEEDS[vendor]:
             preset_id = preset_id_for(provider_id, model)
             if preset_id not in presets:
-                presets[preset_id] = {
-                    "provider": provider_id, "model": model, "label": f"{label} ({NATIVE_LABELS[vendor]})", "thinking": True,
-                    "reasoning_effort": "medium", "images": True, "context_window": window, "context_window_source": "manual",
-                }
+                presets[preset_id] = native_preset_entry(provider_id, vendor, model, label, window)
     return True
 
 

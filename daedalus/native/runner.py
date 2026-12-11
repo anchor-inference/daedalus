@@ -177,6 +177,8 @@ class NativeClient:
     resume_id: str = ""
     context_digest: str = ""
     running: bool = False
+    retired: bool = False
+    """Closed as soon as its turn ends: the vendor was moved to the direct route under it."""
     last_used: float = field(default_factory=time.monotonic)
 
 
@@ -241,6 +243,8 @@ class NativeRuns:
             if client.target.vendor != vendor:
                 continue
             if client.running:
+                # Its turn is stopped the way Stop stops it, so what it said is kept; the run closes it.
+                client.retired = True
                 await self.cancel(session_id)
             else:
                 await self._drop(client)
@@ -338,7 +342,7 @@ class NativeRuns:
                 client.running = False
                 client.last_used = time.monotonic()
         if client is not None:
-            if mapper.status == "failed":
+            if mapper.status == "failed" or client.retired:
                 # A client that said it cannot go on is not one to send the next message to.
                 await self._drop(client)
             if client.resume_id:

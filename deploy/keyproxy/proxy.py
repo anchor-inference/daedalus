@@ -189,6 +189,14 @@ DROP_RESPONSE_HEADERS = {"content-length", "transfer-encoding", "connection", "c
 """The body is streamed decoded, so the upstream's framing and encoding headers no longer describe it."""
 _spend_cache: tuple[float, float] = (0.0, 0.0)
 _token_cache: tuple[float, str] = (0.0, "")
+NATIVE_VENDORS = ("claude", "codex")
+"""The logins a vendor's own client can use instead of this proxy. While one is in native mode its
+route here is closed and its login is left alone: two programs spending and refreshing one login is
+what the vendor's abuse detection reads as a shared account."""
+NATIVE_CACHE_SECONDS = 5.0
+"""Short, since the operator's switch should close or open the route at once, and one read is a
+single indexed lookup in a table of at most three rows."""
+_native_cache: tuple[float, frozenset[str]] = (0.0, frozenset())
 METERED_HEADER = "x-daedalus-metered"
 """The bot marks its own calls: it records their usage itself. A call without the mark (a shell's curl) is metered here."""
 AGENT_API = os.environ.get("KEYPROXY_AGENT_API", "").rstrip("/")
@@ -734,6 +742,42 @@ def spent_today() -> float:
             logger.warning("spend query failed: %s", exc)
     _spend_cache = (time.monotonic(), value)
     return value
+
+
+def native_vendors() -> frozenset[str]:
+    """The logins that run through their vendor's own client now, read from the agent's database (read-only).
+
+    The agent keeps a row per vendor the operator moved to the direct route, so with its table there a
+    vendor without a row is native: that is the default. With no database or no such table this proxy
+    serves an agent that knows nothing of native mode, and every route stays open as it was."""
+    global _native_cache
+    at, value = _native_cache
+    if time.monotonic() - at < NATIVE_CACHE_SECONDS:
+        return value
+    value = frozenset()
+    if BUDGET_DB.exists():
+        try:
+            conn = sqlite3.connect(f"file:{BUDGET_DB}?mode=ro", uri=True, timeout=2.0)
+            try:
+                direct = {str(row[0]) for row in conn.execute("SELECT vendor FROM native_modes WHERE mode = 'direct'")}
+            finally:
+                conn.close()
+            value = frozenset(NATIVE_VENDORS) - direct
+        except sqlite3.Error as exc:
+            # The table is absent on an agent older than native mode; anything else is logged once a
+            # read, and the route stays open rather than close on a database this process cannot read.
+            if "no such table" not in str(exc):
+                logger.warning("native mode read failed: %s", exc)
+    _native_cache = (time.monotonic(), value)
+    return value
+
+
+def native_refusal(name: str) -> web.Response:
+    return web.json_response({"error": {
+        "message": f"{name!r} runs natively: its chats go through the vendor's own client, and the direct route is closed "
+                   "while they do. Settings can switch it back to the direct route.",
+        "type": "runs_natively",
+    }}, status=409)
 
 
 def agent_api_token() -> str:
@@ -1551,6 +1595,10 @@ USAGE_PLANS = ("opencode", "zai_coding", "minimax_plan", "kimi_coding")
 
 
 async def _usage_of(client: httpx.AsyncClient, name: str, fetch: Any, account: str) -> dict[str, Any]:
+    if name in native_vendors():
+        # Its quota is the client's to report. Asking here would sign a request with the login, and
+        # signing is where a token near its end gets refreshed under the client's feet.
+        return {"provider": name, "logged_in": False, "native": True}
     auth = account_auth(name, account)
     if not auth.available():
         return {"provider": name, "logged_in": False}
@@ -1650,6 +1698,9 @@ async def handle_account(request: web.Request) -> web.Response:
 async def handle(request: web.Request) -> web.StreamResponse:
     name = request.match_info["upstream"].lower()
     rest = request.match_info.get("rest", "")
+    if name in native_vendors():
+        # Before anything touches the login: the handlers below take its headers first thing.
+        return native_refusal(name)
     if name == "codex":
         return await handle_codex(request, rest)
     if name == "claude":

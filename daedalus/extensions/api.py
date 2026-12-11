@@ -114,6 +114,7 @@ from daedalus.extensions import (
     api_mcp,
     api_meetings,
     api_memory,
+    api_native,
     api_notes,
     api_pages,
     api_pane_ops,
@@ -1886,6 +1887,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     api_provider_holds.register(api, app, auth)
     # Settings → Subscription accounts: several accounts per subscription, the default, the fallover.
     api_subscription_accounts.register(api, app, auth)
+    # Native mode: what each vendor's own client is ready for, the client-or-direct choice, and the
+    # door a client's tool relay calls this chat's tools through.
+    api_native.register(api, app, auth)
     api_knowledge.register(api, app, auth)
     api_recurring.register(api, app, auth)
     api_resource_profiles.register(api, app, auth)
