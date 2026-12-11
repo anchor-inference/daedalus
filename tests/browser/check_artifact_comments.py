@@ -52,12 +52,12 @@ WORDS = {
     "en": {
         "comment": "Comment", "select": "Select elements to edit", "view": "Hand: pan and try the pages", "post": "Comment", "post_agent": "Comment and send",
         "reply": "Reply", "resolve": "Resolve", "reopen": "Reopen", "resolved": "Resolved", "comments": "Comments", "export": "Export", "whole": "Whole canvas", "all": "All artboards",
-        "back": "Back", "context": "Context: Cart · 1 element", "page_comments": "Comment on the page", "nobrowser": "no browser component", "canvas": "Canvas",
+        "you": "Y", "agent": "A", "back": "Back", "context": "Context: Cart · 1 element", "page_comments": "Comment on the page", "nobrowser": "no browser component", "canvas": "Canvas",
     },
     "ru": {
         "comment": "Комментировать", "select": "Выбирать элементы для правки", "view": "Рука: двигать холст и пробовать страницы", "post": "Оставить", "post_agent": "Оставить и отправить",
         "reply": "Ответить", "resolve": "Решено", "reopen": "Открыть снова", "resolved": "Решённые", "comments": "Комментарии", "export": "Экспорт", "whole": "Весь холст", "all": "Все макеты",
-        "back": "Назад", "context": "Контекст: Cart · 1 элемент", "page_comments": "Комментировать страницу", "nobrowser": "нет компонента браузера", "canvas": "Холст",
+        "you": "В", "agent": "А", "back": "Назад", "context": "Контекст: Cart · 1 элемент", "page_comments": "Комментировать страницу", "nobrowser": "нет компонента браузера", "canvas": "Холст",
     },
 }
 
@@ -193,6 +193,13 @@ def comments(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         frame = page.locator(CART_FRAME).bounding_box()
         assert pin and frame and frame["x"] <= pin["x"] <= frame["x"] + frame["width"] and frame["y"] <= pin["y"] + pin["height"] <= frame["y"] + frame["height"] / 2, (pin, frame)
 
+        # The pin is a round mark with its author's letter, not a number: the number is the list's.
+        mark = page.locator(".af-cm-pin[data-thread='t1']")
+        expect(mark).to_have_text(words["you"])
+        expect(mark).to_have_attribute("data-author", "operator")
+        expect(mark).to_have_css("border-radius", "50%")
+        assert pin["width"] == pin["height"], pin
+
         # The pin opens the thread: a reply lands in it.
         page.locator(".af-cm-pin[data-thread='t1']").click()
         card = page.locator(".af-cm-thread[data-thread-card='t1']")
@@ -210,7 +217,7 @@ def comments(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
 
         # Resolve puts the pin away; the Resolved list brings the thread back.
         card.get_by_role("button", name=words["resolve"]).click()
-        expect(page.locator(".af-cm-thread[data-thread-card='t1'] .af-cm-num")).to_be_visible()
+        expect(page.locator(".af-cm-thread[data-thread-card='t1'] .af-cm-face.operator")).to_have_text(words["you"])
         page.keyboard.press("Escape")
         expect(page.locator(".af-cm-thread")).to_have_count(0)
         expect(page.locator(".af-cm-pin")).to_have_count(0)
@@ -272,7 +279,19 @@ def comments(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         anchor = threads(stub)[3]["anchor"]
         assert "address" not in anchor and isinstance(anchor.get("x"), (int, float)), anchor
         expect(page.locator(".af-cm-pin")).to_have_count(4)
+        # A thread the agent began carries the agent's letter in the agent's colour.
+        mine = page.locator(".af-cm-pin[data-thread='t2']").evaluate("pin => getComputedStyle(pin).backgroundColor")
+        stub.threads[DESIGN][3]["messages"][0]["author"] = "agent"
+        stub.comment_event(DESIGN, "t4", "replied", "agent")
+        feed.send("artifact.comments", stub.comment_events[-1])
+        theirs = page.locator(".af-cm-pin.agent[data-thread='t4']")
+        expect(theirs).to_have_text(words["agent"], timeout=10000)
+        assert theirs.evaluate("pin => getComputedStyle(pin).backgroundColor") != mine, "the agent's pin is the operator's colour"
         shot(page, f"comments-canvas-{lang}-{SCHEME}")
+        stub.threads[DESIGN][3]["messages"][0]["author"] = "operator"
+        stub.comment_event(DESIGN, "t4", "replied", "operator")
+        feed.send("artifact.comments", stub.comment_events[-1])
+        expect(page.locator(".af-cm-pin.operator[data-thread='t4']")).to_be_visible(timeout=10000)
 
         # The agent rewrites the cart so the heading's address names nothing: its pin stays, marked.
         made_version = stub.commit(DESIGN, {"Cart.html": CART.replace('<strong style="font-size:22px;letter-spacing:-.01em">Northwind</strong>', "")}, label="No brand mark")

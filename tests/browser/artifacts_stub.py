@@ -763,6 +763,8 @@ class ArtifactStub:
             return self.export_refusal[0], self.export_refusal[1], "application/json"
         if data.get("whole_canvas") and kind not in ("png", "pdf", "svg"):
             return 400, {"error": "export", "detail": "the whole canvas is exported as png, pdf or svg"}, "application/json"
+        if data.get("element") is not None and (kind not in ("png", "svg") or len(data.get("paths") or []) != 1 or not re.fullmatch(r"\d{1,4}(?:/\d{1,4}){0,60}", str(data["element"]))):
+            return 400, {"error": "export", "detail": "one element is exported as png or svg, from one artboard"}, "application/json"
         files = self.files_of(found["id"], "live") or {}
         name = re.sub(r"[^a-z0-9]+", "-", found["title"].lower()).strip("-") or "artifact"
         version = found["version"]

@@ -263,6 +263,8 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         writes += 1
         arrow = next(item for key, item in stub.canvas()["elements"].items() if item["type"] == "arrow" and key not in SEEDED["elements"])
         assert arrow["from"]["id"] == rect_id and arrow["to"]["id"] == ellipse_id, arrow
+        # Drawn from one middle to the other, it leaves by the side that faces the other shape.
+        assert arrow["from"]["side"] == "right" and arrow["to"]["side"] == "left", arrow
         expect(page.locator(".af-world [data-el][data-type='arrow']")).to_have_count(6)
         shot(page, f"canvas-drawn-{lang}-{SCHEME}")
 
@@ -295,6 +297,11 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         page.mouse.click(*to_screen(page, 400, 140))
         expect(panel.locator("[data-panel='element']")).to_be_visible()
         expect(page.locator(".cv-overlay [data-handle]")).to_have_count(8)
+        # No name of a field is cut short, in the language on show.
+        cut = panel.locator(".af-ed-row-label, .af-ed-section-title").evaluate_all(
+            "list => list.filter((label) => label.offsetParent && label.scrollWidth > label.clientWidth + 1).map((label) => `${label.textContent} ${label.scrollWidth}>${label.clientWidth}`)"
+        )
+        assert not cut and panel.locator(".af-ed-row-label").count() >= 6, cut
         shot(page, f"canvas-properties-{lang}-{SCHEME}")
         panel.locator("[data-paint='fill'] [data-color='purple']").click()
         saved(page, stub, writes + 1)
@@ -316,6 +323,15 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         # Ctrl+D copies it.
         arrows = lambda: [item for item in stub.canvas()["elements"].values() if item["type"] == "arrow" and isinstance(item.get("to"), dict) and item["to"].get("id") == ellipse_id]  # noqa: E731
         assert len(arrows()) == 1
+        # What was drawn below the rest lies under the tools' bar. Fitted to the window, the whole
+        # canvas is in what the panel and the bar leave of the plane: nothing is under either.
+        canvas.focus()
+        page.keyboard.press("Shift+1")
+        page.wait_for_timeout(300)
+        plane, bar, side = canvas.bounding_box(), page.locator(".cv-toolbar").bounding_box(), panel.bounding_box()
+        assert plane and bar and side and plane["x"] + plane["width"] <= side["x"] + 0.5, (plane, side)
+        for box in page.locator(".af-world [data-el]:not([data-type='arrow'])").evaluate_all("list => list.map((each) => { const r = each.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })"):
+            assert box[0] >= plane["x"] and box[2] <= plane["x"] + plane["width"] and box[1] >= plane["y"] and box[3] <= bar["y"], (box, plane, bar)
         page.mouse.click(*middle(page, ellipse_id))
         canvas.focus()
         page.keyboard.press("Delete")
@@ -432,7 +448,11 @@ def more_tools(browser, lang: str, errors: list[str]) -> None:  # type: ignore[n
         scale = box["width"] / seeded["elements"]["n1"]["w"]
 
         def at(x: float, y: float) -> tuple[float, float]:
-            return box["x"] + (x - seeded["elements"]["n1"]["x"]) * scale, box["y"] + (y - seeded["elements"]["n1"]["y"]) * scale
+            # From an artboard nothing here moves, read each time: the canvas slides to keep what is
+            # chosen in sight when the panel takes its room.
+            cart, placed = page.locator(".af-board[data-board='Cart.html']").bounding_box(), seeded["boards"]["Cart.html"]
+            assert cart
+            return cart["x"] + (x - placed["x"]) * scale, cart["y"] + (y - placed["y"]) * scale
 
         # Text: its tool, a press on the empty canvas, the words, and a press elsewhere to finish.
         canvas.focus()
@@ -481,12 +501,23 @@ def more_tools(browser, lang: str, errors: list[str]) -> None:  # type: ignore[n
         panel = page.locator(".af-ed [data-panel='boards']")
         expect(panel).to_be_visible()
         shot(page, f"canvas-frame-{lang}-{SCHEME}")
-        width = panel.locator("input").nth(2)
+        width = panel.locator("[data-section='size'] input").first
         expect(width).to_have_value(str(frame["w"]))
         width.fill("420")
         width.press("Enter")
         settled()
         assert index()["boards"][frame_path]["w"] == 420 and index()["boards"][frame_path]["h"] == frame["h"], index()["boards"][frame_path]
+        # The artboard as a file, from the panel's own section: the host is asked for that page alone.
+        export = panel.locator("[data-section='export']")
+        export.locator(".af-ed-section-title").click()
+        asked = len(stub.exports)
+        with page.expect_download() as download:
+            export.locator("[data-export-board='svg']").click()
+        assert download.value.suggested_filename.endswith(".svg"), download.value.suggested_filename
+        assert len(stub.exports) == asked + 1 and stub.exports[-1] == {"format": "svg", "paths": [frame_path]}, stub.exports[-1]
+        with page.expect_download():
+            export.locator("[data-export-board='png']").click()
+        assert stub.exports[-1] == {"format": "png", "paths": [frame_path], "scale": 2}, stub.exports[-1]
 
         # A marquee round the sticky and the words chooses both; a nudge with Shift moves both by ten.
         page.keyboard.press("Escape")
@@ -507,12 +538,20 @@ def more_tools(browser, lang: str, errors: list[str]) -> None:  # type: ignore[n
         page.mouse.click(*at(1100, 1000))
         handle = page.locator(".cv-overlay [data-handle='se']")
         expect(handle).to_be_visible()
+        # The panel has come up beside the plane, and the sticky is slid into what is left of it.
+        page.wait_for_timeout(500)
+        plane, held = canvas.bounding_box(), sticky.bounding_box()
+        assert plane and held and held["x"] + held["width"] <= plane["x"] + plane["width"], (plane, held)
         grip = handle.bounding_box()
         assert grip
         from_point = (grip["x"] + grip["width"] / 2, grip["y"] + grip["height"] / 2)
+        # Alt lets the edge go where the pointer does: without it the edge would settle on a
+        # neighbour's, and how near "near" is depends on the zoom the window gave the canvas.
+        page.keyboard.down("Alt")
         drag(page, from_point, (from_point[0] + 60 * scale, from_point[1] + 40 * scale), hold=True)
         expect(page.locator(".cv-overlay .cv-size")).to_be_visible()
         page.mouse.up()
+        page.keyboard.up("Alt")
         settled()
         resized = index()["elements"]["n1"]
         assert abs(resized["w"] - (seeded["elements"]["n1"]["w"] + 60)) <= 12 and abs(resized["h"] - (seeded["elements"]["n1"]["h"] + 40)) <= 12, resized
@@ -578,6 +617,24 @@ def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-unt
         expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
         assert any(item.get("text") == "From the phone" and item["type"] == "sticky" for item in stub.canvas()["elements"].values())
         shot(page, f"canvas-sticky-phone-{lang}-{SCHEME}")
+        # Chosen, its properties come as a sheet under the canvas: every name whole, nothing wider
+        # than the screen.
+        bar.locator("[data-tool='select']").tap()
+        made = next(key for key, item in stub.canvas()["elements"].items() if item.get("text") == "From the phone")
+        spot = page.locator(f"[data-el='{made}']").bounding_box()
+        assert spot
+        page.touchscreen.tap(spot["x"] + spot["width"] / 2, spot["y"] + spot["height"] / 2)
+        if not page.locator(".af-ed.sheet").count():
+            page.locator(".cv-top [data-action='panel']").tap()
+        sheet = page.locator(".af-ed.sheet")
+        expect(sheet.locator("[data-panel='element']")).to_be_visible()
+        cut = sheet.locator(".af-ed-row-label, .af-ed-section-title").evaluate_all(
+            "list => list.filter((label) => label.offsetParent && label.scrollWidth > label.clientWidth + 1).map((label) => `${label.textContent} ${label.scrollWidth}>${label.clientWidth}`)"
+        )
+        assert not cut and sheet.locator(".af-ed-row-label").count() >= 4, cut
+        assert sheet.locator("[data-panel='element']").evaluate("panel => panel.scrollWidth <= panel.clientWidth + 1"), "the sheet's fields scroll sideways"
+        assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
+        shot(page, f"canvas-properties-phone-{lang}-{SCHEME}")
     finally:
         context.close()
         stub.close()

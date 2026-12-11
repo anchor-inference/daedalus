@@ -56,6 +56,9 @@ WORDS = {
         "grid": "Grid", "flex": "Flex", "column": "Down", "columns": "Columns", "gap": "Gap between items", "padding": "Padding", "padding_link": "One padding for all sides",
         "padding_top": "Padding at the top", "width_mode": "How the width is set", "fill_size": "Fill", "hug_size": "Hug", "shadow_add": "Add a shadow", "shadow_blur": "Shadow blur", "pick_fill": "Pick: Fill",
         "place_middle": "Middle, centre", "tracks": "Column tracks as written", "retry": "Not saved. Press to save again",
+        "layout": "Layout", "min_width": "Minimum width", "opacity": "Opacity, percent", "opacity_slider": "Opacity, by dragging", "dashed": "Dashed", "none": "None",
+        "border_width": "Border width", "link": "Where a press on it leads: an address or another artboard's file", "class": "The class attribute",
+        "attribute": "A new attribute, written as name and value", "value_of": "Value of data-step", "remove_attr": "Remove data-step", "no_fill": "None",
     },
     "ru": {
         "select": "Выбирать элементы для правки", "view": "Рука: двигать холст и пробовать страницы", "comment": "Комментировать", "undo": "Отменить", "redo": "Вернуть",
@@ -63,8 +66,11 @@ WORDS = {
         "hide": "Скрыть элемент", "show": "Показать элемент", "save_default": "Сохранить как исходные", "merged": "Ваши правки перенесены",
         "accent": "Accent", "width": "Ширина", "duplicate": "Дублировать", "fit": "Показать всё",
         "grid": "Сетка", "flex": "Ряд", "column": "В столбец", "columns": "Число колонок", "gap": "Зазор между элементами", "padding": "Внутренние поля", "padding_link": "Одно поле для всех сторон",
-        "padding_top": "Поле сверху", "width_mode": "Как задана ширина", "fill_size": "Заполнить", "hug_size": "По содержимому", "shadow_add": "Добавить тень", "shadow_blur": "Размытие тени", "pick_fill": "Выбрать: Заливка",
+        "padding_top": "Поле сверху", "width_mode": "Как задана ширина", "fill_size": "Заполнить", "hug_size": "По контенту", "shadow_add": "Добавить тень", "shadow_blur": "Размытие тени", "pick_fill": "Выбрать: Заливка",
         "place_middle": "Посередине, по центру", "tracks": "Дорожки колонок, как записаны", "retry": "Не сохранено. Нажмите, чтобы сохранить ещё раз",
+        "layout": "Раскладка", "min_width": "Минимальная ширина", "opacity": "Непрозрачность, проценты", "opacity_slider": "Непрозрачность, ползунок", "dashed": "Штрихи", "none": "Нет",
+        "border_width": "Толщина рамки", "link": "Куда ведёт нажатие: адрес или файл другого артборда", "class": "Атрибут class",
+        "attribute": "Новый атрибут: имя и значение", "value_of": "Значение data-step", "remove_attr": "Убрать data-step", "no_fill": "Нет",
     },
 }
 
@@ -180,17 +186,23 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         panel = page.locator(".af-ed")
         assert panel.count() == 0
         before = page.locator(".af-board[data-board='Cart.html']").bounding_box()
+        alone = page.locator(".af-canvas").bounding_box()
 
         # A press in the page chooses the element under it; nothing of the page's own happens.
         cart.locator("html").evaluate("() => { window.__same = 1; }")
         src = page.locator(CART_FRAME).get_attribute("src")
         press(page, "h1")
         expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
-        # The panel is a card over the canvas's right edge, under the top row: opening it moved nothing.
+        # The panel stands at the right edge, under the top row, and the plane ends where it begins:
+        # nothing on the canvas is under the panel. What was pressed was in sight and stays put.
         canvas_box, panel_box, top_box = page.locator(".af-canvas").bounding_box(), panel.bounding_box(), page.locator(".cv-top").bounding_box()
-        assert canvas_box and panel_box and top_box
-        assert panel_box["x"] > canvas_box["x"] + canvas_box["width"] / 2 and panel_box["x"] + panel_box["width"] <= canvas_box["x"] + canvas_box["width"], (canvas_box, panel_box)
-        assert panel_box["y"] >= top_box["y"] + top_box["height"] and panel_box["y"] + panel_box["height"] <= canvas_box["y"] + canvas_box["height"], (top_box, panel_box)
+        assert alone and canvas_box and panel_box and top_box
+        assert canvas_box["x"] + canvas_box["width"] <= panel_box["x"] + 0.5, (canvas_box, panel_box)
+        assert canvas_box["width"] < alone["width"] - panel_box["width"] + 0.5, (alone, canvas_box, panel_box)
+        assert panel_box["x"] + panel_box["width"] <= page.viewport_size["width"], panel_box
+        assert panel_box["y"] >= top_box["y"] + top_box["height"] - 0.5 and panel_box["y"] + panel_box["height"] <= page.viewport_size["height"], (top_box, panel_box)
+        tools_box = page.locator(".cv-toolbar").bounding_box()
+        assert tools_box and abs(tools_box["x"] + tools_box["width"] / 2 - (canvas_box["x"] + canvas_box["width"] / 2)) <= 1, (tools_box, canvas_box)
         assert page.locator(".af-board[data-board='Cart.html']").bounding_box() == before, "opening the panel moved the canvas"
         expect(page.locator(".af-board.selected")).to_have_attribute("data-board", "Cart.html")
         expect(page.locator(".af-board.dim")).to_have_count(3)
@@ -487,7 +499,8 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         expect(panel.locator(".af-ed-tag")).to_have_text("section")
         page.keyboard.press("Escape")
         expect(panel.locator(".af-ed-tag")).to_have_text("main")
-        expect(panel.get_by_role("radio", name=words["grid"], exact=True)).to_have_attribute("aria-checked", "true")
+        layout = panel.locator(".dropdown-btn[aria-label^='" + words["layout"] + "']")
+        expect(layout).to_contain_text(words["grid"])
         columns = panel.get_by_role("textbox", name=words["columns"], exact=True)
         expect(columns).to_have_value("2")
         expect(panel.get_by_role("textbox", name=words["tracks"], exact=True)).to_have_value("1fr 360px")
@@ -502,7 +515,8 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         expect(columns).to_have_value("3")
         assert "grid-template-columns:repeat(3, minmax(0, 1fr))" in style_of("main"), style_of("main")
         # Flex: the direction and the gap are the element's own.
-        panel.get_by_role("radio", name=words["flex"], exact=True).click()
+        layout.click()
+        page.get_by_role("option", name=words["flex"], exact=True).click()
         expect(cart.locator("main")).to_have_css("display", "flex")
         panel.get_by_role("radio", name=words["column"], exact=True).click()
         expect(cart.locator("main")).to_have_css("flex-direction", "column")
@@ -580,6 +594,8 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
         page.keyboard.press("Escape")
         expect(plane).to_have_count(0)
 
+        more_sections(page, panel, stub, words, style_of)
+
         # Everything above is in the version the host has, as inline styles.
         text = live_text(stub)
         for piece in ("grid-template-columns:repeat(3, minmax(0, 1fr))", "flex-direction:column", "gap:1.5rem", "padding:8px 32px 32px 32px", "box-shadow:0 4px 20px rgba(0, 0, 0, 0.2)"):
@@ -587,6 +603,125 @@ def controls(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-
     finally:
         context.close()
         stub.close()
+
+
+def uncut(panel, where: str) -> None:  # type: ignore[no-untyped-def]
+    """No name of a field is cut short: each is as wide as its words, in the language on show."""
+    cut = panel.locator(".af-ed-row-label, .af-ed-section-title").evaluate_all(
+        "list => list.filter((label) => label.offsetParent && label.scrollWidth > label.clientWidth + 1).map((label) => `${label.textContent} ${label.scrollWidth}>${label.clientWidth}`)"
+    )
+    assert not cut, (where, cut)
+    assert panel.locator(".af-ed-row-label").count() >= 6, where
+
+
+def more_sections(page: Page, panel, stub: ArtifactStub, words: dict[str, str], style_of) -> None:  # type: ignore[no-untyped-def]
+    """The sections the panel has besides size, layout and fill: the fields behind a section's plus,
+    opacity by its slider, the border drawn as its line, a link, one element as a file, and the
+    element's own attributes."""
+    cart = page.frame_locator(CART_FRAME)
+    press(page, "h1")
+    expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
+    uncut(panel, "an element's properties")
+
+    # The least and the most a size may be are behind the section's plus, and shut again by it.
+    size = panel.locator("[data-section='size']")
+    least = panel.get_by_role("textbox", name=words["min_width"], exact=True)
+    expect(least).to_have_count(0)
+    size.locator("[data-more]").click()
+    least.fill("240")
+    least.press("Enter")
+    assert "min-width:240px" in style_of("h1"), style_of("h1")
+    uncut(panel, "the size section with its extra rows")
+
+    # Opacity: a number, and a slider that writes the same property.
+    opacity = panel.get_by_role("textbox", name=words["opacity"], exact=True)
+    expect(opacity).to_have_value("100")
+    opacity.fill("40")
+    opacity.press("Enter")
+    assert "opacity:0.4" in style_of("h1"), style_of("h1")
+    slider = panel.get_by_role("slider", name=words["opacity_slider"], exact=True)
+    expect(slider).to_have_value("40")
+    slider.focus()
+    slider.press("ArrowRight")
+    expect(opacity).to_have_value("41")
+    expect(cart.locator("h1")).to_have_css("opacity", "0.41")
+
+    # A fill there is none of says so in words.
+    expect(panel.get_by_role("textbox", name=words["fill"], exact=True)).to_have_value(words["no_fill"])
+
+    # The border: its line is chosen by its drawing, and its width and colour come with it.
+    width = panel.get_by_role("textbox", name=words["border_width"], exact=True)
+    expect(width).to_have_count(0)
+    expect(panel.get_by_role("radio", name=words["none"], exact=True)).to_have_attribute("aria-checked", "true")
+    panel.get_by_role("radio", name=words["dashed"], exact=True).click()
+    expect(cart.locator("h1")).to_have_css("border-top-style", "dashed")
+    expect(width).to_have_value("1")
+    uncut(panel, "an element with a border")
+
+    # A link: an element that is not an anchor is wrapped in one that takes no room of its own.
+    expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+    link = panel.get_by_role("textbox", name=words["link"], exact=True)
+    expect(link).to_have_value("")
+    link.fill("Shipping.html")
+    link.press("Enter")
+    expect(cart.locator("a[href='Shipping.html'] > h1")).to_have_count(1, timeout=10000)
+    expect(cart.locator("a[href='Shipping.html']")).to_have_css("display", "contents")
+    expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+    assert '<a href="Shipping.html"' in live_text(stub), "the link is not in the version the host has"
+    # Chosen again, the heading reads its link from the anchor round it, and rewrites that one.
+    press(page, "h1")
+    expect(panel.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
+    link = panel.get_by_role("textbox", name=words["link"], exact=True)
+    expect(link).to_have_value("Shipping.html")
+    link.fill("Payment.html")
+    link.press("Enter")
+    expect(cart.locator("a[href='Payment.html'] > h1")).to_have_count(1, timeout=10000)
+    expect(cart.locator("a:has(> h1)")).to_have_count(1)
+
+    # One element as a file: the host is asked for the artboard, cut to the element's address.
+    expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+    export = panel.locator("[data-section='export']")
+    expect(export.locator("[data-export-element]")).to_have_count(0)
+    export.locator(".af-ed-section-title").click()
+    asked = len(stub.exports)
+    with page.expect_download() as download:
+        export.locator("[data-export-element='svg']").click()
+    assert download.value.suggested_filename.endswith(".svg"), download.value.suggested_filename
+    assert len(stub.exports) == asked + 1
+    sent = stub.exports[-1]
+    assert sent["format"] == "svg" and sent["paths"] == ["Cart.html"] and "scale" not in sent, sent
+    address = cart.locator("h1").evaluate(
+        "element => { const steps = []; for (let at = element; at.parentElement && at !== at.ownerDocument.body; at = at.parentElement) steps.unshift(Array.prototype.indexOf.call(at.parentElement.children, at)); return steps.join('/'); }"
+    )
+    assert sent["element"] == address, (sent, address)
+    with page.expect_download() as download:
+        export.locator("[data-export-element='png']").click()
+    assert download.value.suggested_filename.endswith(".png") and stub.exports[-1]["scale"] == 2 and stub.exports[-1]["element"] == address, stub.exports[-1]
+
+    # The element's own attributes: its class, and any other by its name.
+    advanced = panel.locator("[data-section='advanced']")
+    advanced.locator(".af-ed-section-title").click()
+    name = panel.get_by_role("textbox", name=words["class"], exact=True)
+    name.fill("title wide")
+    name.press("Enter")
+    expect(cart.locator("h1")).to_have_class("title wide")
+    added = panel.get_by_role("textbox", name=words["attribute"], exact=True)
+    added.fill('data-step="1"')
+    added.press("Enter")
+    expect(cart.locator("h1")).to_have_attribute("data-step", "1")
+    value = panel.get_by_role("textbox", name=words["value_of"], exact=True)
+    expect(value).to_have_value("1")
+    value.fill("2")
+    value.press("Enter")
+    expect(cart.locator("h1")).to_have_attribute("data-step", "2")
+    uncut(panel, "the attributes")
+    panel.get_by_role("button", name=words["remove_attr"]).click()
+    expect(cart.locator("h1")).not_to_have_attribute("data-step", "2")
+    expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+    text = live_text(stub)
+    for piece in ("min-width:240px", "opacity:0.41", 'class="title wide"', '<a href="Payment.html"'):
+        assert piece in text, piece
+    assert "data-step" not in text
 
 
 def numbering(browser, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
@@ -690,6 +825,9 @@ def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-unt
         expect(cart.locator("h1")).to_have_text("Your cart", timeout=10000)
         page.touchscreen.tap(*point(page, "h1"))
         expect(sheet.locator(".af-ed-tag")).to_have_text("h1", timeout=10000)
+        uncut(sheet, "the sheet on a phone")
+        # Nothing in the sheet is wider than the sheet: its rows of fields fit a phone's width.
+        assert sheet.locator(".af-ed-props").evaluate("list => list.scrollWidth <= list.clientWidth + 1"), "the sheet's fields scroll sideways"
         fill = sheet.get_by_role("textbox", name=words["fill"], exact=True)
         fill.fill("#ffe066")
         fill.press("Enter")
