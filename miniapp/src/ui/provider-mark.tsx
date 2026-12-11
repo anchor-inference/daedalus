@@ -14,14 +14,21 @@ const NAMES: Record<string, string> = {
 const BRANDS = new Set(["anthropic", "claude", "openai", "codex", "deepseek", "google", "gemini", "openrouter", "opencode", "zai", "zhipu", "grok", "xai"]);
 
 function family(id: string, kind?: string): string {
-  const key = id.toLowerCase().replace(/[^a-z0-9]/g, "");
+  // A native client wears its vendor's mark: Claude Code Anthropic's, Codex OpenAI's, agy Google's.
+  const bare = id.toLowerCase().replace(/^native-/, "");
+  if (bare === "agy") return "google";
+  const key = bare.replace(/[^a-z0-9]/g, "");
   const known = Object.keys(NAMES).find((name) => key === name || key.startsWith(name));
   return known ?? (kind && kind !== "openai" ? kind : "endpoint");
 }
 
 /** Anthropic is reached two ways, and both were called plain "Anthropic": the picker listed two rows of
  *  one name, one the `claude` subscription login and one the `anthropic` key. They say which they are. */
-const WORDED: Record<string, string> = { claude: "provider.name.claude", anthropic: "provider.name.anthropic" };
+const WORDED: Record<string, string> = {
+  claude: "provider.name.claude", anthropic: "provider.name.anthropic",
+  // A vendor's own client is a third way to one model family, and says so beside the key and the login.
+  "native-claude": "provider.name.native-claude", "native-codex": "provider.name.native-codex", "native-agy": "provider.name.native-agy",
+};
 
 export function providerName(id: string, conf?: ProviderConf): string {
   const key = id.toLowerCase();

@@ -1,0 +1,23 @@
+/* Native mode: the header's mark, the badge on a step the client ran itself, and the settings block. */
+
+/* Drawn like the BYPASS mark beside it, in the calm colour: a native chat is the recommended way, and
+   the mark is there to explain why some history actions are greyed out, not to warn. */
+.native-mark { display:inline-flex; align-items:center; gap:4px; flex:none; height:18px; padding:0 6px; border-radius:var(--radius-xs); background:color-mix(in srgb, var(--ok) 12%, transparent); color:var(--ok); font-size:var(--fs-12); font-weight:500; white-space:nowrap; }
+.chat-title-line .native-mark { margin-left:6px; }
+
+/* A step the vendor's client ran itself sits beside the ones Daedalus ran, so it says whose it was. */
+.act-cli { flex:none; padding:0 5px; border-radius:var(--radius-xs); background:var(--surface-3); color:var(--fg-3); font-size:var(--fs-12); white-space:nowrap; }
+
+.native-mode { display:flex; flex-direction:column; gap:12px; margin-bottom:24px; }
+.native-state { display:inline-flex; align-items:center; }
+.native-login { display:flex; flex-direction:column; align-items:flex-start; gap:4px; min-width:0; max-width:100%; }
+.native-login-says { color:var(--fg-3); font-size:var(--fs-12); }
+.native-only { display:flex; align-items:baseline; gap:8px; }
+.native-route .segmented-label { white-space:nowrap; }
+@media (max-width: 599px) {
+  /* Two long choices do not fit side by side on a phone; one under the other they keep their words. */
+  .native-route { flex-direction:column; align-items:stretch; width:100%; }
+}
+
+/* A history action a native chat cannot take: still in its place, greyed out, its title the reason. */
+.msg-actions .iconbtn.off { opacity:.4; cursor:default; }

@@ -258,6 +258,11 @@
 .model-row-meta.fixed { flex:none; }
 .model-row-alert { flex:none; font-size:var(--fs-12); color:var(--warn); }
 .model-row-alert[data-tone="bad"] { color:var(--attention); }
+/* The route a subscription model takes: "native" through its vendor's own client, or "direct" through
+   the key proxy reusing that client's login, in the warning colour because it breaks the vendor's terms. */
+.model-row-route { flex:none; display:inline-flex; align-items:center; gap:3px; padding:1px 5px; border-radius:var(--radius-xs); font-size:var(--fs-12); white-space:nowrap; }
+.model-row-route[data-route="native"] { color:var(--ok); background:color-mix(in srgb, var(--ok) 12%, transparent); }
+.model-row-route[data-route="direct"] { color:var(--warn); background:color-mix(in srgb, var(--warn) 12%, transparent); }
 /* "Global default" is never the part that gives way: the model it names is cut instead, in its middle. */
 .model-picker .model-row.global .model-row-name { flex:none; }
 .model-picker .model-row.global .model-row-meta { justify-content:flex-end; }

@@ -57,6 +57,7 @@ import { DesktopAppCard } from "../updatedialog";
 import { SecretsCard } from "../secrets";
 import { KeyproxyCard, SearchKeys } from "../keyproxy";
 import { SubscriptionAccountsCard, useSubscriptionAccounts, type SubscriptionAccounts } from "../accounts";
+import { NativeModeCard } from "../nativemode";
 import { keepInView, revealSetting, settingTarget, clearSettingTarget } from "../settinglink";
 import { INDEX_SECTIONS, SECTION_GROUPS, fieldPath, matchFields, sectionOfAnchor, type SectionGroup } from "./settingsindex";
 import { HitBody, hitCount, moveInList, usePageKeys } from "./settingssearch";
@@ -896,7 +897,8 @@ export function SettingsScreen({ toast, section, onClose }: { toast: (t: string)
           </>
         );
       case "accounts":
-        return <SubscriptionAccountsCard toast={toast} />;
+        // The route each vendor takes comes before its accounts: it decides whether they are used at all.
+        return <><NativeModeCard toast={toast} /><SubscriptionAccountsCard toast={toast} /></>;
       case "keyproxy":
         return <KeyproxyCard toast={toast} onChanged={rereadSettings} />;
       case "free-models":

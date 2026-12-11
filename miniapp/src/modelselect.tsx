@@ -32,6 +32,7 @@ import { effortWord } from "./effortselect";
 import { SubscriptionAccount, accountName, statusOf, useSubscriptionAccounts } from "./accounts";
 import { navigate, pathFor } from "./router";
 import { allowedEfforts, inShare, roleLocked, visitPick } from "./visit";
+import { DIRECT_PROVIDERS, type NativeStatus, nativePresets, nativeProviders, nativeVendorOf, nativeWarning, routeMark, useNativeStatus } from "./native";
 
 export type ModelChoice = { clear: true } | { preset: string } | { model: string };
 
@@ -72,7 +73,25 @@ type Catalogue = {
   efforts: Record<string, EffortPlan>;
   global: string;
   globalId: string;
+  /** The vendors' own clients, for the native presets and the route each subscription takes. */
+  native: NativeStatus | null;
 };
+
+/** The settings' presets and providers with the native clients' own models added: each native provider
+ *  just before the key proxy provider of the same vendor, so the two routes to one model sit together
+ *  and the recommended one comes first. A preset the host already lists keeps the host's entry. */
+export function withNative(presets: Record<string, Preset>, providers: Record<string, ProviderConf>, native: NativeStatus | null) {
+  const extraProviders = nativeProviders(native);
+  const ordered: Record<string, ProviderConf> = {};
+  for (const [id, conf] of Object.entries(providers)) {
+    const vendor = DIRECT_PROVIDERS[id];
+    const twin = vendor ? `native-${vendor}` : "";
+    if (twin && extraProviders[twin] && !providers[twin]) ordered[twin] = extraProviders[twin];
+    ordered[id] = conf;
+  }
+  for (const [id, conf] of Object.entries(extraProviders)) if (!ordered[id]) ordered[id] = conf;
+  return { presets: { ...nativePresets(native), ...presets }, providers: ordered };
+}
 
 export type ModelSelectProps = {
   /** The model the session is set to, as the host names it. */
@@ -101,8 +120,15 @@ function isCurrent(id: string, p: Preset, model: string): boolean {
 
 export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, effort, thinking, onChooseEffort, account, anchor = null, labelMax = 22 }: ModelSelectProps) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const [cat, setCat] = useState<Catalogue | null>(null);
+  const [settingsCat, setCat] = useState<Catalogue | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  // The native clients come in their own read, never waited for: their status runs each client's own
+  // status command, and the list of every other model must not wait on that. They join when they arrive.
+  const native = useNativeStatus() ?? null;
+  const cat = useMemo(() => {
+    if (!settingsCat || !native) return settingsCat;
+    return { ...settingsCat, ...withNative(settingsCat.presets, settingsCat.providers, native), native };
+  }, [settingsCat, native]);
   useEffect(() => {
     if (!open) return;
     let gone = false;
@@ -114,7 +140,7 @@ export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, eff
         const presets = st.presets ?? {};
         const globalId = String(st.model?.preset ?? "");
         const def = presets[globalId];
-        setCat({ presets, providers: st.providers ?? {}, keys: st.provider_keys, health: st.model_health ?? {}, efforts: st.effort_levels ?? {}, globalId,
+        setCat({ presets, providers: st.providers ?? {}, keys: st.provider_keys, health: st.model_health ?? {}, efforts: st.effort_levels ?? {}, globalId, native: null,
           global: def ? def.label || `${def.provider}/${def.model}` : globalId || t("settings.heartbeat.default") });
       })
       .catch((e) => !gone && setFailed(String(e)));
@@ -187,6 +213,8 @@ type Item = {
   mark?: ReactNode;
   /** A model marked broken or slow by its last calls. */
   alert?: { word: string; tone: "bad" | "warn"; why?: string };
+  /** The route a subscription model takes: its vendor's own client, or the key proxy reusing its login. */
+  route?: { route: "native" | "direct"; word: string; title: string };
   /** A meta that keeps its width (a window) rather than giving way to the name (a provider's name). */
   fixed?: boolean;
   onPick: () => void;
@@ -284,6 +312,7 @@ function ModelPicker({ cat, failed, model, fallback, onPick, onStar, onClose, ef
         mark: mixed ? <ProviderMark id={p.provider} kind={conf?.kind} name={name} /> : undefined,
         fixed: !mixed,
         alert: healthAlert(cat.health[id]),
+        route: routeMark(p.provider, cat.native) ?? undefined,
         title: `${name} · ${p.provider}/${p.model}${p.context_window > 0 ? ` · ${t("composer.model.context", { n: num(p.context_window) })}` : ""}`,
         onPick: () => onPick({ preset: id }),
       };
@@ -359,7 +388,13 @@ function ModelPicker({ cat, failed, model, fallback, onPick, onStar, onClose, ef
   };
   const tabName = (id: string) => (id === FAVOURITES ? t("composer.model.favourites") : id === FREE ? t("composer.model.free") : providerName(id, cat?.providers[id]));
   const stateOf = (id: string) => id === FAVOURITES || id === FREE || !cat ? null : providerState(cat.providers[id], { provider_keys: cat.keys }, id);
-  const warning = (id: string) => { const state = stateOf(id); return state?.tone === "attention" ? state.word : ""; };
+  const warning = (id: string) => {
+    // A native client has no key for the key-state words to judge: what stops it is a missing install or login.
+    const vendor = nativeVendorOf(id);
+    if (vendor) return nativeWarning(cat?.native?.vendors[vendor]);
+    const state = stateOf(id);
+    return state?.tone === "attention" ? state.word : "";
+  };
   const found = items.filter((item) => !item.restore).length;
   const shownWarning = !searching ? warning(shown) : "";
   const heading = searching
@@ -489,6 +524,12 @@ function ModelPicker({ cat, failed, model, fallback, onPick, onStar, onClose, ef
                 {item.mark}
                 {item.global ? <span className="model-row-name">{item.label}</span> : <Cut className="model-row-name" text={item.label} />}
                 {item.alert && <span className="model-row-alert" data-tone={item.alert.tone} title={item.alert.why}>{item.alert.word}</span>}
+                {item.route && (
+                  <span className="model-row-route" data-route={item.route.route} title={item.route.title}>
+                    <Icon name={item.route.route === "native" ? "plug" : "alert"} size={11} />
+                    {item.route.word}
+                  </span>
+                )}
                 {item.meta && (item.global ? <Cut className="model-row-meta" text={item.meta} /> : <span className={`model-row-meta ${item.fixed ? "fixed" : ""}`}>{item.meta}</span>)}
                 {item.preset && (
                   <button type="button" tabIndex={-1} className={`model-star ${item.favourite ? "on" : ""}`} aria-pressed={item.favourite}
