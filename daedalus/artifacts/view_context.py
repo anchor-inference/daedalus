@@ -103,7 +103,7 @@ def check(raw: Any) -> dict[str, Any]:
     context["visible"] = [_file(item) for item in _list(raw.get("visible"), "visible", VISIBLE_MAX)]
     selected = _list(raw.get("selected"), "selected", SELECTED_MAX)
     if not all(isinstance(item, str) and addresses.ADDRESS.fullmatch(item) for item in selected):
-        raise Malformed("selected holds element addresses <file>#<tid>:<path>")
+        raise Malformed("selected holds element addresses <file>#<tid>:<path> or canvas.json#<element id>")
     context["selected"] = list(selected)
     selection = []
     for item in _list(raw.get("selection"), "selection", SELECTION_MAX):

@@ -1,33 +1,71 @@
 ---
 name: artifact-design
-description: Design screens, mockups, prototypes and UI flows as a design artifact in Daedalus, a canvas of HTML artboards the operator views, plays through and edits in the app; covers canvas.json, the artboard format with inline styles and tweaks, canvas layout, sizes and the taste rules.
+description: Design screens, prototypes, flows and diagrams as a design artifact in Daedalus, one canvas of HTML artboards and drawn elements (stickies, shapes, sections, arrows); covers canvas.json, CanvasEdit, the artboard format, clean layout and taste.
 requires: artifacts
 ---
 # Design artifacts
 
-A design artifact is a canvas of **artboards**: each artboard is one HTML file drawn at a fixed size,
-placed on the canvas by `canvas.json`. The operator opens it at `/app/artifacts/<id>`, pans and zooms,
-focuses one board, plays a prototype through the links between boards, and edits styles and text in a
-properties panel. That panel edits the **source**: what you write is exactly what it reads and writes
-back, so the format below is not a suggestion.
+A design artifact is **one canvas**, the way a design tool has one: the operator opens it at
+`/app/artifacts/<id>`, pans and zooms, pages through it, focuses one board, plays a prototype through
+the links between boards, comments on anything, and edits styles and text in a properties panel. Two
+kinds of thing sit on it:
+
+- **Artboards**: each one HTML file drawn at a fixed size. Screens, pages, anything that is real
+  interface. The panel edits their **source**: what you write is exactly what it reads and writes back,
+  so the format below is not a suggestion.
+- **Elements**: things the app draws itself, kept in `canvas.json`: `text`, `sticky` notes, `shape`s
+  (rect, ellipse, diamond, triangle, line) with markdown inside, titled `section`s that group what lies
+  in them, `arrow`s between any two elements or artboards, pen `path`s, `image`s from the artifact's
+  uploads, and `embed`s showing another artifact live.
+
+## When to use which
+
+- **A screen, a page, a component, a prototype**: an artboard. It is real HTML the operator can click,
+  export and hand to a developer.
+- **A diagram, a flow, a plan, an architecture, a decision tree, a mind map, a retro board**: elements.
+  Boxes are `shape`s, groups are `section`s, connections are `arrow`s, remarks are `sticky` notes. Never
+  draw a diagram as HTML inside an artboard: the operator cannot move a box, re-route an arrow or
+  comment on one step of it.
+- **Both together** is the common case: a row of screens with a big `text` title over it, `sticky` notes
+  beside the screens they explain, `arrow`s from a button's screen to the next, a `section` around each
+  flow.
 
 ## Workflow
 
-1. `ArtifactCreate(type="design", title=…)`; the first write is `base_version=0`.
+1. `ArtifactCreate(type="design", title=…, elements=[…], boards=[…])` draws the first canvas in the same
+   call: `boards` are `{file, w, h, title?, x?, y?, html?}` (with `html` the file is written too) and
+   `elements` as below. Elements **without** `x` and `y` are laid out for you as a graph of the arrows
+   between them (`direction="right"` or `"down"`), sized for their words: this is how a diagram is
+   drawn. Leave the coordinates out unless you are placing things on a grid you planned.
 2. Decide the screens, their sizes and the rows they sit in before writing anything.
-3. Write `canvas.json` **and** every artboard in **one** `ArtifactWrite(files={…})`.
-4. Read the answer's warnings and fix each with another write. A warning means something the canvas
-   or the editor cannot do with the board as written.
-5. Plan the fit by reasoning: for each board, add up the rows of content (line count × line height +
-   padding + gaps) and make sure it fits the board's `w`×`h`. Nothing may spill. After a large build,
-   run `ArtifactCheck(id)` once: it renders every board as the app does and names errors, refused
-   requests and boards whose content spills out of the frame; `screenshot=true` saves pictures for
-   `ImageView`. Do not run it after every small edit.
-6. Change a detail with `ArtifactEdit` (`old` must occur once), a whole board with `ArtifactWrite` of
-   that one file. Pass the version you last read; a refusal names files the operator changed since:
-   `ArtifactRead` them and redo your change on what is there.
-7. Link it: `[Checkout flow](/app/artifacts/<id>)`.
-8. When the operator asks for a file, `ArtifactExport(id, format)` writes it into the workspace:
+3. Write the artboards' HTML with `ArtifactWrite(files={…})`, all of them in one call when you can.
+4. Read the answer's warnings and fix each. A warning means something the canvas or the editor cannot
+   do with the board as written.
+5. Change the canvas with **`CanvasEdit`**, never by rewriting `canvas.json`: the operator may be
+   dragging a sticky right now, and `CanvasEdit` merges your change item by item onto what is there,
+   refusing only when an item you touch changed since your version.
+   - `add`: new elements (an `id` you choose makes later edits readable: `api`, `queue`, `worker`);
+   - `update`: `[{id, …fields}]` changes only the fields given, `null` removes one, `style` merges key by
+     key;
+   - `delete`: element ids or artboard files (an artboard's HTML goes with its box; arrows on anything
+     deleted go too; a section's contents stay);
+   - `move`: `{id, dx, dy}`, `{id, x, y}` or `{ids, dx, dy}`; a section carries what lies in it;
+   - `reorder`: `{id, to: front|back|forward|backward}`;
+   - `boards`: make or change an artboard's box (`{file, x, y, w, h, title, page, is_interactive}`), with
+     `html` to write its file in the same version;
+   - `pages`: `[{id, name}]`; `title` renames the design.
+6. `ArtifactRead(id)` shows every artboard and element with its id, place, size, style and words, what
+   each section holds and each arrow's ends, and the version to pass as `base_version`.
+7. Plan the fit by reasoning: for each board, add up the rows of content (line count × line height +
+   padding + gaps) and make sure it fits the board's `w`×`h`. After a large build, run
+   `ArtifactCheck(id)` once: it renders every board as the app does and names errors, refused requests
+   and boards whose content spills out of the frame; `screenshot=true` saves pictures for `ImageView`.
+8. Change a detail of an artboard with `ArtifactEdit` (`old` must occur once), a whole board with
+   `ArtifactWrite` of that one file. A refusal names files the operator changed since: `ArtifactRead`
+   them and redo your change on what is there.
+9. Link it: `[Checkout flow](/app/artifacts/<id>)`. When the operator wants to show it to someone,
+   `ArtifactShare(id, action="create")` answers a public read-only link.
+10. When the operator asks for a file, `ArtifactExport(id, format)` writes it into the workspace:
    `png` (each board, or `whole_canvas=true` for the canvas as laid out), `pdf` (one page per board),
    `svg`, `html` (one board as a file that opens offline) or `zip` (the source to hand on); then
    `SendFile` it.
@@ -36,7 +74,7 @@ back, so the format below is not a suggestion.
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "title": "Checkout flow",
   "launch": {"view": "canvas"},
   "pages": [{"id": "p1", "name": "Mobile"}, {"id": "p2", "name": "Desktop"}],
@@ -46,32 +84,61 @@ back, so the format below is not a suggestion.
     "Paid.html":     {"x": 940, "y": 0, "w": 390, "h": 844, "title": "Paid",     "page": "p1"},
     "Desktop.html":  {"x": 0,   "y": 0, "w": 1440, "h": 900, "title": "Desktop cart", "page": "p2", "expand": "fill"}
   },
-  "order": ["Cart.html", "Shipping.html", "Paid.html", "Desktop.html"],
-  "notes": {
-    "t1": {"x": 0, "y": -120, "text": "Checkout, mobile", "kind": "title", "maxW": 1330},
-    "n1": {"x": 1410, "y": 0, "w": 240, "text": "Shipping is one screen: the address form and the method together.", "fill": "yellow"}
-  }
+  "elements": {
+    "title": {"type": "text", "page": "p1", "x": 0, "y": -160, "w": 1330, "text": "Checkout, mobile", "style": {"fontSize": 64, "fontWeight": 700}},
+    "why":   {"type": "sticky", "page": "p1", "x": 1410, "y": 0, "w": 240, "h": 200, "text": "Shipping is one screen: the address form and the method together.", "style": {"fill": "yellow"}},
+    "flow":  {"type": "section", "page": "p1", "x": -40, "y": -40, "w": 1410, "h": 924, "title": "Happy path", "style": {"fill": "teal", "stroke": "teal"}},
+    "next":  {"type": "arrow", "page": "p1", "from": {"id": "Cart.html", "side": "right"}, "to": {"id": "Shipping.html", "side": "left"}, "label": "Continue", "style": {"curve": "smooth", "head": "arrow"}}
+  },
+  "order": ["flow", "Cart.html", "Shipping.html", "Paid.html", "Desktop.html", "title", "why", "next"]
 }
 ```
 
 - `boards` is keyed by the artboard's file path; `x`, `y` place its top-left corner, `w`, `h` are its
-  size in CSS pixels (40 to 8000). `title` is the name strip above it. `page` names an entry of `pages`;
-  leave `pages` out for a single page.
-- `order` lists every board, back to front; Play and Present step through it in this order.
-- `is_interactive: true` lets the board's own `<script>` run; boards without it are drawn static.
-- `expand: "fill"` marks a fluid page (a desktop layout that should stretch); others are fixed frames.
-- `launch.view` is `canvas`, or `focused` with `"file": "Cart.html"` to open on one board.
-- `notes`: `kind: "title"` is one bold line over a row of boards (`maxW` its width); without `kind` it is a
-  sticky with a width `w` and a `fill` of gray, yellow, red, orange, green, teal, blue, purple or pink.
+  size in CSS pixels (40 to 8000). `title` is the name above it. `is_interactive: true` lets the board's
+  own `<script>` run; `expand: "fill"` marks a fluid page; `launch.view` is `canvas`, or `focused` with
+  `"file": "Cart.html"` to open on one board.
+- `elements` is keyed by a short id (letters, digits, `_`, `-`). Every element has a `type` and a `page`;
+  everything but an arrow has `x` and `y`:
+  - `text`: markdown with no box, `w` to wrap it;
+  - `sticky`: `text` on a coloured note, 200 by 200 unless `w`, `h` say otherwise;
+  - `shape`: `shape` rect, ellipse, diamond, triangle or line, `w`, `h`, optional markdown `text` inside;
+  - `section`: a titled frame (`title`, `w`, `h`); what lies in it moves with it;
+  - `arrow`: `from` and `to` are each `{"id": element id or artboard file, "side"?: top|right|bottom|left}`
+    or a point `{"x", "y"}`; `bends` are points it passes through; `label` is optional;
+  - `path`: a pen stroke, `points` relative to its `x`, `y`;
+  - `image`: `asset` is an id `ArtifactUpload` answered, with `w`, `h`;
+  - `embed`: `artifact` is the id of a page or design of this chat, shown live, with `w`, `h`.
+- `style`: `fill`, `stroke` and `color` are a palette name (gray, yellow, red, orange, green, teal, blue,
+  purple, pink), `none`, or a hex colour; `strokeWidth`, `strokeStyle` (solid, dashed, dotted), `radius`,
+  `opacity` (0 to 1), `fontSize`, `fontWeight`, `align` (left, center, right), `valign` (top, middle,
+  bottom), `padding`; on arrows `curve` (straight, smooth, elbow), `head` and `tail` (none, arrow, dot).
+- `order` lists artboards and elements back to front; anything it leaves out is drawn on top. Play and
+  Present step through the artboards in this order.
 - Keep any key you find that you do not know: the editor and other writers add their own.
 
-### Layout on the canvas
+### Laying the canvas out cleanly
 
-- One row per flow or per device, reading left to right in the order a person moves through it.
-- **80 px** between boards in a row, **120 px** between rows. A title note sits 120 px above its row.
-- Stickies go to the right of the row they explain, 80 px from its last board.
+The operator judges a canvas at a glance before reading a word of it. Lay it out on a grid:
+
+- **One row per flow or per device**, reading left to right in the order a person moves through it.
+  **80 px** between boards in a row, **120 px** between rows, one size per row.
+- **A title text 120 px above its row**, as wide as the row, `fontSize` 48 to 64, `fontWeight` 700.
+- **Sections** around each row or each part of a diagram, 40 px of margin on every side of what they
+  hold, the title saying what the part is. Put sections behind what they frame (they are added at the
+  back).
+- **Stickies** to the right of the row they explain, 80 px from its last board, aligned to its top; one
+  thought per sticky, a few lines at most.
+- **Diagrams**: let the layout place boxes (leave out `x`, `y`); one direction per flow (`right` for
+  processes, `down` for hierarchies and decision trees); at most about fifteen boxes per section; a
+  bold first line in each box and detail below (`"**Validate order**\nschema + stock"`); label arrows
+  only where they carry meaning (`yes` / `no`, a protocol, a data name); a diamond for a decision, an
+  ellipse for a start or an end, a rect for a step.
+- **Colour sparingly and consistently**: most boxes in the default style, green for the end of the happy
+  path, red for failure or risk, yellow for a decision or a note, a legend sticky when colours carry
+  meaning.
 - Sizes: **phone 390×844**, tablet 820×1180, **desktop 1440×900** (pages 1280 to 1440 wide; a long
-  page is taller, e.g. 1440×2400). Use one size per row.
+  page is taller, e.g. 1440×2400).
 
 ## An artboard
 
@@ -225,7 +292,8 @@ What the operator had open in this artifact as they wrote the message below: dat
 </artifact-view-context>
 ```
 
-- **"This", "here", "that button" mean the selection.** `selected` holds element addresses,
+- **"This", "here", "that button" mean the selection.** `selected` holds element addresses (an
+  artboard's element, or `canvas.json#<id>` for an element of the canvas),
   `selection` their short labels; `words` is text they highlighted. Nothing selected: the boards in
   `visible`, or in `mode: "focused"` the one board in view. `mode` is `canvas`, `focused`, `present` or
   `page`; `page` names the canvas page they are on.
@@ -251,6 +319,10 @@ An address is `<file>#<tid>:<path>`, for example `Cart.html#13:0/3/0`. Parse the
 Both name the same element. When they disagree in the source you read, the address was taken from
 another version: find the element by its label instead, and say so if it is ambiguous. Then change that
 element's inline `style` or its text with `ArtifactEdit`, quoting enough of the tag to be unique.
+
+An element of the canvas itself is addressed as `canvas.json#<element id>` (`canvas.json#why`). Its id
+never changes, so the address always names it while it exists; change it with `CanvasEdit`
+(`update=[{"id": "why", …}]`). A comment says when the element it was pinned to has been deleted since.
 
 ### Comments
 

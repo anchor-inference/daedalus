@@ -488,13 +488,7 @@ async def test_the_apps_own_build_draws_the_canvas(door: SessionManager) -> None
         text = json.dumps(index, ensure_ascii=False)
         for old, new in renamed.items():
             text = text.replace(old, new)
-        # Stamped the way this tree's type rules take a canvas, as `canvas_json` does for the others;
-        # rules that let `order` name artboards only get the board without its stacking order.
-        index = {key: value for key, value in json.loads(text).items() if key != "v"}
-        try:
-            stored = canvas_json(index)
-        except AssertionError:
-            stored = canvas_json({key: value for key, value in index.items() if key != "order"})
+        stored = json.dumps(json.loads(text), ensure_ascii=False).encode()
         await store.publish_files(board["id"], 0, {"canvas.json": stored}, author="agent")
         for kind, theme in (("png", "dark"), ("png", "light"), ("pdf", "dark")):
             out = await exporter.export(board["id"], artifact_export.Request(kind, whole_canvas=True, scale=1, theme=theme))

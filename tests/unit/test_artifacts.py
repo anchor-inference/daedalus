@@ -98,7 +98,7 @@ async def test_two_writers_on_different_files_both_land_and_the_same_file_is_ref
         await store.publish_files(made["id"], 9, {"x.txt": b""}, author="agent")
 
     changed = [payload for name, payload, _ in published.events if name == "artifact.changed" and payload["change"] == "updated"]
-    assert changed[0] == {"id": made["id"], "version": 1, "author": "agent", "paths": ["index.html", "style.css"], "change": "updated", "scope": "chat", "scope_id": "c1"}
+    assert changed[0] == {"id": made["id"], "version": 1, "author": "agent", "paths": ["index.html", "style.css"], "change": "updated", "scope": "chat", "scope_id": "c1", "shared": False}
     assert [payload["author"] for payload in changed] == ["agent", "operator", "agent", "operator"]
 
 
@@ -219,13 +219,14 @@ def test_the_design_skills_own_example_passes_every_rule_without_a_warning() -> 
 
 @pytest.mark.parametrize(("index", "words"), [
     ([], "JSON object"),
-    ({"boards": {"A.html": {"x": 0, "y": 0, "w": 20, "h": 100}}}, "40 to 8000"),
-    ({"boards": {"A.png": {"x": 0, "y": 0, "w": 100, "h": 100}}}, ".html"),
-    ({"boards": {"A.html": {"x": "0", "y": 0, "w": 100, "h": 100}}}, "x is a number"),
-    ({"boards": {}, "order": ["Ghost.html"]}, "order"),
-    ({"launch": {"view": "focused"}}, "launch.file"),
-    ({"notes": {"n": {"x": 0, "y": 0, "fill": "neon"}}}, "fill"),
-    ({"notes": {"n": {"x": 0}}}, "needs x and y"),
+    ({"boards": {}}, "v is 2"),
+    ({"v": 2, "boards": {"A.html": {"x": 0, "y": 0, "w": 20, "h": 100}}}, "40 to 8000"),
+    ({"v": 2, "boards": {"A.png": {"x": 0, "y": 0, "w": 100, "h": 100}}}, ".html"),
+    ({"v": 2, "boards": {"A.html": {"x": "0", "y": 0, "w": 100, "h": 100}}}, "x is a number"),
+    ({"v": 2, "boards": {}, "order": ["Ghost.html"]}, "order"),
+    ({"v": 2, "launch": {"view": "focused"}}, "launch.file"),
+    ({"v": 2, "elements": {"n": {"type": "sticky", "x": 0, "y": 0, "style": {"fill": "neon"}}}}, "fill"),
+    ({"v": 2, "elements": {"n": {"type": "sticky", "x": 0}}}, "y is a number"),
 ])
 def test_a_broken_design_index_is_refused_in_words(index: Any, words: str) -> None:
     with pytest.raises(artifact_types.TypeRuleError, match=words):
@@ -234,7 +235,7 @@ def test_a_broken_design_index_is_refused_in_words(index: Any, words: str) -> No
 
 def test_warnings_name_what_the_canvas_cannot_do() -> None:
     board = b'<html><head><script src="https://unpkg.com/x.js"></script><link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet"></head><body><iframe src="x"></iframe></body></html>'
-    index = json.dumps({"boards": {"A.html": {"x": 0, "y": 0, "w": 390, "h": 844}, "B.html": {"x": 470, "y": 0, "w": 390, "h": 844}}}).encode()
+    index = json.dumps({"v": 2, "boards": {"A.html": {"x": 0, "y": 0, "w": 390, "h": 844}, "B.html": {"x": 470, "y": 0, "w": 390, "h": 844}}}).encode()
     warnings = artifact_types.check("design", {"canvas.json", "A.html"}, {"canvas.json": index, "A.html": board})
     text = "\n".join(warnings)
     assert "B.html" in text and "support.js" in text and "<iframe>" in text and "unpkg.com" in text and "googleapis" not in text
@@ -249,14 +250,13 @@ async def test_a_broken_index_refuses_the_write_and_a_restore_skips_the_rules(db
     made = await store.create("design", "Flows", Scope("chat", "c1"))
     with pytest.raises(ArtifactError, match="canvas.json"):
         await store.publish_files(made["id"], 0, {"canvas.json": b"{not json"}, author="agent")
-    written = await store.publish_files(made["id"], 0, {"canvas.json": b'{"boards":{"A.html":{"x":0,"y":0,"w":390,"h":844}}}'}, author="agent")
+    written = await store.publish_files(made["id"], 0, {"canvas.json": b'{"v":2,"boards":{"A.html":{"x":0,"y":0,"w":390,"h":844}}}'}, author="agent")
     assert written.changed and "A.html" in written.warnings[0]
 
 
 def test_the_guide_is_the_skill_without_its_front_matter() -> None:
     guide = artifact_types.guide("design", REPO / "skills")
     assert guide.startswith("# Design artifacts") and "canvas.json" in guide and "requires:" not in guide
-    assert artifact_types.guide("whiteboard", REPO / "skills").startswith("# Whiteboard artifacts")
     assert artifact_types.guide("deck", REPO / "skills") == ""
 
 
@@ -290,7 +290,7 @@ async def test_the_routes_answer_the_shapes_the_app_builds_against(settings: Set
         made = await app_client.post("/api/artifacts", headers=HEADERS, json={"type": "page", "title": "Report", "session_id": chat})
         assert made.status_code == 200, made.text
         artifact = made.json()
-        assert set(artifact) == {"id", "type", "title", "session_id", "project_id", "version", "created_at", "updated_at", "link"}
+        assert set(artifact) == {"id", "type", "title", "session_id", "project_id", "version", "created_at", "updated_at", "link", "shared"}
         aid = artifact["id"]
         assert (await app_client.get(f"/api/artifacts?session_id={chat}", headers=HEADERS)).json()["artifacts"][0]["id"] == aid
         empty = (await app_client.get(f"/api/artifacts/{aid}", headers=HEADERS)).json()
@@ -453,7 +453,7 @@ async def test_the_agent_creates_reads_writes_and_edits_beside_the_operator(
     assert (await call(artifact_tools.artifact_create, type="page", title="x", scope="project")).is_error, "a plain chat has no project scope"
     assert (await call(artifact_tools.artifact_create, type="deck", title="x")).is_error
 
-    index = json.dumps({"boards": {"Cart.html": {"x": 0, "y": 0, "w": 390, "h": 844}}, "order": ["Cart.html"]})
+    index = json.dumps({"v": 2, "boards": {"Cart.html": {"x": 0, "y": 0, "w": 390, "h": 844}}, "order": ["Cart.html"]})
     wrote = await call(artifact_tools.artifact_write, id=aid, base_version=0, files={"canvas.json": index, "Cart.html": "<html><head></head><body><p>Cart</p></body></html>"},
                        from_workspace={"vendor/lib.js": "dist/lib.js"})
     assert not wrote.is_error, wrote.content

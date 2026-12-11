@@ -177,7 +177,7 @@ so a public service's page can use a visitor's phone pass or key cookie for anot
 plain http on a home network: it opens one service for one phone by that door only, is spent once within ten
 minutes, and has a table of its own so that it cannot be taken for a way into the app.
 
-An artifact (a page, a design's artboards, and the pages a whiteboard shows live on its cards) is agent-written
+An artifact (a page, a design's artboards, and the pages a design's canvas embeds live) is agent-written
 HTML served under `/a/` on the same door and nowhere else: on the app's origin the route does not exist, and an
 https app with no services address shows a notice instead of the page. Its address is signed with a key of its own
 (`artifact_frame_key` in the database), names the artifact, the version it shows, an expiry of twelve hours and the
@@ -185,10 +185,18 @@ app as the only page that may frame it. Every answer is sandboxed without `allow
 iframe, so the page runs with no origin, no cookie and no storage of anyone's. Its content security policy lets it
 load its own address prefix on the door (not the rest of the door, where shared services and other artifacts live),
 Google Fonts, and `data:` and `blob:` pictures, media and fonts; no other site, no frame, no worker. A file the app
-itself reads (an artifact's file for the code view, a whiteboard's picture) comes from the app's origin under a
+itself reads (an artifact's file for the code view, a picture on a canvas) comes from the app's origin under a
 sandbox policy, inert even when opened directly. What a page can still do: open a link in a new tab, which leaves
 the sandbox by design; open a WebRTC connection, which no policy governs in the browsers of today; and resolve
 names in ways a browser may still prefetch despite the page being told not to.
+
+An artifact the operator shares by link is read without a credential under `/share/<token>/` on the app's own
+host: the token (43 random characters) is the whole credential, one link is in force per artifact, and a revoked
+token answers 404 for good (sharing again mints a new one). The viewer shell there is the app's own build; the
+artifact's files, under `/share/<token>/a/`, carry the same sandboxed policy as the door's, naming that prefix as
+the only place they load from and the app's origin as the only framer, so the agent's HTML runs with an opaque
+origin beside the app: no cookie, no storage, and requests to the API that the cookie guard refuses as a
+stranger's. Nothing under `/share/` is indexed, and no referrer leaves it.
 
 **What the installation keeps on a native install.** A provider's token, the launcher's token, the keys in
 `keyproxy.env`, the Telegram bot token and API hash in the launcher's `.env`, and the state folder with the database

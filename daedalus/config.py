@@ -3622,7 +3622,7 @@ def _migrate_voice_to_companion(raw: dict[str, Any]) -> bool:
 
 
 def _migrate_canvas_to_artifacts(raw: dict[str, Any]) -> bool:
-    """The Diagrams screen became Canvas, and the canvases became whiteboard artifacts. Wherever the
+    """The Diagrams screen became Canvas, and the canvases became design artifacts. Wherever the
     operator placed ``diagrams`` or ``canvas`` in the navigation, ``artifacts`` takes its place, so the
     boards keep their spot instead of falling back to where the Artifacts screen ships (once only: the
     list keeps the first). A hidden one is simply dropped: hiding the old screen said nothing about the

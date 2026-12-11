@@ -20,7 +20,6 @@ from protocore.contracts.tools import ToolContext
 
 from daedalus.artifacts import bundle, render, serving
 from daedalus.artifacts import export as artifact_export
-from daedalus.artifacts import types as artifact_types
 from daedalus.artifacts.bundle import ExportError
 from daedalus.config import RuntimeConfig, Settings
 from daedalus.host.session_runner import SessionManager
@@ -35,19 +34,8 @@ RUNTIME = b"/*runtime*/ window.__daeCapture = 1;"
 
 
 def canvas_json(index: dict[str, Any]) -> bytes:
-    """``canvas.json`` stamped with the schema version the type rules of this tree take. An export
-    hands the canvas renderer the file as stored, whatever its version, so nothing these tests
-    claim depends on which one it is."""
-    refusals = []
-    for version in (2, 1):
-        data = json.dumps({"v": version, **index}).encode()
-        try:
-            artifact_types.check_index(data)
-        except artifact_types.TypeRuleError as exc:
-            refusals.append(str(exc))
-        else:
-            return data
-    raise AssertionError(f"not a canvas.json the type rules take: {refusals}")
+    """``canvas.json`` as it is stored: the index stamped with the schema's version."""
+    return json.dumps({"v": 2, **index}).encode()
 
 
 def _reader(files: dict[str, bytes], assets: dict[str, bytes] | None = None) -> tuple[Any, Any]:
@@ -410,7 +398,7 @@ async def _design(manager: SessionManager, session: str) -> dict[str, Any]:
     store = store_for(manager)
     made = await store.create("design", "Shop", Scope("chat", session))
     index = {"boards": {"Main.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Landing"},
-                        "Phone.html": {"x": 1360, "y": 0, "w": 390, "h": 844}}, "order": ["Main.html", "Phone.html"],
+                        "Phone.html": {"x": 1360, "y": 0, "w": 390, "h": 844}}, "order": ["Main.html", "Phone.html", "n1"],
              "elements": {"n1": {"type": "sticky", "x": 1830, "y": 0, "w": 240, "h": 160, "text": "Why </script> ёж"}}}
     main = '<!doctype html><html><head><script src="./support.js"></script></head><body><img src="_blob/ASSET"><a href="Phone.html">p</a></body></html>'
     asset = await store.add_asset(made["id"], b"\x89PNG", "logo.png")

@@ -66,7 +66,7 @@ KINDS: dict[str, Kind] = {
     "agents": Kind("Other agents", "Starting a separate agent, talking to another agent or a peer, or reading one, reaches beyond this conversation. Its own subagents stay."),
     "projects": Kind("Projects and teams", "A project's board, brief, journal, folders, goals and team members belong to more than this conversation."),
     "messages": Kind("Messages as the operator", "Notifications, Telegram messages and reports would reach the operator's phone and contacts in their name."),
-    "later": Kind("Work that outlives the link", "Schedules and standing intents keep running after the link is revoked."),
+    "later": Kind("Work that outlives the link", "Schedules, standing intents and public links to artifacts keep working after the link is revoked."),
     "calendar": Kind("Calendar and planner", "The operator's own calendars and to-do list."),
     "accounts": Kind("Connected servers and accounts", "MCP servers carry the operator's sign-ins to mail, code hosting and other services."),
     "computer": Kind("The operator's desktop", "Seeing and driving the operator's own computer."),
@@ -95,7 +95,7 @@ GOES: dict[str, str] = {
                      # The main orchestrator's own registry.
                      "CreateProject", "Files", "Progress", "Cancel"), "projects"),
     **dict.fromkeys(("Notify", "SendFile", "ProjectReport"), "messages"),
-    **dict.fromkeys(("ScheduleCreate", "ScheduleDelete", "ScheduleList", "IntentCreate", "IntentDelete", "IntentList"), "later"),
+    **dict.fromkeys(("ScheduleCreate", "ScheduleDelete", "ScheduleList", "IntentCreate", "IntentDelete", "IntentList", "ArtifactShare"), "later"),
     **dict.fromkeys(("CalendarBlockPatch", "CalendarBulkCreate", "CalendarCreate", "CalendarDelete", "CalendarEventHistory",
                      "CalendarEvents", "CalendarFindTime", "CalendarGroupCreate", "CalendarGroupDelete", "CalendarGroupDuplicate",
                      "CalendarGroupShift", "CalendarGroupUpdate", "CalendarList", "CalendarTypeDelete", "CalendarTypeList",
@@ -133,10 +133,10 @@ STAYS: frozenset[str] = frozenset({
     # back: a shared conversation that can build a thing but not run it is of little use to the person it
     # was shared with.
     "ServiceStart", "ServiceList", "ServiceLogs", "ServiceStop",
-    # Artifacts (pages, designs, whiteboards) are the chat's and its project's, and the person the chat is
+    # Artifacts (pages and designs) are the chat's and its project's, and the person the chat is
     # shared with works on them as the operator's agent does, for the same reason.
     "ArtifactCreate", "ArtifactEdit", "ArtifactList", "ArtifactRead", "ArtifactUpload", "ArtifactWrite", "ArtifactCheck", "ArtifactExport",
-    "ArtifactComments", "ArtifactCommentReply", "WhiteboardEdit",
+    "ArtifactComments", "ArtifactCommentReply", "CanvasEdit",
     # Reading a skill and replaying a recorded browser task change nothing of the installation's.
     "Skill", "BrowserReplay",
     "AskUser", "SideQuestion", "DropSideQuestion", "WithdrawQuestions", "Decide", "StaySilent",

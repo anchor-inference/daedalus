@@ -267,7 +267,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
 
     @api.get("/api/artifacts/{artifact_id}/assets/{asset_id}")
     async def artifact_asset_bytes(artifact_id: str, asset_id: str, _: dict[str, Any] = Depends(auth)) -> Response:
-        """An asset from the app's origin, for the app's own drawing (a picture on a whiteboard) and a
+        """An asset from the app's origin, for the app's own drawing (a picture on a canvas) and a
         download. Inert like a file read here: an SVG opened by itself runs nothing."""
         if await store().get(artifact_id) is None:
             raise HTTPException(404, "no such artifact")
