@@ -178,6 +178,11 @@ class Application:
         # A chat put on a native client's model the configuration does not list yet writes its preset,
         # and the file is this object's to save.
         self.manager.native.save_config = self.save_config
+        # Before any chat runs: one left on a direct route the proxy now refuses would fail at once.
+        try:
+            await self.manager.native.take_over_direct_chats()
+        except Exception:  # noqa: BLE001 — a failed move leaves the chats as they were, which is no reason not to start
+            logger.exception("could not move the chats on the direct routes onto the native clients")
         await self.manager.start()
         self.search.manager = self.manager
         # The agent's ChatSearch asks the same service the app's search box does, so it ranks with

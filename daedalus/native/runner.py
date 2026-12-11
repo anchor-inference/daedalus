@@ -35,6 +35,8 @@ from protocore.contracts.types import IMAGE_REFS_METADATA_KEY, Message, MessageR
 from daedalus.config import (
     NATIVE_MODEL_SEEDS,
     NATIVE_PROVIDERS,
+    is_keyproxy_url,
+    keyproxy_base,
     native_preset_entry,
     native_provider_entry,
     native_vendor,
@@ -205,6 +207,40 @@ def executable(vendor: str, settings: Any) -> str | None:
     return str(max(candidates, key=_version_key)) if candidates else None
 
 
+DIRECT_ROUTES = {"claude": "/claude", "codex": "/codex"}
+"""The paths the key proxy serves a vendor's subscription on, which it refuses while the vendor is native."""
+
+
+def direct_route_vendor(base_url: str) -> str:
+    """The vendor whose direct route at the key proxy ``base_url`` is, "" for any other address."""
+    if not is_keyproxy_url(base_url):
+        return ""
+    path = base_url[len(keyproxy_base()):].rstrip("/")
+    return next((vendor for vendor, route in DIRECT_ROUTES.items() if path == route or path.startswith(route + "/")), "")
+
+
+def _helper_references(raw: dict[str, Any], presets: set[str]) -> list[tuple[Any, str]]:
+    """Every place outside the preset and provider tables and the default model that names one of
+    ``presets``: a ``*_preset`` setting, or a fallback ``chain`` holding one."""
+    found: list[tuple[Any, str]] = []
+
+    def walk(node: Any, top: bool) -> None:
+        if not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            if top and key in ("presets", "providers"):
+                continue
+            if isinstance(value, dict):
+                walk(value, False)
+            elif key.endswith("_preset") and value in presets:
+                found.append((node, key))
+            elif key == "chain" and isinstance(value, list) and any(item in presets for item in value):
+                found.append((node, key))
+
+    walk(raw, True)
+    return found
+
+
 def default_adapter(vendor: Vendor, settings: Any) -> NativeAdapter:
     """The real adapter for ``vendor``, around the operator's installed client."""
     path = executable(vendor, settings)
@@ -314,6 +350,62 @@ class NativeRuns:
         raw.setdefault("presets", {})[preset_id] = native_preset_entry(provider_id, vendor, model, label)
         await self.save_config(type(manager.config).model_validate(raw))
         return preset_id in manager.config.presets
+
+    async def take_over_direct_chats(self) -> dict[str, str]:
+        """Move what still runs on a vendor's direct route at the key proxy onto its own client.
+
+        With a vendor native, the proxy answers its direct route with a refusal, so a chat left on a
+        ``claude.*`` or ``codex.*`` preset would fail on its next message. Each such chat is put on
+        the native preset of the same model, written here if the configuration lacks it, and so is
+        the default model. A helper (the action review, the memory synthesis, the vision model) cannot
+        run on a client's agent loop at all, so one on a direct-route preset is moved to the default
+        model, as long as that is an ordinary one, and a chat's own vision choice is cleared to the
+        default. Run at every start: once nothing is left on a direct route it changes nothing, and
+        a vendor the operator put back on the direct route is left alone. Returns the presets moved.
+        """
+        manager = self.manager
+        config = manager.config
+        modes = await self.modes()
+        providers = {vendor: provider_id for provider_id, vendor in NATIVE_PROVIDERS.items()}
+        moved: dict[str, str] = {}
+        for preset_id, preset in config.presets.items():
+            provider = config.providers.get(preset.provider)
+            vendor = direct_route_vendor(str(provider.base_url or "")) if provider is not None else ""
+            if vendor and modes.get(vendor) == "native" and preset.model:
+                moved[preset_id] = preset_id_for(providers[vendor], preset.model)
+        if not moved:
+            return {}
+        marks = ",".join("?" * len(moved))
+        chats = await manager.db.fetchall(f"SELECT session_id, preset FROM live_control WHERE preset IN ({marks})", tuple(moved))
+        raw = config.model_dump(mode="json")
+        default = str(raw.get("model", {}).get("preset") or "")
+        helpers = _helper_references(raw, set(moved))
+        if not chats and default not in moved and not helpers:
+            return {}
+        used = {str(row["preset"]) for row in chats} | ({default} if default in moved else set())
+        for old in sorted(used):
+            new, vendor = moved[old], NATIVE_PROVIDERS[moved[old].partition(".")[0]]
+            raw.setdefault("providers", {}).setdefault(new.partition(".")[0], native_provider_entry(vendor))
+            if new not in raw.setdefault("presets", {}):
+                model = config.presets[old].model
+                label = next((lab for m, lab, _window in NATIVE_MODEL_SEEDS[vendor] if m == model), config.presets[old].label or model)
+                raw["presets"][new] = native_preset_entry(new.partition(".")[0], vendor, model, label)
+        if default in moved:
+            raw["model"]["preset"] = moved[default]
+        fallback = raw["model"]["preset"]
+        for container, key in helpers:
+            if isinstance(container[key], list):
+                container[key] = [item for item in container[key] if item not in moved]
+            elif fallback not in moved.values():
+                container[key] = fallback
+        if self.save_config is None:
+            return {}
+        await self.save_config(type(config).model_validate(raw))
+        for row in chats:
+            await manager.db.execute("UPDATE live_control SET preset = ? WHERE session_id = ?", (moved[str(row["preset"])], str(row["session_id"])))
+        await manager.db.execute(f"UPDATE live_control SET vision_preset = NULL WHERE vision_preset IN ({marks})", tuple(moved))
+        logger.info("moved %d chats and %d helper settings off the direct routes onto the native clients", len(chats), len(helpers))
+        return {old: moved[old] for old in used}
 
     # -- the operator's choice per vendor -----------------------------------------------------------
 
