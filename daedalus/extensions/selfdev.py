@@ -109,12 +109,13 @@ class ProposalRefused(GitError):
 
 
 # The modules a process may start in, written here rather than read from the tree being audited.
-# These three are the boot set: "python -m daedalus", the app object the supervisor loads, and the
-# benchmark harbor. A new entry point is not a new process start — it is a module reached from one
+# These four are the boot set: "python -m daedalus", the app object the supervisor loads, the
+# benchmark harbor, and "python -m daedalus.native.mcp_stdio", the process a native client starts to
+# reach Daedalus's tools. A new entry point is not a new process start — it is a module reached from one
 # of these — so widening this tuple is a deliberate change to the gate itself, not something a
 # proposed tree can do to itself. ``test_the_gate_carries_its_own_boot_set`` holds the two lists
 # together so drift is a failing test rather than a quiet widening.
-SELF_NAMABLE = ("daedalus.__main__", "daedalus.app", "daedalus.bench.harbor")
+SELF_NAMABLE = ("daedalus.__main__", "daedalus.app", "daedalus.bench.harbor", "daedalus.native.mcp_stdio")
 
 
 def relevance_gate(root: Path, changed_files: list[str], execution_path: str | None) -> None:

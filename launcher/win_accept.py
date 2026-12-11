@@ -83,7 +83,7 @@ def install() -> None:
     """Wrap the proactor's accept once per process; nothing to do off Windows."""
     if sys.platform != "win32":
         return
-    from asyncio import windows_events
+    from asyncio import windows_events  # Lazy: the module exists only on Windows
 
     proactor: Any = windows_events.IocpProactor
     if not getattr(proactor.accept, "keeps_listening", False):

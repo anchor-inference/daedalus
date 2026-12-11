@@ -36,9 +36,10 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 PACKAGE = "daedalus"
-ENTRY_POINTS = ("daedalus.__main__", "daedalus.app", "daedalus.bench.harbor")
-"""Where a process starts: the CLI, the application, and the Harbor benchmark adapter (loaded by
-``harbor run -a daedalus.bench.harbor:DaedalusAgent``); everything else is reached from them."""
+ENTRY_POINTS = ("daedalus.__main__", "daedalus.app", "daedalus.bench.harbor", "daedalus.native.mcp_stdio")
+"""Where a process starts: the CLI, the application, the Harbor benchmark adapter (loaded by
+``harbor run -a daedalus.bench.harbor:DaedalusAgent``), and the MCP server a native client starts with
+``python -m daedalus.native.mcp_stdio`` to reach Daedalus's tools; everything else is reached from them."""
 
 DISCOVERED_PACKAGES = ("daedalus.tools",)
 """Packages whose submodules are loaded by ``pkgutil`` discovery: every module directly inside them is

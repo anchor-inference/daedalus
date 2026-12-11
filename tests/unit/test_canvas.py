@@ -446,9 +446,12 @@ def _old_database(path: Path, site: Path) -> dict[str, Any]:
     return {"picture": picture}
 
 
-async def _open_at(path: Path, monkeypatch: pytest.MonkeyPatch, short: int) -> None:
+async def _open_at(path: Path, monkeypatch: pytest.MonkeyPatch, step: Any) -> None:
+    """Open a database migrated up to, and not including, the migration whose Python step is ``step``.
+    Found by its step rather than counted from the end, which every later migration would shift."""
     migrations = schema.MIGRATIONS
-    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:-short])
+    index = next(i for i, migration in enumerate(migrations) if getattr(migration, "step", None) is step)
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:index])
     db = Database(path)
     await db.open()
     await db.close()
@@ -463,7 +466,7 @@ async def test_the_migration_turns_every_canvas_into_a_design_and_drops_the_tabl
     (site / "img" / "a.png").write_bytes(b"\x89PNG")
     (site / ".secret").write_text("never")
     (site / "имя.txt").write_text("a name an artifact cannot hold")
-    await _open_at(path, monkeypatch, 2)
+    await _open_at(path, monkeypatch, canvas_migration.canvases_to_designs)
     made = _old_database(path, site)
 
     db = Database(path)
@@ -544,7 +547,7 @@ def _whiteboards_at_197(path: Path) -> dict[str, Any]:
 
 async def test_the_migration_turns_every_whiteboard_into_a_design_version_by_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "at197.sqlite"
-    await _open_at(path, monkeypatch, 1)
+    await _open_at(path, monkeypatch, canvas_migration.boards_to_canvases)
     left = _whiteboards_at_197(path)
     db = Database(path)
     await db.open()
