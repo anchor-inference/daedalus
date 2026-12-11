@@ -68,6 +68,9 @@ class TunnelAddress:
         view = await self.read()
         self.own_pids = frozenset(pid for pid in view.get("pids") or () if isinstance(pid, int) and pid > 1)
         await self.publish(view)
+        remote = self.app.extensions.get("remote_access")
+        if remote is not None and view.get("available"):
+            await remote.follow(view)
         return view
 
     async def publish(self, view: dict[str, Any]) -> None:

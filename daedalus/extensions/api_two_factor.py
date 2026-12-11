@@ -210,6 +210,10 @@ def register(
         """Off, with a current code or a recovery code: a signed-in browser alone is not enough."""
         await gate.checked(body.code)
         await gate.store.disable()
+        # Remote access stands on the code: without two-factor the password alone would be the way in.
+        remote = app.extensions.get("remote_access")
+        if remote is not None:
+            await remote.store.change(enabled=False)
         return await status()
 
     @api.post("/api/auth/totp/recovery")

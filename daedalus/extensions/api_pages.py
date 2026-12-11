@@ -229,7 +229,7 @@ def register(
     auth: Callable[..., Any],
     *,
     sign_in: Callable[[Response, Request], Awaitable[None]],
-    owner_cookie: Callable[[str | None], Awaitable[bool]],
+    owner_socket: Callable[[WebSocket], Awaitable[bool]],
     session_cookie: str,
 ) -> None:
     def store() -> PageStore:
@@ -253,7 +253,8 @@ def register(
     async def pages_sign_in(request: Request, who: dict[str, Any] = Depends(auth)) -> Response:
         """The session cookie for a browser signed in another way, so the app's frame can open a page."""
         response = JSONResponse({"ok": True})
-        if who.get("via") != "cookie":
+        # A remote session's cookie is on the whole origin already, and the window's would be ignored there.
+        if who.get("via") not in ("cookie", "remote"):
             await sign_in(response, request)
         return response
 
@@ -549,7 +550,7 @@ def register(
         if origin and urlsplit(origin).netloc != websocket.headers.get("host", ""):
             await websocket.close(code=1008)
             return
-        if not await owner_cookie(websocket.cookies.get(session_cookie)):
+        if not await owner_socket(websocket):
             await websocket.close(code=1008)
             return
         try:

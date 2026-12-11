@@ -5397,6 +5397,34 @@ CREATE TABLE IF NOT EXISTS native_modes (
 );
 """)
 
+# Remote access to the whole app, natively, through the tunnel's app front (daedalus/stores/remote_access.py).
+# ``remote_access`` is the one row of the operator's choice and the sealed password digest;
+# ``remote_sessions`` the browsers signed in from outside, by the digest of their token, so a copy of
+# the database names no session anyone could use. New tables only.
+MIGRATIONS.append("""
+CREATE TABLE IF NOT EXISTS remote_access (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    reach TEXT NOT NULL DEFAULT 'tailnet' CHECK (reach IN ('tailnet', 'public')),
+    ttl_hours REAL NOT NULL DEFAULT 12,
+    idle_hours REAL NOT NULL DEFAULT 2,
+    password_sealed BLOB,
+    password_set_at TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS remote_sessions (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS remote_sessions_live ON remote_sessions(expires_at) WHERE ended_at IS NULL;
+""")
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

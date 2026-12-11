@@ -49,9 +49,10 @@ class CookieOriginGuard:
     A WebSocket passes: each socket that takes the cookie has its own ``Origin`` check.
     """
 
-    def __init__(self, app: ASGIApp, *, cookie: str, settings: Settings) -> None:
+    def __init__(self, app: ASGIApp, *, cookies: tuple[str, ...], settings: Settings) -> None:
         self.app = app
-        self.cookie = cookie
+        self.cookies = cookies
+        """The window's session cookie and the remote session's: either one is ambient, and either one acts."""
         self.settings = settings
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -69,7 +70,8 @@ class CookieOriginGuard:
         if _static_app(scope):
             await self.app(scope, receive, send)
             return
-        if self.cookie in cookie_parser(headers.get("cookie", "")) and not any(name in headers for name in CALLER_CREDENTIALS):
+        held = cookie_parser(headers.get("cookie", ""))
+        if any(name in held for name in self.cookies) and not any(name in headers for name in CALLER_CREDENTIALS):
             allowed = cookie_may_act(
                 method=scope["method"], origin=headers.get("origin"), fetch_site=headers.get("sec-fetch-site"), fetch_mode=headers.get("sec-fetch-mode"),
                 fetch_dest=headers.get("sec-fetch-dest"), host_header=host, public_url=public_address.app_base(self.settings),

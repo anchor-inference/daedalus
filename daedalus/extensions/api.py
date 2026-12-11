@@ -130,6 +130,7 @@ from daedalus.extensions import (
     api_public_address,
     api_recurring,
     api_remote,
+    api_remote_access,
     api_remote_relay,
     api_resource_profiles,
     api_reveal,
@@ -267,6 +268,7 @@ from daedalus.stores.media import MEDIA_TENANT, intact
 from daedalus.stores.projects import Project, ProjectError
 from daedalus.stores.provider_speed import MAX_WINDOW_HOURS, RATE_SQL, provider_speed, run_speeds
 from daedalus.stores.quota import quota_forecast
+from daedalus.stores.remote_access import COOKIE as REMOTE_COOKIE
 from daedalus.stores.sidebar_groups import GroupError, SidebarGroups
 from daedalus.stores.sqlite import ReceiptConflict, message_text
 from daedalus.stores.staff import ACTIVE_STATUSES, HARNESSES, Staff, StaffBusy, StaffError
@@ -1603,7 +1605,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     api.add_middleware(SocketLimits)
     # A cookie the browser attached on a neighbour's behalf is no credential. The door's own requests
     # pass it untouched: nothing there reads the cookie.
-    api.add_middleware(CookieOriginGuard, cookie=SESSION_COOKIE, settings=app.settings)
+    api.add_middleware(CookieOriginGuard, cookies=(SESSION_COOKIE, REMOTE_COOKIE), settings=app.settings)
 
     # The desktop launcher gives each start of the supervisor an id, and the bot inherits it. Echoing
     # it on the answers to /app and /app/ — what the launcher's health check asks for — is how the
@@ -1709,11 +1711,24 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             path="/",
         )
 
-    async def owner_cookie(value: str | None) -> bool:
-        """Whether a session cookie is the owner's: for a WebSocket, which carries no other credential."""
+    async def owner_socket(websocket: WebSocket) -> bool:
+        """Whether a WebSocket carries the owner's cookie, which is the only credential a socket has: the
+        remote session's through the remote door, the window's everywhere else."""
+        if websocket.scope.get(api_remote_access.SCOPE_KEY):
+            remote = app.extensions.get(api_remote_access.EXTENSION_KEY)
+            return remote is not None and (await remote.store.session(websocket.cookies.get(REMOTE_COOKIE))) is not None
+        value = websocket.cookies.get(SESSION_COOKIE)
         return bool(value) and verify_session_cookie(await session_secret(), value or "") == settings.owner_user_id
 
     async def auth(request: Request) -> dict[str, Any]:
+        # Through the remote door the remote session's cookie is the one credential there is: the door took
+        # every other one off the request, and nothing below may stand in for it (``api_remote_access``).
+        if api_remote_access.came_remotely(request):
+            remote = app.extensions.get(api_remote_access.EXTENSION_KEY)
+            who = await remote.who(request) if remote is not None else None
+            if who is None:
+                raise HTTPException(401, "authentication required")
+            return who
         # The side panel's door checked its token and that this route is one the panel may reach, for
         # a conversation in the operator's Chrome; a client cannot set the scope key itself, and a
         # panel token presented anywhere else is never read here (``api_panel``).
@@ -1789,6 +1804,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         return bot_username["name"] or None
 
     gate = api_two_factor.register(api, app, auth, session_secret=session_secret, sign_in=sign_in, over_https=over_https)
+    api_remote_access.register(api, app, auth, gate=gate, over_https=over_https)
 
     @api.get("/api/auth/config")
     async def auth_config(request: Request) -> dict[str, Any]:
@@ -1799,6 +1815,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "telegram": {"bot_username": username} if username else None,
             "pairing": await pairing.outstanding(app.db) > 0,
             "second_factor": await gate.pending(request) is not None and await gate.store.enabled(),
+            # From outside the one way in is the app password with a code; the login page shows only that.
+            "remote": api_remote_access.came_remotely(request),
         }
 
     @api.post("/api/auth/telegram")
@@ -1932,7 +1950,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     # The files orchestration keeps by handle: the cards a chat draws, their bytes, the audit.
     api_files.register(api, app, auth)
     # The operator's custom pages: their list and management, their storage, and the pages at /pages/<slug>/.
-    api_pages.register(api, app, auth, sign_in=sign_in, owner_cookie=owner_cookie, session_cookie=SESSION_COOKIE)
+    api_pages.register(api, app, auth, sign_in=sign_in, owner_socket=owner_socket, session_cookie=SESSION_COOKIE)
     # The widgets agents put into answers: the values each keeps, and a widget made a custom page.
     api_widgets.register(api, app, auth)
     # The operator's own file manager on a folder or a file of the agent's, natively and on this machine only.
@@ -8103,6 +8121,12 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
     door = api_services_door.open_door(app.settings, server_config(api_services_door.ServicesDoor(api), trusted_proxies=trusted, lifespan="off"))
     if door is not None:
         tasks.append(door[1])
+    remote = app.extensions.get(api_remote_access.EXTENSION_KEY)
+    if remote is not None:
+        # No proxy is believed here either: the app front writes the visitor's address, and the door reads it itself.
+        opened = api_remote_access.open_remote_door(app.settings, server_config(api_remote_access.RemoteDoor(api, lambda: remote.store), lifespan="off"))
+        if opened is not None:
+            tasks.append(opened[1])
     return tasks
 
 

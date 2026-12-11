@@ -31,6 +31,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from daedalus.host.reveal import THROUGH_HEADER, came_through
+from daedalus.stores.remote_access import COOKIE as REMOTE_COOKIE
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +49,10 @@ one thing it must never carry, and ``allow-popups-to-escape-sandbox`` is left ou
 open a window that runs on the app's origin."""
 
 
-OWN_COOKIE_PREFIXES = ("dshare-", "dphone-")
+OWN_COOKIE_PREFIXES = ("dshare-", "dphone-", REMOTE_COOKIE)
 """Cookies this door sets for itself, under any service's name: a service hears none of them, its own key
-included. A list of names let a neighbour's through."""
+included. A list of names let a neighbour's through. The remote session's cookie is here as well, whatever
+the caller strips: cookies ignore ports, and on Tailscale the app and the services are one name on two."""
 FOLDED_FORWARDING = frozenset({"x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-prefix", "x-real-ip"})
 """With underscores these reach a service that folds them, and WSGI does: ``X_Forwarded_For`` was the same
 variable there as the header set here."""

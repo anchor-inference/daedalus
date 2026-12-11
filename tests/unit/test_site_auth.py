@@ -87,11 +87,11 @@ H = {"X-Daedalus-Token": "tok"}
 async def test_auth_config_names_the_ways_in_and_never_needs_a_bot(settings: Settings, db: Database) -> None:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(_app(settings, db), "tok")), base_url="http://test") as c:  # type: ignore[arg-type]
         body = (await c.get("/api/auth/config")).json()
-    assert body == {"telegram": None, "pairing": False, "second_factor": False}
+    assert body == {"telegram": None, "pairing": False, "second_factor": False, "remote": False}
     await pairing.mint(db)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(_app(settings, db, bot="daedalus_bot"), "tok")), base_url="http://test") as c:  # type: ignore[arg-type]
         body = (await c.get("/api/auth/config")).json()
-    assert body == {"telegram": {"bot_username": "daedalus_bot"}, "pairing": True, "second_factor": False}
+    assert body == {"telegram": {"bot_username": "daedalus_bot"}, "pairing": True, "second_factor": False, "remote": False}
 
 
 async def test_a_pairing_link_opens_the_app_once(client: httpx.AsyncClient, db: Database) -> None:
