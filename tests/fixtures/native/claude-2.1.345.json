@@ -1,0 +1,1201 @@
+{
+ "_about": "Scenarios for tests/fixtures/native/fake_claude.py. Frames follow Claude Code 2.1.x stream-json as recorded in bb's transcripts (plugins/provider-claude-code/src/__fixtures__/transcripts, MIT) and the claude-agent-sdk 0.2.192 types; the control requests are the SDK's own protocol. No real turn was recorded: it would spend the operator's subscription.",
+ "turn": {
+  "turns": [
+   [
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "init",
+      "cwd": "/work",
+      "session_id": "$SESSION",
+      "tools": [
+       "AskUserQuestion",
+       "Bash",
+       "Edit",
+       "Read",
+       "mcp__daedalus__Notify"
+      ],
+      "mcp_servers": [
+       {
+        "name": "daedalus",
+        "status": "connected"
+       }
+      ],
+      "model": "claude-opus-5",
+      "permissionMode": "default",
+      "slash_commands": [
+       "compact"
+      ],
+      "apiKeySource": "none",
+      "claude_code_version": "2.1.345",
+      "output_style": "default",
+      "uuid": "init-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-1",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "message_start",
+       "message": {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "content": [],
+        "model": "claude-opus-5"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-2",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_start",
+       "index": 0,
+       "content_block": {
+        "type": "thinking",
+        "thinking": "",
+        "signature": ""
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-3",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 0,
+       "delta": {
+        "type": "thinking_delta",
+        "thinking": "The operator "
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-4",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 0,
+       "delta": {
+        "type": "thinking_delta",
+        "thinking": "wants a greeting."
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-5",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_stop",
+       "index": 0
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_1",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "thinking",
+         "thinking": "The operator wants a greeting.",
+         "signature": "c2ln"
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-6",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_start",
+       "index": 1,
+       "content_block": {
+        "type": "text",
+        "text": ""
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-7",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 1,
+       "delta": {
+        "type": "text_delta",
+        "text": "Hello"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-8",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 1,
+       "delta": {
+        "type": "text_delta",
+        "text": ", world."
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-9",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_stop",
+       "index": 1
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_1",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "text",
+         "text": "Hello, world."
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-2"
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-10",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "message_stop"
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "rate_limit_event",
+      "rate_limit_info": {
+       "status": "allowed_warning",
+       "resetsAt": 1790300000,
+       "rateLimitType": "five_hour",
+       "utilization": 0.8
+      },
+      "uuid": "rl-1",
+      "session_id": "$SESSION"
+     }
+    },
+    {
+     "emit": {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "duration_ms": 900,
+      "duration_api_ms": 800,
+      "num_turns": 1,
+      "result": "Hello, world.",
+      "session_id": "$SESSION",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.0123,
+      "usage": {
+       "input_tokens": 12,
+       "cache_creation_input_tokens": 100,
+       "cache_read_input_tokens": 2000,
+       "output_tokens": 30
+      },
+      "permission_denials": [],
+      "uuid": "res-1",
+      "terminal_reason": "completed",
+      "user_message_uuid": "$UUID",
+      "user_message_uuids": "$UUIDS"
+     }
+    }
+   ]
+  ]
+ },
+ "tools": {
+  "turns": [
+   [
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "init",
+      "cwd": "/work",
+      "session_id": "$SESSION",
+      "tools": [
+       "AskUserQuestion",
+       "Bash",
+       "Edit",
+       "Read",
+       "mcp__daedalus__Notify"
+      ],
+      "mcp_servers": [
+       {
+        "name": "daedalus",
+        "status": "connected"
+       }
+      ],
+      "model": "claude-opus-5",
+      "permissionMode": "default",
+      "slash_commands": [
+       "compact"
+      ],
+      "apiKeySource": "none",
+      "claude_code_version": "2.1.345",
+      "output_style": "default",
+      "uuid": "init-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_1",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "tool_use",
+         "id": "toolu_1",
+         "name": "mcp__daedalus__Notify",
+         "input": {
+          "text": "hi"
+         }
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-1"
+     }
+    },
+    {
+     "call": {
+      "subtype": "mcp_message",
+      "server_name": "daedalus",
+      "message": {
+       "jsonrpc": "2.0",
+       "method": "initialize",
+       "id": 0,
+       "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {
+         "name": "claude-code",
+         "version": "2.1.345"
+        }
+       }
+      }
+     }
+    },
+    {
+     "call": {
+      "subtype": "mcp_message",
+      "server_name": "daedalus",
+      "message": {
+       "jsonrpc": "2.0",
+       "method": "notifications/initialized"
+      }
+     }
+    },
+    {
+     "call": {
+      "subtype": "mcp_message",
+      "server_name": "daedalus",
+      "message": {
+       "jsonrpc": "2.0",
+       "method": "tools/list",
+       "id": 1,
+       "params": {}
+      }
+     }
+    },
+    {
+     "call": {
+      "subtype": "mcp_message",
+      "server_name": "daedalus",
+      "message": {
+       "jsonrpc": "2.0",
+       "method": "tools/call",
+       "id": 2,
+       "params": {
+        "name": "Notify",
+        "arguments": {
+         "text": "hi"
+        }
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "user",
+      "message": {
+       "role": "user",
+       "content": [
+        {
+         "tool_use_id": "toolu_1",
+         "type": "tool_result",
+         "content": [
+          {
+           "type": "text",
+           "text": "sent"
+          }
+         ],
+         "is_error": false
+        }
+       ]
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "tr-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_2",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "tool_use",
+         "id": "toolu_2",
+         "name": "Bash",
+         "input": {
+          "command": "rm -rf build",
+          "description": "Remove the build"
+         }
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-2"
+     }
+    },
+    {
+     "call": {
+      "subtype": "can_use_tool",
+      "tool_name": "Bash",
+      "input": {
+       "command": "rm -rf build",
+       "description": "Remove the build"
+      },
+      "permission_suggestions": [
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "Bash"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "session"
+       },
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "Bash"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "localSettings"
+       }
+      ],
+      "blocked_path": null,
+      "tool_use_id": "toolu_2",
+      "title": "Claude wants to run rm -rf build"
+     }
+    },
+    {
+     "emit": {
+      "type": "user",
+      "message": {
+       "role": "user",
+       "content": [
+        {
+         "tool_use_id": "toolu_2",
+         "type": "tool_result",
+         "content": [
+          {
+           "type": "text",
+           "text": ""
+          }
+         ],
+         "is_error": false
+        }
+       ]
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "tr-2"
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_3",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "tool_use",
+         "id": "toolu_3",
+         "name": "Edit",
+         "input": {
+          "file_path": "/work/a.py",
+          "old_string": "a",
+          "new_string": "b"
+         }
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-3"
+     }
+    },
+    {
+     "call": {
+      "subtype": "can_use_tool",
+      "tool_name": "Edit",
+      "input": {
+       "file_path": "/work/a.py",
+       "old_string": "a",
+       "new_string": "b"
+      },
+      "permission_suggestions": [
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "Edit"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "session"
+       },
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "Edit"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "localSettings"
+       }
+      ],
+      "blocked_path": null,
+      "tool_use_id": "toolu_3"
+     }
+    },
+    {
+     "emit": {
+      "type": "user",
+      "message": {
+       "role": "user",
+       "content": [
+        {
+         "tool_use_id": "toolu_3",
+         "type": "tool_result",
+         "content": [
+          {
+           "type": "text",
+           "text": "The operator denied this."
+          }
+         ],
+         "is_error": true
+        }
+       ]
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "tr-3"
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_4",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "tool_use",
+         "id": "toolu_4",
+         "name": "AskUserQuestion",
+         "input": {
+          "questions": [
+           {
+            "question": "Which colour?",
+            "header": "Colour",
+            "multiSelect": false,
+            "options": [
+             {
+              "label": "Blue",
+              "description": "cool"
+             },
+             {
+              "label": "Red",
+              "description": "warm"
+             }
+            ]
+           }
+          ]
+         }
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-4"
+     }
+    },
+    {
+     "call": {
+      "subtype": "can_use_tool",
+      "tool_name": "AskUserQuestion",
+      "input": {
+       "questions": [
+        {
+         "question": "Which colour?",
+         "header": "Colour",
+         "multiSelect": false,
+         "options": [
+          {
+           "label": "Blue",
+           "description": "cool"
+          },
+          {
+           "label": "Red",
+           "description": "warm"
+          }
+         ]
+        }
+       ]
+      },
+      "permission_suggestions": [
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "AskUserQuestion"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "session"
+       },
+       {
+        "type": "addRules",
+        "rules": [
+         {
+          "toolName": "AskUserQuestion"
+         }
+        ],
+        "behavior": "allow",
+        "destination": "localSettings"
+       }
+      ],
+      "blocked_path": null,
+      "tool_use_id": "toolu_4"
+     }
+    },
+    {
+     "emit": {
+      "type": "user",
+      "message": {
+       "role": "user",
+       "content": [
+        {
+         "tool_use_id": "toolu_4",
+         "type": "tool_result",
+         "content": [
+          {
+           "type": "text",
+           "text": "User has answered your questions: \"Which colour?\"=\"Blue\"."
+          }
+         ],
+         "is_error": false
+        }
+       ]
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "tr-4"
+     }
+    },
+    {
+     "emit": {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "duration_ms": 900,
+      "duration_api_ms": 800,
+      "num_turns": 1,
+      "result": "",
+      "session_id": "$SESSION",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.0123,
+      "usage": {
+       "input_tokens": 12,
+       "cache_creation_input_tokens": 100,
+       "cache_read_input_tokens": 2000,
+       "output_tokens": 30
+      },
+      "permission_denials": [],
+      "uuid": "res-1",
+      "terminal_reason": "completed",
+      "user_message_uuid": "$UUID",
+      "user_message_uuids": "$UUIDS"
+     }
+    }
+   ]
+  ]
+ },
+ "steer": {
+  "turns": [
+   [
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "init",
+      "cwd": "/work",
+      "session_id": "$SESSION",
+      "tools": [
+       "AskUserQuestion",
+       "Bash",
+       "Edit",
+       "Read",
+       "mcp__daedalus__Notify"
+      ],
+      "mcp_servers": [
+       {
+        "name": "daedalus",
+        "status": "connected"
+       }
+      ],
+      "model": "claude-opus-5",
+      "permissionMode": "default",
+      "slash_commands": [
+       "compact"
+      ],
+      "apiKeySource": "none",
+      "claude_code_version": "2.1.345",
+      "output_style": "default",
+      "uuid": "init-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-1",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "message_start",
+       "message": {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "content": [],
+        "model": "claude-opus-5"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-2",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_start",
+       "index": 0,
+       "content_block": {
+        "type": "text",
+        "text": ""
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-3",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 0,
+       "delta": {
+        "type": "text_delta",
+        "text": "Working"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-4",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_stop",
+       "index": 0
+      }
+     }
+    },
+    {
+     "wait": "user"
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-10",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "message_start",
+       "message": {
+        "id": "msg_2",
+        "type": "message",
+        "role": "assistant",
+        "content": [],
+        "model": "claude-opus-5"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-11",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_start",
+       "index": 0,
+       "content_block": {
+        "type": "text",
+        "text": ""
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-12",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 0,
+       "delta": {
+        "type": "text_delta",
+        "text": " and steered."
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-13",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_stop",
+       "index": 0
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "duration_ms": 900,
+      "duration_api_ms": 800,
+      "num_turns": 1,
+      "result": "",
+      "session_id": "$SESSION",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.0123,
+      "usage": {
+       "input_tokens": 12,
+       "cache_creation_input_tokens": 100,
+       "cache_read_input_tokens": 2000,
+       "output_tokens": 30
+      },
+      "permission_denials": [],
+      "uuid": "res-1",
+      "terminal_reason": "completed",
+      "user_message_uuid": "$UUID",
+      "user_message_uuids": "$UUIDS"
+     }
+    }
+   ]
+  ]
+ },
+ "cancel": {
+  "turns": [
+   [
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "init",
+      "cwd": "/work",
+      "session_id": "$SESSION",
+      "tools": [
+       "AskUserQuestion",
+       "Bash",
+       "Edit",
+       "Read",
+       "mcp__daedalus__Notify"
+      ],
+      "mcp_servers": [
+       {
+        "name": "daedalus",
+        "status": "connected"
+       }
+      ],
+      "model": "claude-opus-5",
+      "permissionMode": "default",
+      "slash_commands": [
+       "compact"
+      ],
+      "apiKeySource": "none",
+      "claude_code_version": "2.1.345",
+      "output_style": "default",
+      "uuid": "init-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-1",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "message_start",
+       "message": {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "content": [],
+        "model": "claude-opus-5"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-2",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_start",
+       "index": 0,
+       "content_block": {
+        "type": "text",
+        "text": ""
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-3",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_delta",
+       "index": 0,
+       "delta": {
+        "type": "text_delta",
+        "text": "Working"
+       }
+      }
+     }
+    },
+    {
+     "emit": {
+      "type": "stream_event",
+      "uuid": "ev-4",
+      "session_id": "$SESSION",
+      "parent_tool_use_id": null,
+      "event": {
+       "type": "content_block_stop",
+       "index": 0
+      }
+     }
+    },
+    {
+     "wait": "interrupt"
+    },
+    {
+     "emit": {
+      "type": "result",
+      "subtype": "error_during_execution",
+      "is_error": true,
+      "duration_ms": 900,
+      "duration_api_ms": 800,
+      "num_turns": 1,
+      "result": "",
+      "session_id": "$SESSION",
+      "stop_reason": null,
+      "total_cost_usd": 0.0123,
+      "usage": {
+       "input_tokens": 12,
+       "cache_creation_input_tokens": 100,
+       "cache_read_input_tokens": 2000,
+       "output_tokens": 30
+      },
+      "permission_denials": [],
+      "uuid": "res-1",
+      "terminal_reason": "aborted_streaming",
+      "user_message_uuid": "$UUID",
+      "user_message_uuids": []
+     }
+    }
+   ]
+  ]
+ },
+ "signed_out": {
+  "turns": [
+   [
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "init",
+      "cwd": "/work",
+      "session_id": "$SESSION",
+      "tools": [
+       "AskUserQuestion",
+       "Bash",
+       "Edit",
+       "Read",
+       "mcp__daedalus__Notify"
+      ],
+      "mcp_servers": [
+       {
+        "name": "daedalus",
+        "status": "connected"
+       }
+      ],
+      "model": "claude-opus-5",
+      "permissionMode": "default",
+      "slash_commands": [
+       "compact"
+      ],
+      "apiKeySource": "none",
+      "claude_code_version": "2.1.345",
+      "output_style": "default",
+      "uuid": "init-1"
+     }
+    },
+    {
+     "emit": {
+      "type": "assistant",
+      "message": {
+       "id": "msg_1",
+       "type": "message",
+       "role": "assistant",
+       "model": "claude-opus-5",
+       "content": [
+        {
+         "type": "text",
+         "text": "Not logged in · Please run /login"
+        }
+       ],
+       "stop_reason": null,
+       "usage": {
+        "input_tokens": 3,
+        "output_tokens": 1
+       }
+      },
+      "parent_tool_use_id": null,
+      "session_id": "$SESSION",
+      "uuid": "as-1",
+      "error": "authentication_failed"
+     }
+    },
+    {
+     "emit": {
+      "type": "result",
+      "subtype": "success",
+      "is_error": true,
+      "duration_ms": 900,
+      "duration_api_ms": 800,
+      "num_turns": 1,
+      "result": "Not logged in · Please run /login",
+      "session_id": "$SESSION",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.0123,
+      "usage": {
+       "input_tokens": 12,
+       "cache_creation_input_tokens": 100,
+       "cache_read_input_tokens": 2000,
+       "output_tokens": 30
+      },
+      "permission_denials": [],
+      "uuid": "res-1",
+      "terminal_reason": "completed",
+      "user_message_uuid": "$UUID",
+      "user_message_uuids": "$UUIDS"
+     }
+    }
+   ]
+  ]
+ },
+ "compact": {
+  "turns": [
+   [
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "status",
+      "status": "compacting",
+      "uuid": "st-1",
+      "session_id": "$SESSION"
+     }
+    },
+    {
+     "emit": {
+      "type": "system",
+      "subtype": "compact_boundary",
+      "compact_metadata": {
+       "trigger": "manual",
+       "pre_tokens": 120000
+      },
+      "uuid": "cb-1",
+      "session_id": "$SESSION"
+     }
+    },
+    {
+     "emit": {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "duration_ms": 900,
+      "duration_api_ms": 800,
+      "num_turns": 1,
+      "result": "",
+      "session_id": "$SESSION",
+      "stop_reason": "end_turn",
+      "total_cost_usd": 0.0123,
+      "usage": {
+       "input_tokens": 12,
+       "cache_creation_input_tokens": 100,
+       "cache_read_input_tokens": 2000,
+       "output_tokens": 30
+      },
+      "permission_denials": [],
+      "uuid": "res-1",
+      "terminal_reason": "completed",
+      "user_message_uuid": "$UUID",
+      "user_message_uuids": "$UUIDS"
+     }
+    }
+   ]
+  ]
+ },
+ "plain": {}
+}
