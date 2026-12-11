@@ -85,9 +85,11 @@ NO_REMOTE_CONTROL = {"CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1"}
 paired the phone app would have every native session enrol with OpenAI's relay."""
 SHIM_ENV = ("DAEDALUS_NATIVE_URL", "DAEDALUS_NATIVE_TOKEN", "DAEDALUS_NATIVE_SESSION")
 SHIM_ENTRY = {
-    # The host's own interpreter: it is the one that has Daedalus installed.
+    # The host's own interpreter: it is the one that has Daedalus installed. `-P` because Codex starts
+    # the server in the chat's folder, and a folder holding its own `daedalus/` (this repository, when
+    # the agent works on itself) would otherwise be imported in place of the host's copy.
     "command": sys.executable,
-    "args": ["-m", "daedalus.native.mcp_stdio"],
+    "args": ["-P", "-m", "daedalus.native.mcp_stdio"],
     # Codex gives the MCP servers it starts a filtered environment; these are let through by name.
     "env_vars": list(SHIM_ENV),
     # A Daedalus tool call holds while the operator decides; Codex's default of a minute would fail it.
