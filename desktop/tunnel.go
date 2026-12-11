@@ -13,9 +13,14 @@ package main
 // (the default) the folder is not in a command's filesystem at all. On a Mac, on Windows, or with the
 // sandbox off, nothing stops a command that builds the path: the agent is the same user. The settings say so.
 //
-// tunneld is started only while the address is on, it stands apart from the rest (a missing tunneld takes
+// tunneld is started only while an address is on, it stands apart from the rest (a missing tunneld takes
 // the address away and nothing else), and it holds a pipe from this process, so a launcher that dies
 // closes the address. The status comes from its file while it runs, and is not believed once it has died.
+//
+// It holds up to two addresses through the one provider: the router's (agent links and shared services),
+// which "enabled" turns on, and the whole app's, which "app" turns on from the remote access settings.
+// The app's is an origin of its own, in front of the host's remote door and never its app port, and it
+// reaches either the operator's tailnet alone (Tailscale only) or the internet.
 
 import (
 	"context"
@@ -42,6 +47,10 @@ const (
 	tunnelTailscale  = "tailscale"
 	tunnelCloudflare = "cloudflare"
 	tunnelFrp        = "frp"
+
+	// The reaches of the app's address: the operator's tailnet alone, or anyone on the internet.
+	reachTailnet = "tailnet"
+	reachPublic  = "public"
 )
 
 // tunnelChoice is what the operator chose, in tunnel.json. Off until they say otherwise.
@@ -53,7 +62,22 @@ type tunnelChoice struct {
 	// NgrokPath and NgrokHash are the program the operator said is theirs, and what it was when they did.
 	NgrokPath string `json:"ngrok_path,omitempty"`
 	NgrokHash string `json:"ngrok_hash,omitempty"`
+	// App opens the whole app through an address of its own; AppReach is reachTailnet or reachPublic.
+	App      bool   `json:"app,omitempty"`
+	AppReach string `json:"app_reach,omitempty"`
 }
+
+// reach is the app's reach, the narrow one when none was chosen: a field left out never makes the app
+// public.
+func (c tunnelChoice) reach() string {
+	if c.AppReach == reachPublic {
+		return reachPublic
+	}
+	return reachTailnet
+}
+
+// running says tunneld has something to hold.
+func (c tunnelChoice) running() bool { return c.Enabled || c.App }
 
 // tunnelSecrets is the file tunneld reads, and only tunneld and this file ever read it.
 type tunnelSecrets struct {
@@ -73,6 +97,10 @@ type tunnelChange struct {
 	SignOut bool `json:"sign_out"`
 	// TrustNgrok is the operator looking at the path the view shows and saying that is their ngrok.
 	TrustNgrok bool `json:"trust_ngrok"`
+	// App and AppReach are the whole app's address, which the host asks for from its remote access
+	// settings.
+	App      *bool   `json:"app"`
+	AppReach *string `json:"app_reach"`
 }
 
 // tunnelStatus is tunneld's status.json, the fields read here.
@@ -89,6 +117,12 @@ type tunnelStatus struct {
 	Wakes     int       `json:"wakes"`
 	// VisitorUnknown says this provider named no visitor, so all of them are one address to every limit.
 	VisitorUnknown bool `json:"visitor_unknown"`
+	// The app's address, beside the router's.
+	AppState     string `json:"app_state"`
+	AppAddress   string `json:"app_address"`
+	AppCode      string `json:"app_code"`
+	AppDetail    string `json:"app_detail"`
+	AppConfirmed bool   `json:"app_confirmed"`
 }
 
 // tunnelProviderView is what the settings need of one provider. It says whether a token is kept, and
@@ -123,6 +157,16 @@ type tunnelView struct {
 	// VisitorUnknown: see tunnelStatus.
 	VisitorUnknown bool                          `json:"visitor_unknown"`
 	Providers      map[string]tunnelProviderView `json:"providers"`
+	// The whole app's address. State, Address, Confirmed, Code and Detail above are the router's; these
+	// are the app's, with a state of off, starting, up, reconnecting or failed. A Tailscale sign-in the
+	// app's address waits for is in SignIn, which is the one node's either way.
+	App          bool   `json:"app"`
+	AppReach     string `json:"app_reach"`
+	AppState     string `json:"app_state"`
+	AppAddress   string `json:"app_address"`
+	AppConfirmed bool   `json:"app_confirmed"`
+	AppCode      string `json:"app_code"`
+	AppDetail    string `json:"app_detail"`
 }
 
 func tunnelDir(p Paths) string      { return filepath.Join(p.Local, "tunnel") }
@@ -285,11 +329,15 @@ func tunnelEnv() []string {
 	return env
 }
 
-// tunnelConfig is config.json for tunneld.
+// tunnelConfig is config.json for tunneld. The app's port is not in it: AppPort is the host's remote
+// door, which refuses everything while remote access is off and takes nothing but a remote session.
 type tunnelConfig struct {
 	Provider     string `json:"provider"`
+	Router       bool   `json:"router"`
 	DoorPort     string `json:"door_port"`
 	ServicesPort string `json:"services_port"`
+	AppPort      string `json:"app_port,omitempty"`
+	AppReach     string `json:"app_reach,omitempty"`
 	Binary       string `json:"binary,omitempty"`
 	FrpServer    string `json:"frp_server,omitempty"`
 	FrpDomain    string `json:"frp_domain,omitempty"`
@@ -331,7 +379,7 @@ func (t *tunnels) Start(ctx context.Context) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.ctx = ctx
-	if readTunnelChoice(t.paths).Enabled && t.process == nil {
+	if readTunnelChoice(t.paths).running() && t.process == nil {
 		t.raise()
 	}
 }
@@ -445,11 +493,16 @@ func (t *tunnels) startProcess(ctx context.Context, binary string, choice tunnel
 	dir := tunnelDir(t.paths)
 	config := tunnelConfig{
 		Provider:     choice.Provider,
+		Router:       choice.Enabled,
 		DoorPort:     parsePort(settings["GUEST_DOOR_PORT"], portDefaults["GUEST_DOOR_PORT"]),
 		ServicesPort: parsePort(settings["SERVICES_DOOR_PORT"], portDefaults["SERVICES_DOOR_PORT"]),
 		Binary:       tunnelClient(t.paths, choice.Provider),
 		FrpServer:    choice.FrpServer,
 		FrpDomain:    choice.FrpDomain,
+	}
+	if choice.App {
+		config.AppPort = parsePort(settings["REMOTE_DOOR_PORT"], portDefaults["REMOTE_DOOR_PORT"])
+		config.AppReach = choice.reach()
 	}
 	if err := writeTunnelJSON(filepath.Join(dir, "config.json"), config); err != nil {
 		return err
@@ -490,6 +543,9 @@ func (c tunnelChange) check() error {
 	if c.FrpDomain != nil && *c.FrpDomain != "" && !tunnelDomain.MatchString(*c.FrpDomain) {
 		return errors.New("that does not look like a domain")
 	}
+	if c.AppReach != nil && *c.AppReach != reachTailnet && *c.AppReach != reachPublic {
+		return errors.New("the app's reach is tailnet or public")
+	}
 	if c.FrpServer != nil && *c.FrpServer != "" {
 		host, port, err := net.SplitHostPort(*c.FrpServer)
 		if err != nil {
@@ -502,9 +558,31 @@ func (c tunnelChange) check() error {
 	return nil
 }
 
+// checkReach refuses an app kept inside a tailnet by a provider whose addresses are all on the internet:
+// asked for in this change, or on with the reach it had. A provider changed while the app is off keeps the
+// reach as it was, which the next turn of the switch is then refused for.
+func (c tunnelChange) checkReach(choice tunnelChoice) error {
+	if c.Provider != nil {
+		choice.Provider = *c.Provider
+	}
+	if c.App != nil {
+		choice.App = *c.App
+	}
+	if c.AppReach != nil {
+		choice.AppReach = *c.AppReach
+	}
+	if choice.reach() == reachTailnet && choice.Provider != tunnelTailscale && (choice.App || c.AppReach != nil) {
+		return errors.New("only Tailscale keeps the app inside a tailnet; with this provider the app's address is public")
+	}
+	return nil
+}
+
 // Change applies one request from the settings and restarts the tunnel if anything it depends on moved.
 func (t *tunnels) Change(ctx context.Context, change tunnelChange) error {
 	if err := change.check(); err != nil {
+		return err
+	}
+	if err := change.checkReach(readTunnelChoice(t.paths)); err != nil {
 		return err
 	}
 	t.Stop(ctx)
@@ -523,6 +601,12 @@ func (t *tunnels) Change(ctx context.Context, change tunnelChange) error {
 	}
 	if change.FrpDomain != nil {
 		choice.FrpDomain = strings.TrimSpace(*change.FrpDomain)
+	}
+	if change.App != nil {
+		choice.App = *change.App
+	}
+	if change.AppReach != nil {
+		choice.AppReach = *change.AppReach
 	}
 	if change.NgrokToken != nil {
 		secrets.NgrokToken = *change.NgrokToken
@@ -547,7 +631,7 @@ func (t *tunnels) Change(ctx context.Context, change tunnelChange) error {
 		return err
 	}
 	t.failure = ""
-	if choice.Enabled {
+	if choice.running() {
 		t.raise()
 	}
 	return nil
@@ -565,8 +649,23 @@ func (t *tunnels) View() tunnelView {
 			tunnelCloudflare: {Client: exists(tunnelClient(t.paths, tunnelCloudflare))},
 			tunnelFrp:        {Client: exists(tunnelClient(t.paths, tunnelFrp)), Token: secrets.FrpToken != "", Server: choice.FrpServer, Domain: choice.FrpDomain},
 		},
+		App: choice.App, AppReach: choice.reach(), AppState: "off",
 	}
-	if !choice.Enabled {
+	if !choice.running() {
+		return view
+	}
+	// What the launcher itself knows stands for both addresses: neither has a tunneld behind it yet.
+	before := func(state, code string) tunnelView {
+		if choice.Enabled {
+			view.State, view.Code = state, code
+		}
+		if choice.App {
+			// The app's states are fewer: a client being fetched is the address starting.
+			view.AppState, view.AppCode = state, code
+			if state == "installing" {
+				view.AppState = "starting"
+			}
+		}
 		return view
 	}
 	t.mu.Lock()
@@ -574,30 +673,30 @@ func (t *tunnels) View() tunnelView {
 	t.mu.Unlock()
 	switch {
 	case installing:
-		view.State = "installing"
-		return view
+		return before("installing", "")
 	case failure != "":
-		view.State, view.Code = "failed", failure
-		return view
+		return before("failed", failure)
 	case process == nil:
-		view.State = "starting"
-		return view
+		return before("starting", "")
 	}
 	if !process.Running() {
-		view.State = "reconnecting"
-		return view
+		return before("reconnecting", "")
 	}
 	var status tunnelStatus
 	body, err := os.ReadFile(filepath.Join(tunnelDir(t.paths), "status.json"))
 	if err != nil || json.Unmarshal(body, &status) != nil {
-		view.State = "starting"
-		return view
+		return before("starting", "")
 	}
-	view.State, view.Address, view.Confirmed, view.SignIn, view.Code, view.Detail, view.Wakes = status.State, status.Address, status.Confirmed, status.SignIn, status.Code, status.Detail, status.Wakes
-	view.PIDs, view.Ports, view.VisitorUnknown = status.PIDs, status.Ports, status.VisitorUnknown
-	if !status.Since.IsZero() {
-		view.Since = &status.Since
+	if choice.Enabled {
+		view.State, view.Address, view.Confirmed, view.Code, view.Detail = status.State, status.Address, status.Confirmed, status.Code, status.Detail
+		if !status.Since.IsZero() {
+			view.Since = &status.Since
+		}
 	}
+	if choice.App {
+		view.AppState, view.AppAddress, view.AppConfirmed, view.AppCode, view.AppDetail = status.AppState, status.AppAddress, status.AppConfirmed, status.AppCode, status.AppDetail
+	}
+	view.SignIn, view.Wakes, view.PIDs, view.Ports, view.VisitorUnknown = status.SignIn, status.Wakes, status.PIDs, status.Ports, status.VisitorUnknown
 	return view
 }
 

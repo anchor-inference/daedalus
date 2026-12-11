@@ -60,12 +60,15 @@ var portDefaults = map[string]string{
 	"SERVICES_PORT_RANGE":      "8100-8119",
 	"SERVICES_DOOR_PORT":       "8766",
 	"GUEST_DOOR_PORT":          "8764",
+	"REMOTE_DOOR_PORT":         "8767",
 	"TERMINALS_PORT_RANGE":     "8120-8139",
 }
 
 // portRoles are the doors of one installation shape. The key proxy and the supervisor publish
 // nothing in Docker mode — they are reached inside the compose network — and the terminals' range
 // is published only by the terminals container: a host terminal natively has no range of its own.
+// The remote door is native only: it is what the tunnel shows of the whole app, and a server install
+// is reached through the operator's own proxy instead.
 func portRoles(mode Mode, supervisorTCP bool) []portRole {
 	roles := []portRole{{key: "API_PORT", name: "the app's port"}}
 	if mode == ModeNative {
@@ -77,6 +80,7 @@ func portRoles(mode Mode, supervisorTCP bool) []portRole {
 			portRole{key: "SERVICES_PORT_RANGE", name: "the services' ports", spare: true},
 			portRole{key: "SERVICES_DOOR_PORT", name: "the services door's port"},
 			portRole{key: "GUEST_DOOR_PORT", name: "the guest door's port"},
+			portRole{key: "REMOTE_DOOR_PORT", name: "the remote door's port"},
 		)
 	}
 	return append(roles,

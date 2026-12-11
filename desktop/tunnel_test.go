@@ -404,3 +404,114 @@ func TestHeldStdinEndsWhenTheProcessIsGone(t *testing.T) {
 	}
 	child.Stop(ctx)
 }
+
+func TestTheWholeAppIsAnAddressOfItsOwnBesideTheRouters(t *testing.T) {
+	tn, p := tunnelRig(t)
+	if err := os.WriteFile(p.Env, []byte("API_PORT=19765\nREMOTE_DOOR_PORT=19767\nGUEST_DOOR_PORT=19764\nSERVICES_DOOR_PORT=19766\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fakeTunneld(t, `{"state":"off","app":true,"app_reach":"tailnet","app_state":"up","app_address":"https://daedalus.tail0000.ts.net:8443","app_confirmed":true,"pids":[1,2],"ports":[]}`)
+	tn.find = func() string { return script }
+	ctx := context.Background()
+	view := tn.View()
+	if view.App || view.AppState != "off" || view.AppReach != reachTailnet {
+		t.Fatalf("off, and the narrow reach, until someone says otherwise: %+v", view)
+	}
+	if err := tn.Change(ctx, tunnelChange{Provider: text(tunnelTailscale), App: on(), AppReach: text(reachTailnet)}); err != nil {
+		t.Fatal(err)
+	}
+	view = waitForView(t, tn, "the app up", func(v tunnelView) bool { return v.AppState == "up" })
+	if view.Enabled || view.State != "off" || view.Address != "" || !view.App || view.AppAddress != "https://daedalus.tail0000.ts.net:8443" || !view.AppConfirmed || len(view.PIDs) != 2 {
+		t.Fatalf("tunneld runs for the app alone, and the router's address stays off: %+v", view)
+	}
+	var config tunnelConfig
+	body, _ := os.ReadFile(filepath.Join(tunnelDir(p), "config.json"))
+	if err := json.Unmarshal(body, &config); err != nil || config.Router || config.AppPort != "19767" || config.AppReach != reachTailnet {
+		t.Fatalf("%s %v", body, err)
+	}
+	if strings.Contains(string(body), "19765") {
+		t.Fatalf("the app's own port has no business in here, only its remote door: %s", body)
+	}
+	if err := tn.Change(ctx, tunnelChange{Enabled: on()}); err != nil {
+		t.Fatal(err)
+	}
+	waitForView(t, tn, "running again", func(v tunnelView) bool { return v.AppState == "up" })
+	body, _ = os.ReadFile(filepath.Join(tunnelDir(p), "config.json"))
+	if err := json.Unmarshal(body, &config); err != nil || !config.Router || config.AppPort != "19767" || config.DoorPort != "19764" {
+		t.Fatalf("both addresses: %s %v", body, err)
+	}
+	if err := tn.Change(ctx, tunnelChange{Enabled: off(), App: off()}); err != nil {
+		t.Fatal(err)
+	}
+	if tn.process != nil {
+		t.Fatal("nothing to hold, and tunneld still runs")
+	}
+	if view := tn.View(); view.AppState != "off" || view.State != "off" {
+		t.Fatalf("%+v", view)
+	}
+}
+
+func TestOnlyTailscaleKeepsTheAppInsideATailnet(t *testing.T) {
+	tn, p := tunnelRig(t)
+	ctx := context.Background()
+	for name, change := range map[string]tunnelChange{
+		"tailnet by name":  {Provider: text(tunnelCloudflare), App: on(), AppReach: text(reachTailnet)},
+		"tailnet unsaid":   {Provider: text(tunnelCloudflare), App: on()},
+		"tailnet, app off": {Provider: text(tunnelNgrok), AppReach: text(reachTailnet)},
+		"no such reach":    {Provider: text(tunnelTailscale), App: on(), AppReach: text("everyone")},
+	} {
+		if err := tn.Change(ctx, change); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if choice := readTunnelChoice(p); choice.App || choice.AppReach != "" {
+		t.Fatalf("a refused change wrote something: %+v", choice)
+	}
+	if err := tn.Change(ctx, tunnelChange{Provider: text(tunnelTailscale), AppReach: text(reachTailnet)}); err != nil {
+		t.Fatal(err)
+	}
+	// The provider can still change while the app is off; it is the app's switch that then says no.
+	if err := tn.Change(ctx, tunnelChange{Provider: text(tunnelFrp)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.Change(ctx, tunnelChange{App: on()}); err == nil {
+		t.Fatal("an app kept inside a tailnet by frp")
+	}
+	if err := tn.Change(ctx, tunnelChange{App: on(), AppReach: text(reachPublic)}); err != nil {
+		t.Fatal(err)
+	}
+	if view := tn.View(); !view.App || view.AppReach != reachPublic || view.AppState != "failed" || view.AppCode != "no_tunneld" || view.State != "off" {
+		t.Fatalf("what stops tunneld stops the app's address and says so there: %+v", view)
+	}
+}
+
+func TestARefusedChangeLeavesARunningAddressAlone(t *testing.T) {
+	tn, _ := tunnelRig(t)
+	tn.find = func() string { return fakeTunneld(t, `{"state":"up","address":"https://x.example"}`) }
+	ctx := context.Background()
+	if err := tn.Change(ctx, tunnelChange{Enabled: on(), Provider: text(tunnelTailscale)}); err != nil {
+		t.Fatal(err)
+	}
+	waitForView(t, tn, "up", func(v tunnelView) bool { return v.State == "up" })
+	process := tn.process
+	if err := tn.Change(ctx, tunnelChange{Provider: text(tunnelCloudflare), App: on(), AppReach: text(reachTailnet)}); err == nil {
+		t.Fatal("accepted")
+	}
+	if tn.process != process || !process.Running() {
+		t.Fatal("a change that was refused took the address down")
+	}
+	tn.Stop(ctx)
+}
+
+func TestAClientBeingFetchedIsTheAppStarting(t *testing.T) {
+	tn, _ := tunnelRig(t)
+	if err := writeTunnelJSON(tunnelChoicePath(tn.paths), tunnelChoice{Enabled: true, App: true, AppReach: reachPublic, Provider: tunnelCloudflare}); err != nil {
+		t.Fatal(err)
+	}
+	tn.find = func() string { return "tunneld" }
+	tn.installing = true
+	tn.process = nil
+	if view := tn.View(); view.State != "installing" || view.AppState != "starting" {
+		t.Fatalf("the app's states are off, starting, up, reconnecting and failed: %+v", view)
+	}
+}

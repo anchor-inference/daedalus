@@ -192,6 +192,7 @@ over:
 | the agent's services (`SERVICES_PORT_RANGE`) | 8100–8119 | both modes |
 | the services door (`SERVICES_DOOR_PORT`) | 8766 | both modes |
 | the guest door (`GUEST_DOOR_PORT`) | 8764 | both modes; Docker's `guest` profile runs it, natively the launcher does, on loopback only |
+| the remote door (`REMOTE_DOOR_PORT`) | 8767 | native, on loopback only; what the tunnel shows of the whole app |
 | servers in a container terminal (`TERMINALS_PORT_RANGE`) | 8120–8139 | Docker |
 | the launcher's own page | 8770 | both modes |
 
@@ -578,7 +579,21 @@ or the app is closed, the address does not answer.
 
 Only two things are behind it: `/a/`, agent links, and `/s/`, services you shared. The app, its API and
 terminals cannot be reached through it, because the router in `tunneld` knows two ports and neither of
-them is the app's. If you want the whole app on a phone, run the server install.
+them is the app's.
+
+The whole app can have an address of its own through the same provider, from **Remote access to the whole
+app** in the same settings: a password and your two-factor code sign a phone in. It is a second address,
+never a path of the first, so a page an agent wrote under `/s/` never runs where your session's cookie is.
+Behind it is a small front in `tunneld` that knows one port, the host's remote door (`REMOTE_DOOR_PORT`),
+which takes nothing but a remote session's cookie, keeps a few settings to this computer, and answers
+nothing at all while remote access is off.
+
+| | the app's address | |
+|---|---|---|
+| **Tailscale** | `https://daedalus.<tailnet>.ts.net:8443` | inside your tailnet only (recommended), or public by Funnel on 8443 |
+| **Cloudflare** | a second `*.trycloudflare.com` | a second quick tunnel; new at each start, like the first. Cloudflare decrypts the traffic and sees the cookie |
+| **ngrok** | your account's domain | a free account has one, so with agent links on the app's address fails with `plan_one_address`; with them off, the app takes it. ngrok decrypts the traffic |
+| **frp** | `https://app.<your domain>` | a second proxy: your DNS and Caddy must answer for `app.<your domain>` too |
 
 Nothing here is hosted by this project. Each option is your own account or your own server:
 
@@ -621,8 +636,8 @@ auth.token = "<your token>"
 ```
 
 ```
-# Caddyfile
-agent.example.com {
+# Caddyfile; the second name only if the whole app has an address too
+agent.example.com, app.agent.example.com {
     reverse_proxy 127.0.0.1:8080
 }
 ```

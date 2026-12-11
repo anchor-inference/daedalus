@@ -152,10 +152,15 @@ func TestTheSupervisorIsGivenThisInstallationsPaths(t *testing.T) {
 		"API_PORT":               "19985",
 		"SERVICES_PORT_RANGE":    "19170-19179",
 		"SERVICES_DOOR_PORT":     "19986",
+		// Not in the file: the host still listens where the tunnel's app front sends.
+		"REMOTE_DOOR_PORT": "8767",
 	} {
 		if env[key] != want {
 			t.Errorf("%s = %q, want %q", key, env[key], want)
 		}
+	}
+	if got := envMap(supervisorEnv(paths, nil, map[string]string{"REMOTE_DOOR_PORT": "19987"}))["REMOTE_DOOR_PORT"]; got != "19987" {
+		t.Errorf("the remote door is %q, not the file's", got)
 	}
 	if !strings.Contains(env["DAEDALUS_BOT_CMD"], paths.RuntimeVenv) {
 		t.Errorf("the bot is not started out of the runtime's environment: %q", env["DAEDALUS_BOT_CMD"])
