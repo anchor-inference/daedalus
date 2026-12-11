@@ -441,8 +441,13 @@ def test_the_stack_mounts_the_logins_for_the_clients_and_the_clients_read_only()
         mounts[target] = (source, mode)
     home = "${DAEDALUS_HARNESS_HOME:-~}"
     # A client refreshes its own token, so its login folder is writable; each is one the sandbox covers.
+    # It is mounted at the server's own path (the clients' settings name files by absolute path), which
+    # the host is told as DAEDALUS_NATIVE_HOME.
+    server_home = "${DAEDALUS_HARNESS_HOME:-${HOME}}"
+    volumes = compose["services"]["daedalus"]["volumes"]
     for folder in CLIENT_LOGIN_FOLDERS:
-        assert mounts[f"/root/{folder}"] == (f"{home}/{folder}", [])
+        assert f"{server_home}/{folder}:{server_home}/{folder}" in volumes
+    assert compose["services"]["daedalus"]["environment"]["DAEDALUS_NATIVE_HOME"] == server_home
     installs = {target: source for target, (source, mode) in mounts.items() if target.startswith("/opt/native/") and mode == ["ro"]}
     assert installs == {"/opt/native/claude": f"{home}/.local/share/claude", "/opt/native/node": f"{home}/.nvm/versions/node", "/opt/native/bin": f"{home}/.local/bin"}
     assert compose["services"]["daedalus"]["environment"]["DAEDALUS_CLIENTS_DIR"] == "/opt/native"
