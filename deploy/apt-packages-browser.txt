@@ -5,7 +5,10 @@
 # libgbm1 brings mesa and LLVM with it (~190 MB) and cannot be left out: both link libgbm.so.1.
 # xvfb is the virtual display browserd starts for the headed mode the service runs by default: a
 # headed Chrome for Testing draws on it with the libraries above and needs no GTK (measured, 151).
+# The colour emoji font because an artifact's export is drawn by this browser, and a board whose
+# cards say ✅ or ⏱ came out with an empty box for each one without it (about 10 MB).
 fonts-liberation
+fonts-noto-color-emoji
 libasound2t64
 libatk-bridge2.0-0t64
 libatk1.0-0t64
