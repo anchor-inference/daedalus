@@ -289,7 +289,7 @@ class FakeRenderer:
 async def _design(manager: SessionManager, session: str) -> dict[str, Any]:
     store = store_for(manager)
     made = await store.create("design", "Shop", Scope("chat", session))
-    index = {"boards": {"Main.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Landing"},
+    index = {"v": 2, "boards": {"Main.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Landing"},
                         "Phone.html": {"x": 1360, "y": 0, "w": 390, "h": 844}}, "order": ["Main.html", "Phone.html"]}
     main = '<!doctype html><html><head><script src="./support.js"></script></head><body><img src="_blob/ASSET"><a href="Phone.html">p</a></body></html>'
     asset = await store.add_asset(made["id"], b"\x89PNG", "logo.png")

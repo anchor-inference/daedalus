@@ -165,7 +165,19 @@ def link_of(artifact_id: str) -> str:
     return f"/app/artifacts/{artifact_id}"
 
 
+SHARE_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,64}")
+
+
+def share_path(token: str) -> str:
+    """The public address of a shared artifact, on the app's own host."""
+    return f"/share/{token}/"
+
+
 ARTIFACT_COLUMNS = "id,type,title,session_id,project_id,version,created_at,updated_at,deleted_at"
+READ_COLUMNS = ARTIFACT_COLUMNS + ",EXISTS(SELECT 1 FROM artifact_shares s WHERE s.artifact_id=artifacts.id AND s.revoked_at IS NULL) AS shared"
+"""What a read of an artifact selects: its columns, and whether a public link to it is in force."""
+SHARE_TOKEN_BYTES = 32
+"""A share token's randomness: 43 url-safe characters, the whole credential of a public link."""
 
 
 def _artifact(row: Any) -> dict[str, Any]:
@@ -179,6 +191,7 @@ def _artifact(row: Any) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "link": link_of(row["id"]),
+        "shared": bool(row["shared"]) if "shared" in row.keys() else False,
     }
 
 
@@ -224,6 +237,7 @@ class ArtifactStore:
         payload: dict[str, Any] = {
             "id": row["id"], "version": version, "author": author, "paths": (paths or [])[:EVENT_PATHS_MAX],
             "change": change, "scope": scope.kind, "scope_id": scope.id,
+            "shared": bool(row["shared"]) if "shared" in row.keys() else False,
         }
         try:
             await self.publish("artifact.changed", payload, **scope.ids())
@@ -262,11 +276,11 @@ class ArtifactStore:
             where, params = "project_id=? AND deleted_at IS NULL", (project_id,)
         else:
             where, params = "deleted_at IS NULL", ()
-        rows = await self.db.fetchall(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE {where} ORDER BY updated_at DESC, created_at DESC LIMIT ?", (*params, LIST_LIMIT))
+        rows = await self.db.fetchall(f"SELECT {READ_COLUMNS} FROM artifacts WHERE {where} ORDER BY updated_at DESC, created_at DESC LIMIT ?", (*params, LIST_LIMIT))
         return [_artifact(row) for row in rows]
 
     async def get(self, artifact_id: str) -> dict[str, Any] | None:
-        row = await self.db.fetchone(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))
+        row = await self.db.fetchone(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))
         return _artifact(row) if row else None
 
     async def require(self, artifact_id: str) -> dict[str, Any]:
@@ -323,26 +337,26 @@ class ArtifactStore:
                 f"INSERT INTO artifacts({ARTIFACT_COLUMNS}) VALUES(?,?,?,?,?,0,?,?,NULL)",
                 (artifact_id, kind, title, ids["session_id"], ids["project_id"], at, at),
             )
-            row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=?", (artifact_id,))).fetchone()
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=?", (artifact_id,))).fetchone()
         await self._announce(row, "created", author=author, version=0)
         return _artifact(row)
 
     async def rename(self, artifact_id: str, title: str, *, author: str = "operator") -> dict[str, Any]:
         title, author = _title(title), _author(author)
         async with self.db.transaction() as conn:
-            row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
             if row is None:
                 raise NotFound(artifact_id)
             if row["title"] != title:
                 await conn.execute("UPDATE artifacts SET title=?,updated_at=? WHERE id=?", (title, now(), artifact_id))
-            row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=?", (artifact_id,))).fetchone()
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=?", (artifact_id,))).fetchone()
         await self._announce(row, "renamed", author=author, version=int(row["version"]))
         return _artifact(row)
 
     async def delete(self, artifact_id: str, *, author: str = "operator") -> None:
         """Into the trash; :meth:`purge` drops it for good a day later."""
         async with self.db.transaction() as conn:
-            row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
             if row is None:
                 raise NotFound(artifact_id)
             await conn.execute("UPDATE artifacts SET deleted_at=? WHERE id=?", (now(), artifact_id))
@@ -441,7 +455,7 @@ class ArtifactStore:
         itself a version, so restoring the wrong one is undone by restoring the one before."""
         author = _author(author)
         async with self.db.transaction() as conn:
-            row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
             if row is None:
                 raise NotFound(artifact_id)
             live = await _files_of(conn, artifact_id, int(row["version"]))
@@ -459,7 +473,7 @@ class ArtifactStore:
         return written
 
     async def _base(self, conn: aiosqlite.Connection, artifact_id: str, base_version: int) -> tuple[Any, dict[str, Any], dict[str, Any]]:
-        row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+        row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
         if row is None:
             raise NotFound(artifact_id)
         live_version = int(row["version"])
@@ -508,6 +522,72 @@ class ArtifactStore:
         if written.changed:
             await self._announce(row, "updated", author=str(written.version["author"]), version=int(written.version["n"]), paths=written.paths)
 
+    # -- public links ----------------------------------------------------------------------------------
+
+    async def share(self, artifact_id: str, version: int | None = None) -> dict[str, Any]:
+        """The artifact's public link, made when it has none; ``version`` pins it to that version, None
+        lets it follow the live one. Changing what an existing link shows keeps its token: the operator
+        may already have sent the address."""
+        if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
+            raise ArtifactError("a shared version is a version number from 1, or null to follow the live version")
+        async with self.db.transaction() as conn:
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+            if row is None:
+                raise NotFound(artifact_id)
+            if version is not None and version > int(row["version"]):
+                raise ArtifactError(f"version {version} is not a version of this artifact (the live one is {row['version']})")
+            found = await (await conn.execute("SELECT token FROM artifact_shares WHERE artifact_id=? AND revoked_at IS NULL", (artifact_id,))).fetchone()
+            if found is None:
+                token = secrets.token_urlsafe(SHARE_TOKEN_BYTES)
+                await conn.execute("INSERT INTO artifact_shares(token,artifact_id,version,created_at) VALUES(?,?,?,?)", (token, artifact_id, version, now()))
+            else:
+                token = str(found["token"])
+                await conn.execute("UPDATE artifact_shares SET version=? WHERE token=?", (version, token))
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=?", (artifact_id,))).fetchone()
+        await self._announce(row, "shared", author="operator", version=int(row["version"]))
+        return await self.shared_link(artifact_id) or {}
+
+    async def shared_link(self, artifact_id: str) -> dict[str, Any] | None:
+        """The link in force, ``{token, url_path, version, created_at}``, or None."""
+        await self.require(artifact_id)
+        row = await self.db.fetchone("SELECT token,version,created_at FROM artifact_shares WHERE artifact_id=? AND revoked_at IS NULL", (artifact_id,))
+        if row is None:
+            return None
+        return {"token": row["token"], "url_path": share_path(str(row["token"])), "version": row["version"], "created_at": row["created_at"]}
+
+    async def revoke_share(self, artifact_id: str) -> bool:
+        """End the link in force; True when there was one. Its address answers nothing from now on."""
+        async with self.db.transaction() as conn:
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+            if row is None:
+                raise NotFound(artifact_id)
+            cursor = await conn.execute("UPDATE artifact_shares SET revoked_at=? WHERE artifact_id=? AND revoked_at IS NULL", (now(), artifact_id))
+            revoked = cursor.rowcount > 0
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=?", (artifact_id,))).fetchone()
+        if revoked:
+            await self._announce(row, "unshared", author="operator", version=int(row["version"]))
+        return revoked
+
+    async def by_share(self, token: str) -> tuple[dict[str, Any], int, bool] | None:
+        """The artifact a public link shows, the version it shows now and whether that version is pinned
+        (rather than the live one), or None for a token that is
+        unknown, revoked, or names an artifact in the trash. A link that follows the live version of an
+        artifact with no version yet shows nothing."""
+        if not isinstance(token, str) or not SHARE_TOKEN.fullmatch(token):
+            return None
+        row = await self.db.fetchone(
+            f"SELECT {', '.join('a.' + column for column in ARTIFACT_COLUMNS.split(','))}, 1 AS shared, s.version AS shared_version"
+            " FROM artifact_shares s JOIN artifacts a ON a.id=s.artifact_id WHERE s.token=? AND s.revoked_at IS NULL AND a.deleted_at IS NULL",
+            (token,),
+        )
+        if row is None:
+            return None
+        pinned = row["shared_version"] is not None
+        version = int(row["shared_version"]) if pinned else int(row["version"])
+        if version < 1:
+            return None
+        return _artifact(row), version, pinned
+
     # -- assets ----------------------------------------------------------------------------------------
 
     async def add_asset(self, artifact_id: str, data: bytes, name: str, mime: str | None = None) -> dict[str, Any]:
@@ -523,7 +603,7 @@ class ArtifactStore:
             mime = content_type(name)
         sha, asset_id, at = digest(data), new_id(), now()
         async with self.db.transaction() as conn:
-            row = await (await conn.execute(f"SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
+            row = await (await conn.execute(f"SELECT {READ_COLUMNS} FROM artifacts WHERE id=? AND deleted_at IS NULL", (artifact_id,))).fetchone()
             if row is None:
                 raise NotFound(artifact_id)
             live = await _files_of(conn, artifact_id, int(row["version"]))

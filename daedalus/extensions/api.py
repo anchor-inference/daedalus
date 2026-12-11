@@ -74,6 +74,7 @@ from daedalus.extensions import (
     api_agent_messages,
     api_agent_talk,
     api_artifact_comments,
+    api_artifact_shares,
     api_artifacts,
     api_atlas,
     api_atlas_chat,
@@ -1950,11 +1951,13 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             api_atlas_today.register(api, app, auth)
             # A set of pages and sources proposed for removal, carried out only by the operator's press.
             api_atlas_removal.register(api, app, auth)
-            # Artifacts: a chat's and its project's typed, versioned files (pages, designs, whiteboards), and
+            # Artifacts: a chat's and its project's typed, versioned files (pages and designs), and
             # the door's answers under /a/.
             api_artifacts.register(api, app, auth)
             # Their comment threads, and a comment sent on to the chat that works on the artifact.
             api_artifact_comments.register(api, app, auth)
+            # Their public links, and what a link shows under /share/ to anyone who holds it.
+            api_artifact_shares.register(api, app, auth)
     # The agent's browser: its groups, the live view's ticket and socket, control, the audit.
     api_browsers.register(api, app, auth)
     # The operator's own Chrome: its card, a conversation's switch, and a server's pairing and relay.

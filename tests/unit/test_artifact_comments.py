@@ -33,7 +33,7 @@ from tests.unit.test_session_runner import ScriptedProvider
 from tests.unit.test_steer_queue import _client, _manager
 
 CART = _skill_block("artifact-design", "html")
-INDEX = json.dumps({"boards": {"Cart.html": {"x": 0, "y": 0, "w": 390, "h": 844}}, "order": ["Cart.html"]})
+INDEX = json.dumps({"v": 2, "boards": {"Cart.html": {"x": 0, "y": 0, "w": 390, "h": 844}}, "order": ["Cart.html"]})
 BUTTON = "Cart.html#13:0/3/0"
 """The footer's link in the design skill's example artboard: thirteenth element under body, first child
 of main's fourth child."""

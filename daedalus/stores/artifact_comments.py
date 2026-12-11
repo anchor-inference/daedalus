@@ -53,7 +53,7 @@ def check_anchor(anchor: Mapping[str, Any] | None, live_version: int) -> dict[st
     if address is not None:
         parsed = addresses.parse(address)
         if parsed is None:
-            raise ArtifactError("the address is not of the form <file>#<tid>:<path>")
+            raise ArtifactError("the address is not of the form <file>#<tid>:<path> or canvas.json#<element id>")
         kept["address"] = address
         kept["file"] = parsed.file
     file = anchor.get("file")

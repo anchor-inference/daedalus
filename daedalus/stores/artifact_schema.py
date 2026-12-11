@@ -89,4 +89,19 @@ A message's ``session_id`` is the chat it went to (an operator's message sent to
 whose agent wrote it, without a foreign key for the reason a version's is: the chat may go and the
 thread still says where its words went."""
 
-__all__ = ["COMMENTS_MIGRATION", "MIGRATION"]
+SHARES_MIGRATION = """
+CREATE TABLE IF NOT EXISTS artifact_shares (
+    token TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER CHECK (version IS NULL OR version > 0),
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS artifact_shares_active ON artifact_shares(artifact_id) WHERE revoked_at IS NULL;
+"""
+"""The public links of artifacts. The token is the whole credential: anyone holding the address reads
+the artifact, at ``version`` or, when it is NULL, at whatever is live. An artifact has at most one link
+in force; a revoked one stays as a row, so a revoked address keeps answering 404 rather than one day
+naming something else, and sharing again mints a new token."""
+
+__all__ = ["COMMENTS_MIGRATION", "MIGRATION", "SHARES_MIGRATION"]

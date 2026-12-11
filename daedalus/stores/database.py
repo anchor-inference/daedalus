@@ -42,8 +42,11 @@ from daedalus.memory.taxonomy import (
 )
 from daedalus.stores.artifact_schema import COMMENTS_MIGRATION as ARTIFACT_COMMENTS_MIGRATION
 from daedalus.stores.artifact_schema import MIGRATION as ARTIFACT_MIGRATION
+from daedalus.stores.artifact_schema import SHARES_MIGRATION as ARTIFACT_SHARES_MIGRATION
 from daedalus.stores.attempt_fault_schema import MIGRATION as ATTEMPT_FAULT_MIGRATION
 from daedalus.stores.calendar_diagram_schema import migration as CALENDAR_DIAGRAM_MIGRATION
+from daedalus.stores.canvas_migration import LINKS_SQL as CANVAS_LINKS_SQL
+from daedalus.stores.canvas_migration import boards_to_canvases, canvases_to_designs
 from daedalus.stores.capacity_schema import MIGRATION as CAPACITY_MIGRATION
 from daedalus.stores.ci_schema import MIGRATION as CI_MIGRATION
 from daedalus.stores.companion_schema import MIGRATION as COMPANION_MIGRATION
@@ -92,8 +95,6 @@ from daedalus.stores.task_history import backfill as backfill_task_history
 from daedalus.stores.update_drain_schema import MIGRATION as UPDATE_DRAIN_MIGRATION
 from daedalus.stores.watch_authority_schema import MIGRATION as WATCH_AUTHORITY_MIGRATION
 from daedalus.stores.watch_delivery_schema import WATCH_DELIVERY_MIGRATION
-from daedalus.stores.whiteboard_migration import LINKS_SQL as WHITEBOARD_LINKS_SQL
-from daedalus.stores.whiteboard_migration import canvases_to_whiteboards
 from daedalus.stores.workflow_scope_schema import MIGRATION as WORKFLOW_SCOPE_MIGRATION
 from daedalus.stores.workspace_archive_schema import MIGRATION as WORKSPACE_ARCHIVE_MIGRATION
 from daedalus.stores.writer_containment_schema import MIGRATION as WRITER_CONTAINMENT_MIGRATION
@@ -3724,7 +3725,7 @@ CREATE INDEX IF NOT EXISTS agent_talk_messages_by_talk ON agent_talk_messages(ta
 """)
 
 # Here the Excalidraw diagrams were once converted into canvases and their tables dropped. The canvases
-# have since become whiteboard artifacts (the last migrations) and the conversion went with the canvas
+# have since become design artifacts (the last migrations) and the conversion went with the canvas
 # code: every installation ran it long ago, and a database that had not would lose its diagrams here.
 # What is left drops the diagram tables a database made from scratch still creates above.
 MIGRATIONS.append("""
@@ -5354,10 +5355,17 @@ MIGRATIONS.append(ARTIFACT_MIGRATION)
 # Comment threads on artifacts (stores/artifact_comments.py): new tables only, as the artifacts' were.
 MIGRATIONS.append(ARTIFACT_COMMENTS_MIGRATION)
 
-# The canvases become whiteboard artifacts, their attachments assets, their live frames page artifacts,
-# and every canvas table goes (stores/whiteboard_migration.py). ``artifact_canvas_links`` keeps which
-# artifact each canvas became, for the old links in chat messages.
-MIGRATIONS.append(DataMigration(WHITEBOARD_LINKS_SQL, canvases_to_whiteboards))
+# The canvases become design artifacts, their attachments assets, their live frames page artifacts, and
+# every canvas table goes (stores/canvas_migration.py). ``artifact_canvas_links`` keeps which artifact
+# each canvas became, for the old links in chat messages. This step once made whiteboard artifacts
+# instead; the one installation that ran it so has them turned into designs by the next.
+MIGRATIONS.append(DataMigration(CANVAS_LINKS_SQL, canvases_to_designs))
+
+# The whiteboard type goes: every whiteboard becomes a design, its board.json in every version written
+# as canvas.json, and every design's canvas.json is rewritten from version 1 (notes) to version 2
+# (elements). The canvas links stay and keep redirecting. Artifacts gain their public links
+# (``artifact_shares``), a new table only.
+MIGRATIONS.append(DataMigration(ARTIFACT_SHARES_MIGRATION, boards_to_canvases))
 
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session

@@ -148,12 +148,13 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
     ),
     "artifacts": ToolGroupSpec(
         "Artifacts the operator opens in the app, whenever they ask for a page, a mockup, a design, a prototype, screens, a "
-        "board, a diagram, a whiteboard or 'макет', 'холст', 'доска': an HTML page with its files, a design canvas of artboards, "
-        "or a whiteboard of cards, groups and arrows (Obsidian's JSON Canvas) laid out for you; create one with its format guide, "
-        "list, read, write files as versions, edit text in place, change a whiteboard item by item, upload a picture or a font, "
-        "check how it renders, export it as png, pdf, svg, html or zip, read and answer the operator's comment threads "
-        "(ArtifactCreate, ArtifactList, ArtifactRead, ArtifactWrite, ArtifactEdit, WhiteboardEdit, ArtifactUpload, ArtifactCheck, "
-        "ArtifactExport, ArtifactComments, ArtifactCommentReply). Not an HTML file left in the workspace, not the task Board, "
+        "board, a diagram, a flowchart, stickies or 'макет', 'холст', 'доска', 'схема': an HTML page with its files, or a design "
+        "canvas of HTML artboards and elements the app draws (text, stickies, shapes, sections, arrows, pictures, embedded "
+        "artifacts), a diagram laid out for you; create one with its format guide, list, read, write files as versions, edit "
+        "text in place, change the canvas element by element, upload a picture or a font, check how it renders, export it as "
+        "png, pdf, svg, html or zip, share it by a public link, read and answer the operator's comment threads (ArtifactCreate, "
+        "ArtifactList, ArtifactRead, ArtifactWrite, ArtifactEdit, CanvasEdit, ArtifactUpload, ArtifactCheck, ArtifactExport, "
+        "ArtifactShare, ArtifactComments, ArtifactCommentReply). Not an HTML file left in the workspace, not the task Board, "
         "not a mermaid diagram in the answer",
         "lazy",
     ),

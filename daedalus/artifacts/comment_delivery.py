@@ -76,14 +76,26 @@ async def target_chat(manager: Any, artifact: dict[str, Any], thread: dict[str, 
 
 async def element_of(manager: Any, artifact_id: str, anchor: dict[str, Any]) -> addresses.Found | None:
     """The element the anchor's address names in the version it was made on, when both halves of the
-    address agree there."""
+    address agree there. A canvas element is looked for in the live version too: its id outlives every
+    edit, so the live canvas says whether it is still there (``exists``)."""
     parsed = addresses.parse(anchor.get("address") or "")
     if parsed is None or not anchor.get("version"):
         return None
+    store = store_for(manager)
     try:
-        found = await store_for(manager).read(artifact_id, parsed.file, int(anchor["version"]))
+        found = await store.read(artifact_id, parsed.file, int(anchor["version"]))
     except NotFound:
         return None
+    if isinstance(parsed, addresses.ElementAddress):
+        then = addresses.canvas_element(found[0], parsed) if found is not None else None
+        try:
+            live = await store.read(artifact_id, parsed.file)
+        except NotFound:
+            live = None
+        now = addresses.canvas_element(live[0], parsed) if live is not None else None
+        if now is not None:
+            return now
+        return addresses.Found(then.tag, then.label, exists=False) if then is not None else None
     return addresses.resolve(found[0], parsed) if found is not None else None
 
 
@@ -108,7 +120,7 @@ def compose(artifact: dict[str, Any], thread: dict[str, Any], message: dict[str,
     if anchor.get("address"):
         lines.append(f"address: {anchor['address']}")
     if element is not None:
-        lines.append(f"element: <{element.tag}>" + (f" «{element.label}»" if element.label else ""))
+        lines.append(f"element: <{element.tag}>" + (f" «{element.label}»" if element.label else "") + ("" if element.exists else " (deleted since)"))
     if anchor.get("words"):
         lines.append(f"words: «{' '.join(str(anchor['words']).split())}»")
     if "x" in anchor:

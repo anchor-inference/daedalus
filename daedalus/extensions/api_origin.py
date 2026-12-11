@@ -37,7 +37,9 @@ def _static_app(scope: Scope) -> bool:
     depend on those headers at all.
     """
     path = scope["path"]
-    return scope["method"] in SAFE_METHODS and (path == "/app" or path.startswith("/app/"))
+    # A shared artifact's link reads no cookie either, and its files are fetched by a sandboxed page whose
+    # requests look foreign: refusing them would break the picture in a link the operator handed on.
+    return scope["method"] in SAFE_METHODS and (path == "/app" or path.startswith(("/app/", "/share/")))
 
 
 class CookieOriginGuard:

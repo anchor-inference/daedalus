@@ -1,13 +1,13 @@
-"""Laying out a graph as whiteboard cards: the agent says what is connected, this says where it goes.
+"""Laying out a graph of canvas elements: the agent says what is connected, this says where it goes.
 
-A model asked for coordinates places boxes on top of each other and draws edges through them, so the
-agent's tools take nodes and edges and nothing else. Nodes go in layers along the flow (a node one
+A model asked for coordinates places boxes on top of each other and draws arrows through them, so an
+element the agent adds without a place is laid out here from the arrows between the new elements. Nodes go in layers along the flow (a node one
 step after another goes one layer further), cycles are broken at the edge that closes them, and within
 a layer nodes are ordered by where their neighbours sit, which keeps most edges from crossing. Every
 edge leaves the side facing the next layer and enters the opposite one.
 
-Card sizes are an estimate from the words, because the server has no fonts: generous on purpose,
-since a card a little too big wastes a few pixels and one too small hides the end of its text.
+Box sizes are an estimate from the words, because the server has no fonts: generous on purpose,
+since a box a little too big wastes a few pixels and one too small hides the end of its text.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ class LayoutError(ValueError):
 MAX_NODES = 300
 MAX_EDGES = 600
 CHAR_WIDTH = 8.4
-"""An average glyph of the board's body text, Latin and Cyrillic alike, rounded up."""
+"""An average glyph of the canvas body text, Latin and Cyrillic alike, rounded up."""
 LINE_HEIGHT = 24
 MIN_WIDTH, MAX_WIDTH = 180, 360
 MIN_HEIGHT = 60
@@ -31,8 +31,8 @@ LAYER_GAP = 120
 SIBLING_GAP = 56
 
 
-def card_size(text: str) -> tuple[int, int]:
-    """Width and height for a card holding ``text``: as narrow as its longest line allows, wrapped
+def box_size(text: str) -> tuple[int, int]:
+    """Width and height for a box holding ``text``: as narrow as its longest line allows, wrapped
     at :data:`MAX_WIDTH`, and tall enough for the lines that makes."""
     lines = text.split("\n") or [""]
     longest = max((len(line) for line in lines), default=0)
@@ -41,6 +41,13 @@ def card_size(text: str) -> tuple[int, int]:
     rows = sum(max(1, math.ceil(len(line) / per_line)) for line in lines)
     height = max(MIN_HEIGHT, rows * LINE_HEIGHT + PADDING_Y)
     return width, height
+
+
+def text_height(text: str, width: float) -> int:
+    """The height ``text`` takes wrapped at ``width``, with the same padding as :func:`box_size`."""
+    per_line = max(1, int((width - PADDING_X) / CHAR_WIDTH))
+    rows = sum(max(1, math.ceil(len(line) / per_line)) for line in text.split("\n"))
+    return max(MIN_HEIGHT, rows * LINE_HEIGHT + PADDING_Y)
 
 
 def _layers(order: list[str], edges: list[tuple[str, str]]) -> dict[str, int]:
@@ -98,29 +105,31 @@ def _ordered(order: list[str], layer: dict[str, int], edges: list[tuple[str, str
     return rows
 
 
-def layout(nodes: list[Any], edges: list[Any], direction: str = "right", *, origin: tuple[int, int] = (0, 0)) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Cards and edges for ``nodes`` (``{id, text, color?}``) and ``edges`` (``{from, to, label?,
-    color?}``), laid out from ``origin`` along ``direction`` (``right`` or ``down``)."""
+Box = tuple[int, int, int, int]
+
+
+def layout(nodes: list[dict[str, Any]], edges: list[tuple[str, str]], direction: str = "right", *, origin: tuple[int, int] = (0, 0)) -> tuple[dict[str, Box], list[tuple[str, str]]]:
+    """Boxes (``x, y, w, h``) for ``nodes`` (``{id, text?, w?, h?}``: a size given is kept, a missing
+    one estimated from the words), laid out from ``origin`` along ``direction`` (``right`` or
+    ``down``), and for each of ``edges`` (pairs of node ids) the sides it leaves and enters by."""
     if direction not in ("right", "down"):
         raise LayoutError("direction is right or down")
     if len(nodes) > MAX_NODES or len(edges) > MAX_EDGES:
-        raise LayoutError(f"a layout takes at most {MAX_NODES} nodes and {MAX_EDGES} edges")
+        raise LayoutError(f"a layout takes at most {MAX_NODES} elements and {MAX_EDGES} arrows")
     specs: dict[str, dict[str, Any]] = {}
     for node in nodes:
-        if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not node["id"]:
-            raise LayoutError("every node is an object with an id")
-        if node["id"] in specs:
-            raise LayoutError(f"node {node['id']} appears twice")
-        specs[node["id"]] = node
-    pairs: list[tuple[str, str]] = []
-    for edge in edges:
-        if not isinstance(edge, dict) or edge.get("from") not in specs or edge.get("to") not in specs:
-            raise LayoutError(f"edge {edge.get('from') if isinstance(edge, dict) else edge!r} -> {edge.get('to') if isinstance(edge, dict) else ''} needs two nodes of this layout")
-        pairs.append((edge["from"], edge["to"]))
+        specs[str(node["id"])] = node
+    for source, target in edges:
+        if source not in specs or target not in specs:
+            raise LayoutError(f"arrow {source} -> {target} needs two elements of this layout")
     order = list(specs)
-    rows = _ordered(order, _layers(order, pairs), pairs)
-    sizes = {node_id: card_size(str(specs[node_id].get("text") or specs[node_id].get("label") or "")) for node_id in order}
-    placed: dict[str, dict[str, Any]] = {}
+    rows = _ordered(order, _layers(order, edges), edges)
+    sizes: dict[str, tuple[int, int]] = {}
+    for node_id in order:
+        spec = specs[node_id]
+        width, height = box_size(str(spec.get("text") or ""))
+        sizes[node_id] = (round(spec["w"]) if spec.get("w") else width, round(spec["h"]) if spec.get("h") else height)
+    placed: dict[str, Box] = {}
     along = origin[0] if direction == "right" else origin[1]
     breadths = [sum((sizes[n][1] if direction == "right" else sizes[n][0]) for n in row) + SIBLING_GAP * (len(row) - 1) for row in rows]
     widest = max(breadths, default=0)
@@ -129,38 +138,24 @@ def layout(nodes: list[Any], edges: list[Any], direction: str = "right", *, orig
         depth = max(((sizes[n][0] if direction == "right" else sizes[n][1]) for n in row), default=0)
         for node_id in row:
             width, height = sizes[node_id]
-            spec = specs[node_id]
             x, y = (along + (depth - width) // 2, across) if direction == "right" else (across, along + (depth - height) // 2)
-            card: dict[str, Any] = {"id": node_id, "type": "text", "text": str(spec.get("text") or spec.get("label") or ""), "x": x, "y": y, "width": width, "height": height}
-            if spec.get("color"):
-                card["color"] = spec["color"]
-            placed[node_id] = card
+            placed[node_id] = (x, y, width, height)
             across += (height if direction == "right" else width) + SIBLING_GAP
         along += depth + LAYER_GAP
-    used: set[str] = set(order)
-    drawn_edges = []
     forward_side, back_side = ("right", "left") if direction == "right" else ("bottom", "top")
     layer_of = {node_id: index for index, row in enumerate(rows) for node_id in row}
-    for edge, (source, target) in zip(edges, pairs, strict=True):
-        edge_id = str(edge.get("id") or f"{source}-{target}")
-        suffix = 2
-        while edge_id in used:
-            edge_id, suffix = f"{source}-{target}-{suffix}", suffix + 1
-        used.add(edge_id)
+    sides = []
+    for source, target in edges:
         if layer_of[target] == layer_of[source]:
-            # Two cards of one layer sit side by side across the flow: the edge runs across too.
-            sides = ("bottom", "top") if direction == "right" else ("right", "left")
-            if (placed[target]["y"] if direction == "right" else placed[target]["x"]) < (placed[source]["y"] if direction == "right" else placed[source]["x"]):
-                sides = (sides[1], sides[0])
+            # Two boxes of one layer sit side by side across the flow: the arrow runs across too.
+            pair = ("bottom", "top") if direction == "right" else ("right", "left")
+            axis = 1 if direction == "right" else 0
+            if placed[target][axis] < placed[source][axis]:
+                pair = (pair[1], pair[0])
         else:
-            sides = (back_side, forward_side) if layer_of[target] < layer_of[source] else (forward_side, back_side)
-        drawn: dict[str, Any] = {"id": edge_id, "fromNode": source, "fromSide": sides[0], "toNode": target, "toSide": sides[1]}
-        if edge.get("label"):
-            drawn["label"] = str(edge["label"])
-        if edge.get("color"):
-            drawn["color"] = edge["color"]
-        drawn_edges.append(drawn)
-    return [placed[node_id] for node_id in order], drawn_edges
+            pair = (back_side, forward_side) if layer_of[target] < layer_of[source] else (forward_side, back_side)
+        sides.append(pair)
+    return {node_id: placed[node_id] for node_id in order}, sides
 
 
-__all__ = ["LayoutError", "card_size", "layout"]
+__all__ = ["LayoutError", "box_size", "layout", "text_height"]
