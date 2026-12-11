@@ -64,10 +64,7 @@ def board_order(index: dict[str, Any]) -> list[str]:
 
 def targets(kind: str, index: dict[str, Any] | None, files: set[str], paths: list[str] | None) -> list[Target]:
     """What an export or a check renders. A design renders the artboards asked for, or all of them
-    in order; a page renders the HTML files asked for, or ``index.html``. A whiteboard is drawn by the
-    app, not by a page of its own, so there is nothing at the door to render yet."""
-    if kind == "whiteboard":
-        raise ExportError("a whiteboard is exported as zip (board.json, the JSON Canvas file Obsidian opens, with its assets); pictures and pages of a board are not made yet")
+    in order; a page renders the HTML files asked for, or ``index.html``."""
     if kind == "design":
         if index is None:
             raise ExportError("the design has no canvas.json yet, so there are no artboards to export")
@@ -434,12 +431,9 @@ def _readme(artifact: dict[str, Any], version: int, paths: list[str], assets: li
         lines += [
             "canvas.json is the index of the design: every artboard is one HTML file, drawn at the size",
             "(w, h) and the place (x, y) canvas.json gives it, in CSS pixels. \"order\" is the order a",
-            "prototype plays in. Open any artboard in a browser to see it on its own.",
-        ]
-    elif kind == "whiteboard":
-        lines += [
-            "board.json is the board in the JSON Canvas format (jsoncanvas.org): rename it to a .canvas file and",
-            "Obsidian opens it. Pictures and files on the board are the _blob/ files beside it.",
+            "prototype plays in. Open any artboard in a browser to see it on its own. \"elements\" are",
+            "what is drawn on the canvas itself (text, stickies, shapes, sections, arrows, pictures);",
+            "a picture's file is the _blob/ file beside it that the element's \"asset\" names.",
         ]
     else:
         lines += ["index.html is the page. Open it in a browser."]

@@ -420,3 +420,83 @@ async def test_the_canvas_renderer_reaches_only_its_build_and_this_render(door: 
     unbuilt = artifact_export.Exporter(door, renderer=Watched, dist=canvas.dist / "nowhere")
     with pytest.raises(ExportError, match="no canvas renderer"):
         await unbuilt.export(made["id"], artifact_export.Request("png", whole_canvas=True))
+
+
+BUILD = Path(__file__).resolve().parents[2] / "miniapp" / "dist"
+
+
+@pytest.mark.skipif(not (BUILD / "render.html").is_file(), reason="the app is not built here (npm run build in miniapp/)")
+async def test_the_apps_own_build_draws_the_canvas(door: SessionManager) -> None:
+    """The renderer the app's build really ships, not the stand-in: a page of artboards and elements
+    comes out as a picture with the artboard's own pixels where the index puts it, in either theme,
+    and as a PDF and an SVG that keep the words and carry no signed address. With
+    ``CANVAS_SAMPLES=<folder>`` every ``{title, canvas, assets}`` file there is exported too, and
+    ``ARTIFACT_EXPORT_SAMPLES`` keeps what was made to be looked at."""
+    import base64
+    import json
+
+    from PIL import Image
+    from pypdf import PdfReader
+
+    made = await _design(door)
+    exporter = artifact_export.Exporter(door, dist=BUILD)
+    door.service_hooks[artifact_export.HOOK] = exporter
+    page = await exporter.export(made["id"], artifact_export.Request("png", whole_canvas=True, page="p1", scale=1))
+    _keep("build-page.png", page.data)
+    picture = Image.open(io.BytesIO(page.data)).convert("RGB")
+    # The artboards are 1750 wide and 844 tall with a sticky beside them and a heading above.
+    assert picture.width > 2070 and picture.height > 844 + 160, picture.size
+    # The landing's accent square is somewhere in the picture, 200 pixels of it in a row: the artboard
+    # was drawn from its own page, at its own size.
+    reds = [x for x in range(picture.width) for y in (picture.height // 2,) if _close(picture.getpixel((x, y)), ACCENT)]  # type: ignore[arg-type]
+    rows = [y for y in range(picture.height) if any(_close(picture.getpixel((x, y)), ACCENT) for x in range(0, picture.width, 50))]  # type: ignore[arg-type]
+    assert len(rows) >= 198 or len(reds) >= 198, (len(rows), len(reds), page.notes)
+    assert not any("not ready" in note or "did not" in note for note in page.notes), page.notes
+    light = await exporter.export(made["id"], artifact_export.Request("png", whole_canvas=True, page="p1", scale=1, theme="light"))
+    _keep("build-page-light.png", light.data)
+    corner, pale = picture.getpixel((4, 4)), Image.open(io.BytesIO(light.data)).convert("RGB").getpixel((4, 4))
+    assert sum(pale) > sum(corner) + 300, (corner, pale)  # type: ignore[arg-type]
+    pdf = await exporter.export(made["id"], artifact_export.Request("pdf", whole_canvas=True, page="p1"))
+    _keep("build-page.pdf", pdf.data)
+    reader = PdfReader(io.BytesIO(pdf.data))
+    words = reader.pages[0].extract_text()
+    assert len(reader.pages) == 1 and "Checkout flow" in words and "Board one" in words, words[:400]
+    assert b"/a/" not in pdf.data or not re.search(rb"/a/[A-Za-z0-9_-]{20,}", pdf.data), "a signed address is in the PDF"
+    svg = await exporter.export(made["id"], artifact_export.Request("svg", whole_canvas=True, page="p1"))
+    _keep("build-page.svg", svg.data)
+    assert b"Checkout flow" in svg.data and not re.search(rb"/a/[A-Za-z0-9_-]{20,}", svg.data), "the SVG lost its words or kept a signed address"
+    chosen = await exporter.export(made["id"], artifact_export.Request("png", scale=1, select=["s1"]))
+    _keep("build-selection.png", chosen.data)
+    small = Image.open(io.BytesIO(chosen.data))
+    assert 240 <= small.width <= 240 + 200 and 160 <= small.height <= 160 + 200, small.size
+
+    folder = os.environ.get("CANVAS_SAMPLES")
+    if not folder:
+        return
+    store = store_for(door)
+    chat = (await door.create_session("Samples")).session.id
+    for sample in sorted(Path(folder).glob("*.json")):
+        if sample.name.endswith(".canvas.json"):
+            continue
+        loaded = json.loads(sample.read_text(encoding="utf-8"))
+        index = loaded["canvas"]
+        board = await store.create("design", str(loaded.get("title") or sample.stem)[:80], Scope("chat", chat))
+        renamed: dict[str, str] = {}
+        for asset in loaded.get("assets") or []:
+            kept = await store.add_asset(board["id"], base64.b64decode(asset["base64"]), str(asset["name"]))
+            renamed[str(asset["id"])] = kept["id"]
+        text = json.dumps(index, ensure_ascii=False)
+        for old, new in renamed.items():
+            text = text.replace(old, new)
+        # Stamped the way this tree's type rules take a canvas, as `canvas_json` does for the others;
+        # rules that let `order` name artboards only get the board without its stacking order.
+        index = {key: value for key, value in json.loads(text).items() if key != "v"}
+        try:
+            stored = canvas_json(index)
+        except AssertionError:
+            stored = canvas_json({key: value for key, value in index.items() if key != "order"})
+        await store.publish_files(board["id"], 0, {"canvas.json": stored}, author="agent")
+        for kind, theme in (("png", "dark"), ("png", "light"), ("pdf", "dark")):
+            out = await exporter.export(board["id"], artifact_export.Request(kind, whole_canvas=True, scale=1, theme=theme))
+            assert len(out.data) > 2000, (sample.name, kind, out.notes)
+            _keep(f"sample-{sample.stem}-{theme}.{kind}", out.data)
