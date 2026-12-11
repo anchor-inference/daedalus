@@ -1,0 +1,849 @@
+{
+ "_about": "Scenarios for tests/fixtures/native/fake_codex.py, in codex-cli 0.167.0's app-server protocol as its own `codex app-server generate-ts --experimental` describes it. The initialize reply is the one 0.167.0 gave on the build machine; the usage-limit failure, the 'no rollout found' and 'no active turn to steer' errors are frames a real Codex sent (tests/support/fake_cli/recorded/codex/app_server.jsonl). The rest is written to the schema: a real turn would spend the operator's subscription.",
+ "turn": {
+  "turns": [
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "userMessage",
+       "id": "u1",
+       "clientId": null,
+       "content": [
+        {
+         "type": "text",
+         "text": "Say hello.",
+         "text_elements": []
+        }
+       ]
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "reasoning",
+       "id": "r1",
+       "summary": [],
+       "content": []
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/reasoning/summaryTextDelta",
+     "params": {
+      "itemId": "r1",
+      "delta": "Looking at",
+      "summaryIndex": 0,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/reasoning/summaryTextDelta",
+     "params": {
+      "itemId": "r1",
+      "delta": " the request.",
+      "summaryIndex": 0,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/reasoning/summaryTextDelta",
+     "params": {
+      "itemId": "r1",
+      "delta": "Answering briefly.",
+      "summaryIndex": 1,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "reasoning",
+       "id": "r1",
+       "summary": [
+        "Looking at the request.",
+        "Answering briefly."
+       ],
+       "content": []
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "thread/started",
+     "params": {
+      "thread": {
+       "id": "helper-thread",
+       "ephemeral": true
+      }
+     }
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "threadId": "helper-thread",
+      "turnId": "helper-turn",
+      "itemId": "h1",
+      "delta": "A title nobody asked to see"
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "agentMessage",
+       "id": "m1",
+       "text": "",
+       "phase": null,
+       "memoryCitation": null,
+       "delivery": null,
+       "questions": null
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "itemId": "m1",
+      "delta": "Hello",
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "itemId": "m1",
+      "delta": ", world.",
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "agentMessage",
+       "id": "m1",
+       "text": "Hello, world.",
+       "phase": null,
+       "memoryCitation": null,
+       "delivery": null,
+       "questions": null
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "thread/tokenUsage/updated",
+     "params": {
+      "tokenUsage": {
+       "total": {
+        "totalTokens": 1240,
+        "inputTokens": 1200,
+        "cachedInputTokens": 1000,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 40,
+        "reasoningOutputTokens": 12
+       },
+       "last": {
+        "totalTokens": 1240,
+        "inputTokens": 1200,
+        "cachedInputTokens": 1000,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 40,
+        "reasoningOutputTokens": 12
+       },
+       "modelContextWindow": 272000
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "account/rateLimits/updated",
+     "params": {
+      "rateLimits": {
+       "limitId": "codex",
+       "limitName": null,
+       "normalModelSlug": null,
+       "primary": {
+        "usedPercent": 12,
+        "windowDurationMins": 300,
+        "resetsAt": 1790300000
+       },
+       "secondary": null,
+       "credits": null,
+       "individualLimit": null,
+       "spendControlReached": null,
+       "planType": "pro",
+       "rateLimitReachedType": null
+      }
+     }
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "completed",
+       "error": null
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "tools": {
+  "turns": [
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "dynamicToolCall",
+       "id": "call-1",
+       "namespace": null,
+       "tool": "Notify",
+       "arguments": {
+        "text": "hi"
+       },
+       "status": "inProgress",
+       "contentItems": null,
+       "success": null,
+       "durationMs": null
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "request": "item/tool/call",
+     "params": {
+      "callId": "call-1",
+      "namespace": null,
+      "tool": "Notify",
+      "arguments": {
+       "text": "hi"
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "dynamicToolCall",
+       "id": "call-1",
+       "namespace": null,
+       "tool": "Notify",
+       "arguments": {
+        "text": "hi"
+       },
+       "status": "completed",
+       "contentItems": [
+        {
+         "type": "inputText",
+         "text": "sent"
+        }
+       ],
+       "success": true,
+       "durationMs": 4
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "commandExecution",
+       "id": "cmd-1",
+       "command": "rm -rf build",
+       "cwd": "/work",
+       "status": "inProgress",
+       "commandActions": [],
+       "aggregatedOutput": null,
+       "exitCode": null
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "request": "item/commandExecution/requestApproval",
+     "params": {
+      "kind": "command",
+      "itemId": "cmd-1",
+      "startedAtMs": 1790290000000,
+      "approvalId": null,
+      "environmentId": null,
+      "reason": null,
+      "command": "rm -rf build",
+      "cwd": "/work",
+      "availableDecisions": [
+       "accept",
+       "acceptForSession",
+       "decline",
+       "cancel"
+      ],
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "commandExecution",
+       "id": "cmd-1",
+       "command": "rm -rf build",
+       "cwd": "/work",
+       "status": "completed",
+       "commandActions": [],
+       "aggregatedOutput": "",
+       "exitCode": 0
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "commandExecution",
+       "id": "cmd-2",
+       "command": "curl https://example.invalid",
+       "cwd": "/work",
+       "status": "inProgress",
+       "commandActions": [],
+       "aggregatedOutput": null,
+       "exitCode": null
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "request": "item/commandExecution/requestApproval",
+     "params": {
+      "kind": "command",
+      "itemId": "cmd-2",
+      "startedAtMs": 1790290000000,
+      "approvalId": null,
+      "environmentId": null,
+      "reason": "network access",
+      "command": "curl https://example.invalid",
+      "cwd": "/work",
+      "availableDecisions": [
+       "accept",
+       "decline",
+       "cancel"
+      ],
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "commandExecution",
+       "id": "cmd-2",
+       "command": "curl https://example.invalid",
+       "cwd": "/work",
+       "status": "declined",
+       "commandActions": [],
+       "aggregatedOutput": null,
+       "exitCode": null
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/started",
+     "params": {
+      "item": {
+       "type": "fileChange",
+       "id": "fc-1",
+       "changes": [
+        {
+         "path": "/work/a.py",
+         "kind": {
+          "type": "update",
+          "move_path": null
+         },
+         "diff": "@@ -1 +1 @@\n-a\n+b\n"
+        }
+       ],
+       "status": "inProgress"
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "request": "item/fileChange/requestApproval",
+     "params": {
+      "itemId": "fc-1",
+      "startedAtMs": 1790290000000,
+      "reason": null,
+      "grantRoot": null,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "fileChange",
+       "id": "fc-1",
+       "changes": [
+        {
+         "path": "/work/a.py",
+         "kind": {
+          "type": "update",
+          "move_path": null
+         },
+         "diff": "@@ -1 +1 @@\n-a\n+b\n"
+        }
+       ],
+       "status": "completed"
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "request": "item/tool/requestUserInput",
+     "params": {
+      "itemId": "q-1",
+      "questions": [
+       {
+        "id": "colour",
+        "header": "Colour",
+        "question": "Which colour?",
+        "isOther": false,
+        "isSecret": false,
+        "options": [
+         {
+          "label": "Blue",
+          "description": "cool"
+         },
+         {
+          "label": "Red",
+          "description": "warm"
+         }
+        ]
+       }
+      ],
+      "isBlocking": true,
+      "autoResolutionMs": null,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "completed",
+       "error": null
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "steer": {
+  "turns": [
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "itemId": "m1",
+      "delta": "Working",
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "wait": "turn/steer"
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "itemId": "m1",
+      "delta": " and steered.",
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "item/completed",
+     "params": {
+      "item": {
+       "type": "agentMessage",
+       "id": "m1",
+       "text": "Working and steered."
+      },
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "completed",
+       "error": null
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "steer_refused": {
+  "errors": {
+   "turn/steer": {
+    "code": -32600,
+    "message": "no active turn to steer"
+   }
+  },
+  "turns": [
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "itemId": "m1",
+      "delta": "Working",
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "wait": "turn/steer"
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "completed",
+       "error": null
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "cancel": {
+  "turns": [
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "item/agentMessage/delta",
+     "params": {
+      "itemId": "m1",
+      "delta": "Working",
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "wait": "turn/interrupt"
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "interrupted",
+       "error": null
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "plain": {},
+ "resume_unwritten": {
+  "errors": {
+   "thread/resume": {
+    "code": -32600,
+    "message": "no rollout found for thread id thread-old"
+   }
+  }
+ },
+ "signed_out": {
+  "account": {
+   "account": null,
+   "requiresOpenaiAuth": true,
+   "workspaceRouting": null
+  }
+ },
+ "too_old": {
+  "version": "0.120.0"
+ },
+ "failed_turns": {
+  "turns": [
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "error",
+     "params": {
+      "error": {
+       "message": "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 27th, 2026 9:46 PM.",
+       "codexErrorInfo": "usageLimitExceeded",
+       "additionalDetails": null,
+       "misalignment": null
+      },
+      "willRetry": false,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "failed",
+       "error": {
+        "message": "You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 27th, 2026 9:46 PM.",
+        "codexErrorInfo": "usageLimitExceeded",
+        "additionalDetails": null,
+        "misalignment": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "notify": "turn/started",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "inProgress",
+       "error": null
+      }
+     }
+    },
+    {
+     "notify": "error",
+     "params": {
+      "error": {
+       "message": "Your access token could not be refreshed. Please sign in again.",
+       "codexErrorInfo": "unauthorized",
+       "additionalDetails": null,
+       "misalignment": null
+      },
+      "willRetry": false,
+      "threadId": "$THREAD",
+      "turnId": "$TURN"
+     }
+    },
+    {
+     "notify": "turn/completed",
+     "params": {
+      "threadId": "$THREAD",
+      "turn": {
+       "id": "$TURN",
+       "items": [],
+       "itemsView": "notLoaded",
+       "status": "failed",
+       "error": {
+        "message": "Your access token could not be refreshed. Please sign in again.",
+        "codexErrorInfo": "unauthorized",
+        "additionalDetails": null,
+        "misalignment": null
+       }
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "compact": {
+  "compact": [
+   {
+    "notify": "turn/started",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null
+     }
+    }
+   },
+   {
+    "notify": "item/started",
+    "params": {
+     "item": {
+      "type": "contextCompaction",
+      "id": "c1"
+     },
+     "threadId": "$THREAD",
+     "turnId": "$TURN"
+    }
+   },
+   {
+    "notify": "item/completed",
+    "params": {
+     "item": {
+      "type": "contextCompaction",
+      "id": "c1"
+     },
+     "threadId": "$THREAD",
+     "turnId": "$TURN"
+    }
+   },
+   {
+    "notify": "thread/compacted",
+    "params": {
+     "threadId": "$THREAD",
+     "turnId": "$TURN"
+    }
+   },
+   {
+    "notify": "turn/completed",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "completed",
+      "error": null
+     }
+    }
+   }
+  ]
+ },
+ "no_dynamic_tools": {
+  "refuse_dynamic_tools": true
+ }
+}
