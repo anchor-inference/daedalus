@@ -21,6 +21,11 @@ What the door changes for a request:
   file manager of a desk nobody is sitting at. A remote session can still end sessions, its own included.
 * ``/s/``, ``/a/``, ``/v/`` and ``/share/`` are pages other people or the agent wrote, and they live on the
   services door's origin. On this origin they would run beside the operator's cookie.
+
+The same door also stands on the home network when the operator asks for it (:class:`LanDoor`): on every
+interface, over https with a certificate this computer made (:mod:`daedalus.security.lan_certificate`).
+There no app front stands in between, so the visitor is the socket's peer and a forwarded address is
+dropped rather than believed.
 """
 
 from __future__ import annotations
@@ -40,10 +45,11 @@ from starlette.responses import PlainTextResponse
 from starlette.websockets import WebSocketClose
 
 from daedalus.extensions.api_page_check import QuietServer, bind_free
+from daedalus.extensions.api_services_door import _serve, lan_address
 from daedalus.host import launcher_bridge
 from daedalus.host.pages import PageError
 from daedalus.host.reveal import THROUGH_HEADER
-from daedalus.security import app_password, operator_secrets
+from daedalus.security import app_password, lan_certificate, operator_secrets
 from daedalus.security.two_factor import Attempts, qr_rows
 from daedalus.stores.remote_access import COOKIE, RemoteAccess
 
@@ -57,6 +63,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SCOPE_KEY = "daedalus.remote_access"
+LAN_KEY = "daedalus.remote_lan"
+FORWARDING = frozenset({b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host", b"forwarded", b"x-real-ip"})
 EXTENSION_KEY = "remote_access"
 FOREIGN_PREFIXES = ("/s/", "/a/", "/v/", "/share/")
 LOCAL_ONLY: tuple[tuple[str, str], ...] = (
@@ -92,7 +100,9 @@ ADDRESSES_KEPT = 1024
 
 class SettingsBody(BaseModel):
     enabled: bool | None = None
+    tunnel: bool | None = None
     reach: str | None = Field(default=None, max_length=16)
+    lan: bool | None = None
     ttl_hours: float | None = None
     idle_hours: float | None = None
 
@@ -118,11 +128,13 @@ def _cookie_header_without(value: bytes, names: tuple[str, ...]) -> bytes:
 
 class RemoteDoor:
     """The whole application of the remote door's listener. ``store`` is asked on every request, so turning
-    remote access off closes the door at once, for sockets about to open as well."""
+    remote access off closes the door at once, for sockets about to open as well. ``lan`` is the door on the
+    home network, open by its own switch, where nothing forwards and so nothing forwarded is believed."""
 
-    def __init__(self, api: ASGIApp, store: Callable[[], RemoteAccess]) -> None:
+    def __init__(self, api: ASGIApp, store: Callable[[], RemoteAccess], *, lan: bool = False) -> None:
         self.api = api
         self.store = store
+        self.lan = lan
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -130,7 +142,8 @@ class RemoteDoor:
             return
         path = scope.get("path", "")
         refusal: Any = None
-        if not (await self.store().choice()).enabled:
+        choice = await self.store().choice()
+        if not choice.enabled or not (choice.lan if self.lan else choice.tunnel):
             refusal = PlainTextResponse("remote access is off", status_code=404)
         elif path.startswith(FOREIGN_PREFIXES):
             refusal = PlainTextResponse("nothing here", status_code=404)
@@ -146,7 +159,7 @@ class RemoteDoor:
             return
         headers = []
         for name, value in scope.get("headers") or []:
-            if name in CALLER_HEADERS or name == THROUGH_HEADER.encode():
+            if name in CALLER_HEADERS or name == THROUGH_HEADER.encode() or (self.lan and name in FORWARDING):
                 continue
             if name == b"cookie":
                 value = _cookie_header_without(value, LOCAL_COOKIES)
@@ -157,6 +170,8 @@ class RemoteDoor:
         inner = dict(scope)
         inner["headers"] = headers
         inner[SCOPE_KEY] = True
+        if self.lan:
+            inner[LAN_KEY] = True
         await self.api(inner, receive, send)
 
 
@@ -167,8 +182,11 @@ def came_remotely(request: Request) -> bool:
 def visitor_address(request: Request) -> str:
     """The visitor as the app front names them: one address in ``X-Forwarded-For``, which the front writes
     over whatever the visitor sent. Only read here, and only for the limits and the list of sessions."""
+    peer = request.client.host if request.client else ""
+    if request.scope.get(LAN_KEY):
+        return peer[:64]
     named = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    return named[:64] or (request.client.host if request.client else "")
+    return named[:64] or peer
 
 
 class AddressAttempts:
@@ -186,14 +204,81 @@ class AddressAttempts:
         return found
 
 
+class LanDoor:
+    """The remote door on the home network: opened while its switch is on, closed when it goes off.
+
+    On every interface rather than the one address the machine has on its Wi-Fi: a laptop moves between
+    networks, and a listener bound to yesterday's address answers nobody. What it answers is the remote
+    door, signed in by the password and the code like the tunnel's, and refused while the switch is off.
+    """
+
+    def __init__(self, settings: Settings, make: Callable[..., uvicorn.Config], api: ASGIApp, store: Callable[[], RemoteAccess]) -> None:
+        self.settings = settings
+        self.make = make
+        self.api = api
+        self.store = store
+        self.server: QuietServer | None = None
+        self.address = ""
+        self.fingerprint = ""
+        self.failure = ""
+
+    def base(self) -> str:
+        return f"https://{self.address}:{self.port()}" if self.server is not None and self.address else ""
+
+    def port(self) -> int:
+        return int(self.settings.remote_lan_port)
+
+    async def sync(self) -> None:
+        choice = await self.store().choice()
+        wanted = choice.enabled and choice.lan and bool(self.settings.native and self.port())
+        if not wanted:
+            self.close()
+            self.failure = ""
+            return
+        address = await asyncio.to_thread(lan_address)
+        if self.server is not None and address == self.address:
+            return
+        self.close()
+        if not address:
+            self.failure = "this computer is on no home network right now"
+            return
+        try:
+            cert, key, self.fingerprint = await asyncio.to_thread(lan_certificate.ensure, self.settings.secrets_dir, address)
+            sock = bind_free(self.port(), self.port(), "0.0.0.0", set())  # noqa: S104 — the home network is what was asked for
+        except (PageError, OSError, ValueError) as exc:
+            self.failure = f"the home network's door could not open on port {self.port()}: {exc}"
+            logger.warning("%s", self.failure)
+            return
+        self.server = QuietServer(self.make(RemoteDoor(self.api, self.store, lan=True), ssl_certfile=str(cert), ssl_keyfile=str(key)))
+        self.address, self.failure = address, ""
+        asyncio.create_task(_serve(self.server, sock), name="remote-lan-door")  # noqa: RUF006 — close() ends it, and it holds no result
+
+    def close(self) -> None:
+        """Told to end, not cancelled: a cancelled server keeps serving the connections it holds, and a
+        phone's open terminal would outlive the switch."""
+        if self.server is not None:
+            self.server.should_exit = True
+            self.server.force_exit = True
+            self.server = None
+        self.address = ""
+
+
 class Remote:
-    """The extension's state: the store, and the launcher's last word on the app front."""
+    """The extension's state: the store, the launcher's last word on the app front, and the home network's door."""
 
     def __init__(self, app: Application) -> None:
         self.app = app
         self.store = RemoteAccess(app.db, lambda: operator_secrets.load_key(app.settings.secrets_dir / operator_secrets.KEY_FILE))
         self.view: dict[str, Any] = {}
         self.asked: tuple[bool, str] | None = None
+        self.lan: LanDoor | None = None
+        """Set when the API server starts, which is what knows how to build a listener."""
+
+    async def changed(self) -> None:
+        """After any change of the choice: the home network's door opens or closes now, the launcher hears on its tick."""
+        self.asked = None
+        if self.lan is not None:
+            await self.lan.sync()
 
     async def who(self, request: Request) -> dict[str, Any] | None:
         session = await self.store.session(request.cookies.get(COOKIE))
@@ -208,9 +293,10 @@ class Remote:
         if "app" not in view:
             return  # a launcher from before the app front: nothing to tell it
         choice = await self.store.choice()
-        wanted = (choice.enabled, choice.reach)
+        on = choice.enabled and choice.tunnel
+        wanted = (on, choice.reach)
         current = (bool(view.get("app")), str(view.get("app_reach") or ""))
-        if current == wanted or (not choice.enabled and not current[0]):
+        if current == wanted or (not on and not current[0]):
             self.asked = None
             return
         if self.asked == wanted:
@@ -220,7 +306,7 @@ class Remote:
         if launcher is None:
             return
         try:
-            await launcher_bridge.tunnel(launcher, {"app": choice.enabled, "app_reach": choice.reach})
+            await launcher_bridge.tunnel(launcher, {"app": on, "app_reach": choice.reach})
         except (launcher_bridge.LauncherUnavailable, launcher_bridge.TunnelRefused) as exc:
             logger.warning("the launcher did not take the app front's change: %s", exc)
 
@@ -237,8 +323,6 @@ def open_remote_door(settings: Settings, config: uvicorn.Config) -> tuple[QuietS
         settings.remote_door_port = 0
         return None
     server = QuietServer(config)
-    from daedalus.extensions.api_services_door import _serve  # Lazy: the same serving loop as the services door
-
     return server, asyncio.create_task(_serve(server, sock), name="remote-door")
 
 
@@ -269,7 +353,8 @@ def register(
             except Exception:  # noqa: BLE001 — a launcher that is away is a state to show, not a failed page
                 logger.info("could not read the launcher's view of the tunnel", exc_info=True)
         provider = str(launcher.get("provider") or "")
-        state = str(launcher.get("app_state") or "off") if choice.enabled else "off"
+        through = choice.enabled and choice.tunnel
+        state = str(launcher.get("app_state") or "off") if through else "off"
         address = str(launcher.get("app_address") or "") if state in ("up", "reconnecting") else ""
         current = ""
         if came_remotely(request):
@@ -278,13 +363,24 @@ def register(
         return {
             "available": bool(app.settings.native and app.settings.remote_door_port and "app" in launcher),
             "local": not came_remotely(request),
-            "enabled": choice.enabled, "reach": choice.reach, "ttl_hours": choice.ttl_hours, "idle_hours": choice.idle_hours,
+            "enabled": choice.enabled, "tunnel": choice.tunnel, "reach": choice.reach, "lan": choice.lan,
+            "ttl_hours": choice.ttl_hours, "idle_hours": choice.idle_hours,
             "password_set": choice.password_set, "totp_enabled": await gate.store.enabled(),
             "provider": provider, "sees_traffic": provider in SEES_TRAFFIC,
-            "state": state, "address": address, "code": str(launcher.get("app_code") or "") if choice.enabled else "",
-            "detail": str(launcher.get("app_detail") or "") if choice.enabled else "",
+            "state": state, "address": address, "code": str(launcher.get("app_code") or "") if through else "",
+            "detail": str(launcher.get("app_detail") or "") if through else "",
             "qr": qr_rows(address) if address else [],
+            **lan_view(choice),
             "sessions": [s.as_dict(current=current) for s in await remote.store.sessions()],
+        }
+
+    def lan_view(choice: Any) -> dict[str, Any]:
+        door = remote.lan
+        base = door.base() if door is not None and choice.enabled and choice.lan else ""
+        failed = door.failure if door is not None and choice.enabled and choice.lan else ""
+        return {
+            "lan_state": "up" if base else "failed" if failed else "off", "lan_address": base, "lan_qr": qr_rows(base) if base else [],
+            "lan_fingerprint": door.fingerprint if base and door is not None else "", "lan_detail": failed,
         }
 
     def from_here(request: Request) -> None:
@@ -304,24 +400,28 @@ def register(
             raise HTTPException(404, "a server is reached at its own address")
         choice = await remote.store.choice()
         reach = body.reach or choice.reach
-        if body.enabled:
+        enabled = choice.enabled if body.enabled is None else body.enabled
+        through = choice.tunnel if body.tunnel is None else body.tunnel
+        lan = choice.lan if body.lan is None else body.lan
+        provider = str(remote.view.get("provider") or "")
+        if enabled:
             if not choice.password_set:
                 raise HTTPException(409, "set the app password first")
             if not await gate.store.enabled():
                 raise HTTPException(409, "turn on two-factor sign-in first")
-            provider = str(remote.view.get("provider") or "")
-            if not provider:
-                raise HTTPException(409, "choose how the public address is made first")
-        provider = str(remote.view.get("provider") or "")
-        if reach == "tailnet" and (body.enabled or choice.enabled) and provider and provider != "tailscale":
-            raise HTTPException(409, "only Tailscale can keep the app inside your own devices; choose the public address instead")
+            if not through and not lan:
+                raise HTTPException(409, "choose at least one way in: the public address or the home network")
+            if through and not provider:
+                raise HTTPException(409, "choose how the public address is made first, or use the home network alone")
+            if through and reach == "tailnet" and provider != "tailscale":
+                raise HTTPException(409, "only Tailscale can keep the app inside your own devices; choose the public address instead")
         try:
-            await remote.store.change(enabled=body.enabled, reach=body.reach, ttl_hours=body.ttl_hours, idle_hours=body.idle_hours)
+            await remote.store.change(enabled=body.enabled, tunnel=body.tunnel, reach=body.reach, lan=body.lan, ttl_hours=body.ttl_hours, idle_hours=body.idle_hours)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        await remote.changed()
         follower = tunnel()
         if follower is not None:
-            remote.asked = None
             try:
                 await remote.follow(await follower.refresh())
             except Exception:  # noqa: BLE001 — stored; the next tick tells the launcher

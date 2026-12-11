@@ -214,6 +214,7 @@ def register(
         remote = app.extensions.get("remote_access")
         if remote is not None:
             await remote.store.change(enabled=False)
+            await remote.changed()
         return await status()
 
     @api.post("/api/auth/totp/recovery")

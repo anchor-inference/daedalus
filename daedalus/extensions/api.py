@@ -1701,6 +1701,10 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         return request.url.scheme == "https" or settings.miniapp_public_url.lower().startswith("https://")
 
     async def sign_in(response: Response, request: Request) -> None:
+        if api_remote_access.came_remotely(request):
+            # A browser outside holds the remote session's cookie and nothing more: the window's cookie lasts
+            # thirty days, outlives the switch and the remote session's end, and is nothing a phone should carry.
+            return
         response.set_cookie(
             SESSION_COOKIE,
             session_cookie_value(await session_secret(), settings.owner_user_id),
@@ -8127,6 +8131,12 @@ async def install(app: Application) -> list[asyncio.Task[None]]:
         opened = api_remote_access.open_remote_door(app.settings, server_config(api_remote_access.RemoteDoor(api, lambda: remote.store), lifespan="off"))
         if opened is not None:
             tasks.append(opened[1])
+        if app.settings.native:
+            remote.lan = api_remote_access.LanDoor(app.settings, lambda door, **tls: server_config(door, lifespan="off", **tls), api, lambda: remote.store)
+            try:
+                await remote.lan.sync()
+            except Exception:  # noqa: BLE001 — the app starts without the home network's door, and the settings say why
+                logger.exception("the remote door on the home network did not open")
     return tasks
 
 

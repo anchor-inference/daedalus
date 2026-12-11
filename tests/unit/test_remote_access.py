@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from starlette.responses import PlainTextResponse
 
 from daedalus.config import RuntimeConfig, Settings
 from daedalus.extensions.api import SESSION_COOKIE, build_app
@@ -36,7 +39,7 @@ class Pair:
 
     def __init__(self, app: SimpleNamespace) -> None:
         self.app = app
-        api = build_app(app, TOKEN)  # type: ignore[arg-type]
+        api = self.api = build_app(app, TOKEN)  # type: ignore[arg-type]
         self.remote = app.extensions[EXTENSION_KEY]
         # The launcher would say this; a provider is chosen and the app front is known to it.
         self.remote.view = {"app": False, "app_reach": "", "provider": "tailscale"}
@@ -279,3 +282,93 @@ async def test_the_launcher_is_kept_where_the_switch_is(settings: Settings, db: 
     await remote.store.change(enabled=False)
     await remote.follow({"app": True, "app_reach": "tailnet", "provider": "tailscale"})
     assert changes[-1] == {"app": False, "app_reach": "tailnet"}
+
+
+async def test_a_phone_is_never_handed_the_windows_cookie(pair: Pair) -> None:
+    secret, _ = await _ready(pair)
+    assert (await _sign_in(pair, _code(secret, 1))).status_code == 200
+    for path in ("/api/media/access", "/api/pages/_signin"):
+        answer = await pair.phone.post(path)
+        assert answer.status_code == 200 and SESSION_COOKIE not in answer.headers.get("set-cookie", ""), path
+
+
+async def test_the_home_network_alone_needs_no_public_address(pair: Pair) -> None:
+    assert (await pair.local.post("/api/remote-access/password", json={"password": PASSWORD}, headers=H)).status_code == 200
+    setup = (await pair.local.post("/api/auth/totp/setup", headers=H)).json()
+    await pair.local.post("/api/auth/totp/enable", json={"code": _code(setup["secret"])}, headers=H)
+    pair.remote.view = {"app": False, "provider": ""}
+    refused = await pair.local.put("/api/remote-access", json={"enabled": True, "tunnel": False, "lan": False}, headers=H)
+    assert refused.status_code == 409 and "at least one" in refused.json()["detail"]
+    on = await pair.local.put("/api/remote-access", json={"enabled": True, "tunnel": False, "lan": True}, headers=H)
+    assert on.status_code == 200, on.text
+    assert on.json()["lan"] and not on.json()["tunnel"] and on.json()["state"] == "off"
+    # The tunnel's door stays shut while only the home network is chosen.
+    assert (await pair.phone.get("/app/")).status_code == 404
+
+
+async def test_on_the_home_network_the_visitor_is_the_peer(pair: Pair) -> None:
+    secret, _ = await _ready(pair)
+    await pair.remote.store.change(lan=True)
+    seen: list[str] = []
+
+    async def peek(scope: Any, receive: Any, send: Any) -> None:
+        from starlette.requests import Request
+
+        from daedalus.extensions.api_remote_access import visitor_address
+
+        request = Request(scope)
+        seen.append(visitor_address(request) + "|" + request.headers.get("x-forwarded-for", "-"))
+        await PlainTextResponse("ok")(scope, receive, send)
+
+    door = RemoteDoor(peek, lambda: pair.remote.store, lan=True)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=door, client=("192.0.2.44", 5000)), base_url="https://192.0.2.10:8770") as c:
+        assert (await c.get("/app/", headers={"X-Forwarded-For": "203.0.113.99"})).status_code == 200
+    assert seen == ["192.0.2.44|-"]  # a forwarded address on the home network is somebody's say-so, and dropped
+    await pair.remote.store.change(lan=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=door), base_url="https://192.0.2.10:8770") as c:
+        assert (await c.get("/app/")).status_code == 404
+    del secret
+
+
+def test_the_home_networks_certificate_names_the_address_and_is_kept(tmp_path: Path) -> None:
+    from cryptography import x509
+
+    from daedalus.security import lan_certificate
+
+    cert, key, first = lan_certificate.ensure(tmp_path, "192.0.2.10")
+    assert key.stat().st_mode & 0o077 == 0
+    names = x509.load_pem_x509_certificate(cert.read_bytes()).extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert [str(a) for a in names.get_values_for_type(x509.IPAddress)] == ["192.0.2.10"]
+    assert lan_certificate.ensure(tmp_path, "192.0.2.10")[2] == first
+    moved = lan_certificate.ensure(tmp_path, "192.0.2.11")[2]
+    assert moved != first and len(moved.split(":")) == 32
+
+
+async def test_the_home_networks_door_speaks_https(pair: Pair, monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    from daedalus.extensions import api_remote_access
+    from daedalus.extensions.api import server_config
+
+    await _ready(pair)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    pair.app.settings.remote_lan_port = port
+    # Loopback stands in for the home network: the tests may not reach anything else.
+    monkeypatch.setattr(api_remote_access, "lan_address", lambda: "127.0.0.1")
+    door = api_remote_access.LanDoor(pair.app.settings, lambda d, **tls: server_config(d, lifespan="off", **tls), pair.api, lambda: pair.remote.store)
+    pair.remote.lan = door
+    on = await pair.local.put("/api/remote-access", json={"lan": True}, headers=H)
+    assert on.status_code == 200 and on.json()["lan_state"] == "up", on.text
+    assert on.json()["lan_address"] == f"https://127.0.0.1:{port}" and on.json()["lan_fingerprint"] and on.json()["lan_qr"]
+    for _ in range(50):
+        try:
+            async with httpx.AsyncClient(verify=False) as c:  # noqa: S501 — the certificate is this computer's own, as on the phone
+                answer = await c.get(f"https://127.0.0.1:{port}/api/auth/config")
+            break
+        except httpx.ConnectError:
+            await asyncio.sleep(0.1)
+    assert answer.status_code == 200 and answer.json()["remote"] is True
+    off = await pair.local.put("/api/remote-access", json={"lan": False}, headers=H)
+    assert off.json()["lan_state"] == "off" and door.server is None

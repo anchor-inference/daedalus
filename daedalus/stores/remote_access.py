@@ -54,7 +54,12 @@ def _hash(token: str) -> str:
 @dataclass(slots=True)
 class Choice:
     enabled: bool
+    """The one switch: off, no way in from outside is open, whatever the two below say."""
+    tunnel: bool
+    """Through the tunnel's app front, as ``reach`` says."""
     reach: str
+    lan: bool
+    """On this computer's home network, over https with a certificate of its own."""
     ttl_hours: float
     idle_hours: float
     password_set: bool
@@ -99,12 +104,15 @@ class RemoteAccess:
     async def choice(self) -> Choice:
         if self._choice is None:
             await self._ensure()
-            row = await self.db.fetchone("SELECT enabled, reach, ttl_hours, idle_hours, password_sealed FROM remote_access WHERE id = 1")
-            self._choice = Choice(enabled=bool(row["enabled"]), reach=str(row["reach"]), ttl_hours=float(row["ttl_hours"]),
+            row = await self.db.fetchone("SELECT enabled, tunnel, reach, lan, ttl_hours, idle_hours, password_sealed FROM remote_access WHERE id = 1")
+            self._choice = Choice(enabled=bool(row["enabled"]), tunnel=bool(row["tunnel"]), reach=str(row["reach"]), lan=bool(row["lan"]), ttl_hours=float(row["ttl_hours"]),
                                   idle_hours=float(row["idle_hours"]), password_set=row["password_sealed"] is not None)
         return self._choice
 
-    async def change(self, *, enabled: bool | None = None, reach: str | None = None, ttl_hours: float | None = None, idle_hours: float | None = None) -> Choice:
+    async def change(
+        self, *, enabled: bool | None = None, tunnel: bool | None = None, reach: str | None = None, lan: bool | None = None,
+        ttl_hours: float | None = None, idle_hours: float | None = None,
+    ) -> Choice:
         """Store what was given; the caller has checked that switching on is allowed. Switching off ends every session."""
         current = await self.choice()
         if reach is not None and reach not in REACHES:
@@ -114,13 +122,14 @@ class RemoteAccess:
         if idle_hours is not None and not IDLE_RANGE[0] <= idle_hours <= IDLE_RANGE[1]:
             raise ValueError(f"an idle session ends after between {IDLE_RANGE[0]:g} and {IDLE_RANGE[1]:g} hours")
         new = Choice(
-            enabled=current.enabled if enabled is None else enabled, reach=reach or current.reach,
+            enabled=current.enabled if enabled is None else enabled, tunnel=current.tunnel if tunnel is None else tunnel,
+            reach=reach or current.reach, lan=current.lan if lan is None else lan,
             ttl_hours=current.ttl_hours if ttl_hours is None else ttl_hours, idle_hours=current.idle_hours if idle_hours is None else idle_hours,
             password_set=current.password_set,
         )
         await self.db.execute(
-            "UPDATE remote_access SET enabled = ?, reach = ?, ttl_hours = ?, idle_hours = ?, updated_at = ? WHERE id = 1",
-            (int(new.enabled), new.reach, new.ttl_hours, new.idle_hours, self.clock().isoformat()),
+            "UPDATE remote_access SET enabled = ?, tunnel = ?, reach = ?, lan = ?, ttl_hours = ?, idle_hours = ?, updated_at = ? WHERE id = 1",
+            (int(new.enabled), int(new.tunnel), new.reach, int(new.lan), new.ttl_hours, new.idle_hours, self.clock().isoformat()),
         )
         self._choice = new
         if current.enabled and not new.enabled:

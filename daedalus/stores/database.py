@@ -5405,7 +5405,9 @@ MIGRATIONS.append("""
 CREATE TABLE IF NOT EXISTS remote_access (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled INTEGER NOT NULL DEFAULT 0,
+    tunnel INTEGER NOT NULL DEFAULT 1,
     reach TEXT NOT NULL DEFAULT 'tailnet' CHECK (reach IN ('tailnet', 'public')),
+    lan INTEGER NOT NULL DEFAULT 0,
     ttl_hours REAL NOT NULL DEFAULT 12,
     idle_hours REAL NOT NULL DEFAULT 2,
     password_sealed BLOB,

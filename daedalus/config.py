@@ -241,7 +241,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    @field_validator("owner_user_id", "api_port", "services_door_port", "guest_door_port", "remote_door_port", mode="before")
+    @field_validator("owner_user_id", "api_port", "services_door_port", "guest_door_port", "remote_door_port", "remote_lan_port", mode="before")
     @classmethod
     def _blank_means_default(cls, value: object, info: Any) -> object:
         """``OWNER_USER_ID=`` in an env file is an unset value, not the number "".
@@ -382,6 +382,9 @@ class Settings(BaseSettings):
     """Natively, the loopback port of the remote door: the one thing the tunnel's app front reaches, and the
     way to the whole app from the operator's phone while remote access is on. 0 turns it off; a server has
     an address of its own and never opens it (``daedalus.extensions.api_remote_access``)."""
+    remote_lan_port: int = 8770
+    """Natively, the https port of the remote door on the home network, on every interface, open only while
+    its switch is on. 0 turns it off."""
     guest_run_dir: Path | None = None
     """The guest door's run directory, with its control socket. ``None`` when no door was set up."""
     guest_token_dir: Path | None = None
