@@ -34,6 +34,10 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "pyyaml>=6.0",
     "watchfiles>=1.0",
+    # Native mode drives the operator's own `claude` through Anthropic's SDK rather than replaying
+    # its login from the key proxy. The wheel carries a copy of the client too (about 140 MB); the
+    # adapter points the SDK at the operator's installed binary, so that copy is never what runs.
+    "claude-agent-sdk>=0.2.192,<0.3",
 ]
 
 [project.optional-dependencies]
