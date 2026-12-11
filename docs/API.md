@@ -88,12 +88,11 @@ on-demand `notes` tool group (`NotesList`, `NoteRead`, `NoteWrite`, `NoteDelete`
 are never put into its prompt.
 
 **Artifacts.** An artifact is a typed, versioned set of files that belongs to a chat or a project:
-a `page` (`index.html` and the files beside it), a `design` (a `canvas.json` index and one HTML file
-per artboard) or a `whiteboard` (one `board.json`, a board in the [JSON Canvas 1.0](https://jsoncanvas.org)
-format Obsidian opens, whose `artifact` nodes show other artifacts live and whose `file` nodes may name an
-asset as `_blob/<id>`). `GET /api/artifacts?session_id=` lists the chat's artifacts and its project's,
+a `page` (`index.html` and the files beside it) or a `design` (one canvas: a `canvas.json` of version 2
+holding the artboards' boxes, one HTML file per artboard, and the elements the app draws itself — text,
+stickies, shapes, sections, arrows, pen paths, pictures from the assets and embeds of other artifacts). `GET /api/artifacts?session_id=` lists the chat's artifacts and its project's,
 `?project_id=` one project's, and no query all of them, as `{"artifacts": [...]}` newest first, each
-`{"id", "type", "title", "session_id", "project_id", "version", "created_at", "updated_at", "link"}`.
+`{"id", "type", "title", "session_id", "project_id", "version", "created_at", "updated_at", "link", "shared"}`.
 `POST /api/artifacts` with `{"type", "title", "session_id" | "project_id"}` makes one at version 0 (no
 files); `GET /api/artifacts/{id}?version=` answers `{"artifact", "version"}`, a version being `{"n",
 "author", "label", "created_at", "files": [{"path", "sha256", "size", "content_type"}]}`. `PATCH` renames,
@@ -108,7 +107,15 @@ version. An edit whose old text is not found exactly once is **422** with `{"err
 "reason": "not_found" | "ambiguous"}`. `POST …/assets` (multipart `file`) keeps a picture or a font
 beside the artifact, served as `_blob/<id>`; `GET …/assets` lists them and `GET …/assets/{asset}` answers
 one from the app's own origin, inert. `GET /api/canvas-links/{canvas id}` answers `{"id", "link"}`, the
-whiteboard an old canvas became, for the `/app/canvas/<id>` links in older chat messages.
+design an old canvas became, for the `/app/canvas/<id>` links in older chat messages. `POST …/share` with
+`{"version"?: n | null}` makes the artifact's public link (or changes which version it shows, keeping its
+address) and answers `{"token", "url_path": "/share/<token>/", "version", "created_at"}`; `GET …/share`
+answers the link in force or `null`; `DELETE …/share` revokes it (`{"revoked"}`), after which sharing again
+gives a new token. Anyone holding a link reads, without a credential, `/share/<token>/` (the viewer shell,
+**503** when the app's `share.html` is not built), `/share/<token>/meta` (`{"title", "type", "version",
+"files", "assets", "canvas", "base"}`) and `/share/<token>/a/<path>` (the files at the shared version, the
+assets under `_blob/`, the runtime as `support.js`, each under the door's sandboxed policy); every answer
+there is `noindex`, and a revoked or unknown token is **404**.
 `GET …/frame?version=` answers `{"base", "expires_at"}`, a signed address on the services door under
 `/a/<token>/`, where the artifact is served in a sandbox of its own (**409** `{"error": "needs_door"}`
 when there is no services address). `POST …/export` with
@@ -118,18 +125,17 @@ ASCII `filename` and a UTF-8 `filename*`), the version it shows in `X-Artifact-V
 carry along as a JSON list in `X-Export-Notes`. PNG, PDF and SVG are rendered in a headless Chromium through
 the same door; several artboards come as a zip of one file each (PDF merges them in order), and
 `whole_canvas` lays a design's page out with its names and notes. Where no headless Chromium is installed
-those three answer **503** `{"error": "no_browser", "detail"}`; html and zip need none. A whiteboard is
-exported as zip only. A request the artifact cannot answer is **400** `{"error": "export"}`, a render that
+those three answer **503** `{"error": "no_browser", "detail"}`; html and zip need none. A request the artifact cannot answer is **400** `{"error": "export"}`, a render that
 failed **502** `{"error": "render"}`.
 Each change is announced live
-as `artifact.changed` with `{"id", "version", "author", "paths"}`. The agent works on the same artifacts
+as `artifact.changed` with `{"id", "version", "author", "paths", "change", "shared"}`. The agent works on the same artifacts
 through its on-demand `artifacts` tool group (`ArtifactCreate`, `ArtifactList`, `ArtifactRead`,
-`ArtifactWrite`, `ArtifactEdit`, `ArtifactUpload`, `ArtifactCheck`, `ArtifactExport`, `ArtifactComments`,
-`ArtifactCommentReply`).
+`ArtifactWrite`, `ArtifactEdit`, `CanvasEdit`, `ArtifactUpload`, `ArtifactCheck`, `ArtifactExport`,
+`ArtifactShare`, `ArtifactComments`, `ArtifactCommentReply`).
 
 **Artifact comments.** A thread is pinned to an artifact by an `anchor` `{"file"?, "address"?, "words"?,
-"x"?, "y"?, "version"?}`: `address` is an element's `<file>#<tid>:<path>`, `x` and `y` are fractions of
-that element's box (canvas coordinates when there is no address), `version` the one the operator saw
+"x"?, "y"?, "version"?}`: `address` is an artboard element's `<file>#<tid>:<path>` or a canvas
+element's `canvas.json#<id>`, `x` and `y` are fractions of that element's box (canvas coordinates when there is no address), `version` the one the operator saw
 (default the live one), and the anchor is kept as given, so a later version may no longer have that
 element. `GET /api/artifacts/{id}/comments?status=open|resolved|all` answers `{"threads": [{"id",
 "artifact_id", "anchor", "status", "created_at", "updated_at", "messages": [{"id", "author", "text",
