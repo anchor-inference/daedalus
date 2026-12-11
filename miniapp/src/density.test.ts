@@ -194,7 +194,8 @@ const LARGE_ALLOWED = [".answer", ".summary-body", ".preview-doc", ".composer-bo
 /** Surfaces that are meant to be large: a screen, a dialog, a stage, an empty state, a bar that holds
  *  rows rather than being one. Everything else is a row, a control or an avatar, and is held to the tokens. */
 const BOX_ALLOWED = [
-  ".screen", ".sheet", ".dialog", ".gate", ".login", ".login-widget", ".empty", ".empty.calm", ".sidebar .empty", ".toast",
+  // .code-update-screen is the whole window while the agent's code is updated, a surface like .gate.
+  ".screen", ".sheet", ".dialog", ".gate", ".code-update-screen", ".login", ".login-widget", ".empty", ".empty.calm", ".sidebar .empty", ".toast",
   ".chat-scroll", ".chat-head", ".composer", ".composer-box", ".pagehead", ".panel-body", ".panel-tabs", ".panel-toolbar",
   ".project-tabs", ".thought", ".attachment-open", ".attachment.image .attachment-open", ".img-loading", ".preview-body",
   ".kanban-col", ".kanban-empty", ".voice-", ".addmodel", ".addmodel-foot", ".more-item",

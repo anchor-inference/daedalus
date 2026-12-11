@@ -108,6 +108,11 @@ type CodeUpdate struct {
 	Error string `json:"error,omitempty"`
 	At    string `json:"at,omitempty"`
 	Job   string `json:"job,omitempty"`
+	// Step is the part of a running update under way, and StepAt when it began: download,
+	// environment, app or restart (codeStep). Without them the app had a spinner and nothing else for
+	// the ten minutes a new environment can take on Windows, and could not tell slow from stuck.
+	Step   string `json:"step,omitempty"`
+	StepAt string `json:"step_at,omitempty"`
 }
 
 // CodeStatus is the channel's part of the launcher's status.

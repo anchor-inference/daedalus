@@ -1389,6 +1389,7 @@ func newBootID() string {
 // launcher, which fetches again and never sees what this one built, so a build here would be
 // minutes of work thrown away and one more way for the upgrade to be refused.
 func (a *App) prepareUpdate(ctx context.Context, withApp bool) error {
+	a.codeStep("download")
 	archives, err := FetchRepos(ctx, a.paths)
 	if err != nil {
 		return err
@@ -1419,6 +1420,7 @@ func (a *App) prepareFrom(ctx context.Context, archives map[string][]byte, what 
 		if err := a.native.EnsureTools(ctx); err != nil {
 			return err
 		}
+		a.codeStep("environment")
 		env, err := a.native.prepareEnv(ctx, filepath.Join(staging, "daedalus"))
 		if err != nil {
 			return err
@@ -1431,6 +1433,7 @@ func (a *App) prepareFrom(ctx context.Context, archives map[string][]byte, what 
 	built := ""
 	if archive, ok := archives["daedalus"]; ok && withApp && what == "" {
 		commit, _ := archiveMark(archive)
+		a.codeStep("app")
 		if built, err = a.native.buildApp(ctx, filepath.Join(staging, "daedalus"), commit); err != nil {
 			return fmt.Errorf("the app of the next version could not be built: %w", err)
 		}

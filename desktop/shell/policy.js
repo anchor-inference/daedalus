@@ -19,6 +19,13 @@ function isInternal(raw) {
   }
 }
 
+// awayLoad: whether a failed load is the app being away, which the window waits out on the starting
+// page. Only the main frame of an address on loopback: a frame inside the app, or a site, fails as
+// itself. ERR_ABORTED (-3) is a load a newer one replaced, not a failure.
+function awayLoad({ code, url, isMainFrame }) {
+  return Boolean(isMainFrame) && code !== -3 && isInternal(url);
+}
+
 // isOwnFile: the shell's own pages (starting, message), and nothing else on the disk.
 function isOwnFile(raw, dir) {
   try {
@@ -170,6 +177,7 @@ function sandboxUnavailable(env, readFirstLine, helperIsSetuid, execPath) {
 const dictionary = {
   en: {
     starting: 'Starting Daedalus…',
+    away: 'Daedalus is restarting; the window comes back by itself…',
     fatalTitle: 'Daedalus could not start',
     engineMissing: 'The part of Daedalus that runs it is missing from the installation; install Daedalus again.',
     engineExited: 'The part of Daedalus that runs it stopped unexpectedly. Its log says why.',
@@ -199,6 +207,7 @@ const dictionary = {
   },
   ru: {
     starting: 'Daedalus запускается…',
+    away: 'Daedalus перезапускается; окно вернётся само…',
     fatalTitle: 'Daedalus не смог запуститься',
     engineMissing: 'В установке нет части Daedalus, которая его запускает; установите Daedalus заново.',
     engineExited: 'Часть Daedalus, которая его запускает, неожиданно остановилась. Причина — в её журнале.',
@@ -232,4 +241,4 @@ function strings(locale) {
   return String(locale || '').toLowerCase().startsWith('ru') ? dictionary.ru : dictionary.en;
 }
 
-module.exports = { isInternal, isOwnFile, isExternal, revealAction, linkFrom, parseEvent, restoreBounds, closeAction, leaveFullScreenThenHide, windowStateToSave, sandboxUnavailable, strings, dictionary };
+module.exports = { awayLoad, isInternal, isOwnFile, isExternal, revealAction, linkFrom, parseEvent, restoreBounds, closeAction, leaveFullScreenThenHide, windowStateToSave, sandboxUnavailable, strings, dictionary };

@@ -24,7 +24,7 @@ func (a *App) safeUpdate(ctx context.Context) error {
 		real.withApp = true
 		stack = real
 	}
-	u := &Upgrader{paths: a.paths, stack: stack, mode: a.Mode(), out: &logWriter{log: a.log}, opts: upgradeOptions{yes: true}}
+	u := &Upgrader{paths: a.paths, stack: stack, mode: a.Mode(), out: &logWriter{log: a.log}, opts: upgradeOptions{yes: true}, onStep: a.codeStep}
 	if a.lock != nil {
 		// The button on the page of the launcher that runs the stack: that launcher holds the lock.
 		u.lock, u.inLauncher = a.lock, true
@@ -54,6 +54,7 @@ func (u *Upgrader) update(ctx context.Context) error {
 	if err := u.stack.Prepare(ctx); err != nil {
 		return fmt.Errorf("the next version's environment could not be prepared, so nothing was changed: %w", err)
 	}
+	u.stepTo("restart")
 	// The same as an upgrade: the stack, the services it left running and every other writer of the
 	// data folder are gone before the data is protected. The fence would find a writer too, but the
 	// backup — the protection on every other platform — would take a torn copy of it.

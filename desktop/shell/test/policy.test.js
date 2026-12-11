@@ -206,3 +206,14 @@ test('a window destroyed during the transition is left alone', () => {
   assert.deepEqual(window.calls, ['full screen false']);
   assert.equal(hidden, 0);
 });
+
+test('a failed load of the app waits for it; a frame, a site or a replaced load does not', () => {
+  assert.equal(policy.awayLoad({ code: -102, url: 'http://127.0.0.1:8765/app/', isMainFrame: true }), true);
+  assert.equal(policy.awayLoad({ code: -3, url: 'http://127.0.0.1:8765/app/', isMainFrame: true }), false);
+  assert.equal(policy.awayLoad({ code: -102, url: 'http://127.0.0.1:8765/app/', isMainFrame: false }), false);
+  assert.equal(policy.awayLoad({ code: -105, url: 'https://example.com/', isMainFrame: true }), false);
+});
+
+test('every language says what the window does while the app is away', () => {
+  for (const lang of ['en', 'ru']) assert.ok(policy.strings(lang).away);
+});

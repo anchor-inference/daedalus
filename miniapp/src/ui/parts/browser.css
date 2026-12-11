@@ -69,6 +69,19 @@
 .update-bytes { flex: none; font-size: var(--fs-12); color: var(--fg-2); font-variant-numeric: tabular-nums; }
 .update-closing { display: flex; align-items: center; gap: 10px; margin: 4px 0; font-size: var(--fs-14); }
 .update-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--fg); animation: harness-spin 900ms linear infinite; }
+/* The window while the agent's code is moved (updatedialog.tsx CodeUpdateScreen): over everything,
+   since the app under it loses its server half-way. */
+.code-update-screen { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: var(--bg); padding: 24px; }
+.code-update-card { width: min(460px, 100%); display: grid; gap: 14px; }
+.code-update-title { display: flex; align-items: center; gap: 10px; font-size: var(--fs-15); font-weight: 600; color: var(--fg); }
+.code-update-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.code-update-steps li { display: flex; align-items: center; gap: 10px; color: var(--fg-3); }
+.code-update-steps li[data-state="done"] { color: var(--fg-2); }
+.code-update-steps li[data-state="now"] { color: var(--fg); font-weight: 500; }
+.code-update-mark { width: var(--ctl-h-sm); height: var(--ctl-h-sm); flex: none; display: inline-grid; place-items: center; border-radius: 50%; border: 1px solid var(--line-strong); font-size: var(--fs-12); }
+.code-update-steps li[data-state="now"] .code-update-mark { border-color: var(--fg); }
+.code-update-line { color: var(--fg-2); font-size: var(--fs-13); }
+.code-update-promise { color: var(--fg-3); font-size: var(--fs-12); }
 .update-row-actions { display: inline-flex; gap: 6px; }
 /* The Beta channel's row: the head commit's subject under the status, and the failure of the last
    update under both, each on its own line inside the row's description. */

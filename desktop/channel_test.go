@@ -349,3 +349,16 @@ func TestTheChannelSwitchIsAnAction(t *testing.T) {
 		t.Fatalf("the status says the channel is %q", status.Code.Channel)
 	}
 }
+
+func TestCodeStepIsRecordedOnlyWhileTheAppsUpdateRuns(t *testing.T) {
+	a := &App{}
+	a.codeStep("download")
+	if a.codeUpdate.Step != "" {
+		t.Fatalf("a step outside an update was recorded: %+v", a.codeUpdate)
+	}
+	a.codeUpdate = CodeUpdate{State: "running", Job: "j"}
+	a.codeStep("environment")
+	if a.codeUpdate.Step != "environment" || a.codeUpdate.StepAt == "" || a.codeUpdate.Job != "j" {
+		t.Fatalf("the running update's step was not recorded: %+v", a.codeUpdate)
+	}
+}

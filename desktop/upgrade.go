@@ -279,6 +279,15 @@ type Upgrader struct {
 	// window is the progress window of an upgrade the app started (upgrade_window.go); nil from a
 	// terminal, where the terminal is the window.
 	window *upgradeWindow
+	// onStep tells the app which part of an update it asked for is under way (App.codeStep); nil
+	// everywhere else.
+	onStep func(string)
+}
+
+func (u *Upgrader) stepTo(step string) {
+	if u.onStep != nil {
+		u.onStep(step)
+	}
 }
 
 // takeLock takes the installation lock for the whole of one operation, or says who has it.

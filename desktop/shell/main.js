@@ -375,6 +375,34 @@ function windowStateFile() {
   return path.join(app.getPath('userData'), 'window.json');
 }
 
+let waitingFor = null;
+
+// Shows the starting page and asks the app's address every two seconds, then loads it again. One
+// wait at a time: a second failure while waiting only moves the address it will go back to.
+function waitForApp(url) {
+  const waiting = waitingFor !== null;
+  waitingFor = url;
+  if (waiting || !win || win.isDestroyed()) return;
+  win.loadFile(path.join(__dirname, 'pages', 'starting.html'), { query: { text: strings.away } });
+  const ask = async () => {
+    if (!win || win.isDestroyed() || waitingFor === null) return;
+    let up = false;
+    try {
+      up = (await electron.net.fetch(waitingFor, { method: 'HEAD', cache: 'no-store' })).ok;
+    } catch {
+      up = false;
+    }
+    if (!up) {
+      setTimeout(ask, 2000);
+      return;
+    }
+    const target = waitingFor;
+    waitingFor = null;
+    win.loadURL(target);
+  };
+  setTimeout(ask, 2000);
+}
+
 function createWindow() {
   windowState = policy.restoreBounds(readJSON(windowStateFile()), screen.getAllDisplays().map((d) => d.workArea));
   win = new BrowserWindow({
@@ -400,6 +428,12 @@ function createWindow() {
   // The pairing link lands on the app by a redirect the launcher never sees: the address the window
   // ends up at is where Quick Chat's page is loaded from.
   win.webContents.on('did-navigate', (_event, url) => quickDesk?.noteAddress(url));
+  // The app goes away while an update moves its code or the launcher restarts it, and a reload or a
+  // link in that time failed to a blank window with nothing to say whether anything was happening.
+  // Such a load now shows the starting page and goes back to the address once the app answers.
+  win.webContents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+    if (policy.awayLoad({ code, url, isMainFrame })) waitForApp(url);
+  });
   for (const name of ['resize', 'move', 'maximize', 'unmaximize']) win.on(name, rememberNormal);
   win.on('close', (event) => {
     saveWindowState();

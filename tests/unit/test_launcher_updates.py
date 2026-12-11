@@ -182,7 +182,7 @@ async def test_the_channel_switch_and_the_code_update_go_through_the_launcher(la
                             "code": {"channel": "stable", "update": {"state": "idle"}}}
     about = await launcher_updates.describe(app)
     assert about["native"] is True
-    assert about["code"] == {"channel": "stable", "current": None, "offer": None, "checked_at": "", "error": "", "update": {"state": "idle", "error": "", "at": ""}}
+    assert about["code"] == {"channel": "stable", "current": None, "offer": None, "checked_at": "", "error": "", "update": {"state": "idle", "error": "", "at": "", "step": "", "step_at": ""}}
 
     offer = {"commit": "3" * 40, "short": "3333333", "at": "2026-12-09T08:00:00Z", "subject": "Let the operator choose the update channel",
              "commits": [{"commit": "3" * 40, "subject": "Let the operator choose the update channel"}], "url": "https://example.invalid/compare"}
@@ -206,7 +206,7 @@ async def test_the_channel_switch_and_the_code_update_go_through_the_launcher(la
     # After a rollback the version from before is up again and says why.
     launcher.fake.status["code"] = {"channel": "beta", "update": {"state": "failed", "error": "the update failed and was rolled back: npm run build failed", "at": "x"}}
     failed = (await launcher_updates.describe(app))["code"]["update"]
-    assert failed == {"state": "failed", "error": "the update failed and was rolled back: npm run build failed", "at": "x"}
+    assert failed == {"state": "failed", "error": "the update failed and was rolled back: npm run build failed", "at": "x", "step": "", "step_at": ""}
 
 
 async def test_without_a_launcher_the_about_page_has_nothing_to_check(tmp_path: Path) -> None:
@@ -277,3 +277,12 @@ def test_the_boot_id_is_read_from_its_own_name_only(monkeypatch: pytest.MonkeyPa
 def test_the_boot_id_comes_from_the_launchers_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DAEDALUS_BOOT_ID", " boot-456 ")
     assert Settings(_env_file=None, state_dir=tmp_path, owner_user_id=1).boot_id == "boot-456"  # type: ignore[call-arg]
+
+
+def test_a_running_code_update_says_its_step_and_drops_one_it_does_not_know() -> None:
+    from daedalus.extensions.launcher_updates import _code
+
+    running = _code({"code": {"channel": "beta", "update": {"state": "running", "step": "environment", "step_at": "2026-12-11T14:27:33Z"}}})
+    assert running is not None and running["update"]["step"] == "environment" and running["update"]["step_at"] == "2026-12-11T14:27:33Z"
+    odd = _code({"code": {"channel": "beta", "update": {"state": "running", "step": "<b>"}}})
+    assert odd is not None and odd["update"]["step"] == ""

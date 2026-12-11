@@ -155,6 +155,9 @@ async def describe(app: Application | Any) -> dict[str, Any]:
 
 CHANNELS = ("stable", "beta")
 UPDATE_STATES = ("idle", "running", "done", "failed")
+UPDATE_STEPS = ("download", "environment", "app", "restart")
+"""The parts of a running code update, in order (``desktop/app.go`` codeStep); a launcher older
+than the steps sends none, and the app then shows the update without one."""
 
 
 def _code(body: dict[str, Any]) -> dict[str, Any] | None:
@@ -178,6 +181,8 @@ def _code(body: dict[str, Any]) -> dict[str, Any] | None:
             "state": state if state in UPDATE_STATES else "idle",
             "error": str(update.get("error") or ""),
             "at": str(update.get("at") or ""),
+            "step": step if (step := str(update.get("step") or "")) in UPDATE_STEPS else "",
+            "step_at": str(update.get("step_at") or ""),
         },
     }
 

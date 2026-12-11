@@ -12,6 +12,22 @@ import { t } from "./i18n";
 export type LauncherDownload = { state: "idle" | "running" | "done" | "failed"; done: number; total: number; error: string; ready: boolean };
 export type LauncherUpgrade = { from: string; to: string; url: string; command?: string; package: string };
 export type LauncherChannel = "stable" | "beta";
+
+export const CODE_STEPS = ["download", "environment", "app", "restart"] as const;
+export type CodeStep = (typeof CODE_STEPS)[number] | "";
+
+/** The line a running code update shows: which of the steps it is on, and for how long. Without a
+ *  step (an older launcher) it is the general line it always was. */
+export function codeStepLine(update: { step?: CodeStep; step_at?: string } | undefined, now = Date.now(), short = false): string {
+  const step = update?.step;
+  if (!step) return t("update.code.updating");
+  const started = update?.step_at ? Date.parse(update.step_at) : NaN;
+  const minutes = Number.isFinite(started) ? Math.max(0, Math.floor((now - started) / 60_000)) : -1;
+  const at = { n: CODE_STEPS.indexOf(step) + 1, total: CODE_STEPS.length };
+  // The short form is for the update screen, whose list already names the step.
+  const line = short ? t("update.code.step.of", at) : t("update.code.step", { ...at, what: t(`update.code.step.${step}`) });
+  return minutes >= 1 ? `${line} · ${t("update.code.step.minutes", { n: minutes })}` : line;
+}
 export type LauncherCodeOffer = { commit: string; short: string; at: string; subject: string; url: string; commits: { commit: string; subject: string }[]; more: boolean };
 /** The update channel of a native installation (desktop/channel.go): on Beta the agent's code follows
  *  main without a release; `update` is how the launcher's last update of the code ended. */
@@ -21,7 +37,9 @@ export type LauncherCode = {
   offer: LauncherCodeOffer | null;
   checked_at: string;
   error: string;
-  update: { state: "idle" | "running" | "done" | "failed"; error: string; at: string };
+  /** `step` is the part of a running update under way, from `step_at` (desktop/app.go codeStep); empty
+   *  from a launcher older than the steps. */
+  update: { state: "idle" | "running" | "done" | "failed"; error: string; at: string; step?: CodeStep; step_at?: string };
 };
 export type LauncherState = {
   connected: boolean;

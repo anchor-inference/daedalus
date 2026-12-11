@@ -586,6 +586,17 @@ func (a *App) StartUpdate() (string, error) {
 	return id, nil
 }
 
+// codeStep records which part of a running update is under way, for the app's channel card. Only
+// while the update the app asked for is running: an update from the launcher's page or the command
+// line has its own window and log.
+func (a *App) codeStep(step string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.codeUpdate.State == "running" {
+		a.codeUpdate.Step, a.codeUpdate.StepAt = step, time.Now().UTC().Format(time.RFC3339)
+	}
+}
+
 // RunUpdate does the work a StartUpdate claim was made for and records how it ended.
 func (a *App) RunUpdate(ctx context.Context, id string) error {
 	wasRunning := a.Native() && a.native.supervisor != nil

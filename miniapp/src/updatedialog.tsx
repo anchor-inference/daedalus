@@ -4,19 +4,51 @@
 // or a link instead, and the command the launcher still reports is never drawn: a command on screen
 // reads as "you have to type this", which is the thing the dialog exists to retire.
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { t } from "./i18n";
 import { Icon } from "./icons";
 import { Sheet } from "./ui/dialogs";
 import { relTimeLong } from "./format";
 import { Row, SetGroup } from "./settingsrow";
 import { Button, Segmented } from "./ui/primitives";
-import { checkLauncher, closeUpdate, codeStage, codeVersion, downloadFraction, downloadProgress, failureText, openUpdate, releaseVersion, setChannel, startCodeUpdate, startDownload, startInstall, updateStage, useUpdates, type LauncherChannel, type LauncherCode, type LauncherCodeOffer } from "./updates";
+import { CODE_STEPS, checkLauncher, closeUpdate, codeStage, codeStepLine, codeVersion, downloadFraction, downloadProgress, failureText, openUpdate, releaseVersion, setChannel, startCodeUpdate, startDownload, startInstall, updateStage, useUpdates, type LauncherChannel, type LauncherCode, type LauncherCodeOffer } from "./updates";
 
 export function UpdateHost() {
   const { state, dialogOpen } = useUpdates();
+  if (state?.code?.update.state === "running") return <CodeUpdateScreen update={state.code.update} />;
   if (!dialogOpen || !state?.connected || !state.upgrade) return null;
   return <UpdateDialog />;
+}
+
+/** The whole window while the launcher moves the agent's code: which step it is on, the ones done,
+ *  and how long the current one has taken. It replaces the app rather than sitting in a corner of
+ *  it, because the server goes away in the middle and everything underneath then says it has no
+ *  connection; the operator saw that and a spinner for twelve minutes and could not tell slow from
+ *  stuck. It goes when the update ends (the page reloads on the new code, or the card says why not). */
+function CodeUpdateScreen({ update }: { update: LauncherCode["update"] }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const current = update.step ? CODE_STEPS.indexOf(update.step) : -1;
+  return (
+    <div className="code-update-screen" role="status" aria-live="polite" data-code-update-screen>
+      <div className="code-update-card">
+        <div className="code-update-title"><span className="update-spinner" aria-hidden />{t("update.code.screen.title")}</div>
+        <ol className="code-update-steps">
+          {CODE_STEPS.map((step, index) => (
+            <li key={step} data-state={index < current ? "done" : index === current ? "now" : "next"}>
+              <span className="code-update-mark" aria-hidden>{index < current ? <Icon name="check" size={14} /> : index + 1}</span>
+              <span>{t(`update.code.step.${step}`)}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="code-update-line">{codeStepLine(update, now, true)}</div>
+        <div className="code-update-promise">{t("update.code.promise")}</div>
+      </div>
+    </div>
+  );
 }
 
 function UpdateDialog() {
@@ -169,7 +201,7 @@ function ChannelRows({ toast }: { toast: (text: string) => void }) {
   const beta = code.channel === "beta";
   const offer = code.offer;
   let status = "";
-  if (stage === "updating") status = t("update.code.updating");
+  if (stage === "updating") status = codeStepLine(code.update);
   else if (offer) status = offer.at ? `${t("update.code.available", { version: codeVersion(offer.short) })} · ${relTimeLong(offer.at)}` : t("update.code.available", { version: codeVersion(offer.short) });
   else if (stage === "error") status = t("update.status.error", { error: code.error });
   else status = code.current ? `${t("update.code.latest")} · ${codeVersion(code.current.short)}` : t("update.code.latest");
@@ -227,7 +259,7 @@ function CodeUpdateDialog({ code, offer, onClose }: { code: LauncherCode; offer:
         )}
       </div>
       {running ? (
-        <div className="update-closing" role="status"><span className="update-spinner" aria-hidden />{t("update.code.updating")}</div>
+        <div className="update-closing" role="status"><span className="update-spinner" aria-hidden />{codeStepLine(code.update)}</div>
       ) : (
         <ul className="update-commits" data-code-commits>
           {(offer.commits.length ? offer.commits : [{ commit: offer.commit, subject: offer.subject }]).map((item) => (

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The update flow's pure parts: which step the dialog is on, and how the release and the download read.
 import { describe, expect, it } from "vitest";
-import { downloadFraction, downloadProgress, releaseVersion, updateStage, type LauncherState } from "./updates";
+import { codeStepLine, downloadFraction, downloadProgress, releaseVersion, updateStage, type LauncherState } from "./updates";
 
 const MB = 1 << 20;
 const offer = (over: Partial<LauncherState> = {}, download: Partial<NonNullable<LauncherState["download"]>> = {}): LauncherState => ({
@@ -61,4 +61,18 @@ describe("the words and numbers", () => {
 
 it("a launcher too old to download ahead installs in one step", () => {
   expect(updateStage({ connected: true, installable: true, direct: true, upgrade: { from: "desktop-v0.15.1", to: "desktop-v0.15.2", url: "", package: "" } })).toBe("direct");
+});
+
+describe("codeStepLine", () => {
+  it("names the step of a running code update and how long it has taken", () => {
+    const at = "2026-12-11T14:27:33Z";
+    const now = Date.parse(at) + 9.5 * 60_000;
+    const line = codeStepLine({ step: "environment", step_at: at }, now);
+    expect(line).toContain("2");
+    expect(line).toContain("4");
+    expect(line).toContain("9");
+  });
+  it("keeps the general line for a launcher that sends no step", () => {
+    expect(codeStepLine({}, 0)).toBe(codeStepLine(undefined, 0));
+  });
 });
