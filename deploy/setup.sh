@@ -172,6 +172,13 @@ elif [ -n "$(current DAEDALUS_ENCRYPTED_STATE_DIR "$ENV_FILE")" ] || \
   echo "encrypted state settings are set without the required mount guard" >&2
   exit 1
 fi
+# The folders the stack mounts from the home for the vendors' own clients. Docker makes a bind's source
+# that is not there, as root, and a ~/.local/bin or ~/.gemini that belongs to root breaks the next thing
+# the operator installs into it. Made here, they are the operator's.
+HARNESS_HOME="$(current DAEDALUS_HARNESS_HOME "$ENV_FILE")"
+HARNESS_HOME="${HARNESS_HOME:-$HOME}"
+mkdir -p "$HARNESS_HOME/.claude" "$HARNESS_HOME/.codex" "$HARNESS_HOME/.gemini/antigravity-cli" \
+  "$HARNESS_HOME/.local/bin" "$HARNESS_HOME/.local/share/claude" "$HARNESS_HOME/.nvm/versions/node"
 docker compose -f deploy/compose.yaml "${STATE_COMPOSE[@]}" --env-file "$ENV_FILE" "${PROFILE[@]}" up -d --build
 say "Done. Logs: docker logs -f deploy-daedalus-1"
 

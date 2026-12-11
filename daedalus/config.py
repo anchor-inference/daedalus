@@ -545,9 +545,16 @@ class Settings(BaseSettings):
         unlike the rest of the sealed set, a container is no boundary for them: the directories are
         mounted into this container precisely so the app can reach the daemons. The guest door's token
         admits strangers and revokes links: an agent holding it could wave its own guest through.
+        In a container, also the folders the native clients keep their logins in
+        (:data:`daedalus.tools.shell.CLIENT_LOGIN_FOLDERS`).
         """
         dirs = (self.terminals_container_dir, self.terminals_host_dir, self.browser_container_dir, self.browser_host_dir, self.browser_user_dir, self.computer_host_dir, self.guest_run_dir, self.guest_token_dir)
-        return tuple(p for p in dirs if p is not None)
+        from daedalus.tools.shell import CLIENT_LOGIN_FOLDERS  # Lazy: the tools package imports this module
+
+        # In a container the native clients' login folders are mounted for the clients alone, and a
+        # command that names one is after a token or the operator's own history with that client.
+        logins = () if self.native else tuple(folder for name in CLIENT_LOGIN_FOLDERS if (folder := Path.home() / name).is_dir())
+        return (*(p for p in dirs if p is not None), *logins)
 
     @property
     def skills_dir(self) -> Path:
