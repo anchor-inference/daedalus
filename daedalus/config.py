@@ -281,6 +281,9 @@ class Settings(BaseSettings):
     daedalus_clients_dir: Path = Path("/opt/native")
     """Where a container has the operator's own installs of the native clients mounted (``bin``, ``claude``,
     ``node``); looked in after ``PATH`` and the home (:func:`daedalus.native.runner.executable`)."""
+    daedalus_native_home: str = ""
+    """The home the native clients' login folders are mounted under in a container, at the path they have on
+    the server (their own settings name files by absolute path); empty = this process's own home."""
     daedalus_claude_bin: str = ""
     daedalus_codex_bin: str = ""
     daedalus_agy_bin: str = ""
@@ -553,7 +556,8 @@ class Settings(BaseSettings):
 
         # In a container the native clients' login folders are mounted for the clients alone, and a
         # command that names one is after a token or the operator's own history with that client.
-        logins = () if self.native else tuple(folder for name in CLIENT_LOGIN_FOLDERS if (folder := Path.home() / name).is_dir())
+        homes = {Path.home(), *([Path(self.daedalus_native_home)] if self.daedalus_native_home else [])}
+        logins = () if self.native else tuple(folder for home in sorted(homes) for name in CLIENT_LOGIN_FOLDERS if (folder := home / name).is_dir())
         return (*(p for p in dirs if p is not None), *logins)
 
     @property

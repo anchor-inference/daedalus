@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from daedalus.config import NATIVE_LABELS, NATIVE_MODEL_SEEDS, NATIVE_PROVIDERS
 from daedalus.host.gitrun import child_environment
 from daedalus.native.contract import VENDORS, NativeToolCall
-from daedalus.native.runner import executable
+from daedalus.native.runner import as_login_owner, executable, native_home
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -92,6 +92,12 @@ async def run_probe(argv: list[str]) -> tuple[int, str]:
         return -1, ""
     return int(process.returncode or 0), out.decode("utf-8", "replace")
 
+
+def launched(vendor: str, settings: Any) -> str | None:
+    """The client as it is started: as the owner of its login folder, so a status read that refreshes a
+    token cannot leave the operator's login root's (:func:`daedalus.native.runner.as_login_owner`)."""
+    path = executable(vendor, settings)
+    return as_login_owner(vendor, path, home=native_home(settings)) if path is not None else None
 
 def parse_version(text: str) -> str:
     found = re.search(r"\d+\.\d+\.\d+(?:[-.\w]*)", text)
@@ -156,7 +162,7 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe:
     async def clients(refresh: bool) -> dict[str, dict[str, Any]]:
         if refresh or not cache["clients"] or time.monotonic() - cache["at"] > STATUS_TTL_SECONDS:
             settings = app.settings
-            read = await asyncio.gather(*(read_client(vendor, executable(vendor, settings), probe) for vendor in VENDORS))
+            read = await asyncio.gather(*(read_client(vendor, launched(vendor, settings), probe) for vendor in VENDORS))
             cache["clients"] = dict(zip(VENDORS, read, strict=True))
             cache["at"] = time.monotonic()
         return cache["clients"]

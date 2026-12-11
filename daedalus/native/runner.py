@@ -15,11 +15,13 @@ who it is working for, and the turn's context when that changed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
 import re
 import secrets
+import shlex
 import shutil
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -119,6 +121,66 @@ def _version_key(path: Path) -> tuple[tuple[int, ...], str]:
     return numbers, str(path)
 
 
+LOGIN_FOLDERS: dict[str, str] = {"claude": ".claude", "codex": ".codex", "agy": ".gemini/antigravity-cli"}
+"""Where each client keeps its login, under the home; the compose stack mounts the operator's own there."""
+WRAPPERS_DIR = Path("/run/daedalus-native")
+
+
+def native_home(settings: Any) -> Path:
+    """The home whose login folders the clients use: the mounted server home in a container, else ours."""
+    named = str(getattr(settings, "daedalus_native_home", "") or "").strip()
+    return Path(named) if named and Path(named).is_dir() else Path.home()
+
+
+def as_login_owner(vendor: str, real: str, *, home: Path | None = None, wrappers: Path = WRAPPERS_DIR) -> str:
+    """The command that runs ``real`` as the user who owns its login folder, when this process is root.
+
+    The host runs as root in its container, and the login folders are the operator's own, mounted from
+    the server's home. A client that refreshes its token writes a new file and renames it over the old;
+    run as root, that file would come out root's and mode 600, and from then on the operator's own client
+    on the server, the key proxy and anything else running as the operator could no longer read their
+    login. So the client runs as the folder's owner, through a small script that drops to that user with
+    the mounted home as its home. In a container that home is a folder Docker made for the mounts, as
+    root; it is handed to the same user, because Claude Code keeps its ``.claude.json`` at the top of the
+    home (pointing it elsewhere with ``CLAUDE_CONFIG_DIR`` would leave a stray copy in the operator's
+    own ``~/.claude``).
+
+    Anywhere else (not root, a folder that is root's, no folder) the client is run as it is.
+    """
+    home = home or Path.home()
+    folder = home / LOGIN_FOLDERS[vendor]
+    if os.name != "posix" or os.geteuid() != 0:
+        return real
+    try:
+        owner = folder.stat()
+    except OSError:
+        return real
+    if owner.st_uid == 0:
+        return real
+    # The client must reach its folder through the home, and Antigravity writes beside its own folder.
+    with contextlib.suppress(OSError):
+        if home != Path.home() and home.stat().st_uid == 0:
+            os.chown(home, owner.st_uid, owner.st_gid)
+        if vendor == "agy" and folder.parent.stat().st_uid == 0:
+            os.chown(folder.parent, owner.st_uid, owner.st_gid)
+    env = [f"HOME={home}"]
+    if vendor == "codex":
+        env.append(f"CODEX_HOME={folder}")
+    script = (
+        "#!/bin/sh\n"
+        f"exec setpriv --reuid={owner.st_uid} --regid={owner.st_gid} --clear-groups "
+        f"env {' '.join(shlex.quote(item) for item in env)} {shlex.quote(real)} \"$@\"\n"
+    )
+    wrappers.mkdir(parents=True, exist_ok=True)
+    target = wrappers / vendor
+    if not target.is_file() or target.read_text(encoding="utf-8") != script:
+        temporary = target.with_suffix(".new")
+        temporary.write_text(script, encoding="utf-8")
+        temporary.chmod(0o755)
+        temporary.replace(target)
+    return str(target)
+
+
 def executable(vendor: str, settings: Any) -> str | None:
     """The path of ``vendor``'s client on this machine, or ``None`` when it is not installed.
 
@@ -146,6 +208,8 @@ def executable(vendor: str, settings: Any) -> str | None:
 def default_adapter(vendor: Vendor, settings: Any) -> NativeAdapter:
     """The real adapter for ``vendor``, around the operator's installed client."""
     path = executable(vendor, settings)
+    if path is not None:
+        path = as_login_owner(vendor, path, home=native_home(settings))
     if vendor == "claude":
         from daedalus.native.claude import (
             ClaudeAdapter,  # Lazy: pulls in the vendor's SDK, which only a Claude chat needs

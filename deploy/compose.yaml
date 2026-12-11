@@ -163,6 +163,8 @@ services:
       DAEDALUS_GITHUB_ORG: ${DAEDALUS_GITHUB_ORG:-}
       # Where the native clients are mounted (volumes below), and one named outright when it is elsewhere.
       DAEDALUS_CLIENTS_DIR: /opt/native
+      # The home the native clients' login folders are mounted under, at the server's own path.
+      DAEDALUS_NATIVE_HOME: ${DAEDALUS_HARNESS_HOME:-${HOME}}
       DAEDALUS_CLAUDE_BIN: ${DAEDALUS_CLAUDE_BIN:-}
       DAEDALUS_CODEX_BIN: ${DAEDALUS_CODEX_BIN:-}
       DAEDALUS_AGY_BIN: ${DAEDALUS_AGY_BIN:-}
@@ -210,9 +212,12 @@ services:
       # because a client refreshes its own token; Daedalus never reads them, and they are covered from
       # the agent's commands (daedalus.tools.shell.CLIENT_LOGIN_FOLDERS). Sign in on the server itself
       # (`claude auth login`, `codex login`, `agy`).
-      - ${DAEDALUS_HARNESS_HOME:-~}/.claude:/root/.claude
-      - ${DAEDALUS_HARNESS_HOME:-~}/.codex:/root/.codex
-      - ${DAEDALUS_HARNESS_HOME:-~}/.gemini/antigravity-cli:/root/.gemini/antigravity-cli
+      # Mounted at the same path they have on the server, because the clients' own settings name files
+      # by absolute path (Codex's model_catalog_json, Claude Code's hooks), and the clients are pointed
+      # at them through DAEDALUS_NATIVE_HOME.
+      - ${DAEDALUS_HARNESS_HOME:-${HOME}}/.claude:${DAEDALUS_HARNESS_HOME:-${HOME}}/.claude
+      - ${DAEDALUS_HARNESS_HOME:-${HOME}}/.codex:${DAEDALUS_HARNESS_HOME:-${HOME}}/.codex
+      - ${DAEDALUS_HARNESS_HOME:-${HOME}}/.gemini/antigravity-cli:${DAEDALUS_HARNESS_HOME:-${HOME}}/.gemini/antigravity-cli
       # The clients themselves are the server's own installs, mounted read-only, not copies baked into
       # the image: the one that runs is the one the operator signed in with and keeps up to date, and
       # an update on the server reaches the next chat with no rebuild. Looked up under /opt/native
