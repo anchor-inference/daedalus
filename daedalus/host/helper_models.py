@@ -28,7 +28,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from daedalus.config import REASONING_EFFORTS, login_route
+from daedalus.config import REASONING_EFFORTS, login_route, native_vendor
 from daedalus.providers.pricing import BUILTIN, ModelPricing, matching_key, pricing_table
 
 LOCAL_KINDS = ("llamacpp", "vllm")
@@ -155,7 +155,8 @@ def automatic(config: Any, providers: Any = None, *, bound: float | None = None,
 
     def fits(pid: str) -> bool:
         preset = presets.get(pid)
-        return preset is not None and bool(preset.model) and (preset.images or not images) and preset.provider != avoid_provider
+        # Never a native model: its client takes whole turns, so a background call sent there only fails.
+        return preset is not None and bool(preset.model) and (preset.images or not images) and preset.provider != avoid_provider and not native_vendor(preset.provider)
 
     for source, wanted in neighbours(config):
         if wanted and fits(wanted):

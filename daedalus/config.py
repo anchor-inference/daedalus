@@ -216,10 +216,22 @@ ApprovalMode = Literal["manual", "auto"]
 ScheduleTopicMode = Literal["per_task", "per_run"]
 TelegramMode = Literal["topics", "private"]
 
-ProviderKind = Literal["deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat"]
-PROVIDER_KINDS: tuple[ProviderKind, ...] = ("deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat")
+ProviderKind = Literal["deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat", "native"]
+PROVIDER_KINDS: tuple[ProviderKind, ...] = ("deepseek", "openrouter", "opencode", "vllm", "llamacpp", "openai_compat", "native")
 """``opencode`` is the OpenCode Go / Zen gateway: OpenAI-compatible, wants a stable session id per conversation in
-``x-opencode-session`` for routing and prompt caching, and passes DeepSeek's thinking fields through as they are."""
+``x-opencode-session`` for routing and prompt caching, and passes DeepSeek's thinking fields through as they are.
+``native`` is not an endpoint at all: a chat on it runs its turns through the vendor's own client
+(:mod:`daedalus.native`), which signs in by itself, so no request and no login of it passes through here."""
+
+NATIVE_PROVIDERS: dict[str, str] = {"native-claude": "claude", "native-codex": "codex", "native-agy": "agy"}
+"""The provider ids whose chats run through a vendor's own client, and which client each one is. Fixed
+ids rather than a field of the provider: there is one client per vendor on a machine, and the key
+proxy, the app and the status page all name a vendor by the same word."""
+
+
+def native_vendor(provider_id: str | None) -> str:
+    """The vendor whose own client runs ``provider_id``'s chats, "" for every ordinary endpoint."""
+    return NATIVE_PROVIDERS.get(provider_id or "", "")
 ProviderBilling = Literal["metered", "subscription"]
 ContextWindowSource = Literal["manual", "provider", "catalog", "table", "error", "default"]
 
@@ -3170,7 +3182,7 @@ def _seed_presets(raw: dict[str, Any]) -> bool:
     return True
 
 
-SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model", "effort-top-is-max")
+SEEDS = ("claude-subscription", "openai-anthropic-keys", "more-provider-endpoints", "opencode-go-subscription", "known-image-models", "compaction-ratio-by-window", "context-window-source", "coding-plan-subscriptions", "output-cap-by-model", "effort-top-is-max", "native-clients")
 """Every seed a config can have had applied, in the order they were introduced. The seeds that follow
 the setup wizard's environment (``voice-cloud``, ``local-model:<id>``) are not listed: a new file
 should get them, because the wizard's answers are about this installation."""
@@ -3210,6 +3222,46 @@ def _seed_claude_subscription(raw: dict[str, Any]) -> bool:
                 presets[pid] = spec
                 changed = True
     return changed
+
+
+NATIVE_MODEL_SEEDS: dict[str, tuple[tuple[str, str, int], ...]] = {
+    "claude": (("claude-opus-5-5", "Claude Opus 5.5", 1_000_000), ("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000),
+               ("claude-fable-5-2", "Claude Fable 5.2", 1_000_000), ("claude-haiku-5-5", "Claude Haiku 5.5", 200_000)),
+    "codex": (("gpt-6-luna", "GPT-6 Luna", 400_000),),
+    "agy": (("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000), ("gemini-4-carbon", "Gemini 4 Carbon", 1_000_000),
+            ("gemini-4-neon", "Gemini 4 Neon", 1_000_000)),
+}
+"""``(model id, label, context window)`` per vendor: what the pickers offer before a client has been
+run once and reported its own list, which then replaces this in the status page. A guess a client
+may refuse; the window is only what the app draws the meter against, since the client compacts itself."""
+
+NATIVE_LABELS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
+
+
+def _seed_native_clients(raw: dict[str, Any]) -> bool:
+    """Add the three native providers and a preset per seeded model, once, as the subscription seed does."""
+    seeded = raw.setdefault("seeded", [])
+    if not isinstance(seeded, list):
+        seeded = raw["seeded"] = []
+    if "native-clients" in seeded:
+        return False
+    seeded.append("native-clients")
+    providers = raw.setdefault("providers", {})
+    presets = raw.setdefault("presets", {})
+    if not isinstance(providers, dict) or not isinstance(presets, dict):
+        return True
+    for provider_id, vendor in NATIVE_PROVIDERS.items():
+        if provider_id not in providers:
+            # A plan and nothing else: the client is the vendor's, signed in to the operator's own subscription.
+            providers[provider_id] = {"kind": "native", "name": f"{NATIVE_LABELS[vendor]} (its own client)", "billing": "subscription"}
+        for model, label, window in NATIVE_MODEL_SEEDS[vendor]:
+            preset_id = preset_id_for(provider_id, model)
+            if preset_id not in presets:
+                presets[preset_id] = {
+                    "provider": provider_id, "model": model, "label": f"{label} ({NATIVE_LABELS[vendor]})", "thinking": True,
+                    "reasoning_effort": "medium", "images": True, "context_window": window, "context_window_source": "manual",
+                }
+    return True
 
 
 def _seed_openai_anthropic_keys(raw: dict[str, Any]) -> bool:
@@ -3761,6 +3813,7 @@ def _migrate(raw: dict[str, Any]) -> bool:
     changed = _migrate_inbox_retention(raw) or changed
     changed = _migrate_keyproxy_base(raw) or changed
     changed = _seed_claude_subscription(raw) or changed
+    changed = _seed_native_clients(raw) or changed
     changed = _seed_openai_anthropic_keys(raw) or changed
     changed = _seed_provider_endpoints(raw) or changed
     changed = _seed_opencode_go_subscription(raw) or changed
@@ -3791,6 +3844,7 @@ __all__ = [
     "NO_MODEL_MESSAGE",
     "NoModelConfigured",
     "preset_id_for",
+    "native_vendor",
     "ApprovalMode",
     "AgentSettingsConfig",
     "BalanceConfig",
@@ -3803,6 +3857,7 @@ __all__ = [
     "ModelPresetConfig",
     "KNOWN_TOOL_LIMITS",
     "ON_DEMAND_GROUPS_OFF",
+    "NATIVE_PROVIDERS",
     "PROVIDER_KINDS",
     "PromptConfig",
     "ProviderConfig",
