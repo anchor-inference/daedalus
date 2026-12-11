@@ -14,10 +14,16 @@ says so when a draft of the operator's went with it. Send carries exactly the re
 cards answered leave with "Sent", and one that lost to an answer given elsewhere stays to say so,
 with that answer, until dismissed. On a phone the header's button opens the same tab as a sheet.
 Nothing scrolls sideways.
+
+With speech-to-text set up, every field can be dictated as the composer is: the microphone stands
+beside the paperclip, a finger's size on a phone, the recording bar takes the field's place while it
+records (Chromium's fake microphone), and the words the host heard land after what was typed. With
+``SHOTS=<dir>`` the spoken answer is photographed at 1440 and 390 px in both themes.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -26,13 +32,16 @@ from pathlib import Path
 from playwright.sync_api import Page, expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from api_stub import DEFAULT_APP, FOCUS_WORDS, FocusStub, expect_app, wait_until  # noqa: E402
+from api_stub import DEFAULT_APP, FOCUS_WORDS, GATES, FocusStub, expect_app, wait_until  # noqa: E402
 from check_project_focus import PID, fits, serve  # noqa: E402
 from event_feed import EventFeed  # noqa: E402
 from screenshots import UNHANDLED  # noqa: E402
 
 BASE = os.environ.get("APP_URL", DEFAULT_APP)
 CHROMIUM = os.environ.get("CHROMIUM", "/usr/local/bin/chromium")
+SHOTS = os.environ.get("SHOTS", "")
+HEARD = "Monday works, before the morning bake"
+"""What the host hears in a spoken answer; the check's own route answers it, so nothing else is asked."""
 
 REASON = "the brief now names the day"
 QUESTIONS = ("qf9n05", "q4r8tz", "qp4y01", "qo9d02")
@@ -122,6 +131,8 @@ def desktop(page: Page, feed: EventFeed, lang: str) -> None:
     # only" (the payment question is stored so), which once left the operator nothing to write in.
     for short in QUESTIONS:
         expect(card(page, short).locator(".q-field")).to_have_count(1)
+    # Without speech-to-text set up there is no microphone to offer: the composer's rule.
+    expect(page.locator(".questions-panel .q-card .mic")).to_have_count(0)
     # A long text is folded, and unfolds.
     pay = card(page, "qp4y01")
     expect(pay.locator(".q-text.folded")).to_have_count(1)
@@ -284,12 +295,88 @@ def phone(page: Page, lang: str) -> None:
     fits(page, f"{lang} 390 sheet")
 
 
+def hears(heard: list[tuple[str, bool]]):  # type: ignore[no-untyped-def]
+    """The host's transcription: it notes where each recording came and whether it carried its audio,
+    which the check reads afterwards, since an assertion inside a route handler is only logged."""
+    def transcribe(route) -> None:  # type: ignore[no-untyped-def]
+        heard.append((route.request.url, b'name="audio"' in (route.request.post_data_buffer or b"")))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"transcript": HEARD, "text": HEARD, "autosend": False}))
+    return transcribe
+
+
+def spoken(browser, lang: str) -> None:  # type: ignore[no-untyped-def]
+    """An answer dictated into a card's field, at a desktop's width and a phone's, in both themes."""
+    for width, height, touch in ((1440, 900, False), (390, 844, True)):
+        for scheme in ("dark", "light"):
+            where = f"{lang} {width} {scheme}"
+            context = browser.new_context(viewport={"width": width, "height": height}, is_mobile=touch, has_touch=touch)
+            page = context.new_page()
+            focus = FocusStub.bakery(lang)
+            focus.questions_of_bakery(lang)
+            serve(page, focus)
+            heard: list[tuple[str, bool]] = []
+            page.route("**/api/transcribe", hears(heard))
+            page.goto(f"{BASE}/orchestration/project/{PID}?token=t&lang={lang}&scheme={scheme}")
+            if touch:
+                page.locator(".chat-head .questions-headbtn").tap()
+                panel = page.locator(".panel-sheet .questions-panel")
+            else:
+                panel = page.locator(".panel .questions-panel")
+            expect(panel.locator(".q-card")).to_have_count(6)
+            # Every field has the microphone beside its paperclip; a card with no field has none.
+            for short in QUESTIONS:
+                expect(panel.locator(f".q-card[data-ask='{short}'] .q-files > .mic")).to_have_count(1)
+            expect(panel.locator(".q-card[data-ask='qf0ld3'] .mic")).to_have_count(0)
+            expect(panel.locator(".q-card[data-ask='qg1t04'] .mic")).to_have_count(0)
+            target = panel.locator(".q-card[data-ask='qo9d02']")
+            target.scroll_into_view_if_needed()
+            mic = target.locator(".q-files > .mic")
+            box = mic.bounding_box()
+            assert box, f"{where}: the microphone is not drawn"
+            if touch:
+                assert box["width"] >= 43.5 and box["height"] >= 43.5, f"{where}: the microphone is {box['width']}x{box['height']}, not a thumb's"
+            field = target.locator(".q-field")
+            field.fill("Monday")
+            if touch:
+                mic.tap()
+            else:
+                mic.click()
+            bar = target.locator(".voicebar[data-phase='recording']")
+            expect(bar).to_be_visible()
+            expect(field).to_be_hidden()
+            expect(target.locator(".q-files")).to_be_hidden()
+            page.wait_for_timeout(700)
+            if SHOTS:
+                target.scroll_into_view_if_needed()
+                page.screenshot(path=str(Path(SHOTS) / f"questions-voice-{lang}-{width}-{scheme}-recording.png"))
+            stop = target.locator(".voicebar-stop")
+            stop_box = stop.bounding_box()
+            if touch:
+                assert stop_box and stop_box["height"] >= 43.5, f"{where}: Stop is {stop_box and stop_box['height']}px tall"
+                stop.tap()
+            else:
+                stop.click()
+            expect(field).to_be_visible()
+            expect(field).to_have_value(f"Monday\n\n{HEARD}")
+            expect(target).to_have_attribute("data-state", "ready")
+            expect(target.locator(".voicebar")).to_have_count(0)
+            # The recording arrives as a form with its audio, at the host's own endpoint: an
+            # orchestrator's question has no session the operator speaks into.
+            assert len(heard) == 1 and heard[0][0].endswith("/api/transcribe") and heard[0][1], f"{where}: {heard}"
+            if SHOTS:
+                target.scroll_into_view_if_needed()
+                page.screenshot(path=str(Path(SHOTS) / f"questions-voice-{lang}-{width}-{scheme}-landed.png"))
+            fits(page, f"{where} spoken")
+            context.close()
+
+
 def main() -> int:
     expect_app(BASE)
     feed = EventFeed()
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=CHROMIUM)
+            # Chromium's own fake microphone, granted without asking: the spoken answer records a beep.
+            browser = playwright.chromium.launch(executable_path=CHROMIUM, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
             for lang in ("en", "ru"):
                 context = browser.new_context(viewport={"width": 1440, "height": 900})
                 desktop(context.new_page(), feed, lang)
@@ -297,6 +384,12 @@ def main() -> int:
                 context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
                 phone(context.new_page(), lang)
                 context.close()
+                original = GATES["/api/asr"]
+                GATES["/api/asr"] = {**original, "configured": True}
+                try:
+                    spoken(browser, lang)
+                finally:
+                    GATES["/api/asr"] = original
                 print(f"questions panel {lang}: ok")
             browser.close()
     finally:

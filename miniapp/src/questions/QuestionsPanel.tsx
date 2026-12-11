@@ -8,9 +8,12 @@
 // A session's own side questions are the same list beside an ordinary chat. An answer to a question
 // an agent asked may bring files — pasted into the field, picked with the paperclip, or dropped on the
 // card; they are this device's only until Send, and go with the batch as one multipart request.
+//
+// The field is dictated as the composer is: the same microphone beside the paperclip, the same bar
+// while it records, and the words landing after whatever was typed.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { api, type QuestionAnswer, type QuestionOutcome, type WaitingQuestion } from "../api";
+import { api, type AsrStatus, type QuestionAnswer, type QuestionOutcome, type WaitingQuestion } from "../api";
 import { nameIncoming, pastedFiles } from "../attachfiles";
 import { AttachmentCard } from "../composerbox";
 import { useEvent } from "../events";
@@ -23,10 +26,12 @@ import { hydrateRich } from "../sources";
 import { answeredLine } from "../main/model";
 import { projectHome } from "../router";
 import { go } from "../shell";
-import { invalidate } from "../store";
+import { invalidate, useQuery } from "../store";
 import { isMac } from "../terminal/keys";
 import { errorText } from "../ui";
 import { useDropTarget } from "../filedrop";
+import { MicButton, VoiceBar, VoiceNoteFailed, useVoiceNote } from "../voicebar";
+import { holdsWords, landWords, swapWords, type Versions } from "../voicenote";
 import { markOf, useAskTranslation } from "./asktranslate";
 import { QUESTIONS_KEY, answerPath, dismissPath, useQuestions, type QuestionScope } from "./data";
 import {
@@ -91,6 +96,8 @@ export function QuestionsPanel({ scope, toast }: { scope: QuestionScope; toast: 
   const filesRef = useRef(files);
   filesRef.current = files;
   const root = useRef<HTMLDivElement>(null);
+  // Whether the fields may be dictated: the reading the composer's microphone is shown by.
+  const { data: asr } = useQuery<AsrStatus>("/api/asr", { staleMs: 60000 });
 
   useEffect(() => saveDrafts(drafts), [drafts]);
 
@@ -318,6 +325,15 @@ export function QuestionsPanel({ scope, toast }: { scope: QuestionScope; toast: 
     }
   };
 
+  // ↑ on a card's voice bar sends the list as Send does, once the words it brought are in their draft:
+  // the batch is the one of the render that holds them, not of the render the recording stopped in.
+  const [sendAfter, setSendAfter] = useState(0);
+  const sendNow = useRef(send);
+  sendNow.current = send;
+  useEffect(() => {
+    if (sendAfter) void sendNow.current();
+  }, [sendAfter]);
+
   if (!questions && error) return <div className="empty"><b>{t("questions.unavailable")}</b><div>{error}</div></div>;
   if (!questions) return <div className="questions-panel"><div className="empty">{t("common.loading")}</div></div>;
 
@@ -335,6 +351,9 @@ export function QuestionsPanel({ scope, toast }: { scope: QuestionScope; toast: 
       onAttach={(incoming) => attach(q, incoming)}
       onUnattach={(index) => unattach(q.id, index)}
       onPutAside={q.origin === "session" ? () => void putAside(q) : undefined}
+      asr={asr}
+      toast={toast}
+      onSend={() => setSendAfter((n) => n + 1)}
     />
   );
 
@@ -418,6 +437,10 @@ type CardProps = {
   onUnattach: (index: number) => void;
   /** Put a side question aside unanswered; absent for every other request. */
   onPutAside?: () => void;
+  asr: AsrStatus | undefined;
+  toast: Toast;
+  /** Send the list, after the words a voice note brought with ↑ are in this card's draft. */
+  onSend: () => void;
 };
 
 /** Who asks, in a few words: a member by name and what they want, or the orchestrator. */
@@ -439,7 +462,7 @@ function bodyOf(q: WaitingQuestion): string {
   return lines.slice(first + 1).join("\n").trim();
 }
 
-function QuestionCard({ q: asked, draft, fate, fresh, files, onChange, onClear, onDismiss, onAttach, onUnattach, onPutAside }: CardProps) {
+function QuestionCard({ q: asked, draft, fate, fresh, files, onChange, onClear, onDismiss, onAttach, onUnattach, onPutAside, asr, toast, onSend }: CardProps) {
   // Drawn in the operator's language when there is a translation; what the card answers is still `asked`.
   const translated = useAskTranslation(asked);
   const q = translated.shown;
@@ -462,6 +485,48 @@ function QuestionCard({ q: asked, draft, fate, fresh, files, onChange, onClear, 
   const role = textRole(q, d);
   const state = fate ? fate.kind : ready ? "ready" : blank ? "idle" : "draft";
   const revised = revisionOf(q);
+
+  // The answer spoken: the composer's voice note, landing in this field. The words are put after what
+  // the draft holds when they arrive, not when the recording began, and the tidy and the recogniser's
+  // own versions can be swapped while the field still holds them word for word.
+  const [versions, setVersions] = useState<Versions | null>(null);
+  const note = useVoiceNote({
+    // A side question's recording is kept and heard as its session's; any other card's, as the start
+    // page's is, by the host's own endpoint, since the asker has no session the operator speaks into.
+    sessionId: asked.session_id ?? "",
+    // Kept apart from the composer's note in the same session, so a failed one turns up only here.
+    keep: `question:${asked.id}`,
+    asr,
+    onWords: (words, goesOut, raw, by) => {
+      onChange((x) => setText(x, landWords(x.text, words, goesOut).text));
+      if (goesOut) {
+        onSend();
+        return;
+      }
+      setVersions(raw ? { tidy: words, raw, by, showing: "tidy" } : null);
+      window.setTimeout(() => {
+        const el = field.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }, 0);
+    },
+    // A recording given up on becomes a file of the answer where the answer takes files; elsewhere the
+    // strip offers retry and discard only, rather than a button that would let the recording go.
+    onAttach: filesOk ? (file) => onAttach([file]) : undefined,
+    // No long path: past a minute the composer hands a recording to the session's meeting notes, a job
+    // and a note that belong to a conversation, not to one answer. Here a long answer is heard whole,
+    // stopped by the configured ceiling as the start page's is.
+    toast,
+  });
+  const voicing = note.state.phase === "recording" || note.state.phase === "transcribing";
+  const speaks = !!asr?.configured && takesText(q, d);
+  const swapVersions = () => {
+    const swapped = versions && swapWords(d.text, versions);
+    if (!swapped) return;
+    onChange((x) => setText(x, swapped.draft));
+    setVersions(swapped.versions);
+  };
 
   // The field grows with what is written, up to a few lines, and then scrolls.
   useEffect(() => {
@@ -572,9 +637,20 @@ function QuestionCard({ q: asked, draft, fate, fresh, files, onChange, onClear, 
           ))}
         </div>
       )}
+      {!gone && <VoiceNoteFailed note={note} />}
+      {!gone && !voicing && holdsWords(d.text, versions) && versions && (
+        <div className="voice-versions sub" role="group" aria-label={t("voicenote.versions")}>
+          <Icon name="wand" size={13} />
+          <span className="truncate">{versions.showing === "tidy" ? t("voicenote.tidied", { model: versions.by }) : t("voicenote.original")}</span>
+          <button type="button" className="btn small ghost" data-action="swap" onClick={swapVersions}>{t(versions.showing === "tidy" ? "voicenote.showOriginal" : "voicenote.showTidied")}</button>
+        </div>
+      )}
+      {!gone && voicing && <VoiceBar note={note} />}
+      {/* The field stays mounted under the bar, as the composer's does, so its height survives it. */}
       {!gone && takesText(q, d) && (
         <textarea
           ref={field}
+          hidden={voicing}
           className={`field q-field role-${role}`}
           rows={1}
           value={d.text}
@@ -591,13 +667,16 @@ function QuestionCard({ q: asked, draft, fate, fresh, files, onChange, onClear, 
           } : undefined}
         />
       )}
-      {!gone && filesOk && (
-        <div className="q-files">
-          <button type="button" className="iconbtn q-attach" onClick={() => picker.current?.click()} aria-label={t("questions.attach")} title={t("questions.attach.title")}>
-            <Icon name="attach" size={16} />
-          </button>
-          <input ref={picker} type="file" multiple hidden onChange={(e) => { onAttach(e.target.files ?? []); e.target.value = ""; }} />
-          {files.length === 0 && <span className="q-files-hint">{t("questions.attach.hint")}</span>}
+      {!gone && (filesOk || speaks) && (
+        <div className="q-files" hidden={voicing}>
+          {filesOk && (
+            <button type="button" className="iconbtn q-attach" onClick={() => picker.current?.click()} aria-label={t("questions.attach")} title={t("questions.attach.title")}>
+              <Icon name="attach" size={16} />
+            </button>
+          )}
+          {speaks && <MicButton note={note} />}
+          {filesOk && <input ref={picker} type="file" multiple hidden onChange={(e) => { onAttach(e.target.files ?? []); e.target.value = ""; }} />}
+          {filesOk && files.length === 0 && <span className="q-files-hint">{t("questions.attach.hint")}</span>}
           {files.map((f, i) => <AttachmentCard key={`${f.name}-${f.size}-${f.lastModified}-${i}`} file={f} onRemove={() => onUnattach(i)} />)}
         </div>
       )}

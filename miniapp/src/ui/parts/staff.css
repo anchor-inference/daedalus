@@ -304,9 +304,14 @@
 .q-field { display: block; min-height: var(--ctl-h-lg); margin: 0; padding: 9px 12px; resize: none; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 10px; font: inherit; font-size: var(--fs-14); line-height: 1.45; color: var(--fg); background: var(--inset, var(--bg)); transition: border-color var(--t-fast); }
 .q-field:focus { outline: none; border-color: var(--fg-3); }
 .q-field.role-note { border-style: dashed; }
-/* The files of an answer: the paperclip first, then each file as the composer shows it. */
+/* The files of an answer: the paperclip and the microphone first, then each file as the composer shows it. */
 .q-files { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.q-attach { width: var(--ctl-h-sm); height: var(--ctl-h-sm); border-radius: 50%; color: var(--fg-2); }
+.q-attach, .q-files > .iconbtn.mic { width: var(--ctl-h-sm); height: var(--ctl-h-sm); border-radius: 50%; color: var(--fg-2); }
+/* While an answer is spoken the voice bar stands where the field and its row were. Both stay mounted
+   under it, so the draft's measured height survives the recording; display would otherwise show them. */
+.q-field[hidden], .q-files[hidden] { display: none; }
+/* As tall as the field it covers, not as the composer's field and row together. */
+.q-card .voicebar { min-height: var(--ctl-h-lg); padding: 0; }
 .q-files-hint { min-width: 0; font-size: var(--fs-12); color: var(--fg-3); }
 .q-files .attachment-open { max-width: min(220px, 100%); }
 .q-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; font-size: var(--fs-13); }
@@ -444,10 +449,10 @@
   .q-state { font-size: var(--fs-14); }
   .q-state i { display: none; }
   .q-clear { min-height: var(--row-h-touch); padding: 0 4px; font-weight: 500; color: var(--fg-2); }
-  /* Round 44 px targets for the paperclip and "not needed", like every control a finger presses here.
+  /* Round 44 px targets for the paperclip, the microphone and "not needed", like every control a finger presses here.
      A phone pastes from its own keyboard and drops nothing, so the hint about both is left out. */
-  .q-attach, .q-aside { width: var(--row-h-touch); height: var(--row-h-touch); background: var(--surface-1); -webkit-tap-highlight-color: transparent; }
-  .q-attach:hover { background: var(--surface-1); }
+  .q-attach, .q-files > .iconbtn.mic, .q-aside { width: var(--row-h-touch); height: var(--row-h-touch); background: var(--surface-1); -webkit-tap-highlight-color: transparent; }
+  .q-attach:hover, .q-files > .iconbtn.mic:hover { background: var(--surface-1); }
   .q-aside { margin: -8px -6px 0 0; background: transparent; }
   .q-files-hint { display: none; }
   .questions-send { padding: 10px var(--gutter) calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface-1); box-shadow: none; }
