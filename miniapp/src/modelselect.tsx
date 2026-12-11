@@ -32,7 +32,7 @@ import { effortWord } from "./effortselect";
 import { SubscriptionAccount, accountName, statusOf, useSubscriptionAccounts } from "./accounts";
 import { navigate, pathFor } from "./router";
 import { allowedEfforts, inShare, roleLocked, visitPick } from "./visit";
-import { DIRECT_PROVIDERS, type NativeStatus, nativePresets, nativeProviders, nativeVendorOf, nativeWarning, routeMark, useNativeStatus } from "./native";
+import { DIRECT_PROVIDERS, type NativeStatus, nativeLabel, nativePresets, nativeProviders, nativeVendorOf, nativeWarning, routeMark, useNativeStatus } from "./native";
 
 export type ModelChoice = { clear: true } | { preset: string } | { model: string };
 
@@ -169,7 +169,7 @@ export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, eff
       <span className="model-to truncate">{shortModel(fallback.to, 18)}</span>
       <span className="model-from truncate">{t("session.model.fallback", { from: shortModel(fallback.from, 18) })}</span>
     </>
-  ) : shortModel(model, labelMax);
+  ) : shortModel(nativeLabel(model, native), labelMax);
   const reason = fallback ? (DICT[`session.model.reason.${fallback.reason}`] ? t(`session.model.reason.${fallback.reason}`) : fallback.reason) : "";
   // The tooltip names the model whole before what the chip does: the chip may cut the name, by its
   // letter cap or by the room its row leaves it.

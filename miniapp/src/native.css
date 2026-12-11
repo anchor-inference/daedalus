@@ -17,6 +17,9 @@
 @media (max-width: 599px) {
   /* Two long choices do not fit side by side on a phone; one under the other they keep their words. */
   .native-route { flex-direction:column; align-items:stretch; width:100%; }
+  /* At 390 px even one under the other "Native (official client, recommended)" was cut short; it wraps instead. */
+  .native-route button { height:auto; min-height:var(--ctl-h-sm); padding-block:6px; }
+  .native-route button span { white-space:normal; overflow:visible; text-overflow:clip; text-align:center; }
 }
 
 /* A history action a native chat cannot take: still in its place, greyed out, its title the reason. */

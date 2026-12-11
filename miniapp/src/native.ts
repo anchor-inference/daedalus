@@ -7,9 +7,10 @@
 // and the marks on a native chat, so a client signed out in one place reads signed out everywhere.
 
 import { useEffect, useState } from "react";
-import { api, type Preset, type ProviderConf } from "./api";
+import { api, inPanel, type Preset, type ProviderConf } from "./api";
 import { t } from "./i18n";
 import { confirmDialog } from "./ui/primitives";
+import { inShare } from "./visit";
 
 export type NativeVendor = "claude" | "codex" | "agy";
 export const NATIVE_VENDORS: NativeVendor[] = ["claude", "codex", "agy"];
@@ -57,6 +58,10 @@ let pending: Promise<NativeStatus | null> | null = null;
 const listeners = new Set<(status: NativeStatus | null) => void>();
 
 export function loadNativeStatus(fresh = false): Promise<NativeStatus | null> {
+  // The extension's side panel and a live link's visitor may reach only their own doors, which do not
+  // serve the clients' status: asking there is refused and counted as a reach past the door, so neither
+  // lists native models.
+  if (inPanel() || inShare()) return Promise.resolve(null);
   if (!fresh && cached) return Promise.resolve(cached);
   if (!fresh && pending) return pending;
   pending = api.get<NativeStatus>(STATUS_PATH)
@@ -104,6 +109,13 @@ export function nativePresets(status: NativeStatus | null): Record<string, Prese
     }
   }
   return out;
+}
+
+/** A native preset's own name, for a chat whose model the host reports by its id: the chip read
+ *  "native-claude.opus" where every other chat reads a model's name. Anything else comes back as it is. */
+export function nativeLabel(model: string, status: NativeStatus | null): string {
+  if (!nativeVendorOf(model)) return model;
+  return nativePresets(status)[model]?.label ?? model;
 }
 
 /** The providers the native presets belong to, named for the picker's providers column. */

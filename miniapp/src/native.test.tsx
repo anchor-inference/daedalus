@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { api } from "./api";
 import { setLang } from "./i18n";
 import { ModelSelect, withNative } from "./modelselect";
-import { type NativeStatus, nativePresets, nativeVendorOf, resetNativeStatus, routeMark, unattendedNotice } from "./native";
+import { type NativeStatus, nativeLabel, nativePresets, nativeVendorOf, resetNativeStatus, routeMark, unattendedNotice } from "./native";
 import { NativeMark, NativeModeCard } from "./nativemode";
 import { confirmDialog } from "./ui/primitives";
 import { EMPTY_LIVE, buildTurns, liveAfter } from "./turns";
@@ -58,6 +58,13 @@ describe("the ids", () => {
     const merged = withNative({ "native-claude.opus": host }, { deepseek: conf, claude: conf, codex: conf }, STATUS);
     expect(Object.keys(merged.providers)).toEqual(["deepseek", "native-claude", "claude", "native-codex", "codex", "native-agy"]);
     expect(merged.presets["native-claude.opus"].label).toBe("Host's Opus");
+  });
+
+  it("names a native chat's model by its label, and leaves every other model as the host sent it", () => {
+    expect(nativeLabel("native-claude.opus", STATUS)).toBe("Opus");
+    expect(nativeLabel("native-claude.gone", STATUS)).toBe("native-claude.gone");
+    expect(nativeLabel("Claude Opus 5", STATUS)).toBe("Claude Opus 5");
+    expect(nativeLabel("native-claude.opus", null)).toBe("native-claude.opus");
   });
 
   it("marks native rows native and the direct route of a native vendor direct, saying it is off while native", () => {
