@@ -76,6 +76,33 @@ export function nearestSide(box: Box, point: Point): Side {
 
 const NORMAL: Record<Side, Point> = { top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } };
 
+const SIDES: readonly Side[] = ["top", "right", "bottom", "left"];
+
+/**
+ * The sides two boxes are joined by when an arrow is drawn from one to the other: of the pairs whose
+ * sides look at each other, the pair with the shortest way between their middles. The side nearest
+ * the pointer was what a drawn arrow took before, and it left arrows going out of the back of a card
+ * pressed near its far edge. A point is a box of no size: its side is not used.
+ */
+export function facingSides(from: Box, to: Box): [Side, Side] {
+  let best: { pair: [Side, Side]; cost: number } | null = null;
+  for (const a of SIDES) {
+    for (const b of SIDES) {
+      const start = sideAnchor(from, a);
+      const end = sideAnchor(to, b);
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      // A side looks at the other end when the way there leaves it outwards; one that does not costs
+      // the way round the box, so it is taken only when nothing looks.
+      const out = NORMAL[a].x * dx + NORMAL[a].y * dy >= 0;
+      const into = NORMAL[b].x * -dx + NORMAL[b].y * -dy >= 0;
+      const cost = Math.hypot(dx, dy) + (out ? 0 : from.w + from.h + 1e6) + (into ? 0 : to.w + to.h + 1e6);
+      if (!best || cost < best.cost - 1e-6) best = { pair: [a, b], cost };
+    }
+  }
+  return best ? best.pair : ["right", "left"];
+}
+
 function r(n: number): number {
   return Math.round(n * 10) / 10;
 }

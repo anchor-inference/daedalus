@@ -98,6 +98,17 @@ describe("applyOp on artboards", () => {
     expect(applyOp(DOC, { kind: "add-board", path: "Cart.html", board: {}, html: "" })).toBeNull();
   });
 
+  it("takes back the removal of the artboard the canvas opens on with the launch it had", () => {
+    const focused = frozen({ ...DOC, launch: { view: "focused", file: "Cart.html", zoom: "fit" } });
+    const remove: CanvasOp = { kind: "remove-board", path: "Cart.html" };
+    const back = invertOp(focused, remove);
+    const again = applyOps(applyOp(focused, remove)!, back).doc;
+    expect(again.launch).toEqual({ view: "focused", file: "Cart.html", zoom: "fit" });
+    expect(Object.keys(again.boards as object).sort()).toEqual(["Cart.html", "Pay.html"]);
+    // An artboard the canvas did not open on comes back without touching the launch.
+    expect(invertOp(focused, { kind: "remove-board", path: "Pay.html" })[0]).not.toHaveProperty("launch");
+  });
+
   it("removes an artboard, and a focused launch that named it goes back to the canvas", () => {
     const focused = frozen({ ...DOC, launch: { view: "focused", file: "Cart.html" } });
     const next = applyOp(focused, { kind: "remove-board", path: "Cart.html" })!;

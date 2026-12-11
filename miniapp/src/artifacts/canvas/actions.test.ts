@@ -84,6 +84,27 @@ describe("moveOps", () => {
     expect(patches(moveOps(doc, scene(doc), ["wrap"], 0, 20))).toEqual({ wrap: { x: -50, y: -30 }, "Cart.html": { x: 0, y: 20 } });
   });
 
+  it("lets a section carry an arrow both of whose ends go with it: loose inside it, or on what it holds", () => {
+    const doc: RawDoc = frozen({
+      elements: {
+        sec: { type: "section", x: 0, y: 0, w: 600, h: 400 },
+        card: { type: "sticky", x: 50, y: 50 },
+        loose: { type: "arrow", from: { x: 100, y: 300 }, to: { x: 500, y: 350 }, bends: [[300, 380]] },
+        mixed: { type: "arrow", from: { id: "card", side: "bottom" }, to: { x: 400, y: 200 } },
+        leaving: { type: "arrow", from: { x: 100, y: 100 }, to: { x: 900, y: 100 }, bends: [[700, 50]] },
+        outside: { type: "arrow", from: { x: 700, y: 0 }, to: { x: 800, y: 0 } },
+      },
+    });
+    expect(patches(moveOps(doc, scene(doc), ["sec"], 10, 20))).toEqual({
+      sec: { x: 10, y: 20 },
+      card: { x: 60, y: 70 },
+      loose: { from: { x: 110, y: 320 }, to: { x: 510, y: 370 }, bends: [[310, 400]] },
+      mixed: { to: { x: 410, y: 220 } },
+    });
+    // A card moved alone carries no loose end: only a section holds a place on the canvas.
+    expect(patches(moveOps(doc, scene(doc), ["card"], 10, 20))).toEqual({ card: { x: 60, y: 70 } });
+  });
+
   it("leaves alone the bends of an arrow only one of whose ends moves", () => {
     expect(patches(moveOps(DOC, scene(DOC), ["in1"], 10, 0))).toEqual({ in1: { x: 1060, y: 50 } });
     expect(patches(moveOps(DOC, scene(DOC), ["in1", "out"], 10, 0))).toEqual({ in1: { x: 1060, y: 50 }, out: { x: 2010, y: 1000 }, half: { bends: [[1510, 600]] } });
@@ -230,6 +251,20 @@ describe("alignOps and distributeOps", () => {
       far: { x: 2000, y: 0 },
       link: { bends: [[275, 20]] },
     });
+  });
+
+  it("place a section chosen together with what it holds once, the contents going with it", () => {
+    const ops = alignOps(DOC, viewOf(DOC), scene(DOC), ["sec", "in1", "in2", "note"], "left");
+    expect(patches(ops)).toEqual({
+      sec: { x: 0, y: 0 },
+      in1: { x: 50, y: 50 },
+      in2: { x: 300, y: 50 },
+      far: { x: 2000, y: 0 },
+      link: { bends: [[275, 20]] },
+    });
+    // One write for each thing: two for the same card were the conflict.
+    const written = ops.map((op) => (op.kind === "update" ? op.id : ""));
+    expect(new Set(written).size).toBe(written.length);
   });
 
   it("spread three boxes out with equal gaps, moving only the one between", () => {

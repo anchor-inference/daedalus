@@ -3,7 +3,7 @@
 // canvas only has to say what was done to which items, and a test can ask the same without a pointer.
 
 import { newId, type Box, type DesignIndex, type Point, type Raw, type RawDoc } from "./doc";
-import { movingSet, type Scene } from "./geometry";
+import { movingSet, sectionContents, type Scene } from "./geometry";
 import { arrowsOn, fullOrder, type CanvasOp } from "./ops";
 import { alignBoxes, distributeBoxes, type Alignment } from "./snap";
 
@@ -36,8 +36,9 @@ function shiftedBends(value: unknown, dx: number, dy: number): unknown[] | null 
 /**
  * The operations of a move of `ids` by a distance: every box among them, and what the sections among
  * them carry, goes by it. An arrow chosen itself takes its loose ends and its bends along; an arrow
- * that was not chosen but is attached at both ends to things that move keeps its shape by taking its
- * bends along too. An end attached to something follows that thing without anything being written.
+ * that was not chosen goes too when both its ends do, an end going when it is attached to something
+ * that moves or lies loose inside a section that moves. An end attached to something follows that
+ * thing without anything being written.
  */
 export function moveOps(doc: RawDoc, scene: Scene, ids: readonly string[], dx: number, dy: number): CanvasOp[] {
   if (!dx && !dy) return [];
@@ -65,14 +66,30 @@ export function moveOps(doc: RawDoc, scene: Scene, ids: readonly string[], dx: n
       ops.push({ kind: "update", id, patch: { x: tidy(Number(element.x ?? 0) + dx), y: tidy(Number(element.y ?? 0) + dy) } });
     }
   }
+  // The sections that move, by their boxes before the move: a loose end lying in one is carried by
+  // it, as a card lying in it is.
+  const sections = [...moving].flatMap((id) => {
+    const box = record(elements[id]).type === "section" ? scene.boxOf(id) : null;
+    return box ? [box] : [];
+  });
+  const within = (end: Raw): boolean =>
+    typeof end.x === "number" && typeof end.y === "number"
+    && sections.some((box) => (end.x as number) >= box.x && (end.x as number) <= box.x + box.w && (end.y as number) >= box.y && (end.y as number) <= box.y + box.h);
+  const carried = (end: Raw): boolean => (typeof end.id === "string" ? moving.has(end.id) : within(end));
   for (const [id, value] of Object.entries(elements)) {
     const element = record(value);
     if (element.type !== "arrow" || moving.has(id)) continue;
-    const from = record(element.from).id;
-    const to = record(element.to).id;
-    if (typeof from !== "string" || typeof to !== "string" || !moving.has(from) || !moving.has(to)) continue;
+    // Only an arrow both of whose ends go: one with an end left behind keeps its bends where they
+    // are and stretches, which is what joining a thing that moved to one that did not looks like.
+    if (!carried(record(element.from)) || !carried(record(element.to))) continue;
+    const patch: Raw = {};
+    const from = shiftedEnd(element.from, dx, dy);
+    const to = shiftedEnd(element.to, dx, dy);
     const bends = shiftedBends(element.bends, dx, dy);
-    if (bends) ops.push({ kind: "update", id, patch: { bends } });
+    if (from) patch.from = from;
+    if (to) patch.to = to;
+    if (bends) patch.bends = bends;
+    if (Object.keys(patch).length) ops.push({ kind: "update", id, patch });
   }
   return ops;
 }
@@ -173,10 +190,14 @@ function placeOps(doc: RawDoc, scene: Scene, places: readonly { id: string; x: n
   return ops;
 }
 
+/** The chosen items that are placed on their own: arrows are left where their ends put them, and
+ *  what a chosen section carries goes with its section. Placing both a section and a card inside it
+ *  wrote the card's place twice, once as its own and once as its section's, and the two disagreed. */
 function boxed(view: DesignIndex, scene: Scene, ids: readonly string[]): { id: string; box: Box }[] {
-  const arrows = new Set(view.elements.filter((element) => element.type === "arrow").map((element) => element.id));
+  const kinds = new Map(view.elements.map((element) => [element.id, element.type]));
+  const held = new Set(ids.filter((id) => kinds.get(id) === "section").flatMap((id) => sectionContents(scene, id)));
   return ids.flatMap((id) => {
-    const box = arrows.has(id) ? null : scene.boxOf(id);
+    const box = kinds.get(id) === "arrow" || held.has(id) ? null : scene.boxOf(id);
     return box ? [{ id, box }] : [];
   });
 }

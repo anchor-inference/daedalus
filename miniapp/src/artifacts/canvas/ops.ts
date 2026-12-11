@@ -18,8 +18,9 @@ export type CanvasOp =
   | { kind: "remove"; id: string }
   /** Keys of an artboard's entry set: its box, its title. */
   | { kind: "board"; path: string; patch: Raw }
-  /** A new artboard: its entry in the index and its file. */
-  | { kind: "add-board"; path: string; board: Raw; html: string; index?: number }
+  /** A new artboard: its entry in the index and its file. `launch` is the canvas's launch entry to
+   *  put back with it, when the artboard is one that was removed while the canvas opened on it. */
+  | { kind: "add-board"; path: string; board: Raw; html: string; index?: number; launch?: Raw }
   /** An artboard taken off the canvas, its file with it. */
   | { kind: "remove-board"; path: string }
   /** Items moved in the stacking order. */
@@ -120,7 +121,7 @@ export function applyOp(doc: RawDoc, op: CanvasOp): RawDoc | null {
     }
     case "add-board": {
       if (op.path in boards || op.path in elements) return null;
-      return { ...doc, boards: { ...boards, [op.path]: op.board }, order: inserted(fullOrder(doc), op.path, op.index) };
+      return { ...doc, boards: { ...boards, [op.path]: op.board }, order: inserted(fullOrder(doc), op.path, op.index), ...(op.launch ? { launch: op.launch } : {}) };
     }
     case "remove-board": {
       if (!(op.path in boards)) return null;
@@ -212,7 +213,11 @@ export function invertOp(doc: RawDoc, op: CanvasOp): CanvasOp[] {
     case "remove-board":
       // The file's text is not the index's to know: whoever removes an artboard hands it in
       // (`withHtml`), or the artboard comes back as an entry whose file the version before has.
-      return op.path in boards ? [{ kind: "add-board", path: op.path, board: boards[op.path] as Raw, html: "", index: fullOrder(doc).indexOf(op.path) }] : [];
+      // Removing the artboard the canvas opens on turns the launch back to the canvas; taking the
+      // removal back must turn it to the artboard again, or Undo leaves the design opening elsewhere.
+      return op.path in boards
+        ? [{ kind: "add-board", path: op.path, board: boards[op.path] as Raw, html: "", index: fullOrder(doc).indexOf(op.path), ...(record(doc.launch).file === op.path ? { launch: record(doc.launch) } : {}) }]
+        : [];
     case "stack":
     case "arrange":
       return [{ kind: "arrange", order: fullOrder(doc) }];

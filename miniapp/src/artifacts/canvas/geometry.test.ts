@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultStyle, viewOf, type Box, type Curve, type End, type Point, type RawDoc } from "./doc";
-import { arrowHead, facingSide, hitTest, marqueeHits, movingSet, nearestSide, routeArrow, sceneOf, sectionContents, sideAnchor, simplify, type Measured } from "./geometry";
+import { arrowHead, facingSide, facingSides, hitTest, marqueeHits, movingSet, nearestSide, routeArrow, sceneOf, sectionContents, sideAnchor, simplify, type Measured } from "./geometry";
 
 const A: Box = { x: 0, y: 0, w: 100, h: 100 };
 const B: Box = { x: 300, y: 0, w: 100, h: 100 };
@@ -17,6 +17,39 @@ function arrow(curve: Curve, from: End, to: End, bends: Point[] = []) {
 function scene(doc: RawDoc, page: string | null = null, measured?: Measured, moved?: ReadonlyMap<string, Box>) {
   return sceneOf(viewOf(doc), page, measured, moved);
 }
+
+describe("facingSides", () => {
+  const card: Box = { x: 0, y: 0, w: 200, h: 100 };
+
+  it("joins two boxes by the sides that look at each other", () => {
+    expect(facingSides(card, { x: 400, y: 0, w: 200, h: 100 })).toEqual(["right", "left"]);
+    expect(facingSides(card, { x: -400, y: 0, w: 200, h: 100 })).toEqual(["left", "right"]);
+    expect(facingSides(card, { x: 0, y: 300, w: 200, h: 100 })).toEqual(["bottom", "top"]);
+    expect(facingSides(card, { x: 0, y: -300, w: 200, h: 100 })).toEqual(["top", "bottom"]);
+  });
+
+  it("takes the pair with the shortest way between them, a corner turned when that is shorter", () => {
+    expect(facingSides(card, { x: 60, y: 400, w: 200, h: 100 })).toEqual(["bottom", "top"]);
+    expect(facingSides(card, { x: 600, y: 120, w: 200, h: 100 })).toEqual(["right", "left"]);
+    // Below and well aside: out of the side and into the top is shorter than down and across.
+    expect(facingSides(card, { x: 260, y: 400, w: 200, h: 100 })).toEqual(["right", "top"]);
+  });
+
+  it("never leaves by a side that looks away from where it goes", () => {
+    for (const to of [{ x: 900, y: 40, w: 80, h: 60 }, { x: -700, y: 500, w: 80, h: 60 }, { x: 40, y: -900, w: 80, h: 60 }]) {
+      const [out, into] = facingSides(card, to);
+      const start = sideAnchor(card, out);
+      const end = sideAnchor(to, into);
+      const outward = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[out];
+      expect(outward[0] * (end.x - start.x) + outward[1] * (end.y - start.y)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("gives a box the side that looks at a point, which is a box of no size", () => {
+    expect(facingSides(card, { x: 500, y: 50, w: 0, h: 0 })[0]).toBe("right");
+    expect(facingSides({ x: 100, y: -300, w: 0, h: 0 }, card)[1]).toBe("top");
+  });
+});
 
 describe("sideAnchor, facingSide and nearestSide", () => {
   it("anchor an arrow at the middle of a side", () => {

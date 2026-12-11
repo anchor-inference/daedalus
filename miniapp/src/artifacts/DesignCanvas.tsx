@@ -40,7 +40,7 @@ import { HistoryCluster, SHAPE_OF, SHAPE_TOOLS, TOOL_KEYS, Toolbar, TopBar, Zoom
 import { STICKY_SIZE, blankBoard, boardName, elementLabel, elementRef, newBoardPath, newId, parseElementRef, viewOf, type Artboard, type CanvasElement, type Raw } from "./canvas/doc";
 import { ArrowView, ElementView, type ElementEnv } from "./canvas/Elements";
 import { BoardsChosen, ElementProperties } from "./canvas/ElementPanel";
-import { boxFrom, hitTest, marqueeHits, movingSet, nearestSide, pageItems, sceneOf, simplify, unionBox, type Scene } from "./canvas/geometry";
+import { boxFrom, facingSides, hitTest, marqueeHits, movingSet, nearestSide, pageItems, sceneOf, simplify, unionBox, type Scene } from "./canvas/geometry";
 import { applyOps, invertOps, type CanvasOp } from "./canvas/ops";
 import { BOX_HANDLES, Overlay, WIDTH_HANDLES, type Outline } from "./canvas/Overlay";
 import { lockAxis, resizeBox, snapMove, snapResize, snapToGrid, type Alignment, type Guide, type Handle, type Spacing } from "./canvas/snap";
@@ -748,9 +748,20 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
     return [{ kind: "add", id: current.id, element: { type: "shape", shape: SHAPE_OF[current.tool], x: tidy(box.x), y: tidy(box.y), w: tidy(box.w), h: tidy(box.h), text: "", ...pageKey } }];
   }
 
-  function arrowOps(current: Extract<Gesture, { kind: "arrow" }>, to: Raw): CanvasOp[] {
+  /** The arrow being drawn, from where it was pressed to `to` (a thing with its box, or a point).
+   *  An end on a thing takes the side that looks at the other end, not the side the pointer was
+   *  nearest: pressed anywhere on a card, the arrow leaves it towards what it goes to. */
+  function arrowOps(current: Extract<Gesture, { kind: "arrow" }>, to: Raw, toBox: Box | null): CanvasOp[] {
     const pageKey = page ? { page } : {};
-    return [{ kind: "add", id: current.id, element: { type: "arrow", from: current.from, to, style: current.line ? { curve: "straight", head: "none", tail: "none" } : { curve: "smooth", head: "arrow", tail: "none" }, ...pageKey } }];
+    let from = record(current.from);
+    const fromBox = typeof from.id === "string" ? sceneRef.current.boxOf(from.id) : null;
+    const spot = (end: Raw): Box => ({ x: Number(end.x ?? 0), y: Number(end.y ?? 0), w: 0, h: 0 });
+    if (fromBox || toBox) {
+      const [out, into] = facingSides(fromBox ?? spot(from), toBox ?? spot(to));
+      if (fromBox) from = { ...from, side: out };
+      if (toBox) to = { ...to, side: into };
+    }
+    return [{ kind: "add", id: current.id, element: { type: "arrow", from, to, style: current.line ? { curve: "straight", head: "none", tail: "none" } : { curve: "smooth", head: "arrow", tail: "none" }, ...pageKey } }];
   }
 
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -820,7 +831,7 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
     } else if (current.kind === "arrow") {
       const from = record(current.from);
       const to = endAt(at, typeof from.id === "string" ? from.id : "", current.line || event.altKey);
-      setLive({ ...IDLE, ops: arrowOps(current, to.end), target: to.box });
+      setLive({ ...IDLE, ops: arrowOps(current, to.end, to.box), target: to.box });
     } else if (current.kind === "end") {
       const arrow = elementMap.get(current.id);
       const other = arrow ? (current.end === "from" ? arrow.to : arrow.from) : null;
