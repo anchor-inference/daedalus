@@ -26,7 +26,9 @@ class Host implements Transport {
 
   read = async (_path: string, version: number): Promise<string> => this.texts[version];
 
-  publish = async (base: number, files: Record<string, string>): Promise<Published> => {
+  publish = async (base: number, sent: Record<string, string | null>): Promise<Published> => {
+    // The page editor only ever writes a page's text; a removal is the canvas's.
+    const files = sent as Record<string, string>;
     if (this.gate) await this.gate;
     if (this.failNext) {
       this.failNext = false;

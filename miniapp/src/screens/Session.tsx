@@ -2655,7 +2655,7 @@ function SubagentsButton({ detail, on, onToggle }: { detail: SessionDetail; on: 
   );
 }
 
-/** The chat's artifacts (its pages, designs and whiteboards), in the header's own form: a glyph with how
+/** The chat's artifacts (its pages and designs), in the header's own form: a glyph with how
  *  many, the name in the tooltip. A labelled button ("Chat artifacts (2)") was the widest thing in the
  *  row and pushed the title and the run's state under the buttons. It opens and closes the panel's
  *  Artifacts tab, as the helpers' button does its tab, so what the agent made is looked at beside the

@@ -1,9 +1,11 @@
-// The editor's panel beside the canvas: the chosen element's properties, the artboard's layers, its
-// tweaks and its source, as four tabs, and the artifact's comment threads as a fifth. A column on the right of a desktop's canvas; under the canvas
-// on a phone and in a column as narrow as the chat's panel, where the canvas keeps the upper part of
-// the view so the element being changed stays in sight.
+// The editor's panel beside the canvas. Properties: the artboard's layers on top, then what is chosen
+// (an element of an artboard, or the canvas's own elements, which the canvas hands in). Code: the
+// artboard's source. Tweaks: its tweaks. The artifact's comment threads are the last tab. A column
+// on the right of a desktop's canvas; under the canvas on a phone and in a column as narrow as the
+// chat's panel, where the canvas keeps the upper part of the view so what is being changed stays in
+// sight.
 
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { IconButton, Tabs } from "../ui/primitives";
 import type { TweakSpec, TweakStore } from "./bridge";
@@ -17,7 +19,7 @@ import { TweaksTab } from "./TweaksTab";
 
 const CodeTab = lazy(() => import("./CodeTab"));
 
-type Tab = "properties" | "layers" | "tweaks" | "code" | "comments";
+type Tab = "properties" | "code" | "tweaks" | "comments";
 
 export type EditorPanelProps = {
   hub: EditorHub;
@@ -33,6 +35,8 @@ export type EditorPanelProps = {
   /** The canvas is in Comment mode: the panel opens on the comments, and goes back to the
    *  properties when the canvas goes back to choosing elements. */
   commenting?: boolean;
+  /** The properties of what is chosen on the canvas itself, in place of an artboard's element's. */
+  canvas?: ReactNode;
 };
 
 const GENERIC = ["system-ui, sans-serif", "Georgia, serif", "ui-monospace, monospace"];
@@ -47,12 +51,17 @@ function fontsOf(source: string): string[] {
   return [...found, ...GENERIC.filter((value) => !found.has(value))].slice(0, 12);
 }
 
-export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments, where, commenting = false }: EditorPanelProps) {
+export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments, where, commenting = false, canvas = null }: EditorPanelProps) {
   const [tab, setTab] = useState<Tab>(commenting && comments ? "comments" : "properties");
   useEffect(() => {
     if (commenting && comments) setTab("comments");
     else setTab((current) => (current === "comments" ? "properties" : current));
   }, [commenting]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Choosing something on the canvas is asking for its properties.
+  const chose = canvas !== null;
+  useEffect(() => {
+    if (chose) setTab((current) => (current === "comments" && commenting ? current : "properties"));
+  }, [chose]); // eslint-disable-line react-hooks/exhaustive-deps
   const board = hub.active;
   const editor = hub.editor(board);
   const doc = editor?.doc ?? null;
@@ -68,14 +77,19 @@ export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments
   // A press on an element of any artboard chooses the artboard with it, so the properties never
   // ask for an artboard first; the tabs that are about one artboard do.
   if (tab === "comments" && comments) body = <CommentsList flow={comments} where={where ?? (() => "")} empty={<div className="af-ed-empty"><b>{t("artifacts.comments.none")}</b><span>{t("artifacts.comments.hint")}</span></div>} />;
+  else if (tab === "properties" && canvas) body = canvas;
   else if (!board) body = tab === "properties" ? nothing : <div className="af-ed-empty">{t("artifacts.edit.none.board")}</div>;
   else if (!doc) body = <div className="af-ed-empty" role="status">{editor?.state === "error" ? t("artifacts.edit.notice.load") : t("common.loading")}</div>;
   else if (tab === "properties") {
-    body = node
-      ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} caption={caption(doc, node)} palette={palette} fonts={fonts} />
-      : nothing;
-  } else if (tab === "layers") body = <LayersTab hub={hub} board={board} doc={doc} />;
-  else if (tab === "tweaks") {
+    body = (
+      <>
+        <div className="af-ed-tree"><LayersTab hub={hub} board={board} doc={doc} /></div>
+        {node
+          ? <PropertiesTab key={`${board}#${node.tid}:${node.path}`} hub={hub} node={node} live={live} count={chosen.length} caption={caption(doc, node)} palette={palette} fonts={fonts} />
+          : nothing}
+      </>
+    );
+  } else if (tab === "tweaks") {
     body = doc.tweaks?.spec
       ? <TweaksTab hub={hub} board={board} spec={doc.tweaks.spec as TweakSpec} store={store} palette={palette} />
       : <div className="af-ed-empty">{t("artifacts.edit.tweaks.none")}</div>;
@@ -103,9 +117,8 @@ export function EditorPanel({ hub, store, sheet, readOnlyCode, onClose, comments
           variant="panel"
           tabs={[
             { id: "properties", label: t("artifacts.edit.tab.properties") },
-            { id: "layers", label: t("artifacts.edit.tab.layers") },
-            { id: "tweaks", label: t("artifacts.edit.tab.tweaks") },
             { id: "code", label: t("artifacts.edit.tab.code") },
+            { id: "tweaks", label: t("artifacts.edit.tab.tweaks") },
             ...(comments ? [{ id: "comments", icon: "chat" as const, label: t("artifacts.edit.tab.comments"), count: comments.threads?.filter((thread) => thread.status === "open").length || undefined }] : []),
           ]}
         />

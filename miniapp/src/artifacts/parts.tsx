@@ -8,15 +8,21 @@ import { typeIcon, type Artifact } from "./model";
 
 /** An artifact's kind in the reader's words; a kind this app does not know yet by its own name. */
 export function kindName(type: string): string {
-  return type === "design" ? t("artifacts.type.design") : type === "page" ? t("artifacts.type.page") : type === "whiteboard" ? t("artifacts.type.whiteboard") : type;
+  return type === "design" ? t("artifacts.type.design") : type === "page" ? t("artifacts.type.page") : type;
 }
 
-/** How a row says what an artifact is: its kind, its version and when it last changed. */
+/** How a row says what an artifact is: its kind, its version, when it last changed, and that a link
+ *  to it is out, since that is the one thing about it someone else can see. */
 export function artifactMeta(item: Artifact): string {
   const version = item.version ? t("artifacts.version.short", { n: item.version }) : t("artifacts.version.none");
-  return [kindName(item.type), version, relTimeLong(item.updated_at)].filter(Boolean).join(" · ");
+  return [kindName(item.type), version, relTimeLong(item.updated_at), item.shared ? t("artifacts.shared") : ""].filter(Boolean).join(" · ");
 }
 
-export function ArtifactGlyph({ type }: { type: string }) {
-  return <span className={`af-glyph ${type}`} aria-hidden="true"><Icon name={typeIcon(type)} size={16} /></span>;
+export function ArtifactGlyph({ type, shared = false }: { type: string; shared?: boolean }) {
+  return (
+    <span className={`af-glyph ${type} ${shared ? "shared" : ""}`} aria-hidden="true">
+      <Icon name={typeIcon(type)} size={16} />
+      {shared && <span className="af-glyph-link" data-shared="true"><Icon name="link" size={12} /></span>}
+    </span>
+  );
 }

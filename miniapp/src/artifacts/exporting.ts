@@ -9,9 +9,9 @@
 import { api, ApiError } from "../api";
 
 export type ExportFormat = "png" | "pdf" | "svg" | "html" | "zip";
-/** What is exported: the artboard chosen or focused, the whole of the canvas's page as one picture,
- *  or every artboard. A page artifact has no scope of its own. */
-export type ExportScope = "board" | "canvas" | "all";
+/** What is exported: the artboard chosen or focused, what is chosen on the canvas, the whole of the
+ *  canvas's page as one picture, or every artboard. A page artifact has no scope of its own. */
+export type ExportScope = "board" | "selection" | "canvas" | "all";
 
 export type ExportChoice = { id: string; format: ExportFormat; scale?: 1 | 2; paper?: "a4" | "letter" };
 
@@ -26,36 +26,46 @@ export const CHOICES: readonly ExportChoice[] = [
   { id: "zip", format: "zip" },
 ];
 
-/** The formats the host takes for this kind and scope. A whiteboard is drawn by the app, not by a
- *  page of its own, so the host renders nothing of it and offers its files as a zip. The whole
- *  canvas is one picture. */
+/** The formats the host takes for this kind and scope. The canvas, and what is chosen on it, is one
+ *  drawing the size of its content: a picture, a one-page PDF or an SVG, never a paper size or a
+ *  page of HTML. */
 export function choicesFor(type: string, scope: ExportScope | null): ExportChoice[] {
-  if (type === "whiteboard") return CHOICES.filter((choice) => choice.format === "zip");
-  if (type === "design" && scope === "canvas") return CHOICES.filter((choice) => choice.format === "png");
+  if (type === "design" && (scope === "canvas" || scope === "selection")) return CHOICES.filter((choice) => choice.format === "png" || choice.format === "svg" || (choice.format === "pdf" && !choice.paper) || (choice.format === "zip" && scope === "canvas"));
   return [...CHOICES];
 }
 
-/** The scopes there are: "this artboard" only with one chosen or focused, "the canvas" only for a design. */
-export function scopesFor(type: string, board: string | null): ExportScope[] {
+/** The scopes there are: "this artboard" only with one chosen or focused, "the selection" only with
+ *  something chosen on the canvas, "the canvas" only for a design. */
+export function scopesFor(type: string, board: string | null, chosen = 0): ExportScope[] {
   if (type !== "design") return [];
-  return board ? ["board", "canvas", "all"] : ["canvas", "all"];
+  return [...(board ? ["board" as const] : []), ...(chosen > 0 ? ["selection" as const] : []), "canvas", "all"];
 }
 
-export type ExportBody = { format: ExportFormat; scale?: number; paper?: "a4" | "letter"; paths?: string[]; whole_canvas?: boolean; page?: string };
+export type ExportBody = { format: ExportFormat; scale?: number; paper?: "a4" | "letter"; paths?: string[]; whole_canvas?: boolean; page?: string; select?: string[]; theme?: "dark" | "light" };
+
+export type ExportPlace = { board: string | null; page: string | null; chosen?: readonly string[]; theme?: "dark" | "light" };
 
 /** The request for a choice. A zip is the artifact's files whatever the scope; the whole canvas is
- *  the page of it on screen. */
-export function exportBody(choice: ExportChoice, scope: ExportScope | null, where: { board: string | null; page: string | null }): ExportBody {
+ *  the page of it on screen, drawn in the theme the operator sees it in; the selection is that
+ *  drawing with only the chosen items in it. */
+export function exportBody(choice: ExportChoice, scope: ExportScope | null, where: ExportPlace): ExportBody {
   const body: ExportBody = { format: choice.format };
   if (choice.scale) body.scale = choice.scale;
   if (choice.paper) body.paper = choice.paper;
   if (choice.format === "zip") return body;
   if (scope === "board" && where.board) body.paths = [where.board];
-  if (scope === "canvas") {
+  if (scope === "canvas" || scope === "selection") {
     body.whole_canvas = true;
     if (where.page) body.page = where.page;
+    if (where.theme) body.theme = where.theme;
+    if (scope === "selection" && where.chosen?.length) body.select = [...where.chosen];
   }
   return body;
+}
+
+/** The theme the app is drawn in, which an export of the canvas is drawn in too. */
+export function themeNow(): "dark" | "light" {
+  return typeof document !== "undefined" && document.documentElement.dataset.scheme === "light" ? "light" : "dark";
 }
 
 /** The file name the host gave, from `Content-Disposition`: the UTF-8 form when there is one. */

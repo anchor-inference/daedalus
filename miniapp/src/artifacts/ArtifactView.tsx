@@ -1,6 +1,7 @@
-// One artifact open: a compact bar (back, the title, what kind it is, its version, the versions
-// drawer and the holder's own controls) over the artifact itself. A page is one sandboxed frame that
-// fills the view; a design is the infinite canvas of its artboards. The view follows the live
+// One artifact open: a compact bar (back, the title with its menu, its version and the versions
+// drawer, sharing, and the holder's own controls) over the artifact itself. A page is one sandboxed
+// frame that fills the view; a design is the infinite canvas of its artboards and elements, which
+// carries Export and Share in its own top row. The view follows the live
 // version as the agent writes it (the `artifact.changed` event), and an older version is shown read
 // only over it from the versions drawer, with Restore.
 //
@@ -16,18 +17,22 @@ import { locale, plural, t } from "../i18n";
 import { invalidate } from "../store";
 import { errorText } from "../ui";
 import { Sheet, useMedia } from "../ui/index";
-import { Button, IconButton } from "../ui/primitives";
+import { Button, IconButton, OverflowMenu, type MenuItem } from "../ui/primitives";
+import { saveBlob } from "../linkexport";
+import { navigate } from "../router";
 import { relTimeLong } from "../format";
 import { type BridgeError } from "./bridge";
 import { useCommentFlow, type CommentFlow } from "./Comments";
 import { DesignCanvas, type CanvasProbe, type Editing } from "./DesignCanvas";
 import { ConflictError, type Notice, type Transport } from "./editor";
+import { Embed } from "./canvas/Embed";
+import { INDEX_FILE, readCanvas, type CanvasElement } from "./canvas/doc";
 import { ExportMenu, type ExportWhere } from "./ExportMenu";
+import { failureOf, runExport } from "./exporting";
+import { ShareMenu } from "./ShareMenu";
 import { PageView } from "./PageView";
 import { ViewTracker, attachTracker, countEdit, editsOf, type ContextParts } from "./viewcontext";
-import { fileName, frameSrc, parseDesign, typeIcon, type Artifact, type ArtifactDetail, type DesignIndex, type FrameAnswer, type Version, type VersionFile } from "./model";
-import { kindName } from "./parts";
-import { Whiteboard } from "./whiteboard/Whiteboard";
+import { fileName, frameSrc, typeIcon, type Artifact, type ArtifactDetail, type FrameAnswer, type Version, type VersionFile } from "./model";
 import "./artifacts.css";
 
 /** Where the viewer leaves for: back to what opened it, and away from an artifact deleted under it. */
@@ -48,9 +53,9 @@ export type ArtifactViewProps = {
 };
 
 /** One version of the artifact, ready to draw: its files, the base its frames load from and, for a
- *  design, its index. */
-/** `base` is empty when the installation has no services address to serve frames from (`noDoor`). */
-type Loaded = { version: Version; files: VersionFile[]; base: string; design: DesignIndex | null; missingIndex: boolean; noDoor: boolean };
+ *  design, its index (canvas.json) as text. `base` is empty when the installation has no services
+ *  address to serve frames from (`noDoor`). */
+type Loaded = { version: Version; files: VersionFile[]; base: string; canvas: string | null; missingIndex: boolean; noDoor: boolean };
 
 /** A frame base the host signed is good until it expires; one asked for again a minute early. */
 const BASE_MARGIN_MS = 60_000;
@@ -62,15 +67,9 @@ function expiry(value: string | number): number {
 }
 
 /** A design without an index still shows what it has: its pages side by side in one row. */
-function looseDesign(files: readonly VersionFile[]): DesignIndex {
+function looseCanvas(files: readonly VersionFile[]): string {
   const pages = files.filter((file) => /\.html?$/i.test(file.path));
-  return {
-    title: "",
-    launch: { view: "canvas", file: null },
-    pages: [],
-    boards: pages.map((file, index) => ({ path: file.path, x: index * (1280 + 80), y: 0, w: 1280, h: 800, title: fileName(file.path), page: null, fill: false, interactive: false, radius: 0 })),
-    notes: [],
-  };
+  return JSON.stringify({ v: 2, boards: Object.fromEntries(pages.map((file, index) => [file.path, { x: index * (1280 + 80), y: 0, w: 1280, h: 800, title: fileName(file.path) }])), elements: {} });
 }
 
 /** Whether the host refused a frame because it has no services address: a setting to make, not a fault. */
@@ -87,28 +86,31 @@ async function loadVersion(id: string, type: string, n: number | null, base: { u
       const answer = await api.get<FrameAnswer>(`/api/artifacts/${encodeURIComponent(id)}/frame${query}`);
       frame = { url: answer.base.endsWith("/") ? answer.base : `${answer.base}/`, until: expiry(answer.expires_at) };
     } catch (error) {
+      // A design nobody wrote yet has no frame to sign and needs none: its canvas starts empty.
+      if (!needsDoor(error) && detail.version.n === 0 && (detail.artifact.type || type) === "design") return { loaded: { version: detail.version, files: [], base: "", canvas: looseCanvas([]), missingIndex: false, noDoor: false }, artifact: detail.artifact, base: null };
       if (!needsDoor(error)) throw error;
       // The artifact is still listed with its versions; only its frames have nowhere to load from.
-      return { loaded: { version: detail.version, files: detail.version.files ?? [], base: "", design: null, missingIndex: false, noDoor: true }, artifact: detail.artifact, base: null };
+      return { loaded: { version: detail.version, files: detail.version.files ?? [], base: "", canvas: null, missingIndex: false, noDoor: true }, artifact: detail.artifact, base: null };
     }
   }
   const files = detail.version.files ?? [];
-  let design: DesignIndex | null = null;
+  let canvas: string | null = null;
   let missingIndex = false;
-  if ((detail.artifact.type || type) === "design" && files.length) {
-    if (files.some((file) => file.path === "canvas.json")) {
-      const text = await api.getText(`/api/artifacts/${encodeURIComponent(id)}/file/canvas.json${query}`);
-      design = parseDesign(text);
-      if (!design) {
+  if ((detail.artifact.type || type) === "design") {
+    if (files.some((file) => file.path === INDEX_FILE)) {
+      canvas = await api.getText(`/api/artifacts/${encodeURIComponent(id)}/file/${INDEX_FILE}${query}`);
+      if (!readCanvas(canvas)) {
         missingIndex = true;
-        design = looseDesign(files);
+        canvas = looseCanvas(files);
       }
     } else {
-      missingIndex = true;
-      design = looseDesign(files);
+      // A design nobody wrote yet is an empty canvas the operator can start on; one with pages and
+      // no index shows the pages.
+      missingIndex = files.length > 0;
+      canvas = looseCanvas(files);
     }
   }
-  return { loaded: { version: detail.version, files, base: frame.url, design, missingIndex, noDoor: false }, artifact: detail.artifact, base: frame };
+  return { loaded: { version: detail.version, files, base: frame.url, canvas, missingIndex, noDoor: false }, artifact: detail.artifact, base: frame };
 }
 
 /** The chip's words for what is on screen: the artboard in hand, else the artifact. */
@@ -276,7 +278,6 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
   const onEdited = useCallback(() => countEdit(id), [id]);
   const editing = useMemo<Editing>(() => ({ transport, version: liveVersion, onPublished, notify, onEdited }), [liveVersion, notify, onEdited, onPublished, transport]);
 
-  // Comments live on the live version of a page or a design; a whiteboard has none.
   const commentable = artifact?.type === "design" || artifact?.type === "page";
   const comments = useCommentFlow(id, sessionId, toast, commentable);
   const [pageCommenting, setPageCommenting] = useState(false);
@@ -292,7 +293,7 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
   useEffect(() => {
     tracker.setReader(() => {
       const { artifact: now, live: loaded, pageErrors: failed } = shownRef.current;
-      if (!now || !loaded || now.type === "whiteboard" || loaded.version.n === 0) return null;
+      if (!now || !loaded || loaded.version.n === 0) return null;
       const base = { artifactId: now.id, version: loaded.version.n, edits: editsOf(now.id) };
       if (now.type === "design") {
         const state = probe.read?.();
@@ -308,8 +309,41 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
   useEffect(() => (context && sessionId ? attachTracker(sessionId, tracker) : undefined), [context, sessionId, tracker]);
   const exportWhere = useCallback((): ExportWhere => {
     const state = probe.read?.();
-    return { board: state?.board ?? null, boardName: state?.boardName ?? "", page: state?.page ?? null };
+    return { board: state?.board ?? null, boardName: state?.boardName ?? "", page: state?.page ?? null, chosen: state?.elements ?? [] };
   }, [probe]);
+
+  /** One artboard saved as a picture, from the icon on its name. */
+  const download = useCallback((path: string) => {
+    runExport(id, { format: "png", scale: 2, paths: [path] }, `${fileName(path)}.png`)
+      .then((made) => saveBlob(made.blob, made.name))
+      .catch((error) => {
+        const failure = failureOf(error);
+        toast(failure.kind === "no_browser" ? t("artifacts.export.error.nobrowser") : failure.kind === "render" ? t("artifacts.export.error.render", { detail: failure.detail }) : failure.detail);
+      });
+  }, [id, toast]);
+
+  // Asking the agent about what is chosen is writing to the chat with the artifact beside it: the
+  // composer there already sends what the viewer shows. Away from a chat the artifact is first
+  // opened beside the one it belongs to.
+  const chat = sessionId ?? artifact?.session_id ?? null;
+  const ask = useMemo(() => {
+    if (!chat) return undefined;
+    return () => {
+      const focusComposer = () => document.querySelector<HTMLElement>(".composer-box .composer-field")?.focus();
+      if (context) { focusComposer(); return; }
+      navigate(`/app/agents/${encodeURIComponent(chat)}?panel=artifacts&artifact=${encodeURIComponent(id)}`);
+      window.setTimeout(focusComposer, 400);
+    };
+  }, [chat, context, id]);
+  const embed = useCallback((element: CanvasElement) => <Embed artifact={element.artifact} />, []);
+
+  async function remove() {
+    try {
+      await api.delete(`/api/artifacts/${encodeURIComponent(id)}`);
+      invalidate("/api/artifacts");
+      exitsRef.current.gone();
+    } catch (error) { toast(errorText(error)); }
+  }
 
   if (!artifact || !live) {
     return (
@@ -323,7 +357,16 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
   }
 
   const shown = older?.loaded ?? null;
-  const kind = kindName(artifact.type);
+  const design = artifact.type === "design";
+  const exportable = live.version.n > 0 && live.files.length > 0;
+  const more: MenuItem[] = [
+    { label: t("artifacts.rename"), icon: "pen", onSelect: () => { const field = document.querySelector<HTMLInputElement>(`[data-artifact="${artifact.id}"] .af-title`); field?.focus(); field?.select(); } },
+    { label: t("artifacts.versions"), icon: "clock", onSelect: () => setVersionsOpen(true) },
+    "-",
+    { label: t("common.delete"), icon: "trash", danger: true, onSelect: () => void remove() },
+  ];
+  const exportMenu = exportable ? <ExportMenu artifactId={artifact.id} type={artifact.type} title={artifact.title} where={exportWhere} narrow={narrow} iconOnly={design} /> : null;
+  const shareMenu = live.version.n > 0 ? <ShareMenu artifactId={artifact.id} version={artifact.version} shared={!!artifact.shared} narrow={narrow && !design} toast={toast} small={design} onShared={(shared) => setArtifact((now) => (now ? { ...now, shared } : now))} /> : null;
   return (
     <div className={`af-viewer ${versionsOpen ? "versions-open" : ""} ${column ? "narrow" : ""}`} data-own-keys="" data-artifact={artifact.id}>
       <header className="af-bar">
@@ -340,8 +383,11 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
             if (event.key === "Escape") { setTitle(artifact.title); (event.target as HTMLInputElement).blur(); }
           }}
         />
-        <span className="af-kind"><Icon name={typeIcon(artifact.type)} size={12} />{kind}</span>
-        <span className="af-version" title={t("artifacts.version.live", { n: artifact.version })}>{t("artifacts.version.short", { n: artifact.version })}</span>
+        <OverflowMenu items={more} label={t("artifacts.more")} small />
+        <button type="button" className="af-version" aria-pressed={versionsOpen} aria-label={t("artifacts.versions")} title={t("artifacts.version.live", { n: artifact.version })} data-action="versions" onClick={() => setVersionsOpen((open) => !open)}>
+          <Icon name="clock" size={12} />{t("artifacts.version.short", { n: artifact.version })}
+        </button>
+        {artifact.shared && <span className="af-shared-mark" role="img" aria-label={t("artifacts.shared")} title={t("artifacts.shared")}><Icon name="link" size={12} /></span>}
         {artifact.type !== "design" && pageErrors.length > 0 && (
           <span className="af-bar-error" role="status" title={pageErrors.map((item) => item.message).join("\n")}>
             <Icon name="alert" size={14} /><span className="af-bar-word">{plural("artifacts.errors", pageErrors.length)}</span>
@@ -353,22 +399,20 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
             <span className="af-bar-word">{t("artifacts.comments")}</span>
           </Button>
         )}
-        {live.version.n > 0 && <ExportMenu artifactId={artifact.id} type={artifact.type} title={artifact.title} where={exportWhere} narrow={narrow} />}
-        <Button variant="quiet" icon="clock" aria-pressed={versionsOpen} aria-label={t("artifacts.versions")} onClick={() => setVersionsOpen((open) => !open)}>
-          <span className="af-bar-word">{t("artifacts.versions")}</span>
-        </Button>
+        {!design && exportMenu}
+        {!design && shareMenu}
         {tools}
       </header>
       <div className="af-stage-wrap">
         <div className="af-body">
-          {(live.version.n === 0 || !live.files.length) && artifact.type !== "whiteboard" ? (
+          {(live.version.n === 0 || !live.files.length) && !design ? (
             <div className="af-empty">
               <Icon name={typeIcon(artifact.type)} size={20} />
               <b>{t("artifacts.empty.version")}</b>
               <span>{t("artifacts.empty.version.body")}</span>
             </div>
           ) : (
-            <Content artifact={artifact} loaded={live} narrow={narrow} column={column} toast={toast} editing={editing} comments={commentable ? comments : undefined} probe={probe} pageCommenting={pageCommenting} onPageWords={(text) => { pageSaid.current.words = text; }} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
+            <Content artifact={artifact} loaded={live} narrow={narrow} editing={editing} comments={commentable ? comments : undefined} probe={probe} actions={<>{exportMenu}{shareMenu}</>} onAsk={ask} onDownload={exportable ? download : undefined} embed={embed} pageCommenting={pageCommenting} onPageWords={(text) => { pageSaid.current.words = text; }} onPageError={(error) => setPageErrors((current) => [...current, error].slice(-20))} />
           )}
           {older && (
             <div className="af-older" aria-label={t("artifacts.older.label", { n: older.n })}>
@@ -378,7 +422,7 @@ export function ArtifactView({ id, exits, toast, narrow: column = false, tools, 
                 <Button size="sm" onClick={() => setOlder(null)}>{t("artifacts.older.back")}</Button>
                 <Button size="sm" variant="primary" icon="undo" disabled={!shown} onClick={() => void restore(older.n)}>{t("artifacts.restore")}</Button>
               </div>
-              {shown && <Content key={`v${older.n}`} artifact={artifact} loaded={shown} narrow={narrow} column={column} toast={toast} older />}
+              {shown && <Content key={`v${older.n}`} artifact={artifact} loaded={shown} narrow={narrow} />}
             </div>
           )}
         </div>
@@ -403,23 +447,21 @@ type ContentProps = {
   artifact: Artifact;
   loaded: Loaded;
   narrow: boolean;
-  column: boolean;
-  toast: (message: string) => void;
-  older?: boolean;
   editing?: Editing;
   comments?: CommentFlow;
   probe?: CanvasProbe;
+  actions?: ReactNode;
+  onAsk?: () => void;
+  onDownload?: (path: string) => void;
+  embed?: (element: CanvasElement) => ReactNode;
   pageCommenting?: boolean;
   onPageWords?: (text: string) => void;
   onPageError?: (error: BridgeError) => void;
 };
 
-/** `editing`, `comments` and `probe` are handed in for the live version only: an older one is looked
- *  at, never written, commented on or reported to the chat. */
-function Content({ artifact, loaded, narrow, column, toast, older = false, editing, comments, probe, pageCommenting = false, onPageWords, onPageError }: ContentProps) {
-  // A whiteboard draws its board.json itself and needs no frame of its own (only the artifacts it
-  // embeds do, each asking for its own), so it is drawn even where the door is missing.
-  if (artifact.type === "whiteboard") return <Whiteboard id={artifact.id} title={artifact.title} version={loaded.version.n} readOnly={older} column={column} toast={toast} />;
+/** `editing`, `comments`, `probe` and the canvas's actions are handed in for the live version only:
+ *  an older one is looked at, never written, commented on or reported to the chat. */
+function Content({ artifact, loaded, narrow, editing, comments, probe, actions, onAsk, onDownload, embed, pageCommenting = false, onPageWords, onPageError }: ContentProps) {
   if (loaded.noDoor) {
     return (
       <div className="af-empty af-nodoor" role="status">
@@ -429,11 +471,11 @@ function Content({ artifact, loaded, narrow, column, toast, older = false, editi
       </div>
     );
   }
-  if (loaded.design) {
+  if (loaded.canvas !== null) {
     return (
       <>
         {loaded.missingIndex && <div className="af-banner warn" role="status"><Icon name="alert" size={16} /><span>{t("artifacts.design.noindex")}</span></div>}
-        <DesignCanvas design={loaded.design} base={loaded.base} files={loaded.files} label={artifact.title} compact={narrow} editing={editing} comments={comments} probe={probe} />
+        <DesignCanvas source={loaded.canvas} base={loaded.base} files={loaded.files} label={artifact.title} compact={narrow} editing={loaded.missingIndex ? undefined : editing} comments={comments} probe={probe} actions={actions} onAsk={onAsk} onDownload={onDownload} embed={embed} />
       </>
     );
   }

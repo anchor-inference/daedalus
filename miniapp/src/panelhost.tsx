@@ -193,7 +193,7 @@ function Column(props: HostProps) {
     // A side chat docked below is a conversation, not one of the panel's pages: an Escape typed in its
     // composer (closing a palette, leaving the field) must not take the whole panel away with it.
     if (active?.closest(".side-chat-docked")) return;
-    // An artifact open in the Artifacts tab owns its Escape: on a whiteboard it clears the selection,
+    // An artifact open in the Artifacts tab owns its Escape: on a design's canvas it clears the selection,
     // and the panel closing under that press took the board away with it.
     if (active?.closest("[data-own-keys]")) return;
     if (state.expanded) props.onExpand();

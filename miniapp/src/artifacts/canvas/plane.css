@@ -1,0 +1,78 @@
+/* The canvas's plane: what is drawn on it. An element's words, a section's frame, an arrow and its
+   label are the drawing itself, sized in the canvas's own units and scaled with its zoom, so they
+   follow the drawing's scale and not the interface's. The interface around the canvas (its tools, its
+   handles, the panel) is canvas.css and is held to the scale. */
+
+/* The palette: nine names an element may be painted in. Each is one hue of the theme, bright enough
+   to draw a line on the plane; a fill is that hue mixed into the card, so a teal card is the theme's
+   teal in light and in dark. A sticky is paper, its own light colour under dark ink in either theme. */
+.cv-plane {
+  --cv-card: var(--card);
+  --cv-arrow: color-mix(in srgb, var(--fg-3) 85%, var(--fg));
+  --cv-gray: #9ca3af; --cv-yellow: #eab308; --cv-red: #f87171; --cv-orange: #fb923c; --cv-green: #4ade80;
+  --cv-teal: #2dd4bf; --cv-blue: #60a5fa; --cv-purple: #a78bfa; --cv-pink: #f472b6;
+  --cv-gray-note: #e7e7ea; --cv-yellow-note: #fdf0a6; --cv-red-note: #fbc8c4; --cv-orange-note: #fdd9b5; --cv-green-note: #cdeccb;
+  --cv-teal-note: #c3ebe6; --cv-blue-note: #cadcfb; --cv-purple-note: #ddd1fa; --cv-pink-note: #f9cfe6;
+}
+:root[data-scheme="light"] .cv-plane {
+  --cv-gray: #6b7280; --cv-yellow: #ca8a04; --cv-red: #dc2626; --cv-orange: #ea580c; --cv-green: #16a34a;
+  --cv-teal: #0d9488; --cv-blue: #2563eb; --cv-purple: #7c3aed; --cv-pink: #db2777;
+}
+
+.cv-el { position: absolute; box-sizing: border-box; }
+.cv-text { display: flex; flex-direction: column; width: max-content; max-width: 1840px; line-height: 1.25; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.cv-text[style*="width"] { max-width: none; }
+.cv-sticky { display: flex; flex-direction: column; border-radius: 4px; line-height: 1.4; overflow-wrap: anywhere; box-shadow: 0 1px 2px rgb(0 0 0 / .12), 0 6px 14px rgb(0 0 0 / .16); }
+.cv-shape { border: 0 solid transparent; }
+.cv-shape.rect, .cv-shape.ellipse { overflow: hidden; }
+.cv-shape-back { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cv-words { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; box-sizing: border-box; line-height: 1.45; overflow: hidden; overflow-wrap: anywhere; }
+.cv-section { border: 0 solid transparent; }
+.cv-section-title { position: absolute; left: 0; bottom: 100%; max-width: 100%; margin-bottom: 6px; padding: 2px 10px; border-radius: 8px; background: var(--surface-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
+.cv-section-title:empty { display: none; }
+.cv-image { overflow: hidden; background: color-mix(in srgb, var(--fg-3) 12%, transparent); }
+.cv-image img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.cv-embed { box-shadow: 0 0 0 1px var(--line-strong); background: var(--cv-card); }
+.cv-embed-card { display: grid; place-items: center; width: 100%; height: 100%; padding: 8%; box-sizing: border-box; color: var(--fg-3); text-align: center; }
+/* Another artifact on the canvas: its name above the box, as an artboard's is, and its page inside. */
+.cv-frame-head { position: absolute; left: 0; right: 0; bottom: 100%; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 2px; color: var(--fg-2); font-size: 15px; white-space: nowrap; }
+.cv-frame-head > .ic { flex: none; color: var(--fg-3); }
+.cv-frame-name { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+.cv-frame-kind { color: var(--fg-3); }
+.cv-frame-open { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-left: auto; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-2); cursor: pointer; }
+.cv-frame-open:hover { background: var(--surface-3); color: var(--fg); }
+.cv-frame-body { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: inherit; }
+.cv-frame-body > iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.cv-frame-wait { width: 100%; height: 100%; background: repeating-linear-gradient(45deg, var(--surface-1), var(--surface-1) 12px, var(--surface-2) 12px, var(--surface-2) 24px); }
+.cv-frame-notice { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 100%; box-sizing: border-box; padding: 32px; background: var(--surface-1); color: var(--fg-2); text-align: center; font-size: 22px; line-height: 1.4; }
+.cv-frame-notice strong { color: var(--fg); font-size: 26px; }
+.cv-frame-notice .ic { width: 40px; height: 40px; color: var(--fg-3); }
+.cv-frame-notice span { max-width: 640px; }
+/* A line is drawn from the plane's origin in the plane's units: the SVG is a point that shows what
+   overflows it, so it needs no box worked out for it and takes its place in the order. */
+.cv-path, .cv-arrow { left: 0; top: 0; overflow: visible; pointer-events: none; }
+.cv-arrow-label { position: absolute; transform: translate(-50%, -50%); max-width: 320px; padding: 1px 6px; border-radius: 6px; background: var(--cv-label, var(--surface-1)); line-height: 1.35; white-space: pre-wrap; text-align: center; }
+
+/* Words. The app's Markdown starts headings one level down (a chat answer's "#" is an h2), so an
+   element's "#" and "##" arrive as h2 and h3; every size is the element's own, in em. */
+.cv-md { min-width: 0; font-size: inherit; line-height: inherit; color: inherit; }
+.cv-md > :first-child { margin-top: 0; }
+.cv-md > :last-child { margin-bottom: 0; }
+.cv-md p { margin: 0 0 .5em; }
+.cv-md h2 { margin: .2em 0 .4em; font-size: 1.5em; line-height: 1.2; }
+.cv-md h3 { margin: .2em 0 .4em; font-size: 1.25em; line-height: 1.25; }
+.cv-md h4, .cv-md h5, .cv-md h6 { margin: .2em 0 .3em; font-size: 1.05em; }
+.cv-md ul, .cv-md ol { margin: 0 0 .5em; padding-left: 1.3em; }
+.cv-md li { margin: .1em 0; }
+.cv-md code { font-size: .9em; }
+.cv-md pre { margin: 0 0 .5em; font-size: .85em; }
+.cv-md a { color: inherit; text-decoration: underline; pointer-events: none; }
+.cv-md table { font-size: .9em; }
+.cv-sticky .cv-md code { background: rgb(0 0 0 / .08); color: inherit; }
+
+/* A page of the canvas drawn still for an export: the document is the drawing, at its own size. */
+.cv-static { position: relative; overflow: hidden; background: var(--bg); color: var(--fg); }
+.cv-static-world { position: absolute; width: 0; height: 0; }
+.cv-static-board { position: absolute; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .18), 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent); }
+.cv-static-board iframe { display: block; border: 0; background: #fff; }
+.cv-static-name { position: absolute; height: 24px; overflow: hidden; color: var(--fg-2); font-size: 12px; line-height: 24px; white-space: nowrap; text-overflow: ellipsis; }

@@ -42,7 +42,7 @@ import projectColumn from "./project/ProjectSidebar.tsx?raw";
 import mainEntry from "./main/MainEntry.tsx?raw";
 import app from "./App.tsx?raw";
 import sessions from "./screens/Sessions.tsx?raw";
-import whiteboardBoard from "./artifacts/whiteboard/Board.tsx?raw";
+import canvasChrome from "./artifacts/canvas/Chrome.tsx?raw";
 import schedulesBrowser from "./schedules/SchedulesBrowser.tsx?raw";
 // Every stylesheet of the app, found rather than listed: a hand list was a line to add for each new
 // sheet, and a sheet left off it answered to nothing. The tokens come first, since the claims read
@@ -50,13 +50,13 @@ import schedulesBrowser from "./schedules/SchedulesBrowser.tsx?raw";
 // and is held to that below, not to the desktop's. The shared stylesheet is a list of imports, which
 // are dropped; the guard reads rules one at a time, so the order they are joined in does not matter.
 const sheets = import.meta.glob(["./**/*.css", "!./ui/tokens.css", "!./sidepanel/sidepanel.css"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-// The sheets that were written before they were read here and break its claims (the whiteboard's plane, the
+// The sheets that were written before they were read here and break its claims (the canvas's plane, the
 // agent link's cards, the rules editor and a few strips): each comes off this list when the screen it draws
 // is redrawn on the new scale, and nothing is ever added to it. The plane stays on it for what it is: a
-// drawing, whose words and frames are sized in the board's own units and scaled with its zoom; the
-// interface around the board (whiteboard.css) is held. The plane moved here from the canvas it was drawn
-// for, under a new name, and is the same sheet: the move added nothing to the list.
-const NOT_YET_HELD = ["./actionrules.css", "./agenttalk.css", "./artifacts/whiteboard/plane.css", "./contacts.css", "./maintenance.css", "./screens/dependencies.css", "./screens/promptchange.css"];
+// drawing, whose words and frames are sized in the canvas's own units and scaled with its zoom; the
+// interface around the canvas (canvas.css) is held. The plane took the place of the whiteboard's when the
+// whiteboard became the design canvas, one sheet for one: the change added nothing to the list.
+const NOT_YET_HELD = ["./actionrules.css", "./agenttalk.css", "./artifacts/canvas/plane.css", "./contacts.css", "./maintenance.css", "./screens/dependencies.css", "./screens/promptchange.css"];
 const css = tokens + "\n" + Object.keys(sheets).filter((name) => !NOT_YET_HELD.includes(name)).sort().map((name) => sheets[name].replace(/@import[^;]+;/g, "")).join("\n");
 
 type Rule = { selector: string; media: string; body: string };
@@ -616,13 +616,20 @@ describe("the secrets manager", () => {
   });
 });
 
-describe("the whiteboard", () => {
-  // The board's list and its own bar went with the canvas page: a whiteboard is listed with the other
-  // artifacts and opened under the artifact viewer's bar, which are held where they are drawn. What is
-  // left is the board's tools, which float over the plane and are drawn on the primitives.
-  it("draws the board's tools on the primitives, with no hand-made overlay", () => {
-    expect(whiteboardBoard).toContain("<IconButton");
-    expect(all.some((r) => selectors(r).some((sel) => sel === ".wb-tool" || sel.startsWith(".wb-tool-btn")))).toBe(false);
+describe("the design canvas", () => {
+  const rule = (selector: string) => all.filter((r) => !r.media && selectors(r).includes(selector)).map((r) => r.body).join(";");
+
+  // The canvas's bars float over the plane and are held like any other interface: the tools are one
+  // bar of 32 px buttons at the middle of the foot, the top row and the corners are 28 px, and
+  // nothing of the whiteboard's own overlay is left.
+  it("draws its tools as one bar of control-height buttons, and its top row and corners a step smaller", () => {
+    expect(rule(".cv-tool")).toContain("width: var(--ctl-h)");
+    expect(rule(".cv-tool")).toContain("height: var(--ctl-h)");
+    expect(rule(".cv-ask")).toContain("font-size: var(--fs-13)");
+    expect(rule(".cv-page")).toContain("height: var(--ctl-h-sm)");
+    expect(rule(".cv-zoom")).toContain("height: var(--ctl-h-sm)");
+    expect(canvasChrome).toContain("<IconButton");
+    expect(all.some((r) => selectors(r).some((sel) => sel.startsWith(".wb-")))).toBe(false);
   });
 });
 

@@ -34,7 +34,10 @@ export default defineConfig({
       return undefined;
     },
   },
-  build: { outDir: "dist", emptyOutDir: true },
+  // Three pages from one build: the app, the canvas renderer the host photographs for an export
+  // (render.html) and the page behind a shared link (share.html). The last two are served from other
+  // addresses than /app/, and their scripts and styles still load from /app/assets/.
+  build: { outDir: "dist", emptyOutDir: true, rollupOptions: { input: { index: "index.html", render: "render.html", share: "share.html" } } },
   server: {
     port: 5173,
     // The terminal sockets go through as upgrades. The Host header is passed on unchanged (no

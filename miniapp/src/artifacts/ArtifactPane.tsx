@@ -10,7 +10,7 @@ import { navigate, pathFor } from "../router";
 import { IconButton, Row } from "../ui/primitives";
 import { invalidate } from "../store";
 import { errorText } from "../ui";
-import { newWhiteboard } from "./whiteboard/create";
+import { newDesign } from "./create";
 import { ArtifactGlyph, artifactMeta } from "./parts";
 import type { Artifact } from "./model";
 import "./artifacts.css";
@@ -54,12 +54,12 @@ export function ArtifactPane({ artifacts, open, onOpen, sessionId, projectId, to
         <a className="btn ghost small" href={all} onClick={(event) => { event.preventDefault(); navigate(all); }}>
           <Icon name="shapes" size={14} />{t("panel.artifacts.all")}
         </a>
-        <IconButton icon="plus" label={t("whiteboard.new")} onClick={() => void newWhiteboard({ session_id: sessionId }).then((made) => { invalidate("/api/artifacts"); onOpen(made.id); }).catch((exc) => toast(errorText(exc)))} />
+        <IconButton icon="plus" label={t("artifacts.new")} onClick={() => void newDesign({ session_id: sessionId }).then((made) => { invalidate("/api/artifacts"); onOpen(made.id); }).catch((exc) => toast(errorText(exc)))} />
       </div>
       <div className="tool-list af-pane-list" role="list">
         {artifacts === undefined ? <div className="tool-empty">…</div> : artifacts.length === 0 ? <div className="tool-empty">{t("panel.artifacts.none")}</div> : artifacts.map((item) => (
           <div role="listitem" key={item.id}>
-            <Row height={44} title={item.title || t("artifacts.untitled")} meta={artifactMeta(item)} lead={<ArtifactGlyph type={item.type} />} onOpen={() => onOpen(item.id)} data={{ artifact: item.id }} className="af-row" />
+            <Row height={44} title={item.title || t("artifacts.untitled")} meta={artifactMeta(item)} lead={<ArtifactGlyph type={item.type} shared={item.shared} />} onOpen={() => onOpen(item.id)} data={{ artifact: item.id }} className="af-row" />
           </div>
         ))}
       </div>

@@ -28,7 +28,8 @@ export type Published = { version: number; files: VersionFile[] };
 
 export type Transport = {
   read: (path: string, version: number) => Promise<string>;
-  publish: (base: number, files: Record<string, string>) => Promise<Published>;
+  /** `null` for a path takes that file out of the artifact. */
+  publish: (base: number, files: Record<string, string | null>) => Promise<Published>;
 };
 
 /** What the operator is told. `merged`: the agent changed the artboard and the operator's changes

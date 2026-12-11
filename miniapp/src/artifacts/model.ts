@@ -1,10 +1,13 @@
-// What the app knows of an artifact: the host's records as the API sends them, the design index
-// (canvas.json) read into something the canvas can draw, and the geometry the canvas needs. Pure
-// functions only, so a test loads them without a browser.
+// What the app knows of an artifact: the host's records as the API sends them and the geometry of
+// the view a design's canvas is looked at through. The design's index itself (canvas.json) is read
+// in canvas/doc.ts. Pure functions only, so a test loads them without a browser.
 
 import type { Activity, ToolItem } from "../turns";
+import type { Artboard } from "./canvas/doc";
 
-export type ArtifactType = "page" | "design" | "whiteboard";
+export { boardName, fileName, parseDesign, type Artboard, type CanvasElement, type DesignIndex, type DesignPage } from "./canvas/doc";
+
+export type ArtifactType = "page" | "design";
 
 export type Artifact = {
   id: string;
@@ -17,6 +20,8 @@ export type Artifact = {
   created_at: string;
   updated_at: string;
   link: string;
+  /** A link to it is out: anyone who holds the link can open it. */
+  shared?: boolean;
 };
 
 export type VersionFile = { path: string; sha256: string; size: number; content_type: string };
@@ -31,138 +36,6 @@ export type FrameAnswer = { base: string; expires_at: string | number; version?:
 /** The bridge's envelope (support.js and the app speak it both ways). */
 export const BRIDGE = 1;
 
-// -- the design index ---------------------------------------------------------------------------
-
-export type DesignPage = { id: string; name: string };
-
-export type Artboard = {
-  /** The artboard's file, which is also its key in `boards`. */
-  path: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  title: string;
-  page: string | null;
-  /** `fill`: a fluid page that takes the room it is given when focused, rather than its frame's size. */
-  fill: boolean;
-  interactive: boolean;
-  radius: number;
-};
-
-export const NOTE_FILLS = ["gray", "yellow", "red", "orange", "green", "teal", "blue", "purple", "pink"] as const;
-export type NoteFill = (typeof NOTE_FILLS)[number];
-
-export type DesignNote = { id: string; x: number; y: number; text: string; kind: "title" | "sticky"; w: number; maxW: number; fill: NoteFill; page: string | null };
-
-export type DesignIndex = {
-  title: string;
-  launch: { view: "canvas" | "focused"; file: string | null };
-  pages: DesignPage[];
-  /** Back to front, which is also the order Present walks. */
-  boards: Artboard[];
-  notes: DesignNote[];
-};
-
-const SIZE_MIN = 40;
-const SIZE_MAX = 8000;
-const STICKY_W = 240;
-const TITLE_MAX_W = 1840;
-
-function num(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function clampSize(value: unknown, fallback: number): number {
-  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(num(value, fallback))));
-}
-
-function text(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-/** The file's last segment, which names an artboard whose index gave it no title. */
-export function fileName(path: string): string {
-  const last = path.split("/").pop() ?? path;
-  return last.replace(/\.html?$/i, "") || path;
-}
-
-/**
- * canvas.json read leniently. The agent writes it by hand, so one bad entry must not blank the
- * whole design: an artboard without a number for a coordinate is put at 0, a size outside the
- * format's 40–8000 is clamped into it, an unknown fill is gray, and what is not an object is left
- * out. `null` only when the text is not JSON at all.
- */
-export function parseDesign(source: string): DesignIndex | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(source);
-  } catch {
-    return null;
-  }
-  const doc = record(raw);
-  const pages: DesignPage[] = Array.isArray(doc.pages)
-    ? doc.pages.map(record).filter((page) => typeof page.id === "string" && page.id).map((page) => ({ id: page.id as string, name: text(page.name) || (page.id as string) }))
-    : [];
-  const firstPage = pages[0]?.id ?? null;
-  const pageOf = (value: unknown): string | null => {
-    if (!pages.length) return null;
-    return typeof value === "string" && pages.some((page) => page.id === value) ? value : firstPage;
-  };
-  const boardMap = new Map<string, Artboard>();
-  for (const [path, value] of Object.entries(record(doc.boards))) {
-    const entry = record(value);
-    if (!path || value === null || typeof value !== "object") continue;
-    boardMap.set(path, {
-      path,
-      x: num(entry.x, 0),
-      y: num(entry.y, 0),
-      w: clampSize(entry.w, 1280),
-      h: clampSize(entry.h, 800),
-      title: text(entry.title).trim(),
-      page: pageOf(entry.page),
-      fill: entry.expand === "fill",
-      interactive: entry.is_interactive === true,
-      radius: Math.max(0, num(entry.radius, 0)),
-    });
-  }
-  // `order` names the artboards back to front; one it leaves out still belongs to the design and goes
-  // on top, in the order the index lists it, and a name in it with no artboard is dropped.
-  const order = Array.isArray(doc.order) ? doc.order.filter((path): path is string => typeof path === "string" && boardMap.has(path)) : [];
-  const seen = new Set<string>();
-  const boards: Artboard[] = [];
-  for (const path of [...order, ...boardMap.keys()]) {
-    if (seen.has(path)) continue;
-    seen.add(path);
-    boards.push(boardMap.get(path)!);
-  }
-  const notes: DesignNote[] = [];
-  for (const [id, value] of Object.entries(record(doc.notes))) {
-    const entry = record(value);
-    if (value === null || typeof value !== "object") continue;
-    const title = entry.kind === "title";
-    const fill = (NOTE_FILLS as readonly string[]).includes(text(entry.fill)) ? (entry.fill as NoteFill) : title ? "gray" : "yellow";
-    notes.push({ id, x: num(entry.x, 0), y: num(entry.y, 0), text: text(entry.text), kind: title ? "title" : "sticky", w: Math.max(SIZE_MIN, num(entry.w, STICKY_W)), maxW: Math.max(SIZE_MIN, num(entry.maxW, TITLE_MAX_W)), fill, page: pageOf(entry.page) });
-  }
-  const launch = record(doc.launch);
-  return {
-    title: text(doc.title),
-    launch: { view: launch.view === "focused" ? "focused" : "canvas", file: typeof launch.file === "string" && boardMap.has(launch.file) ? launch.file : null },
-    pages,
-    boards,
-    notes,
-  };
-}
-
-/** The artboard's name on its strip: its title, or its file's name. */
-export function boardName(board: Artboard): string {
-  return board.title || fileName(board.path);
-}
-
 // -- geometry -----------------------------------------------------------------------------------
 
 export type Box = { x: number; y: number; w: number; h: number };
@@ -173,19 +46,6 @@ export const ZOOM_MAX = 4;
 
 export function clampZoom(zoom: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
-}
-
-/** The world-unit height a title note is drawn at, and a sticky's words: the canvas's own units,
- *  scaled with its zoom, so they sit over a row of artboards as the agent laid them out. */
-export const TITLE_SIZE = 56;
-export const STICKY_SIZE = 18;
-/** Room a title note's line takes, for the fit: its size and a line's leading. */
-const TITLE_BOX_H = Math.round(TITLE_SIZE * 1.25);
-
-/** What a note covers on the canvas. A sticky's height is its words', known only once drawn; the fit
- *  counts it as square, which is close enough to keep it inside the frame. */
-export function noteBox(note: DesignNote): Box {
-  return note.kind === "title" ? { x: note.x, y: note.y, w: note.maxW, h: TITLE_BOX_H } : { x: note.x, y: note.y, w: note.w, h: note.w };
 }
 
 /** The name strip above an artboard is drawn in screen units, above its top edge. */
@@ -326,8 +186,8 @@ export function listKey(scope: { session?: string | null; project?: string | nul
   return "/api/artifacts";
 }
 
-export function typeIcon(type: string): "shapes" | "globe" | "file" | "grid" {
-  return type === "design" ? "shapes" : type === "page" ? "globe" : type === "whiteboard" ? "grid" : "file";
+export function typeIcon(type: string): "shapes" | "globe" | "file" {
+  return type === "design" ? "shapes" : type === "page" ? "globe" : "file";
 }
 
 /** The address that opens the artifact in the chat's panel: the chat's own, with the tab named. */

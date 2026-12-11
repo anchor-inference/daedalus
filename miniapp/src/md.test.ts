@@ -11,7 +11,7 @@ describe("renderMarkdown", () => {
   });
   it("opens a place in the app through the router without accepting arbitrary paths", () => {
     const id = "0123456789abcdef0123456789abcdef";
-    // An old message's canvas link stays a link of the app: the app sends it on to the whiteboard.
+    // An old message's canvas link stays a link of the app: the app sends it on to the design the canvas became.
     expect(renderMarkdown(`[Open canvas](/app/canvas/${id})`)).toContain(`<a href="/app/canvas/${id}" data-app-link>Open canvas</a>`);
     expect(renderMarkdown("[Orders](/app/p/orders)")).toContain('<a href="/app/p/orders" data-app-link>Orders</a>');
     expect(renderMarkdown("[Draft](/app/p/orders?draft=1)")).toContain('<a href="/app/p/orders?draft=1" data-app-link>Draft</a>');

@@ -1,58 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { artifactIds, besideChat, bounds, fitScale, fitView, frameSrc, liveBoards, parseDesign, turnArtifacts, visibleRect, zoomAround, ZOOM_MAX, ZOOM_MIN, type Artboard } from "./model";
+import { artifactIds, besideChat, bounds, fitScale, fitView, frameSrc, liveBoards, turnArtifacts, visibleRect, zoomAround, ZOOM_MAX, ZOOM_MIN, type Artboard } from "./model";
 import { readBridge, tweakValues } from "./bridge";
 import type { Activity } from "../turns";
-
-const INDEX = JSON.stringify({
-  v: 1,
-  title: "Shop",
-  pages: [{ id: "p1", name: "Flows" }, { id: "p2", name: "Mobile" }],
-  boards: {
-    "Main.html": { x: 0, y: 0, w: 1280, h: 800, title: "Landing", page: "p1", expand: "fill", is_interactive: true, radius: 8 },
-    "Cart.html": { x: 1360, y: 0, w: 99999, h: 10, page: "p1" },
-    "Phone.html": { x: 0, y: 0, w: 390, h: 844, page: "p2" },
-    "Lost.html": { x: "left", y: 0, w: 390, h: 844, page: "nowhere" },
-    "Broken.html": "not an object",
-  },
-  order: ["Cart.html", "Ghost.html", "Main.html"],
-  notes: { t1: { x: 0, y: -300, text: "Flows", kind: "title", maxW: 1840 }, n1: { x: 1400, y: 0, w: 240, text: "Why", fill: "magenta" } },
-  extra: { kept: true },
-});
-
-describe("the design index", () => {
-  it("is read leniently: sizes clamped, unknown pages and fills defaulted, bad entries dropped", () => {
-    const design = parseDesign(INDEX)!;
-    expect(design.title).toBe("Shop");
-    expect(design.pages.map((page) => page.id)).toEqual(["p1", "p2"]);
-    // `order` first (a name with no artboard dropped), then the rest in the index's order.
-    expect(design.boards.map((board) => board.path)).toEqual(["Cart.html", "Main.html", "Phone.html", "Lost.html"]);
-    const cart = design.boards[0];
-    expect([cart.w, cart.h]).toEqual([8000, 40]);
-    expect(cart.title).toBe("");
-    const main = design.boards[1];
-    expect(main).toMatchObject({ title: "Landing", fill: true, interactive: true, radius: 8, page: "p1" });
-    const lost = design.boards[3];
-    expect(lost.x).toBe(0);
-    expect(lost.page).toBe("p1");
-    expect(design.notes).toEqual([
-      expect.objectContaining({ id: "t1", kind: "title", maxW: 1840, page: "p1" }),
-      expect.objectContaining({ id: "n1", kind: "sticky", w: 240, fill: "yellow" }),
-    ]);
-  });
-
-  it("is null when the text is not JSON, and a design with no pages puts everything on none", () => {
-    expect(parseDesign("{nope")).toBeNull();
-    const design = parseDesign(JSON.stringify({ boards: { "A.html": { x: 0, y: 0, w: 100, h: 100, page: "p1" } } }))!;
-    expect(design.pages).toEqual([]);
-    expect(design.boards[0].page).toBeNull();
-    expect(design.launch).toEqual({ view: "canvas", file: null });
-  });
-
-  it("opens focused on the launch file only when the design has it", () => {
-    expect(parseDesign(JSON.stringify({ launch: { view: "focused", file: "A.html" }, boards: { "A.html": {} } }))!.launch).toEqual({ view: "focused", file: "A.html" });
-    expect(parseDesign(JSON.stringify({ launch: { view: "focused", file: "B.html" }, boards: { "A.html": {} } }))!.launch).toEqual({ view: "focused", file: null });
-  });
-});
 
 function board(path: string, x: number, y: number, w = 400, h = 300): Artboard {
   return { path, x, y, w, h, title: "", page: null, fill: false, interactive: false, radius: 0 };

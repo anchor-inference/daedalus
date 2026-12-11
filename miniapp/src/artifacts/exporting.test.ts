@@ -14,12 +14,22 @@ describe("an export", () => {
     expect(exportBody(choice("html"), null, { board: null, page: null })).toEqual({ format: "html" });
   });
 
+  it("draws the canvas in the theme on screen, and the selection as that drawing with only what is chosen", () => {
+    expect(exportBody(choice("pdf"), "canvas", { board: null, page: "p1", theme: "light" })).toEqual({ format: "pdf", whole_canvas: true, page: "p1", theme: "light" });
+    expect(exportBody(choice("svg"), "selection", { board: null, page: null, chosen: ["note", "Cart.html"], theme: "dark" })).toEqual({ format: "svg", whole_canvas: true, select: ["note", "Cart.html"], theme: "dark" });
+    // Nothing chosen any more: the selection falls back to the whole drawing rather than an empty one.
+    expect(exportBody(choice("png1"), "selection", { board: null, page: null, chosen: [] })).toEqual({ format: "png", scale: 1, whole_canvas: true });
+  });
+
   it("offers what the host makes of each kind", () => {
-    expect(choicesFor("whiteboard", null).map((item) => item.format)).toEqual(["zip"]);
-    expect(new Set(choicesFor("design", "canvas").map((item) => item.format))).toEqual(new Set(["png"]));
+    // The canvas and the selection are one drawing the size of its content: no paper, no HTML.
+    expect(choicesFor("design", "canvas").map((item) => item.id)).toEqual(["png1", "png2", "pdf", "svg", "zip"]);
+    expect(choicesFor("design", "selection").map((item) => item.id)).toEqual(["png1", "png2", "pdf", "svg"]);
+    expect(choicesFor("design", "board")).toHaveLength(CHOICES.length);
     expect(choicesFor("page", null)).toHaveLength(CHOICES.length);
     expect(scopesFor("design", null)).toEqual(["canvas", "all"]);
     expect(scopesFor("design", "Cart.html")).toEqual(["board", "canvas", "all"]);
+    expect(scopesFor("design", "Cart.html", 2)).toEqual(["board", "selection", "canvas", "all"]);
     expect(scopesFor("page", "index.html")).toEqual([]);
   });
 

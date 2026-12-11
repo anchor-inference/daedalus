@@ -16,12 +16,12 @@ import { Button, EmptyState, Row, RowSkeleton, deleteWithUndo, type MenuItem } f
 import { useEvent } from "../events";
 import { ArtifactView } from "./ArtifactView";
 import { listKey, type Artifact } from "./model";
-import { newWhiteboard } from "./whiteboard/create";
+import { newDesign } from "./create";
 import { ArtifactGlyph, artifactMeta } from "./parts";
 import "./artifacts.css";
 
 type Scope = "all" | "chat" | "project";
-type Kind = "all" | "page" | "design" | "whiteboard";
+type Kind = "all" | "page" | "design";
 
 export function ArtifactsScreen({ toast, selected }: { toast: (message: string) => void; selected: string | null }) {
   const route = useRoute();
@@ -43,10 +43,11 @@ function ArtifactList({ toast, sessionId, projectId }: { toast: (message: string
   const { data, loading, error, refresh } = useQuery<{ artifacts: Artifact[] }>(key, { pollMs: 30000, staleMs: 0 });
   useEvent(["artifact.changed"], () => void refresh(), [refresh]);
   const open = (id: string) => navigate(pathFor("artifacts", id, { session: sessionId, project: projectId }));
-  // A whiteboard is the one kind the operator starts from here (the agent makes pages and designs). It
-  // needs a chat or a project to belong to, so it is offered where the list is one chat's or project's.
+  // A design is the one kind the operator starts from here: an empty canvas to draw on (the agent
+  // makes pages, and designs too). It needs a chat or a project to belong to, so it is offered where
+  // the list is one chat's or project's.
   const home = scope === "chat" && sessionId ? { session_id: sessionId } : scope === "project" && projectId ? { project_id: projectId } : null;
-  const create = home ? () => void newWhiteboard(home).then((made) => { invalidate("/api/artifacts"); open(made.id); }).catch((exc) => toast(errorText(exc))) : null;
+  const create = home ? () => void newDesign(home).then((made) => { invalidate("/api/artifacts"); open(made.id); }).catch((exc) => toast(errorText(exc))) : null;
 
   const all = useMemo(() => (Array.isArray(data?.artifacts) ? data!.artifacts : []).filter((item) => !hidden.has(item.id)), [data, hidden]);
   const shown = useMemo(() => {
@@ -79,9 +80,9 @@ function ArtifactList({ toast, sessionId, projectId }: { toast: (message: string
   ];
   const filters = (
     <>
-      {create && <Button size="sm" icon="plus" onClick={create}>{t("whiteboard.new")}</Button>}
+      {create && <Button size="sm" icon="plus" onClick={create}>{t("artifacts.new")}</Button>}
       {scopes.length > 1 && <Segmented<Scope> value={scope} onChange={setScope} label={t("artifacts.scope")} options={scopes} />}
-      <Segmented<Kind> value={kind} onChange={setKind} label={t("artifacts.kind")} options={[{ id: "all", label: t("artifacts.kind.all") }, { id: "page", label: t("artifacts.kind.page") }, { id: "design", label: t("artifacts.kind.design") }, { id: "whiteboard", label: t("artifacts.kind.whiteboard") }]} />
+      <Segmented<Kind> value={kind} onChange={setKind} label={t("artifacts.kind")} options={[{ id: "all", label: t("artifacts.kind.all") }, { id: "page", label: t("artifacts.kind.page") }, { id: "design", label: t("artifacts.kind.design") }]} />
     </>
   );
   const search = all.length > 5 && (
@@ -103,7 +104,7 @@ function ArtifactList({ toast, sessionId, projectId }: { toast: (message: string
           <div className="af-list" role="list">
             {shown.map((item) => (
               <div role="listitem" key={item.id}>
-                <Row height={56} title={item.title || t("artifacts.untitled")} meta={artifactMeta(item)} lead={<ArtifactGlyph type={item.type} />} onOpen={() => open(item.id)} actions={menuFor(item)} data={{ artifact: item.id, type: item.type }} className="af-row" />
+                <Row height={56} title={item.title || t("artifacts.untitled")} meta={artifactMeta(item)} lead={<ArtifactGlyph type={item.type} shared={item.shared} />} onOpen={() => open(item.id)} actions={menuFor(item)} data={{ artifact: item.id, type: item.type }} className="af-row" />
               </div>
             ))}
           </div>

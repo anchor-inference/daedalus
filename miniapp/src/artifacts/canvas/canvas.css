@@ -1,0 +1,145 @@
+/* The canvas's own interface: the bars that float over it, the handles and guides drawn over what is
+   chosen, the field words are typed in, and the rows of the panel that are about the canvas's
+   elements. What is drawn on the plane itself is plane.css. */
+
+/* The palette's names are also the swatches of the panel, which is not on the plane. */
+.cv-vars {
+  --cv-gray: #9ca3af; --cv-yellow: #eab308; --cv-red: #f87171; --cv-orange: #fb923c; --cv-green: #4ade80;
+  --cv-teal: #2dd4bf; --cv-blue: #60a5fa; --cv-purple: #a78bfa; --cv-pink: #f472b6;
+  --cv-gray-note: #e7e7ea; --cv-yellow-note: #fdf0a6; --cv-red-note: #fbc8c4; --cv-orange-note: #fdd9b5; --cv-green-note: #cdeccb;
+  --cv-teal-note: #c3ebe6; --cv-blue-note: #cadcfb; --cv-purple-note: #ddd1fa; --cv-pink-note: #f9cfe6;
+}
+:root[data-scheme="light"] .cv-vars {
+  --cv-gray: #6b7280; --cv-yellow: #ca8a04; --cv-red: #dc2626; --cv-orange: #ea580c; --cv-green: #16a34a;
+  --cv-teal: #0d9488; --cv-blue: #2563eb; --cv-purple: #7c3aed; --cv-pink: #db2777;
+}
+
+/* The pointer says which tool is in hand. */
+.af-canvas.tool-select { cursor: default; }
+.af-canvas.tool-text { cursor: text; }
+.af-canvas.tool-frame, .af-canvas.tool-sticky, .af-canvas.tool-pen, .af-canvas.tool-rect, .af-canvas.tool-ellipse, .af-canvas.tool-diamond, .af-canvas.tool-line, .af-canvas.tool-arrow, .af-canvas.tool-comment { cursor: crosshair; }
+.af-canvas.busy iframe { pointer-events: none; }
+.af-canvas.busy { user-select: none; }
+/* A section is a frame around other things: only its title is in the pointer's way, so a press
+   inside it reaches the artboard or the element it holds. */
+.af-canvas .cv-section { pointer-events: none; }
+.af-canvas .cv-section-title { pointer-events: auto; }
+
+/* Words typed in place take the element's own type, so nothing moves when the typing starts. */
+.cv-field { min-width: 1ch; min-height: 1em; outline: 0; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: text; }
+.cv-text .cv-field:empty::before { content: "\200b"; }
+.cv-el.editing { outline: calc(1.5px / var(--af-zoom, 1)) solid var(--primary); outline-offset: calc(2px / var(--af-zoom, 1)); }
+.cv-arrow-label .cv-field, .cv-section-title .cv-field { display: inline-block; min-width: 2ch; }
+.cv-section-title:has(.cv-field) { display: block; overflow: visible; }
+
+/* Over the plane, in the window's pixels: the same size at any zoom. */
+.cv-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.cv-outline { position: absolute; box-sizing: border-box; border: 1.5px solid var(--primary); }
+.cv-outline.many { border-width: 1px; }
+.cv-outline.line { border-style: dashed; border-width: 1px; opacity: .7; }
+.cv-handle { position: absolute; width: 9px; height: 9px; margin: -5px 0 0 -5px; box-sizing: border-box; border: 1.5px solid var(--primary); border-radius: 2px; background: #fff; pointer-events: auto; touch-action: none; }
+.cv-handle.nw, .cv-handle.se { cursor: nwse-resize; }
+.cv-handle.ne, .cv-handle.sw { cursor: nesw-resize; }
+.cv-handle.n, .cv-handle.s { cursor: ns-resize; }
+.cv-handle.e, .cv-handle.w { cursor: ew-resize; }
+.cv-knob { position: absolute; width: 11px; height: 11px; margin: -6px 0 0 -6px; box-sizing: border-box; border: 1.5px solid var(--primary); border-radius: 50%; background: #fff; pointer-events: auto; cursor: move; touch-action: none; }
+.cv-knob.bend { background: var(--primary); border-color: #fff; }
+.cv-knob.ghost { opacity: .55; }
+.cv-knob.ghost:hover { opacity: 1; }
+.cv-target { position: absolute; box-sizing: border-box; border: 2px solid var(--primary); border-radius: 4px; background: color-mix(in srgb, var(--primary) 8%, transparent); }
+.cv-guide { position: absolute; background: #f43f8e; }
+.cv-guide.x { width: 1px; }
+.cv-guide.y { height: 1px; }
+.cv-gap { position: absolute; display: flex; align-items: center; justify-content: center; }
+.cv-gap.x { height: 1px; background: #f43f8e; }
+.cv-gap.y { width: 1px; background: #f43f8e; }
+.cv-gap span, .cv-size { padding: 1px 5px; border-radius: 4px; background: #f43f8e; color: #fff; font-size: var(--fs-12); font-variant-numeric: tabular-nums; line-height: 1.3; white-space: nowrap; }
+.cv-size { position: absolute; transform: translateX(-50%); background: var(--primary); }
+.cv-marquee { position: absolute; box-sizing: border-box; border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+
+/* An artboard's name, numbered, with what is done to the artboard at the strip's end. */
+.af-strip { cursor: default; }
+.af-strip-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; margin-left: auto; opacity: 0; }
+.af-strip:hover .af-strip-actions, .af-strip.selected .af-strip-actions, .af-strip-actions:focus-within { opacity: 1; }
+.af-strip-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--fg-3); cursor: pointer; }
+.af-strip-btn:hover { background: var(--hover); color: var(--fg); }
+.af-strip-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+/* The top row: the page on the left, what is done with the whole canvas on the right. */
+.cv-top { position: absolute; left: var(--space-3); right: var(--space-3); top: var(--space-3); z-index: 2; display: flex; align-items: center; gap: var(--space-2); pointer-events: none; }
+.cv-top > * { pointer-events: auto; }
+.cv-top-gap { flex: 1; pointer-events: none; }
+.cv-page { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 50%; height: var(--ctl-h-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: inherit; font-size: var(--fs-13); font-weight: 500; cursor: pointer; }
+.cv-page span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-page .ic { flex: none; color: var(--fg-3); }
+.cv-page:hover { background: var(--hover); }
+.cv-page.still { cursor: default; }
+.cv-page.still:hover { background: none; }
+.cv-page:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cv-top-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.cv-split { display: inline-flex; align-items: center; }
+.cv-split-more { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: var(--ctl-h-sm); padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--fg-3); cursor: pointer; }
+.cv-split-more:hover { background: var(--hover); color: var(--fg); }
+.cv-split-more:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cv-top-btn.on, .cv-top-actions .iconbtn.on { background: var(--selected); color: var(--fg); }
+.cv-top-actions .btn.small { border-color: transparent; }
+
+/* The tools: one bar at the middle of the foot. */
+.cv-toolbar { position: absolute; left: 50%; bottom: calc(var(--space-4) + env(safe-area-inset-bottom)); z-index: 2; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; max-width: calc(100% - var(--space-4)); box-sizing: border-box; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); box-shadow: var(--shadow-pop); }
+.cv-tool { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--ctl-h); height: var(--ctl-h); padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg-2); cursor: pointer; }
+.cv-tool:hover { background: var(--hover); color: var(--fg); }
+.cv-tool.on { background: var(--selected); color: var(--primary); }
+.cv-tool:focus-visible, .cv-tool-more:focus-visible, .cv-ask:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cv-tool-pair { display: inline-flex; align-items: center; flex: none; }
+.cv-tool-more { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: var(--ctl-h); padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--fg-3); cursor: pointer; }
+.cv-tool-more:hover { background: var(--hover); color: var(--fg); }
+.cv-tool-gap { flex: none; width: 1px; height: 20px; margin: 0 4px; background: var(--line); }
+.cv-ask { display: inline-flex; align-items: center; gap: 6px; flex: none; height: var(--ctl-h); padding: 0 var(--space-3) 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: inherit; font-size: var(--fs-13); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.cv-ask:hover { background: var(--hover); }
+.cv-menu-glyph { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* Undo, Redo, the save and the zoom in one corner of the foot, away from the panel. Small: none of
+   them is what the canvas is for. */
+.cv-corner { position: absolute; left: var(--space-3); bottom: calc(var(--space-3) + env(safe-area-inset-bottom)); z-index: 2; display: flex; align-items: center; gap: var(--space-2); }
+.cv-cluster { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--bg) 82%, transparent); }
+.cv-zoom { min-width: 48px; height: var(--ctl-h-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-xs); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-12); font-variant-numeric: tabular-nums; cursor: pointer; }
+.cv-zoom:hover { background: var(--hover); color: var(--fg); }
+.cv-zoom:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+/* The panel: the artboard's layers over the properties, and the rows about the canvas's elements. */
+.af-ed-tree { max-height: 34%; min-height: 0; overflow-y: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.af-ed-tree .af-ed-layers { padding-bottom: var(--space-2); }
+.af-ed-body.properties { display: flex; flex-direction: column; }
+.af-ed-body.properties > .af-ed-props { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.cv-align { display: flex; align-items: center; gap: 2px; padding: var(--space-1) var(--space-3) var(--space-2); border-bottom: 1px solid var(--line); }
+.cv-align-gap { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
+.cv-align-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--ctl-h-sm); height: var(--ctl-h-sm); padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--fg-2); cursor: pointer; }
+.cv-align-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.cv-align-btn:disabled { opacity: .35; cursor: default; }
+.cv-align-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cv-props .af-ed-section + .af-ed-section { border-top: 1px solid var(--line); }
+.cv-props .af-ed-row { align-items: flex-start; }
+.cv-props .af-ed-row-label { width: 76px; line-height: var(--ctl-h-sm); }
+.cv-paint { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+.cv-swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.cv-swatch { flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent); cursor: pointer; }
+.cv-swatch.none { background: linear-gradient(to top right, transparent 46%, var(--bad) 46%, var(--bad) 54%, transparent 54%); }
+.cv-swatch.on { outline: 2px solid var(--primary); outline-offset: 1px; }
+.cv-swatch:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+/* A phone and a column as narrow as the chat's panel: the tools stay one bar, drawn tighter, and
+   the row's words give way to their icons. */
+@media (max-width: 1023px) {
+  .cv-top { left: var(--space-2); right: var(--space-2); top: var(--space-2); }
+  .cv-toolbar { bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); gap: 0; padding: 3px; }
+  .cv-ask span { display: none; }
+  .cv-ask { padding: 0 var(--space-2); }
+  .cv-corner { top: calc(var(--space-3) * 2 + var(--ctl-h-sm)); bottom: auto; }
+  .cv-handle { width: 13px; height: 13px; margin: -7px 0 0 -7px; }
+  .cv-knob { width: 15px; height: 15px; margin: -8px 0 0 -8px; }
+}
+.af-canvas-wrap.stacked .cv-ask span { display: none; }
+.af-canvas-wrap.stacked .cv-ask { padding: 0 var(--space-2); }
+/* Where the tools take the whole foot, Undo and the zoom stand under the page's name instead. */
+.af-canvas-wrap.stacked .cv-corner { top: calc(var(--space-3) * 2 + var(--ctl-h-sm)); bottom: auto; }
+.af-canvas-wrap.stacked .cv-toolbar { gap: 0; padding: 3px; bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); }

@@ -8,8 +8,6 @@
 .af-canvas-area { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .af-canvas-wrap.stacked { flex-direction: column; }
 .af-canvas.mode-select { cursor: default; }
-.af-modes { position: absolute; left: var(--space-3); bottom: calc(var(--space-3) + env(safe-area-inset-bottom)); z-index: 2; display: flex; align-items: center; gap: 2px; max-width: calc(100% - var(--space-6)); padding: 3px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); box-shadow: var(--shadow-xs); }
-.af-modes .iconbtn.on { background: var(--selected); color: var(--fg); }
 .af-save { display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--space-2) 0 var(--space-1); color: var(--fg-3); font-size: var(--fs-12); white-space: nowrap; }
 .af-save-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--live); }
 .af-save.saving .af-save-dot, .af-save.conflict .af-save-dot { background: var(--attention); }
@@ -28,6 +26,9 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 
 /* -- the panel ----------------------------------------------------------------------------------- */
 .af-ed { position: relative; z-index: 3; flex: none; display: flex; flex-direction: column; width: 320px; max-width: 50%; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); color: var(--fg); font-size: var(--fs-13); }
+/* Beside a wide canvas the panel is a card over its right edge, under the top row: opening it moves
+   nothing on the canvas. */
+.af-canvas-wrap:not(.stacked) > .af-ed { position: absolute; top: calc(var(--space-3) * 2 + var(--ctl-h-sm)); right: var(--space-3); bottom: var(--space-3); max-width: calc(100% - var(--space-3) * 2); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); box-shadow: var(--shadow-pop); overflow: hidden; }
 /* Code wants a longer line than a row of fields does. */
 .af-ed[data-tab="code"] { width: 480px; }
 .af-ed.sheet, .af-ed.sheet[data-tab="code"] { max-width: none; }
@@ -169,13 +170,11 @@ button.af-save:focus-visible { outline: 2px solid var(--ring); outline-offset: -
 /* -- a phone, and a column as narrow as the chat's panel ------------------------------------------ */
 @media (max-width: 1023px) {
   /* The two bars do not fit one row of a phone: the modes stand over the zoom. */
-  .af-modes { left: auto; right: var(--space-2); bottom: calc(var(--space-2) + var(--ctl-h) + var(--space-3) + env(safe-area-inset-bottom)); }
   .af-save-word { display: none; }
   .af-ed-num input, .af-ed-color input, .af-ed-text { font-size: var(--fs-16); }
   .af-ed-eye { opacity: 1; }
 }
 .af-canvas-wrap.stacked .af-save-word { display: none; }
-.af-canvas-wrap.stacked .af-modes { left: auto; right: var(--space-2); bottom: calc(var(--space-2) + var(--ctl-h) + var(--space-3) + env(safe-area-inset-bottom)); }
 
 /* -- comments ------------------------------------------------------------------------------------ */
 /* A pin is a numbered drop with its point at the spot it was pinned to, drawn in screen pixels over

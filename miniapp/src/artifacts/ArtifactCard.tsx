@@ -19,11 +19,11 @@ export function ArtifactCard({ id }: { id: string }) {
   const gone = !data && error !== null;
   const page = pathFor("artifacts", id);
   const open = () => navigate(besideChat(id, window.location) ?? page);
-  const meta = gone ? t("artifacts.card.gone") : artifact ? [kindName(artifact.type), artifact.version ? t("artifacts.version.n", { n: artifact.version }) : t("artifacts.version.none")].join(" · ") : "";
+  const meta = gone ? t("artifacts.card.gone") : artifact ? [kindName(artifact.type), artifact.version ? t("artifacts.version.n", { n: artifact.version }) : t("artifacts.version.none"), ...(artifact.shared ? [t("artifacts.shared")] : [])].join(" · ") : "";
   return (
     <div className="artifact af-card" data-artifact={id}>
       <button type="button" className="artifact-main" onClick={open} disabled={gone} title={t("common.open")}>
-        <span className="artifact-glyph" aria-hidden><Icon name={typeIcon(artifact?.type ?? "")} size={16} /></span>
+        <span className={`artifact-glyph ${artifact?.shared ? "shared" : ""}`} aria-hidden><Icon name={typeIcon(artifact?.type ?? "")} size={16} />{artifact?.shared && <span className="af-glyph-link" data-shared="true"><Icon name="link" size={12} /></span>}</span>
         <span className="artifact-text">
           <span className="artifact-name truncate">{artifact?.title || (gone ? id : t("common.loading"))}</span>
           <span className="artifact-meta truncate">{meta}</span>
