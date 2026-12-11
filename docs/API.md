@@ -120,11 +120,14 @@ there is `noindex`, and a revoked or unknown token is **404**.
 `/a/<token>/`, where the artifact is served in a sandbox of its own (**409** `{"error": "needs_door"}`
 when there is no services address). `POST …/export` with
 `{"format": "png" | "pdf" | "svg" | "html" | "zip", "version"?, "paths"?, "scale"?: 1–2, "paper"?: "a4" |
-"letter", "whole_canvas"?, "page"?}` answers the file itself as an attachment (`Content-Disposition` with an
+"letter", "whole_canvas"?, "page"?, "select"?, "theme"?: "dark" | "light", "element"?}` answers the file itself as an attachment (`Content-Disposition` with an
 ASCII `filename` and a UTF-8 `filename*`), the version it shows in `X-Artifact-Version` and what it could not
 carry along as a JSON list in `X-Export-Notes`. PNG, PDF and SVG are rendered in a headless Chromium through
 the same door; several artboards come as a zip of one file each (PDF merges them in order), and
-`whole_canvas` lays a design's page out with its names and notes. Where no headless Chromium is installed
+`whole_canvas` draws a design's page as the app shows it, artboards and elements, in the `theme` asked for;
+`select` names artboards and canvas elements and draws only those, cut to their box; `element` cuts a PNG or
+an SVG of the one file in `paths` to one element of it, named by its child indices from `<body>` (`0/2/1`).
+Where no headless Chromium is installed
 those three answer **503** `{"error": "no_browser", "detail"}`; html and zip need none. A request the artifact cannot answer is **400** `{"error": "export"}`, a render that
 failed **502** `{"error": "render"}`.
 Each change is announced live

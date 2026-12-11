@@ -99,13 +99,24 @@ VIOLATIONS = """(() => {
 """Every load attempt the page's policy refused, as the page itself sees it. An init script runs in
 every frame before the page's own scripts and outside its policy."""
 
-SVG = """async ([width, height, fixed]) => {
+SVG = """async ([width, height, fixed, cut]) => {
   const api = window.__daeDomToSvg;
-  const options = fixed ? { captureArea: new DOMRect(0, 0, width, height) } : {};
+  const options = cut ? { captureArea: new DOMRect(cut.x, cut.y, cut.width, cut.height) } : fixed ? { captureArea: new DOMRect(0, 0, width, height) } : {};
   const svg = api.documentToSVG(document, options);
   await api.inlineResources(svg.documentElement);
   return new XMLSerializer().serializeToString(svg);
 }"""
+
+
+ELEMENT_BOX = """(address) => {
+  let node = document.body;
+  for (const index of address.split("/")) node = node ? node.children[Number(index)] : null;
+  if (!node) return null;
+  const box = node.getBoundingClientRect();
+  return { x: box.x + window.scrollX, y: box.y + window.scrollY, width: box.width, height: box.height };
+}"""
+"""The box of one element in the page's own coordinates. Its address is the one the app's editor
+names an element by: the child-element indices from ``<body>`` down, joined by ``/``."""
 
 
 COMPOSING = """() => {
@@ -303,10 +314,36 @@ class Renderer:
                 look.shot = await self._shot(page, look, full_page, scale)
         return look
 
-    async def png(self, url: str, path: str, width: int, height: int, scale: float, *, full_page: bool) -> tuple[bytes, Look]:
+    async def png(self, url: str, path: str, width: int, height: int, scale: float, *, full_page: bool, element: str | None = None) -> tuple[bytes, Look]:
+        """A picture of the file, or with ``element`` of that one element of it, cut to its box."""
         async with self._loaded(url, path, width, height, scale) as (page, look):
-            data = await self._shot(page, look, full_page, scale)
+            if element is None:
+                data = await self._shot(page, look, full_page, scale)
+            else:
+                cut = await self._cut(page, look, element, scale)
+                try:
+                    data = await page.screenshot(type="png", clip=cut, full_page=True, animations="disabled", caret="hide", timeout=CAPTURE_SECONDS * 1000)
+                except Exception as exc:
+                    raise RenderFailed(f"{look.path}: the screenshot failed: {_first_line(exc)}") from None
         return data, look
+
+    async def _cut(self, page: Any, look: Look, element: str, scale: float) -> dict[str, float]:
+        """The box of the element at ``element`` in whole pixels, or a refusal when the page has no
+        such element or it takes no room. Nothing outside the page is in the picture: a box that
+        starts above or left of it is cut at the page's edge."""
+        try:
+            box = await page.evaluate(ELEMENT_BOX, element)
+        except Exception as exc:
+            raise RenderFailed(f"{look.path}: the element could not be measured: {_first_line(exc)}") from None
+        if not box:
+            raise RenderFailed(f"{look.path} has no element at {element}")
+        left, top = max(0, math.floor(box["x"])), max(0, math.floor(box["y"]))
+        limit = int(SIDE_MAX / scale)
+        wide = min(limit, math.ceil(box["x"] + box["width"]) - left)
+        tall = min(limit, math.ceil(box["y"] + box["height"]) - top)
+        if wide < 1 or tall < 1:
+            raise RenderFailed(f"{look.path}: the element at {element} takes no room on the page, so there is nothing to draw")
+        return {"x": left, "y": top, "width": wide, "height": tall}
 
     async def _shot(self, page: Any, look: Look, full_page: bool, scale: float) -> bytes:
         clip = {"x": 0, "y": 0, "width": look.width, "height": look.height}
@@ -346,14 +383,15 @@ class Renderer:
                 raise RenderFailed(f"{path}: printing to PDF failed: {_first_line(exc)}") from None
         return data, look
 
-    async def svg(self, url: str, path: str, width: int, height: int, *, fixed: bool) -> tuple[bytes, Look]:
+    async def svg(self, url: str, path: str, width: int, height: int, *, fixed: bool, element: str | None = None) -> tuple[bytes, Look]:
         """A vector SVG of the page as laid out, by dom-to-svg run inside it: real ``<text>``,
         ``<rect>`` and paths, not a picture wrapped in SVG. Pictures and fonts it can fetch from the
-        artifact are inlined as data."""
+        artifact are inlined as data. With ``element`` the drawing is that element's box only."""
         async with self._loaded(url, path, width, height, 1.0) as (page, look):
+            cut = await self._cut(page, look, element, 1.0) if element is not None else None
             try:
                 await page.evaluate("() => {\n" + VENDOR.read_text(encoding="utf-8") + "\n}")
-                text = await asyncio.wait_for(page.evaluate(SVG, [width, height, fixed]), CAPTURE_SECONDS)
+                text = await asyncio.wait_for(page.evaluate(SVG, [width, height, fixed, cut]), CAPTURE_SECONDS)
             except Exception as exc:
                 raise RenderFailed(f"{path}: drawing it as SVG failed: {_first_line(exc)}") from None
         return text.encode("utf-8"), look

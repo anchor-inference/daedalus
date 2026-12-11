@@ -46,6 +46,8 @@ EXPORT_SECONDS = 300.0
 TARGETS_MAX = 60
 """Boards in one render: a design with more is exported a page or a few boards at a time."""
 THEMES = ("dark", "light")
+ELEMENT_ADDRESS = re.compile(r"\d{1,4}(?:/\d{1,4}){0,60}")
+"""An element's place in a page as the app's editor names it: child indices from ``<body>`` down."""
 APP_PREFIX = "/app/"
 """Where the app's build expects to be served from: its pages name their assets under it."""
 
@@ -63,6 +65,9 @@ class Request:
     """Artboard files and element ids: the canvas is drawn with only these, cut to their box."""
     theme: str = "dark"
     """The canvas's own colours around the artboards, as the app has them: ``dark`` or ``light``."""
+    element: str | None = None
+    """One element of the one artboard or page ``paths`` names, by the address the app's editor
+    gives it (child indices from ``<body>``, joined by ``/``): the picture or the SVG is cut to it."""
 
 
 @dataclass(slots=True)
@@ -150,6 +155,13 @@ class Exporter:
             raise ExportError(f"paper is one of {', '.join(render.PAPER)}")
         if request.theme not in THEMES:
             raise ExportError(f"theme is {' or '.join(THEMES)}")
+        if request.element is not None:
+            if request.format not in ("png", "svg"):
+                raise ExportError("one element is exported as png or svg")
+            if request.whole_canvas or request.select or not request.paths or len(request.paths) != 1:
+                raise ExportError("element names an element of one file: give that file alone in paths")
+            if not ELEMENT_ADDRESS.fullmatch(request.element):
+                raise ExportError("element is the element's place in the page: child indices from <body>, joined by /")
         artifact, version = await self._pinned(artifact_id, request.version)
         n = version["n"]
         files = {file["path"] for file in version["files"]}
@@ -203,17 +215,19 @@ class Exporter:
         kind = request.format
         notes: list[str] = []
         outputs: list[tuple[Target, bytes]] = []
+        # Named only when asked for, so a renderer that draws whole files need not know of it.
+        cut: dict[str, Any] = {"element": request.element} if request.element is not None else {}
         for target in chosen:
             url = f"{base}{quote(target.path)}?dae-capture"
             if kind == "png":
                 scale = render.fit_scale(target.width, target.height, request.scale)
                 if scale < request.scale:
                     notes.append(f"{target.path} was drawn at scale {scale:g}, the most a picture of its size can take")
-                data, look = await renderer.png(url, target.path, target.width, target.height, scale, full_page=not target.fixed)
+                data, look = await renderer.png(url, target.path, target.width, target.height, scale, full_page=not target.fixed, **cut)
             elif kind == "pdf":
                 data, look = await renderer.pdf(url, target.path, target.width, target.height, fixed=target.fixed, paper=request.paper)
             else:
-                data, look = await renderer.svg(url, target.path, target.width, target.height, fixed=target.fixed)
+                data, look = await renderer.svg(url, target.path, target.width, target.height, fixed=target.fixed, **cut)
                 text, more = await bundle.localise_svg(data.decode("utf-8"), base, *self._readers(artifact["id"], n))
                 data = text.encode("utf-8")
                 notes.extend(more)
@@ -222,6 +236,9 @@ class Exporter:
         if kind == "pdf":
             merged = _merged([(target.path, data) for target, data in outputs], base)
             return self._named(artifact, n, "pdf", merged, notes, part=_part(artifact, outputs[0][0]) if len(outputs) == 1 else "")
+        if request.element is not None:
+            target, data = outputs[0]
+            return self._named(artifact, n, kind, data, notes, part=" ".join(filter(None, [_part(artifact, target), "element"])))
         return self._one_or_zip(artifact, n, kind, outputs, notes)
 
     async def _canvas(self, renderer: Any, origin: str, base: str, artifact: dict[str, Any], n: int, canvas: dict[str, Any], files: set[str],

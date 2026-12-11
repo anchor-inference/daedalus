@@ -289,6 +289,18 @@ async def test_every_format_renders_what_the_door_serves(door: SessionManager) -
     assert text.startswith("<svg") and "<text" in text and "Board one" in text and "foreignObject" not in text
     assert "/a/" not in text and "data:image/png;base64," in text and 'href="Phone.html"' in text, "nothing points back at the signed address"
 
+    # One element of the artboard, by its place among the body's children: the card.
+    card = await exporter.export(made["id"], Request("png", paths=["Main.html"], scale=2, element="3"))
+    _keep(card.filename, card.data)
+    assert card.filename == "shop-landing-element-v1.png" and Image.open(io.BytesIO(card.data)).size == (800, 240)
+    assert _close(_pixel(card.data, 4, 4), (0x1D, 0x35, 0x57)) and _close(_pixel(card.data, 795, 235), (0x1D, 0x35, 0x57)), "the card and nothing around it"
+    drawn = await exporter.export(made["id"], Request("svg", paths=["Main.html"], element="3"))
+    _keep(drawn.filename, drawn.data)
+    cut = drawn.data.decode()
+    assert 'viewBox="260 240 400 120"' in cut and "A card styled" in cut and "/a/" not in cut, cut[:300]
+    with pytest.raises(render.RenderFailed, match="no element at 9/9"):
+        await exporter.export(made["id"], Request("png", paths=["Main.html"], element="9/9"))
+
     single = await exporter.export(made["id"], Request("html", paths=["Main.html"]))
     _keep(single.filename, single.data)
     page = single.data.decode()
