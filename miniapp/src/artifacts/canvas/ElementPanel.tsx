@@ -7,7 +7,7 @@ import { t } from "../../i18n";
 import { Segmented } from "../../ui/index";
 import { ColorField, NumberField, Section } from "../fields";
 import { tidy } from "./actions";
-import { PALETTE, elementLabel, isPalette, type Artboard, type Box, type CanvasElement, type Curve, type Head, type Style } from "./doc";
+import { PALETTE, boardName, elementLabel, isPalette, type Artboard, type Box, type CanvasElement, type Curve, type Head, type Style } from "./doc";
 import { Glyph, type GlyphName } from "./glyphs";
 import type { CanvasOp } from "./ops";
 import type { Alignment } from "./snap";
@@ -32,7 +32,9 @@ export function AlignRow({ count, onAlign, onDistribute }: { count: number; onAl
 }
 
 function Row({ label, children }: { label?: string; children: ReactNode }) {
-  return <div className="af-ed-row">{label && <span className="af-ed-row-label">{label}</span>}{children}</div>;
+  // The label's column is narrow so a row of swatches fits beside it; a longer word in another
+  // language is cut there, and the whole of it is what pointing at it says.
+  return <div className="af-ed-row">{label && <span className="af-ed-row-label" title={label}>{label}</span>}{children}</div>;
 }
 
 function number(value: string | null, fallback: number): number {
@@ -182,13 +184,39 @@ export function ElementProperties({ elements, count, boxOf, apply, onAlign, onDi
   );
 }
 
-/** What the panel says of artboards chosen as items of the canvas: how many, and the row that
- *  lines them up. An artboard's own elements are edited by pressing into its page. */
-export function BoardsChosen({ boards, onAlign, onDistribute }: { boards: readonly Artboard[]; onAlign: (how: Alignment) => void; onDistribute: (axis: "x" | "y") => void }) {
+/** What the panel says of artboards chosen as items of the canvas. One: its name, its place and
+ *  its size, each a field. Several: how many, and the row that lines them up. An artboard's own
+ *  elements are edited by pressing into its page. */
+export function BoardsChosen({ boards, apply, onAlign, onDistribute }: { boards: readonly Artboard[]; apply: (ops: CanvasOp[]) => void; onAlign: (how: Alignment) => void; onDistribute: (axis: "x" | "y") => void }) {
+  const one = boards.length === 1 ? boards[0] : null;
+  const patch = (key: "x" | "y" | "w" | "h" | "radius", value: string | null) => {
+    if (!one || value === null) return;
+    // An artboard is a page drawn at a size: never narrower than a control, never past what a browser draws.
+    const sized = key === "w" || key === "h";
+    apply([{ kind: "board", path: one.path, patch: { [key]: tidy(Math.min(sized ? 8000 : 1e6, Math.max(sized ? 40 : key === "radius" ? 0 : -1e6, number(value, 0)))) } }]);
+  };
   return (
     <div className="af-ed-props cv-props" data-panel="boards">
-      <div className="af-ed-what"><span className="af-ed-tag">{t("artifacts.el.count", { n: boards.length })}</span></div>
+      <div className="af-ed-what">
+        <span className="af-ed-tag">{one ? t("artifacts.el.type.board") : t("artifacts.el.count", { n: boards.length })}</span>
+        <span className="af-ed-what-text">{one ? boardName(one) : ""}</span>
+      </div>
       <AlignRow count={boards.length} onAlign={onAlign} onDistribute={onDistribute} />
+      {one && (
+        <Section title={t("artifacts.el.size")}>
+          <div className="af-ed-pair">
+            <NumberField label="X" name={t("artifacts.el.x")} value={`${tidy(one.x)}px`} unit="px" onCommit={(value) => patch("x", value)} />
+            <NumberField label="Y" name={t("artifacts.el.y")} value={`${tidy(one.y)}px`} unit="px" onCommit={(value) => patch("y", value)} />
+          </div>
+          <div className="af-ed-pair">
+            <NumberField label="W" name={t("artifacts.edit.width")} value={`${tidy(one.w)}px`} unit="px" min={40} max={8000} onCommit={(value) => patch("w", value)} />
+            <NumberField label="H" name={t("artifacts.edit.height")} value={`${tidy(one.h)}px`} unit="px" min={40} max={8000} onCommit={(value) => patch("h", value)} />
+          </div>
+          <Row label={t("artifacts.el.radius")}>
+            <NumberField label="" name={t("artifacts.el.radius")} value={`${tidy(one.radius)}px`} unit="px" min={0} onCommit={(value) => patch("radius", value)} />
+          </Row>
+        </Section>
+      )}
     </div>
   );
 }

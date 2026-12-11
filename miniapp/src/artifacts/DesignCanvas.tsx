@@ -1311,7 +1311,7 @@ export function DesignCanvas({ source, base, files, label, compact = false, edit
   const chosenBoards = chosen.flatMap((id) => { const board = boards.find((item) => item.path === id); return board ? [board] : []; });
   const canvasBody = chosenElements.length
     ? <ElementProperties elements={chosenElements} count={chosen.length} boxOf={scene.boxOf} apply={(ops) => { commit(ops); }} onAlign={align} onDistribute={distribute} onStack={stack} />
-    : chosenBoards.length > 1 ? <BoardsChosen boards={chosenBoards} onAlign={align} onDistribute={distribute} /> : null;
+    : chosenBoards.length ? <BoardsChosen boards={chosenBoards} apply={(ops) => { commit(ops); }} onAlign={align} onDistribute={distribute} /> : null;
   const addPage = editing ? () => {
     const taken = new Set(design.pages.map((item) => item.id));
     let n = design.pages.length + 1;

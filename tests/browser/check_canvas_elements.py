@@ -13,7 +13,9 @@ click edits the words in place, Delete and Ctrl+D remove and copy. A comment lef
 tool on a card is anchored to the card by its id. A save that meets the agent's own change to the
 index is made again over the agent's file, and neither change is lost. What is chosen, or the whole
 page, is exported as a picture and a PDF, downloaded. On a phone the tools fit the foot and a tap
-with the sticky tool puts one down.
+with the sticky tool puts one down. On the design that has artboards: the Text tool, the pen, a new
+artboard from the Frame tool, a marquee, a resize by a handle, copy and paste, the stacking order
+and a new page.
 
 ``CANVAS_SAMPLES`` (see the stub) adds boards converted from a database copy: each is opened and held
 to drawing every element with no error of the page. With SHOTS set, the pictures go there.
@@ -400,6 +402,151 @@ def desktop(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-u
         stub.close()
 
 
+def more_tools(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """The rest of the tools and keys, on the design that has artboards: words typed where the Text
+    tool is pressed, a stroke of the pen, a new artboard dragged out with the Frame tool, a marquee,
+    a handle dragged, copy and paste, the stacking order, a nudge, a new page."""
+    design = ArtifactStub.DESIGN
+    stub = ArtifactStub(shots.S1)
+    stub.start(APP_ORIGIN)
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = context.new_page()
+    watch(page, stub, errors)
+    route(page, stub)
+
+    def index() -> dict:
+        return stub.canvas(design)
+
+    def settled() -> None:
+        page.wait_for_timeout(900)
+        expect(page.locator(".af-save")).to_have_attribute("data-state", "saved", timeout=10000)
+
+    try:
+        page.goto(f"{BASE}/artifacts/{design}?token=t&lang={lang}&scheme={SCHEME}")
+        canvas = page.locator(".af-canvas")
+        expect(page.locator(".af-board.live iframe")).to_have_count(4, timeout=15000)
+        seeded = index()
+        sticky = page.locator("[data-el='n1']")
+        box = sticky.bounding_box()
+        assert box
+        scale = box["width"] / seeded["elements"]["n1"]["w"]
+
+        def at(x: float, y: float) -> tuple[float, float]:
+            return box["x"] + (x - seeded["elements"]["n1"]["x"]) * scale, box["y"] + (y - seeded["elements"]["n1"]["y"]) * scale
+
+        # Text: its tool, a press on the empty canvas, the words, and a press elsewhere to finish.
+        canvas.focus()
+        page.keyboard.press("t")
+        page.mouse.click(*at(1400, 1000))
+        expect(page.locator(".cv-field")).to_be_focused()
+        page.keyboard.type("Open questions")
+        page.keyboard.press("Escape")
+        settled()
+        words = {key: item for key, item in index()["elements"].items() if key not in seeded["elements"]}
+        assert len(words) == 1 and next(iter(words.values()))["type"] == "text" and next(iter(words.values()))["text"] == "Open questions", words
+        text_id = next(iter(words))
+        assert abs(words[text_id]["x"] - 1400) <= 3 and abs(words[text_id]["y"] - 1000) <= 3, words
+
+        # The pen: a stroke is a path of the points it went through, thinned.
+        page.keyboard.press("Escape")
+        canvas.focus()
+        page.keyboard.press("p")
+        start = at(1400, 1200)
+        page.mouse.move(*start)
+        page.mouse.down()
+        for step in range(1, 13):
+            page.mouse.move(start[0] + step * 12, start[1] + (18 if step % 2 else -18))
+        page.mouse.up()
+        settled()
+        stroke = next(item for key, item in index()["elements"].items() if item["type"] == "path")
+        assert 3 <= len(stroke["points"]) <= 13 and stroke["points"][0] == [0, 0], stroke
+        expect(page.locator(".af-world [data-el][data-type='path']")).to_have_count(1)
+        page.keyboard.press("v")
+
+        # A frame: dragged out, it is a new artboard with a page of its own, numbered after the others.
+        canvas.focus()
+        page.keyboard.press("f")
+        drag(page, at(1400, 1400), at(1790, 1700))
+        expect(page.locator(".af-board")).to_have_count(5, timeout=10000)
+        settled()
+        added = {path: board for path, board in index()["boards"].items() if path not in seeded["boards"]}
+        assert len(added) == 1, added
+        frame_path, frame = next(iter(added.items()))
+        assert frame_path.endswith(".html") and abs(frame["w"] - 390) <= 12 and abs(frame["h"] - 300) <= 12 and frame["page"] == "p1", (frame_path, frame)
+        files = stub.files_of(design, "live") or {}
+        assert frame_path in files and b"<!doctype html>" in stub.blobs[files[frame_path]].lower(), "the new artboard has no page of its own"
+        expect(page.locator(f".af-strip[data-board='{frame_path}'] .af-strip-name")).to_contain_text("5. ")
+        expect(page.locator(f".af-board[data-board='{frame_path}'] iframe")).to_have_count(1, timeout=10000)
+        # Chosen as it was made, the artboard is what the panel is about: a width typed there is its width.
+        panel = page.locator(".af-ed [data-panel='boards']")
+        expect(panel).to_be_visible()
+        shot(page, f"canvas-frame-{lang}-{SCHEME}")
+        width = panel.locator("input").nth(2)
+        expect(width).to_have_value(str(frame["w"]))
+        width.fill("420")
+        width.press("Enter")
+        settled()
+        assert index()["boards"][frame_path]["w"] == 420 and index()["boards"][frame_path]["h"] == frame["h"], index()["boards"][frame_path]
+
+        # A marquee round the sticky and the words chooses both; a nudge with Shift moves both by ten.
+        page.keyboard.press("Escape")
+        if page.locator(".af-ed").count():
+            page.locator(".af-ed .af-ed-head .iconbtn").click()
+        drag(page, at(900, 880), at(1700, 1130))
+        expect(page.locator(".cv-overlay [data-outline]")).to_have_count(2)
+        canvas.focus()
+        page.keyboard.press("Shift+ArrowRight")
+        settled()
+        assert index()["elements"]["n1"]["x"] == seeded["elements"]["n1"]["x"] + 10 and index()["elements"][text_id]["x"] == words[text_id]["x"] + 10
+        page.keyboard.press("Control+z")
+        settled()
+        assert index()["elements"]["n1"]["x"] == seeded["elements"]["n1"]["x"]
+
+        # A handle dragged resizes the sticky; the size is said under it while it is.
+        page.keyboard.press("Escape")
+        page.mouse.click(*at(1100, 1000))
+        handle = page.locator(".cv-overlay [data-handle='se']")
+        expect(handle).to_be_visible()
+        grip = handle.bounding_box()
+        assert grip
+        from_point = (grip["x"] + grip["width"] / 2, grip["y"] + grip["height"] / 2)
+        drag(page, from_point, (from_point[0] + 60 * scale, from_point[1] + 40 * scale), hold=True)
+        expect(page.locator(".cv-overlay .cv-size")).to_be_visible()
+        page.mouse.up()
+        settled()
+        resized = index()["elements"]["n1"]
+        assert abs(resized["w"] - (seeded["elements"]["n1"]["w"] + 60)) <= 12 and abs(resized["h"] - (seeded["elements"]["n1"]["h"] + 40)) <= 12, resized
+        assert resized["x"] == seeded["elements"]["n1"]["x"] and resized["y"] == seeded["elements"]["n1"]["y"], resized
+
+        # Copy and paste make another; the bracket with Ctrl sends the chosen one to the back.
+        canvas.focus()
+        page.keyboard.press("Control+c")
+        page.keyboard.press("Control+v")
+        settled()
+        stickies = [key for key, item in index()["elements"].items() if item["type"] == "sticky"]
+        assert len(stickies) == 2, stickies
+        pasted = next(key for key in stickies if key != "n1")
+        assert index()["order"][-1] == pasted, index()["order"]
+        page.keyboard.press("Control+BracketLeft")
+        settled()
+        assert index()["order"][0] == pasted, index()["order"]
+
+        # A new page from the page's menu: empty, and the canvas goes to it.
+        page.keyboard.press("Escape")
+        pages = page.locator(".cv-top [data-action='pages']")
+        pages.click()
+        page.get_by_role("menuitem").last.click()
+        expect(page.locator(".af-board")).to_have_count(0, timeout=10000)
+        settled()
+        assert len(index()["pages"]) == 3, index()["pages"]
+        expect(pages).to_have_text(index()["pages"][-1]["name"])
+        # Every write was over the version before it: nothing was refused on the way.
+        assert all(isinstance(each.get("base_version"), int) for each in stub.publishes)
+    finally:
+        context.close()
+        stub.close()
+
+
 def phone(browser, lang: str, errors: list[str]) -> None:  # type: ignore[no-untyped-def]
     stub = ArtifactStub(shots.S1, board=True)
     stub.start(APP_ORIGIN)
@@ -472,6 +619,7 @@ def run() -> int:
         browser = playwright.chromium.launch(executable_path=CHROMIUM)
         for lang in os.environ.get("LANGS", "en,ru").split(","):
             desktop(browser, lang, errors)
+            more_tools(browser, lang, errors)
             phone(browser, lang, errors)
         samples(browser, errors)
         browser.close()

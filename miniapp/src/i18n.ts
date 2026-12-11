@@ -6189,6 +6189,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "artifacts.el.type.image": { en: "Image", ru: "Изображение" },
   "artifacts.el.type.embed": { en: "Artifact", ru: "Артефакт" },
   "artifacts.el.count": { en: "{n} selected", ru: "Выбрано: {n}" },
+  "artifacts.el.type.board": { en: "Artboard", ru: "Артборд" },
   "artifacts.el.front": { en: "Bring to front", ru: "На передний план" },
   "artifacts.el.back": { en: "Send to back", ru: "На задний план" },
   "artifacts.el.size": { en: "Size", ru: "Размер" },
