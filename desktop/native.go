@@ -867,6 +867,7 @@ func supervisorEnv(p Paths, base []string, settings map[string]string) []string 
 	// The remote door, by the same reading the tunnel's configuration takes of it (tunnel.go): the host
 	// listens where tunneld's app front sends, whatever the file holds.
 	add("REMOTE_DOOR_PORT", parsePort(settings["REMOTE_DOOR_PORT"], portDefaults["REMOTE_DOOR_PORT"]))
+	add("REMOTE_LAN_PORT", parsePort(settings["REMOTE_LAN_PORT"], portDefaults["REMOTE_LAN_PORT"]))
 	if exists(p.RuntimeBrowsers) {
 		// Only once the browser extra has been installed: unset, the browser skills say the tools
 		// are not there, which is true and is better than a path to an empty folder.

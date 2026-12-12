@@ -193,6 +193,7 @@ over:
 | the services door (`SERVICES_DOOR_PORT`) | 8766 | both modes |
 | the guest door (`GUEST_DOOR_PORT`) | 8764 | both modes; Docker's `guest` profile runs it, natively the launcher does, on loopback only |
 | the remote door (`REMOTE_DOOR_PORT`) | 8767 | native, on loopback only; what the tunnel shows of the whole app |
+| the home network door (`REMOTE_LAN_PORT`) | 8763 | native, on every address, and only while Settings → Public address opens the app to the home network |
 | servers in a container terminal (`TERMINALS_PORT_RANGE`) | 8120–8139 | Docker |
 | the launcher's own page | 8770 | both modes |
 

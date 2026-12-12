@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
@@ -204,6 +205,36 @@ class AddressAttempts:
         return found
 
 
+LAN_PORT_TRIES = 20
+
+
+def open_lan_socket(first: int) -> socket.socket:
+    """A listener on every interface at ``first``, or the next free port after it, or one the system hands out.
+
+    The launcher moves the configured port off one another program holds at start, but the switch can be
+    turned on hours later, after something else took it. The door's address is shown with its QR code
+    every time, so a port that moved costs the phone one scan, while a door that does not open costs the
+    whole feature. A port something already answers on loopback is skipped even when the wildcard bind
+    would succeed: Windows can let a wildcard listener share a port with another program's loopback one,
+    and the phone would then reach whichever of the two the system picks."""
+    for port in [*range(first, first + LAN_PORT_TRIES), 0]:
+        if port and _answers_on_loopback(port):
+            continue
+        try:
+            return bind_free(port, port, "0.0.0.0", set())  # noqa: S104 — the home network is what was asked for
+        except PageError:
+            continue
+    raise OSError(f"no free port from {first} and the system gave none")
+
+
+def _answers_on_loopback(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
 class LanDoor:
     """The remote door on the home network: opened while its switch is on, closed when it goes off.
 
@@ -219,11 +250,13 @@ class LanDoor:
         self.store = store
         self.server: QuietServer | None = None
         self.address = ""
+        self.bound = 0
+        """The port the door listens on now, which is the configured one unless something else held it."""
         self.fingerprint = ""
         self.failure = ""
 
     def base(self) -> str:
-        return f"https://{self.address}:{self.port()}" if self.server is not None and self.address else ""
+        return f"https://{self.address}:{self.bound}" if self.server is not None and self.address else ""
 
     def port(self) -> int:
         return int(self.settings.remote_lan_port)
@@ -244,11 +277,14 @@ class LanDoor:
             return
         try:
             cert, key, self.fingerprint = await asyncio.to_thread(lan_certificate.ensure, self.settings.secrets_dir, address)
-            sock = bind_free(self.port(), self.port(), "0.0.0.0", set())  # noqa: S104 — the home network is what was asked for
-        except (PageError, OSError, ValueError) as exc:
-            self.failure = f"the home network's door could not open on port {self.port()}: {exc}"
+            sock = await asyncio.to_thread(open_lan_socket, self.port())
+        except (OSError, ValueError) as exc:
+            self.failure = f"the home network's door could not open: {exc}"
             logger.warning("%s", self.failure)
             return
+        self.bound = sock.getsockname()[1]
+        if self.bound != self.port():
+            logger.info("the home network's door listens on %s: port %s is held by another program", self.bound, self.port())
         self.server = QuietServer(self.make(RemoteDoor(self.api, self.store, lan=True), ssl_certfile=str(cert), ssl_keyfile=str(key)))
         self.address, self.failure = address, ""
         asyncio.create_task(_serve(self.server, sock), name="remote-lan-door")  # noqa: RUF006 — close() ends it, and it holds no result

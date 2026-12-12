@@ -122,7 +122,7 @@ describe("the block", () => {
   });
 
   it("lets the home network alone be a way in, and shows its address, QR and fingerprint", async () => {
-    const up: RemoteAccess = { ...VIEW, provider: "", tunnel: false, lan: true, enabled: true, lan_state: "up", lan_address: "https://192.0.2.7:8770", lan_qr: ["1010", "0101", "1010", "0101"], lan_fingerprint: "AB:CD:EF" };
+    const up: RemoteAccess = { ...VIEW, provider: "", tunnel: false, lan: true, enabled: true, lan_state: "up", lan_address: "https://192.0.2.7:8763", lan_qr: ["1010", "0101", "1010", "0101"], lan_fingerprint: "AB:CD:EF" };
     const { box, sent, done } = await show({ ...VIEW, provider: "" }, () => up);
     // No provider and no home network yet: the switch is held with the way to go on.
     expect(box.textContent).toContain(t("remoteaccess.need.way"));
@@ -143,8 +143,8 @@ describe("the block", () => {
   });
 
   it("says why the home network did not start", async () => {
-    const { box, done } = await show({ ...VIEW, lan: true, lan_state: "failed", lan_detail: "Port 8770 is taken." });
-    expect(box.querySelector("[data-remote-lan-status]")!.textContent).toBe("Port 8770 is taken.");
+    const { box, done } = await show({ ...VIEW, lan: true, lan_state: "failed", lan_detail: "Port 8763 is taken." });
+    expect(box.querySelector("[data-remote-lan-status]")!.textContent).toBe("Port 8763 is taken.");
     done();
   });
 

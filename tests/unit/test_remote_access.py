@@ -321,11 +321,11 @@ async def test_on_the_home_network_the_visitor_is_the_peer(pair: Pair) -> None:
         await PlainTextResponse("ok")(scope, receive, send)
 
     door = RemoteDoor(peek, lambda: pair.remote.store, lan=True)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=door, client=("192.0.2.44", 5000)), base_url="https://192.0.2.10:8770") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=door, client=("192.0.2.44", 5000)), base_url="https://192.0.2.10:8763") as c:
         assert (await c.get("/app/", headers={"X-Forwarded-For": "203.0.113.99"})).status_code == 200
     assert seen == ["192.0.2.44|-"]  # a forwarded address on the home network is somebody's say-so, and dropped
     await pair.remote.store.change(lan=False)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=door), base_url="https://192.0.2.10:8770") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=door), base_url="https://192.0.2.10:8763") as c:
         assert (await c.get("/app/")).status_code == 404
     del secret
 
@@ -381,3 +381,21 @@ async def test_a_tailscale_sign_in_the_app_waits_for_is_offered(pair: Pair) -> N
     pair.remote.view = {**pair.remote.view, "app_state": "up", "app_address": "https://node.example.ts.net:8443"}
     state = (await pair.local.get("/api/remote-access", headers=H)).json()
     assert state["sign_in"] == "" and state["address"] == "https://node.example.ts.net:8443" and state["qr"]
+
+
+def test_the_home_networks_door_moves_off_a_port_another_program_holds() -> None:
+    import socket
+
+    from daedalus.extensions.api_remote_access import open_lan_socket
+
+    # Another program listens on loopback only: a wildcard bind beside it may succeed on Windows, and the
+    # phone would then reach whichever the system picks, so the door goes to the next port instead.
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen(1)
+        held = other.getsockname()[1]
+        door = open_lan_socket(held)
+        try:
+            assert door.getsockname()[1] != held
+        finally:
+            door.close()

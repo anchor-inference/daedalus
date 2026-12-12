@@ -45,7 +45,7 @@ func takenBlock(lo, hi int) map[int]bool {
 
 func TestAQuietMachineKeepsTheDocumentedPorts(t *testing.T) {
 	got, moves := planPorts(map[string]string{}, portRoles(ModeNative, true), fakeMachine(nil, nil), true)
-	want := map[string]string{"API_PORT": "8765", "KEYPROXY_PORT": "3201", "DAEDALUS_SUPERVISOR_PORT": "8769", "SERVICES_DOOR_PORT": "8766", "GUEST_DOOR_PORT": "8764", "REMOTE_DOOR_PORT": "8767", "SERVICES_PORT_RANGE": "8100-8119"}
+	want := map[string]string{"API_PORT": "8765", "KEYPROXY_PORT": "3201", "DAEDALUS_SUPERVISOR_PORT": "8769", "SERVICES_DOOR_PORT": "8766", "GUEST_DOOR_PORT": "8764", "REMOTE_DOOR_PORT": "8767", "REMOTE_LAN_PORT": "8763", "SERVICES_PORT_RANGE": "8100-8119"}
 	if fmt.Sprint(values(got)) != fmt.Sprint(want) || len(moves) != 0 {
 		t.Fatalf("got %v, moves %v", values(got), moves)
 	}
@@ -146,7 +146,7 @@ func TestAPortTheInstallationHoldsItselfIsKept(t *testing.T) {
 }
 
 func TestAPortChosenByHandIsKeptWhileItIsFree(t *testing.T) {
-	settings := map[string]string{"API_PORT": "18765", "KEYPROXY_PORT": "13201", "SERVICES_PORT_RANGE": "18100-18109", "SERVICES_DOOR_PORT": "18766", "GUEST_DOOR_PORT": "18764", "REMOTE_DOOR_PORT": "18767"}
+	settings := map[string]string{"API_PORT": "18765", "KEYPROXY_PORT": "13201", "SERVICES_PORT_RANGE": "18100-18109", "SERVICES_DOOR_PORT": "18766", "GUEST_DOOR_PORT": "18764", "REMOTE_DOOR_PORT": "18767", "REMOTE_LAN_PORT": "18763"}
 	got, moves := planPorts(settings, portRoles(ModeNative, false), fakeMachine(map[int]bool{8765: true}, nil), false)
 	if fmt.Sprint(values(got)) != fmt.Sprint(settings) || len(moves) != 0 {
 		t.Fatalf("got %v, moves %v", values(got), moves)

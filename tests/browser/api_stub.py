@@ -608,7 +608,7 @@ class RemoteAccessStub:
     kept in ``puts`` and every login attempt in ``logins``."""
 
     ADDRESS = "https://node.example.test:8443"
-    LAN_ADDRESS = "https://192.0.2.7:8770"
+    LAN_ADDRESS = "https://192.0.2.7:8763"
     FINGERPRINT = "AB:CD:EF:01:23:45:67:89"
     PASSWORD = "a long enough password"
     CODE = "123456"

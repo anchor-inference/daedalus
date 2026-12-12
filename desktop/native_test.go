@@ -154,6 +154,7 @@ func TestTheSupervisorIsGivenThisInstallationsPaths(t *testing.T) {
 		"SERVICES_DOOR_PORT":     "19986",
 		// Not in the file: the host still listens where the tunnel's app front sends.
 		"REMOTE_DOOR_PORT": "8767",
+		"REMOTE_LAN_PORT":  "8763",
 	} {
 		if env[key] != want {
 			t.Errorf("%s = %q, want %q", key, env[key], want)

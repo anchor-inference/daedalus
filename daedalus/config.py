@@ -382,9 +382,10 @@ class Settings(BaseSettings):
     """Natively, the loopback port of the remote door: the one thing the tunnel's app front reaches, and the
     way to the whole app from the operator's phone while remote access is on. 0 turns it off; a server has
     an address of its own and never opens it (``daedalus.extensions.api_remote_access``)."""
-    remote_lan_port: int = 8770
+    remote_lan_port: int = 8763
     """Natively, the https port of the remote door on the home network, on every interface, open only while
-    its switch is on. 0 turns it off."""
+    its switch is on. 0 turns it off. The launcher plans it with the installation's other ports and moves it
+    when another program holds it; 8770, its first default, was the launcher's own page."""
     guest_run_dir: Path | None = None
     """The guest door's run directory, with its control socket. ``None`` when no door was set up."""
     guest_token_dir: Path | None = None
