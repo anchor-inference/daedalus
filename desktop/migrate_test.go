@@ -229,3 +229,78 @@ func TestOldEnvironmentsArePrunedButNeverTheOneInUse(t *testing.T) {
 		}
 	}
 }
+
+// An extra installed into the environment in use (the speech engine, from the app's Components page)
+// goes with the installation into the next version's environment and into the one a start finds
+// without it. Built from the lock alone, the next environment dropped it, and voice notes failed on
+// Windows after an update that moved the lock.
+func TestAnInstalledExtraIsCarriedIntoTheNextEnvironment(t *testing.T) {
+	p, err := NewPaths(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, p.Bot, map[string]string{"uv.lock": "version one", "pyproject.toml": "x"})
+	p.selectEnv()
+	current := p.RuntimeVenv
+	writeTree(t, current, map[string]string{
+		dependencyStamp: "one",
+		filepath.Join("lib", "python3.12", "site-packages", "sherpa_onnx-1.13.8.dist-info", "METADATA"): "x",
+	})
+	calls := fakeUV(t, p)
+	n := NewNative(p, func(string, ...any) {})
+	staged := filepath.Join(t.TempDir(), "staged", "daedalus")
+	writeTree(t, staged, map[string]string{"uv.lock": "version two", "pyproject.toml": "x"})
+	next, err := n.prepareEnv(context.Background(), staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := next + " sync --frozen --inexact --no-install-local --extra speech"; !strings.Contains(read(t, calls), want) {
+		t.Fatalf("the speech extra was not carried: %q", read(t, calls))
+	}
+	if strings.TrimSpace(read(t, extrasRecord(p))) != "speech" {
+		t.Fatalf("the record says %q", read(t, extrasRecord(p)))
+	}
+
+	// The start that switches finds the new environment built and stamped, but without the extra,
+	// and with the environment that held it pruned: the record still knows it.
+	writeTree(t, p.Bot, map[string]string{"uv.lock": "version two"})
+	if err := os.RemoveAll(current); err != nil {
+		t.Fatal(err)
+	}
+	n.paths.selectEnv()
+	digest, _ := dependencyDigest(p.Bot)
+	writeTree(t, n.paths.RuntimeVenv, map[string]string{dependencyStamp: digest})
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.syncVenv(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if want := n.paths.RuntimeVenv + " sync --frozen --inexact --extra speech"; !strings.Contains(read(t, calls), want) {
+		t.Fatalf("the start did not add the extra: %q", read(t, calls))
+	}
+}
+
+func TestAnEnvironmentWithEveryExtraIsLeftAlone(t *testing.T) {
+	p, err := NewPaths(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, p.Bot, map[string]string{"uv.lock": "one", "pyproject.toml": "x"})
+	p.selectEnv()
+	digest, _ := dependencyDigest(p.Bot)
+	writeTree(t, p.RuntimeVenv, map[string]string{
+		dependencyStamp: digest,
+		filepath.Join("Lib", "site-packages", "playwright-1.62.0.dist-info", "METADATA"): "x",
+	})
+	calls := fakeUV(t, p)
+	if err := NewNative(p, func(string, ...any) {}).syncVenv(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if exists(calls) {
+		t.Fatalf("uv ran for an environment that has everything: %q", read(t, calls))
+	}
+	if strings.TrimSpace(read(t, extrasRecord(p))) != "browser" {
+		t.Fatalf("the record says %q", read(t, extrasRecord(p)))
+	}
+}

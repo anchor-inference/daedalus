@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## 2026-12-12 — desktop-v1.0.0-rc.6.1
+
+- **An update no longer leaves the speech engine behind.** A native installation builds a Python environment for each set of dependencies, and an update that changed them built the new one from the lock alone: the speech engine and the browser's bindings, which the Components page installs into the environment in use, stayed in the old one. After the update to rc.5 or later, which added the Agent SDK, voice notes failed with "local speech recognition needs the speech extra" although the model was installed and chosen. The launcher now notes which of these extras any environment of the installation holds and adds them to every environment it builds, the next version's included; the first start of this version puts back what the previous update dropped, from the older environment that still holds it. An extra that cannot be fetched (no network) is logged and the app starts without it.
+
 ## 2026-12-12 — desktop-v1.0.0-rc.6
 
 - **The whole native app from a phone, signed in with a password and a code.** Settings → Public address has a block, **Remote access to the whole app**, that opens everything (the chats, the projects, the files, the terminals) to a browser elsewhere without sharing a session with yourself. It needs the two-factor code on and an app password of at least ten characters; a visitor signs in with both (or a recovery code), and the session lasts 12 hours and ends after 2 hours idle, both adjustable. The sign-in, the password, two-factor, the tunnel, the switch itself and a grant to control the computer can be changed only on the computer. Every sign-in is announced, the block lists the sessions and ends any of them, and turning the switch off, changing the password or turning two-factor off ends them all. Wrong passwords are counted per visitor, wrong codes for the whole installation.

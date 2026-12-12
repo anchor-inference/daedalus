@@ -529,7 +529,10 @@ func (n *Native) syncVenv(ctx context.Context) error {
 	}
 	// The checkout may have just been cloned or moved: the environment is the one for its lock.
 	n.paths.selectEnv()
+	// Read before anything is pruned: the environment that holds an extra may be the one about to go.
+	extras := installedExtras(n.paths)
 	if n.venvMatchesCheckout() {
+		n.carryExtras(ctx, n.paths.Bot, n.paths.RuntimeVenv, extras, false)
 		pruneEnvs(n.paths, n.log)
 		return nil
 	}
@@ -564,6 +567,7 @@ func (n *Native) syncVenv(ctx context.Context) error {
 	if err := n.stampVenv(); err != nil {
 		return err
 	}
+	n.carryExtras(ctx, n.paths.Bot, n.paths.RuntimeVenv, extras, false)
 	pruneEnvs(n.paths, n.log)
 	return nil
 }
@@ -619,6 +623,7 @@ func (n *Native) prepareEnv(ctx context.Context, project string) (string, error)
 	if dir == n.paths.RuntimeVenv {
 		return dir, nil
 	}
+	extras := installedExtras(n.paths)
 	env := n.runtimeEnv()
 	for i, kv := range env {
 		if strings.HasPrefix(kv, "UV_PROJECT_ENVIRONMENT=") {
@@ -652,6 +657,7 @@ func (n *Native) prepareEnv(ctx context.Context, project string) (string, error)
 			return "", fmt.Errorf("the next version's environment could not be prepared: %s", strings.TrimSpace(out))
 		}
 	}
+	n.carryExtras(ctx, project, dir, extras, true)
 	now := time.Now()
 	_ = os.Chtimes(dir, now, now)
 	return dir, nil
