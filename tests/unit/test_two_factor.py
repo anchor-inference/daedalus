@@ -256,4 +256,31 @@ async def test_turning_it_off_and_new_recovery_codes_need_a_code(client: httpx.A
     off = await client.post("/api/auth/totp/disable", json={"code": fresh.json()["recovery_codes"][0]}, headers=H)
     assert off.status_code == 200 and off.json()["enabled"] is False
     # Off again: a pairing link signs in on its own.
-    assert (await client.get("/api/auth/totp", headers=H)).json() == {"enabled": False, "enrolling": False, "recovery_left": 0, "enabled_at": None}
+    assert (await client.get("/api/auth/totp", headers=H)).json() == {"enabled": False, "enrolling": False, "recovery_left": 0, "enabled_at": None, "outside_only": False}
+
+
+async def test_natively_only_a_sign_in_from_outside_is_asked_for_the_code(settings: Settings, db: Database) -> None:
+    """Natively the code guards remote access alone: a browser at the computer goes straight in once it
+    is on, so turning it on for remote access does not lock the operator out of their own machine. A
+    request that a door or a tunnel brought, or that names the computer by another name, is asked; a
+    server, reached from everywhere, asks every browser as before."""
+    settings.telegram_bot_token = TOKEN
+    settings.owner_user_id = 42
+    settings.native = True
+    transport = httpx.ASGITransport(app=build_app(_app(settings, db), "tok"), client=("127.0.0.1", 50000))  # type: ignore[arg-type]
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as local:
+        status = (await local.get("/api/auth/totp", headers=H)).json()
+        assert status["outside_only"] is True
+        await _enrol(local)
+        paired = await local.get("/api/auth/pair", params={"code": await pairing.mint(db)})
+        assert paired.status_code == 303 and SESSION_COOKIE in local.cookies and PENDING_COOKIE not in local.cookies
+        assert (await local.get("/api/auth/me")).json()["via"] == "cookie"
+    for headers, base in (({"X-Daedalus-Through": "1"}, "http://127.0.0.1:8765"), ({}, "http://machine.example.net")):
+        async with httpx.AsyncClient(transport=transport, base_url=base, headers=headers) as outside:
+            await outside.get("/api/auth/pair", params={"code": await pairing.mint(db)})
+            assert SESSION_COOKIE not in outside.cookies and PENDING_COOKIE in outside.cookies, (headers, base)
+    settings.native = False
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as server:
+        assert (await server.get("/api/auth/totp", headers=H)).json()["outside_only"] is False
+        await server.get("/api/auth/pair", params={"code": await pairing.mint(db)})
+        assert SESSION_COOKIE not in server.cookies and PENDING_COOKIE in server.cookies

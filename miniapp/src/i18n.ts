@@ -5738,6 +5738,10 @@ export const DICT: Record<string, Record<Lang, string>> = {
     en: "After Telegram or a pairing link, the login screen also asks for a six-digit code from an authenticator app (Google Authenticator, Aegis, 1Password, Bitwarden and the like).",
     ru: "После Telegram или ссылки привязки экран входа спросит ещё шестизначный код из приложения-аутентификатора (Google Authenticator, Aegis, 1Password, Bitwarden и т. п.).",
   },
+  "settings.totp.sub.native": {
+    en: "Asked only when the app is opened from outside this computer, by remote access: after the app password, a six-digit code from an authenticator app (Google Authenticator, Aegis, 1Password, Bitwarden and the like). This window and a browser on this computer are never asked.",
+    ru: "Спрашивается только при входе в приложение извне, через удалённый доступ: после пароля приложения — шестизначный код из приложения-аутентификатора (Google Authenticator, Aegis, 1Password, Bitwarden и т. п.). Это окно и браузер на этом компьютере код не спрашивают.",
+  },
   "settings.totp.off": { en: "Off", ru: "Выключена" },
   "settings.totp.on": { en: "On since {t}", ru: "Включена {t}" },
   "settings.totp.recoveryleft": { en: "{n} of 10 recovery codes left", ru: "Осталось резервных кодов: {n} из 10" },

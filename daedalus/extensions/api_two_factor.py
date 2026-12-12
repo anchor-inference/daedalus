@@ -11,6 +11,12 @@ owner on every request, the same account whose bot chat already gives the agent'
 code), the API token (a credential for scripts and the launcher, which whoever holds it could use to
 turn two-factor off anyway), and a pairing link the desktop launcher minted for its own window
 (``daedalus-server auth pair --window``: minting one takes running a command inside the installation).
+
+In a native installation the code guards only the way in from outside: the remote door signs in with the
+password and the code (``api_remote_access``), and a browser on the computer itself is never asked. The
+app's port there listens on loopback, so whoever reaches it from a local browser already sits at the
+machine that runs the launcher, which is the same seat the window signs in from with no code; asking
+them would only lock the operator out of their own computer once two-factor is on for remote access.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from daedalus.host.reveal import is_local_request
 from daedalus.security import operator_secrets
 from daedalus.security.two_factor import Attempts, TwoFactor, TwoFactorError, enrolment_uri, qr_rows
 
@@ -83,8 +90,11 @@ class Gate:
         session_secret: Callable[[], Awaitable[bytes]],
         sign_in: Callable[[Response, Request], Awaitable[None]],
         over_https: Callable[[Request], bool],
+        at_the_machine: Callable[[Request], bool] = lambda _request: False,
     ) -> None:
         self._make_store = store
+        self.at_the_machine = at_the_machine
+        """Whether a sign-in comes from a browser on this computer that two-factor does not guard: true only natively."""
         self._store: TwoFactor | None = None
         self.session_secret = session_secret
         self.sign_in = sign_in
@@ -107,7 +117,7 @@ class Gate:
 
     async def admit(self, response: Response, request: Request, *, exempt: bool = False) -> bool:
         """Finish a first factor: True when the browser is now signed in, False when it must give a code."""
-        if exempt or not await self.store.enabled():
+        if exempt or self.at_the_machine(request) or not await self.store.enabled():
             await self.sign_in(response, request)
             return True
         nonce = secrets.token_urlsafe(12)
@@ -165,9 +175,15 @@ def register(
     over_https: Callable[[Request], bool],
 ) -> Gate:
     settings = app.settings
+
+    def at_the_machine(request: Request) -> bool:
+        # Loopback peer, a loopback name and no header a door, a tunnel or a proxy writes: the remote
+        # door and the home network's door both add one, so neither is ever taken for the machine.
+        return bool(settings.native) and is_local_request(request.client.host if request.client else None, request.headers)
+
     gate = Gate(
         lambda: TwoFactor(app.db, lambda: operator_secrets.load_key(settings.secrets_dir / operator_secrets.KEY_FILE)),
-        session_secret=session_secret, sign_in=sign_in, over_https=over_https,
+        session_secret=session_secret, sign_in=sign_in, over_https=over_https, at_the_machine=at_the_machine,
     )
 
     def label() -> str:
@@ -176,7 +192,9 @@ def register(
         return urlparse(settings.miniapp_public_url).hostname or "operator"
 
     async def status() -> dict[str, Any]:
-        return (await gate.store.status()).as_dict()
+        # outside_only tells the card what the code guards here: natively only the remote door, so the
+        # desktop window, which is never asked, may set it up for that.
+        return {**(await gate.store.status()).as_dict(), "outside_only": bool(settings.native)}
 
     @api.get("/api/auth/totp")
     async def totp_status(_: dict[str, Any] = Depends(auth)) -> dict[str, Any]:

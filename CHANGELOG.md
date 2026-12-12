@@ -2,6 +2,10 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
+## Unreleased
+
+- **Natively, two-factor guards only the way in from outside.** Remote access needs the code, but a native installation's window refused to set one up ("set up from a browser"), and once it was on, a browser on the computer itself was asked for it too. In a native installation the code is now asked only of a sign-in that comes through the remote door or the home network's door; the window and a browser at the computer sign in as before. Settings → Security sets it up from the window and says what it guards. A server asks every browser, as before.
+
 ## 2026-12-12 — desktop-v1.0.0-rc.6.1
 
 - **An update no longer leaves the speech engine behind.** A native installation builds a Python environment for each set of dependencies, and an update that changed them built the new one from the lock alone: the speech engine and the browser's bindings, which the Components page installs into the environment in use, stayed in the old one. After the update to rc.5 or later, which added the Agent SDK, voice notes failed with "local speech recognition needs the speech extra" although the model was installed and chosen. The launcher now notes which of these extras any environment of the installation holds and adds them to every environment it builds, the next version's included; the first start of this version puts back what the previous update dropped, from the older environment that still holds it. An extra that cannot be fetched (no network) is logged and the app starts without it.

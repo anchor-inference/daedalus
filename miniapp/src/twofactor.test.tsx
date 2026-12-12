@@ -55,4 +55,15 @@ describe("TwoFactorCard", () => {
     expect(box.textContent).toContain("launcher");
     done();
   });
+
+  it("offers enrolment in a native installation's window, where the code guards only remote access", async () => {
+    (window as { daedalus?: unknown }).daedalus = { window: true };
+    vi.stubGlobal("fetch", answer({ enabled: false, enrolling: false, recovery_left: 0, enabled_at: null, outside_only: true }));
+    const { box, done } = render(<TwoFactorCard toast={() => undefined} />);
+    await act(async () => undefined);
+    expect([...box.querySelectorAll("button")].map((b) => b.textContent)).toContain("Set up");
+    expect(box.textContent).toContain("never asked");
+    expect(box.textContent).not.toContain("launcher");
+    done();
+  });
 });

@@ -12,7 +12,8 @@ import { Row, SetBlock, SetGroup } from "./settingsrow";
 import { Button } from "./ui/primitives";
 import { useMedia } from "./shell";
 
-export type TwoFactorStatus = { enabled: boolean; enrolling: boolean; recovery_left: number; enabled_at: string | null };
+/** outside_only: a native installation, where the code guards only remote access and this computer is never asked. */
+export type TwoFactorStatus = { enabled: boolean; enrolling: boolean; recovery_left: number; enabled_at: string | null; outside_only?: boolean };
 export type TwoFactorSetup = { secret: string; uri: string; qr: string[]; label: string };
 type WithCodes = TwoFactorStatus & { recovery_codes: string[] };
 
@@ -97,7 +98,9 @@ export function TwoFactorCard({ toast }: { toast: (text: string) => void }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const desktop = inDesktopWindow();
+  // The window is never asked for the code, so on a server it has nothing to set up; natively the code
+  // is what remote access asks for, and the window is where the operator turns remote access on.
+  const windowOnly = inDesktopWindow() && status !== null && !status.outside_only;
   // Two buttons beside a two-line status leave the words a third of a phone's width: under it, they fit.
   const narrow = useMedia("(max-width: 640px)");
 
@@ -138,8 +141,8 @@ export function TwoFactorCard({ toast }: { toast: (text: string) => void }) {
   }
 
   return (
-    <SetGroup title={t("settings.totp.title")} help={desktop ? undefined : t("settings.totp.sub")} className="totp-card" data-setting="two_factor" data-totp={status ? (status.enabled ? "on" : "off") : "loading"}>
-      {desktop ? (
+    <SetGroup title={t("settings.totp.title")} help={windowOnly ? undefined : t(status?.outside_only ? "settings.totp.sub.native" : "settings.totp.sub")} className="totp-card" data-setting="two_factor" data-totp={status ? (status.enabled ? "on" : "off") : "loading"}>
+      {windowOnly ? (
         <Row title={status?.enabled ? t("settings.totp.on", { t: shortDateTime(status.enabled_at) }) : t("settings.totp.off")} desc={t("settings.totp.desktop")} />
       ) : (
         <>
