@@ -2,7 +2,7 @@
 
 Notable changes, newest first. The repository's `main` is the released version.
 
-## Unreleased
+## 2026-12-12 — desktop-v1.0.0-rc.6.2
 
 - **Natively, two-factor guards only the way in from outside.** Remote access needs the code, but a native installation's window refused to set one up ("set up from a browser"), and once it was on, a browser on the computer itself was asked for it too. In a native installation the code is now asked only of a sign-in that comes through the remote door or the home network's door; the window and a browser at the computer sign in as before. Settings → Security sets it up from the window and says what it guards. A server asks every browser, as before.
 
