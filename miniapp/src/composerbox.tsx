@@ -106,6 +106,7 @@ export type ComposerProps = {
   /** Installed skills, offered in the same palette: picking one asks the agent to use it. */
   skills?: SkillEntry[];
   /** Run a slash command. Rejects on failure, and the draft comes back. */
+  onResearch?: (question: string) => void;
   onCommand: (line: string) => Promise<void>;
   model: string;
   fallback: ModelFallback | null;
@@ -355,7 +356,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // ── the slash palette ──
   const paletteQuery = draft.startsWith("/") && !draft.includes("\n") && !draft.includes(" ") ? draft.slice(1).toLowerCase() : null;
   // The app's own /btw beside the host's commands: it is answered here, by the side question's window.
-  const offered = useMemo(() => (props.onBtw ? [btwCommand(), ...commands.filter((c) => c.name !== "btw")] : commands), [commands, props.onBtw]);
+  const sideCommands = useMemo(() => (props.onBtw ? [btwCommand(), ...commands.filter((c) => c.name !== "btw")] : commands), [commands, props.onBtw]);
+  const offered = useMemo(() => props.onResearch ? [
+    ...sideCommands.filter((c) => c.name !== "research"),
+    { name: "research", args: "", description: t("research.title"), scope: "app", confirm: false },
+  ] : sideCommands, [sideCommands, props.onResearch]);
   const paletteItems = useMemo(() => (paletteQuery === null ? [] : offered.filter((c) => c.name.startsWith(paletteQuery))), [offered, paletteQuery]);
   const skillItems = useMemo(() => paletteQuery === null ? [] : (props.skills ?? []).filter((s) => s.name.toLowerCase().includes(paletteQuery)).slice(0, Math.max(0, 8 - paletteItems.length)),
     [props.skills, paletteQuery, paletteItems.length]);
@@ -365,7 +370,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     textarea.current?.focus();
   };
   const pickCommand = (c: SlashCommand) => {
-    if (c.args) {
+    if (c.name === "research" && props.onResearch) {
+      setDraft("");
+      props.onResearch("");
+    } else if (c.args) {
       setDraft(`/${c.name} `);
       textarea.current?.focus();
     } else void runCommand(`/${c.name}`);
@@ -396,6 +404,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // side question must never reach the run it is asked beside. Files and secrets stay in the pill for
   // the next real message.
   function sideQuestion(text: string): boolean {
+    const research = /^[\/\\](?:research|deep[-_ ]?research)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+    if (research && props.onResearch) {
+      setDraft("");
+      props.onResearch(research[1]?.trim() ?? "");
+      return true;
+    }
     const question = props.onBtw ? btwQuestion(text) : null;
     if (question === null) return false;
     setDraft("");
@@ -805,6 +819,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {(commands.length > 0 || (props.skills?.length ?? 0) > 0) && <MenuRow role="menuitem" icon="bolt" label={t("ph.plus.commands")} kbd="/" data={{ action: "commands" }} onSelect={() => { setPlusOpen(false); setDraft("/"); window.setTimeout(() => textarea.current?.focus(), 0); }} />}
               {(props.onCoach || props.onBtw) && <div className="menu-group" role="presentation">{t("helpers.group")}</div>}
               {props.onCoach && <MenuRow role="menuitem" icon="wand" label={t("coach.open")} sub={t("coach.open.hint")} data={{ action: "coach" }} onSelect={() => { setPlusOpen(false); props.onCoach!(draft); }} />}
+              {props.onResearch && <MenuRow role="menuitem" icon="search" label={t("research.title")} kbd="/research" data={{ action: "research" }} onSelect={() => { setPlusOpen(false); props.onResearch!(""); }} />}
               {props.onBtw && <MenuRow role="menuitem" icon="ask" label={t("btw.open")} sub={t("btw.open.hint")} kbd="/btw" data={{ action: "btw" }} onSelect={() => { setPlusOpen(false); props.onBtw!(""); }} />}
               {place.length > 0 && <div className="menu-sep" role="separator" />}
               {place.length > 0 && <MenuRow icon="folder" label={t("ph.plus.place")} aside={place.map((chip) => chip.name).join(" · ")} data={{ place: "" }} />}

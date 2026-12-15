@@ -722,8 +722,11 @@ Events on the stream: `atlas.drop.updated`, `atlas.node.changed`, `atlas.graph.c
 
 ## Deep research
 
-Open **Subagents → Deep research** in an ordinary chat. Choose a session preset allowed for
-subagents. Enter a public question and explicitly allow searches derived from it. The host sends
+In a chat, select **+ → Deep research** or type `/research` followed by an optional question.
+The dialog defaults to Deep (60 minutes). The time buttons also select the associated budget.
+The chat model plans and writes. Search workers and reviewers each default to that model and can
+use different allowed presets. Open the dialog again or visit **Subagents → Deep research** to
+inspect progress and download files. Choose a session preset allowed for subagents. Enter a public question and explicitly allow searches derived from it. The host sends
 the topic, selected passages and earlier findings to that model. Helpers receive no chat history,
 workspace tools, browser cookies or MCP servers. The configured web search can use its usual
 fallbacks. GitHub, OpenAlex, Semantic Scholar, Crossref, arXiv and PubMed have direct search
@@ -737,7 +740,9 @@ For a DOI in publication metadata the verifier also checks Crossref for identity
 A missing notice cannot establish that a work is current.
 
 Use the authenticated session route `/api/sessions/{id}/research`. GET lists the presets and
-saved runs. POST returns the run ID. To start, send this body.
+saved runs. An empty `?selected=` returns summaries and allowed model IDs in `models`, with
+`leader` and `labels` for display. Supply optional `worker_preset` and `reviewer_preset` on start.
+POST returns the run ID. To start, send this body.
 
 ```json
 {"action":"start","question":"Which approaches reduce urban heat in dry climates?","profile":"standard","consent":true}

@@ -19,6 +19,8 @@ class Command(BaseModel):
     task: str = Field("", max_length=8)
     question: str = Field("", max_length=600)
     depends: list[str] = Field(default_factory=list, max_length=100)
+    worker_preset: str = Field("", max_length=256)
+    reviewer_preset: str = Field("", max_length=256)
     consent: bool = False
     profile: Literal["standard", "deep", "exhaustive"] = "standard"
     limits: Limits | None = None
@@ -53,7 +55,14 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 " AND json_extract(value,'$.session') = ? ORDER BY rowid DESC", (session_id,),
             )
             runs = [await find(session_id, row["id"]) if row["id"] == selected else dict(row) for row in rows]
-        return {"presets": PRESETS, "runs": [
+        choices = {}
+        if selected == "":
+            agents = app.extensions.get("subagents")
+            choices["models"] = await agents.models(session_id) if agents else []
+            choices["labels"] = {pid: model.label for pid in choices["models"]
+                                 if (model := app.config.presets.get(pid)) and model.label}
+            choices["leader"] = app.manager.session_preset_id(await app.manager.live.load(session_id))
+        return {**choices, "presets": PRESETS, "runs": [
             r.model_dump(exclude={"aliases": True, "queries": True, "sources": {"__all__": {"links", "pages"}}})
             if isinstance(r, ResearchRun) else r for r in runs
         ]}
@@ -73,9 +82,11 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
             if action == "start":
                 preset = app.manager.session_preset_id(await app.manager.live.load(session_id))
                 agents = app.extensions.get("subagents")
-                if not preset or not agents or preset not in await agents.models(session_id):
+                models = await agents.models(session_id) if agents else []
+                if not preset or not {preset, body.worker_preset or preset, body.reviewer_preset or preset}.issubset(models):
                     raise HTTPException(409, "Choose a session preset allowed for subagents")
                 run = ResearchRun(session=session_id, topic=body.question.strip(), preset=preset,
+                                  worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
                                   limits=body.limits or PRESETS[body.profile])
             else:
                 run = await find(session_id, body.id)

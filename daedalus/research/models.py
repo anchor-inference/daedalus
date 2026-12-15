@@ -98,6 +98,8 @@ class ResearchRun(BaseModel):
     session: str
     topic: str
     preset: str
+    worker_preset: str = ""
+    reviewer_preset: str = ""
     limits: Limits
     used: Usage = Usage()
     status: Literal["running", "paused", "cancelled", "partial", "completed"] = "running"
@@ -113,6 +115,13 @@ class ResearchRun(BaseModel):
     synthesis: str = ""
     stale: int = 0
     covered: bool = False
+
+    def model_for(self, role: str) -> str:
+        if role == "worker":
+            return self.worker_preset or self.preset
+        if role in ("critic", "verifier", "audit"):
+            return self.reviewer_preset or self.preset
+        return self.preset
 
     def add(self, question: str, depends: list[str]) -> bool:
         question = " ".join(question.split())[:600]

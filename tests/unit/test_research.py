@@ -337,3 +337,47 @@ async def test_invalid_judge_output_is_retried_and_never_scored_as_zero():
     result = await grade(manager, DEFAULT_PRESET, "{}")
     assert result["judge_error"] and all(result[k] is None for k in METRICS)
     assert manager.small_model.await_count == 3
+
+
+async def test_research_role_models_are_allowed_and_accounted_separately(research, monkeypatch):
+    client, service, corpus = research
+    manager = service.app.manager
+    choices = (DEFAULT_PRESET, "reader", "reviewer")
+    manager.subagent_allowance = lambda *a, **kw: Allowance("all", choices, True)
+    listing = (await client.get(PATH + "?selected=")).json()
+    assert listing["leader"] == DEFAULT_PRESET and listing["models"] == list(choices)
+    blocked = await client.post(PATH, json=dict(action="start", question="Test", consent=True, worker_preset="other"))
+    assert blocked.status_code == 409
+    seen = {}
+
+    async def call(data, preset, **kwargs):
+        seen[kwargs["purpose"]] = preset
+        return await corpus.call(data, DEFAULT_PRESET, **kwargs)
+
+    monkeypatch.setattr(manager, "small_model", call)
+    monkeypatch.setattr("daedalus.research.engine.price_of", lambda *_: ("metered", 1, ""))
+    await command(client, "start", question="Measured size", worker_preset="reader", reviewer_preset="reviewer")
+    run = await finished(service)
+    assert run.status == "completed"
+    assert seen["research.worker"] == "reader"
+    assert seen["research.verifier"] == seen["research.audit"] == seen["research.critic"] == "reviewer"
+    assert seen["research.planner"] == seen["research.writer"] == DEFAULT_PRESET
+
+
+async def test_document_reads_overlap_within_parallel_limit(research, monkeypatch):
+    client, service, corpus = research
+    original = corpus.fetch
+    active = peak = 0
+
+    async def fetch(url):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return await original(url)
+
+    monkeypatch.setattr(corpus, "fetch", fetch)
+    await command(client, "start", question="Measured size", limits={"parallel": 2})
+    assert (await finished(service)).status == "completed"
+    assert peak == 2

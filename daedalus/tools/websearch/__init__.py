@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
@@ -172,10 +173,18 @@ def _picture(item: dict[str, object], fields: str) -> str:
 
 
 def dedupe(hits: list[SearchHit], limit: int) -> list[SearchHit]:
-    seen: set[str] = set()
+    seen: set[tuple] = set()
     out: list[SearchHit] = []
     for hit in hits:
-        key = hit.url.rstrip("/").lower()
+        # Campaign links can otherwise crowd independent publications out of the first page.
+        # Paths and identifiers are case sensitive, including on academic archives.
+        try:
+            url = urlsplit(hit.url)
+            params = tuple((k, v) for k, v in parse_qsl(url.query, keep_blank_values=True)
+                           if not k.lower().startswith(("utm_", "gclid", "fbclid")))
+            key = (url.scheme, url.netloc.lower(), url.path.rstrip("/"), params)
+        except ValueError:
+            continue
         if key in seen:
             continue
         seen.add(key)

@@ -260,3 +260,9 @@ def test_a_fetched_page_names_its_title_and_picture_in_two_lines() -> None:
     assert page_head(page, "https://shop.example/p/1") == "title: Pantum & Co — printers\nimage: https://shop.example/img/p.jpg\n"
     assert page_head("<meta content='http://plain.example/a.jpg' property='og:image'>", "http://plain.example/") == ""
     assert page_head("<p>no head</p>", "https://a.example/") == ""
+
+
+def test_tracking_links_do_not_displace_distinct_case_sensitive_publications():
+    paths = ["Paper?utm_medium=feed", "Paper#abstract", "paper", "Paper?id=2"]
+    hits = [websearch.SearchHit("Result", "https://example.org/" + p, "") for p in paths]
+    assert websearch.dedupe(hits, 3) == [hits[0], hits[2], hits[3]]

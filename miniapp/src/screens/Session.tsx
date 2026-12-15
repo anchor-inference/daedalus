@@ -7,6 +7,7 @@ import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } fr
 import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, plainPreview, shortDateTime, stamp, waitingWords } from "../format";
 import { useMinute } from "../minute";
 import { HostMark } from "../runon";
+import { ResearchSheet } from "../research";
 import { PrivateBadge, isPrivate } from "../privatechat";
 import { isProject } from "../grouping";
 import { readPrefs, type Prefs } from "../appearance";
@@ -332,6 +333,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
     showSide("coach");
   };
+  const [research, setResearch] = useState<{ session: string; topic: string } | null>(null);
   const openBtw = (question: string, prefill?: string) => {
     setBtw((open) => ({ question, prefill, ask: (open?.ask ?? 0) + 1 }));
     showSide("btw");
@@ -2471,6 +2473,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             translationDefault={detail?.translation ? detail.translation.default ?? (detail.translation.explicit ? undefined : detail.translation.agent) : undefined}
             onAgentLang={bare || visit ? undefined : chooseAgentLang}
             onCoach={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : openCoach}
+            onResearch={bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of
+              ? undefined : (topic) => setResearch({ session: id, topic })}
             onBtw={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => openBtw(question)}
             place={{ project: detail?.project?.name, workspace: detail?.workspace_name || detail?.workspace, system: !!(detail?.project?.system || detail?.project?.settings.system) }}
             targetProject={detail?.project?.id}
@@ -2631,6 +2635,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
       {receipt && <ReceiptDialog sessionId={id} receipt={receipt} onClose={() => setReceipt(null)} />}
 
+      {research?.session === id && <ResearchSheet session={id} topic={research.topic} onClose={() => setResearch(null)} />}
       {computerOpen && <ComputerSheet sessionId={id} onClose={() => setComputerOpen(false)} />}
       {phoneSheet === "menu" && <SessionMenuSheet tiles={phoneTiles} rows={phoneRows} onClose={() => setPhoneSheet(null)} />}
       {phoneSheet === "search" && <SearchSheet sessionId={id} onPick={openMessage} onClose={() => setPhoneSheet(null)} />}

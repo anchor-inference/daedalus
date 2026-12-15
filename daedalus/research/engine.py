@@ -69,14 +69,15 @@ def clean(value: Any, limit: int = 500) -> str:
 
 
 def passage(body: str, question: str) -> str:
-    terms = set(re.findall(r"\w{4,}", question.casefold()))
+    terms = set(re.findall(r"\w{3,}", question.casefold()))
     chunks = [body[i:i+1600] for i in range(0, len(body), 1500)]
-    return "\n…\n".join(sorted(chunks, key=lambda c: len(terms.intersection(c.casefold().split())), reverse=True)[:2])
+    return "\n…\n".join(sorted(chunks, key=lambda c: len(terms.intersection(re.findall(r"\w{3,}", c.casefold()))), reverse=True)[:2])
 
 
 class Engine:
     def __init__(self, app: Any, run: ResearchRun, reader: Reader, save: Callable[[], Awaitable[None]]):
         self.app, self.run, self.reader, self.checkpoint = app, run, reader, save
+        self.downloads = asyncio.Semaphore(run.limits.parallel)
         self.locks: dict[str, asyncio.Lock] = {}
         self.refetched: dict[str, tuple[Source, str] | None] = {}
         self.start = time.monotonic()
@@ -102,7 +103,8 @@ class Engine:
         reserve = {"audit": 0, "writer": 1, "verifier": 2}.get(role, 2 + (pending + 5) // 6 + int(role != "critic"))
         # Reserve before yielding to a sibling. Lost responses keep the reservation after a crash.
         bound = len((instruction + prompt).encode()) + output + 256
-        _, rate, _ = price_of(self.app.config, self.app.manager.providers, r.preset)
+        preset = r.model_for(role)
+        _, rate, _ = price_of(self.app.config, self.app.manager.providers, preset)
         if rate is None and limits.usd is not None:
             raise Stop("unknown_price")
         for attempt in range(3):
@@ -133,7 +135,7 @@ class Engine:
 
             try:
                 answer = await self.app.extensions["subagents"].isolated(
-                    r.session, r.preset, role, instruction, prompt, output, settle,
+                    r.session, preset, role, instruction, prompt, output, settle,
                 )
                 result = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
                 if isinstance(result, dict):
@@ -198,7 +200,8 @@ class Engine:
             if url in r.aliases:
                 r.used.duplicates_avoided += 1
                 return r.aliases[url]
-            result = await self.fetch(url)
+            async with self.downloads:
+                result = await self.fetch(url)
             if not result:
                 r.aliases[url] = ""
                 return ""
@@ -242,16 +245,20 @@ class Engine:
             docs = {}
             bodies = {}
             links = []
-            for url in task.candidates[:6]:
-                sid = await self.read(url)
-                if not sid or sid in task.read or sid in docs:
-                    continue
-                src = r.sources[sid]
-                body = await self.app.db.kv_get(f"document:{r.id}:{sid}")
-                bodies[sid] = body
-                docs[sid] = dict(title=src.title, published=src.published, url=src.url, access=src.full_text,
-                                 text=passage(body, task.question))
-                links.extend(src.links[-6:])
+            # Fetch a small window in parallel. Preserve provider ranking even if a mirror answers first.
+            for index in range(0, min(len(task.candidates), 6), 3):
+                batch = task.candidates[index:index+3]
+                for sid in await all_or_nothing(self.read(url) for url in batch):
+                    if not sid or sid in task.read or sid in docs:
+                        continue
+                    src = r.sources[sid]
+                    body = await self.app.db.kv_get(f"document:{r.id}:{sid}")
+                    bodies[sid] = body
+                    docs[sid] = dict(title=src.title, published=src.published, url=src.url, access=src.full_text,
+                                     text=passage(body, task.question + " " + task.query))
+                    links.extend(src.links[-6:])
+                    if len(docs) >= 3:
+                        break
                 if len(docs) >= 3:
                     break
             result = await self.ask("worker", question=task.question, query=task.query, documents=docs, links=links,
