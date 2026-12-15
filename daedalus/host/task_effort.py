@@ -29,6 +29,14 @@ proxy's own budgets for the Claude routes, so a budget model is not cut off belo
 promised."""
 
 
+def settings_effort(effort: str) -> str | None:
+    """A task effort from the settings (:mod:`daedalus.host.task_effort`) as a leader's effort: ``none`` is
+    ``off``, and empty is ``None``, which leaves the subagent on its model's own."""
+    if effort == "none":
+        return "off"
+    return effort or None
+
+
 def check(effort: str) -> str:
     """``effort`` when it is one a task may name; a ``ValueError`` saying which ones are, otherwise."""
     if effort not in TASK_EFFORTS:
@@ -84,4 +92,4 @@ def set_model_arguments(effort: str) -> dict[str, Any]:
     return out
 
 
-__all__ = ["THINKING_ROOM", "check", "helper_extra", "helper_tokens", "run_overrides", "set_model_arguments", "thinks"]
+__all__ = ["THINKING_ROOM", "check", "helper_extra", "helper_tokens", "run_overrides", "set_model_arguments", "settings_effort", "thinks"]

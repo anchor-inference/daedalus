@@ -1776,6 +1776,8 @@ class SessionManager:
     # -- MCP per session --------------------------------------------------------------
 
     def mcp_enabled(self, state: SessionState) -> list[str]:
+        if state.metadata.get("research_run"):
+            return []
         return [s for s in state.metadata.get("mcp_enabled", []) if s in self.mcp_visible(state)]
 
     def mcp_visible(self, state: SessionState) -> list[str]:
@@ -2150,7 +2152,9 @@ class SessionManager:
         await self.sessions.create(session, project_id=project.id, kind=kind)
         project = await self._settle_project(project)
         state = SessionState(session=session, workspace=workspace, metadata=dict(meta), project=project, kind=kind)
-        if meta.get("subagent_of") and await self.sessions.bypass(str(meta["subagent_of"])):
+        # Research reads untrusted websites. A leader's bypass must not authorize a command
+        # copied from one of them, even if the project normally skips confirmations.
+        if meta.get("subagent_of") and not meta.get("research_run") and await self.sessions.bypass(str(meta["subagent_of"])):
             # A helper does its leader's work: a check the operator lifted for the work would come back in
             # the helper and stop the very task the leader handed it.
             await self.sessions.set_bypass(sid, True, datetime.now(UTC).isoformat())
@@ -5656,6 +5660,8 @@ class SessionManager:
             # A helper already at work follows its leader, as one started later inherits the switch. A quick
             # agent does not: its checks are lifted for its whole life, and the leader switching them back on
             # mid-call would leave it facing a question nobody can answer while the leader waits on it.
+            if on and sub.metadata.get("research_run"):
+                continue
             await self.sessions.set_bypass(sub.session.id, on, datetime.now(UTC).isoformat())
             sub.bypass = on
         logger.warning("session %s: bypass all checks switched %s (via %s)", session_id, "on" if on else "off", via)
@@ -8025,6 +8031,12 @@ class SessionManager:
         # this through the parent chain below, and a staff member's subagents through both rules.
         if state.metadata.get("subagent_of"):
             blocked |= known & set(SUBAGENT_BLOCKED_TOOLS)
+            if state.metadata.get("research_run"):
+                # A new integration must never silently give a web reader access to private accounts.
+                blocked |= known - {
+                    "WebSearch", "WebFetch", "Read", "Files", "Find", "Search", "DocView", "ImageView",
+                    "Write", "Edit", "AppendFile", "FinalizeFile", "Exec", "JobList", "JobOutput", "JobWait", "JobKill",
+                }
         # An orchestrator runs a team and does none of the work: everything outside its allowlist is
         # off, and its control tools are nobody else's. Beside the two rules above, for their reason.
         blocked |= (known - set(ORCHESTRATOR_TOOLS)) if self.is_orchestrator(state) else (known & set(ORCHESTRATOR_ONLY_TOOLS))
@@ -8350,7 +8362,7 @@ class SessionManager:
         allowed of each group (its schedules, the calendar's reading half) is a handful of tools the
         policy has already cut every group down to. A prompt coach and a side question likewise.
         """
-        if self.is_companion(state) or self.lives_in_window(state):
+        if self.is_companion(state) or self.lives_in_window(state) or state.metadata.get("research_run"):
             return {name: "eager" for name in tool_groups.configured_loads(self.config)}
         return tool_groups.resolved_loads(self.config, state.metadata, on_demand=state.on_demand_groups)
 

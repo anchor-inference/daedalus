@@ -4,10 +4,10 @@
 // last open tab, and the component in panel.tsx is the only thing that turns either into pixels.
 
 import { inShare, visitFiles } from "./visit";
-export type PanelTab = "overview" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "artifacts" | "attachments" | "approvals";
+export type PanelTab = "overview" | "research" | "details" | "files" | "preview" | "jobs" | "notes" | "subagents" | "board" | "brief" | "wakeups" | "folders" | "questions" | "browser" | "sources" | "agents" | "changes" | "context" | "usage" | "memory" | "artifacts" | "attachments" | "approvals";
 
 /** Every tool a panel can hold, for a route or a stored state to be read against. */
-export const ALL_TABS: readonly PanelTab[] = ["overview", "details", "files", "preview", "jobs", "notes", "subagents", "board", "brief", "wakeups", "folders", "questions", "browser", "sources", "agents", "changes", "context", "usage", "memory", "artifacts", "attachments", "approvals"];
+export const ALL_TABS: readonly PanelTab[] = ["overview", "research", "details", "files", "preview", "jobs", "notes", "subagents", "board", "brief", "wakeups", "folders", "questions", "browser", "sources", "agents", "changes", "context", "usage", "memory", "artifacts", "attachments", "approvals"];
 
 /** A session's own tools: what the agent works on and with, what it was given and kept, and what it
  *  is and cost. The Overview is the panel's front page and is always there; the rest are opened as
@@ -21,7 +21,7 @@ export const PROJECT_TABS: PanelTab[] = ["board", "brief", "wakeups", "folders"]
  *  project's focus mode (a staff member, or anyone else working in the project), or the main chat. */
 export type PanelContext = "session" | "orchestrator" | "member" | "main";
 
-export type ToolOffer = { approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean; artifacts?: boolean };
+export type ToolOffer = { research?: boolean; approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean; artifacts?: boolean };
 
 /**
  * The tools a panel offers, in the order the "+" menu and the Overview list them. The panel used to
@@ -46,7 +46,7 @@ export type ToolOffer = { approvals?: boolean; browser?: boolean; preview?: bool
 // session, and the tab's own request answers 404 behind the link.
 export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[] {
   const work: PanelTab[] = [...(opts.changes ? (["changes"] as PanelTab[]) : []), "files", "preview", "jobs", ...(opts.browser ? (["browser"] as PanelTab[]) : [])];
-  const agent: PanelTab[] = [...(opts.board && context !== "member" ? (["board"] as PanelTab[]) : []), ...(opts.subagents ? (["subagents"] as PanelTab[]) : []), ...(opts.agents ? (["agents"] as PanelTab[]) : []), "context", ...(inShare() ? [] : (["memory"] as PanelTab[])), ...(opts.sources ? (["sources"] as PanelTab[]) : [])];
+  const agent: PanelTab[] = [...(opts.research ? (["research"] as PanelTab[]) : []), ...(opts.board && context !== "member" ? (["board"] as PanelTab[]) : []), ...(opts.subagents ? (["subagents"] as PanelTab[]) : []), ...(opts.agents ? (["agents"] as PanelTab[]) : []), "context", ...(inShare() ? [] : (["memory"] as PanelTab[])), ...(opts.sources ? (["sources"] as PanelTab[]) : [])];
   const materials: PanelTab[] = ["notes", ...(opts.artifacts ? (["artifacts"] as PanelTab[]) : []), "attachments"];
   const info: PanelTab[] = ["details", "usage"];
   // Approvals while anything waits on the operator here or in a helper under this chat: first after the
@@ -70,7 +70,7 @@ export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[]
  *  moment — the first click fetched the file and showed nothing, and only a second click, landing
  *  on an address that no longer changed, kept it open. */
 export function routeTabsFor(context: PanelContext): PanelTab[] {
-  return tabsFor(context, { approvals: true, browser: true, preview: true, subagents: true, questions: true, sources: true, agents: true, changes: true, board: true, artifacts: true });
+  return tabsFor(context, { research: true, approvals: true, browser: true, preview: true, subagents: true, questions: true, sources: true, agents: true, changes: true, board: true, artifacts: true });
 }
 
 /** The tab a panel opens on by itself: the Overview, except beside a project's orchestrator and the
@@ -87,7 +87,7 @@ export const TOOL_GROUPS: readonly ToolGroup[] = ["work", "agent", "materials", 
 export function toolGroup(tab: PanelTab, context: PanelContext): ToolGroup | null {
   switch (tab) {
     case "changes": case "files": case "preview": case "jobs": case "browser": return "work";
-    case "approvals": case "questions": case "subagents": case "agents": case "context": case "memory": case "sources": return "agent";
+    case "research": case "approvals": case "questions": case "subagents": case "agents": case "context": case "memory": case "sources": return "agent";
     case "board": return context === "orchestrator" || context === "member" ? "project" : "agent";
     case "notes": case "artifacts": case "attachments": return "materials";
     case "brief": case "wakeups": case "folders": return "project";

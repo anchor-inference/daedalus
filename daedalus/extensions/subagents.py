@@ -27,6 +27,7 @@ from daedalus.host import escalation, quick_agent, share_turns, subagent_models,
 from daedalus.host.events import AppEvent, EventFilter
 from daedalus.host.prompts import split_headline
 from daedalus.host.session_runner import BUDGET_WAY_OUT, PROVIDER_OUTAGE_KINDS
+from daedalus.host.task_effort import settings_effort
 from daedalus.tools._common import idle_words
 
 if TYPE_CHECKING:
@@ -79,14 +80,6 @@ def check_effort(effort: str | None) -> str | None:
     if effort not in EFFORTS:
         raise ValueError(f"unknown effort {effort!r}; choose one of: {', '.join(EFFORTS)}")
     return effort
-
-
-def settings_effort(effort: str) -> str | None:
-    """A task effort from the settings (:mod:`daedalus.host.task_effort`) as a leader's effort: ``none`` is
-    ``off``, and empty is ``None``, which leaves the subagent on its model's own."""
-    if effort == "none":
-        return "off"
-    return effort or None
 
 
 def link_pick(manager: Any, leader_id: str, role: str, model: str | None, effort: str | None) -> dict[str, str] | None:
@@ -356,8 +349,8 @@ class Subagents:
                        *, effort: str = "") -> str:
         """Run one bounded role without workspace, transcript, MCP or tool access.
 
-        An ordinary child inherits project access. External documents can contain instructions,
-        so only the host can do the search and hand selected text to this helper.
+        Workspace researchers can suggest sources, but only this tool-free evidence pass
+        receives the host's excerpts and returns structured claims for verification.
         """
         manager = self.app.manager
         assert manager is not None
@@ -931,7 +924,7 @@ class Subagents:
                 "last_activity_at": row["last_message_at"],
                 "run_started_at": run_started_at(state) if state is not None else None,
                 "finished_at": await self._finished_at(row["id"]) if state is None or not (state.running or state.pending is not None) else None,
-                "activity": await self._activity(state) if state is not None and state.running else None,
+                "activity": await self.activity(state) if state is not None and state.running else None,
                 "usage": spend.get(row["id"]) or {"calls": 0, "input": 0, "output": 0, "cache_read": 0, "usd": 0.0, "unpriced": 0},
                 "context": {"tokens": await self._prompt_size(row["id"], state), "window": int(settings.get("window") or 0)},
                 "report": {key: report.get(key) for key in ("at", "cause", "summary", "delivered", "delivered_at")} if report else None,
@@ -969,7 +962,7 @@ class Subagents:
         row = await self.app.db.fetchone("SELECT input_tokens FROM usage_events WHERE session_id = ? AND purpose = 'stream' ORDER BY seq DESC LIMIT 1", (session_id,))
         return int(row["input_tokens"] or 0) if row else 0
 
-    async def _activity(self, state: Any) -> dict[str, Any]:
+    async def activity(self, state: Any) -> dict[str, Any]:
         """What a working helper does now: the tool in flight (the newest, when several run at once) and the
         steps of this run, each finished tool call one, the ones in flight counted with them."""
         in_flight = sorted(state.tool_starts.values(), key=lambda started: started[0])
@@ -1057,6 +1050,10 @@ class Subagents:
         assert manager is not None
         state = await manager.get_state(session_id)
         if state is None:
+            return
+        # Research consumes each result itself. A normal follow-up would wake the leader
+        # with unverified findings before the rest of the team finishes.
+        if state.metadata.get("research_run"):
             return
         if state.metadata.get("subagent_of") and status != "awaiting":
             await self._deliver_report(session_id, state, status, run_id)

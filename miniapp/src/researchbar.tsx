@@ -10,7 +10,7 @@ import { errorText } from "./ui";
 import type { ResearchStart } from "./researchstart";
 import "./research.css";
 
-type Choices = { models: string[]; leader: string; labels: Record<string, string>; presets: Record<string, { seconds: number }> };
+type Choices = { max_active?: number; models: string[]; leader: string; labels: Record<string, string>; presets: Record<string, { seconds: number }> };
 const word = (key: string) => t(`research.${key}`);
 
 // Audio goes through the same recogniser as dictation, before the session or paid run exists.
@@ -50,6 +50,8 @@ export function useResearchMode(session: string, model: string, choices: Choices
   const [workerEffort, setWorkerEffort] = useState<string>();
   const [reviewerEffort, setReviewerEffort] = useState<string>();
   const [picker, setPicker] = useState("");
+  const [parallel, setParallel] = useState(8);
+  const [verifiers, setVerifiers] = useState(8);
   const [profile, setProfile] = useState("deep");
   const [consent, setConsent] = useState(false);
   const [remote, setRemote] = useState<Choices>();
@@ -63,6 +65,8 @@ export function useResearchMode(session: string, model: string, choices: Choices
     setWorker("");
     setReviewer("");
     setProfile("deep");
+    setParallel(8);
+    setVerifiers(8);
     setRemote(undefined);
     setError("");
   }
@@ -80,6 +84,12 @@ export function useResearchMode(session: string, model: string, choices: Choices
   }, [enabled, session, model]);
 
   const data = choices ?? remote;
+  const capacity = Math.min(12, data?.max_active ?? 10);
+  const slots = Array.from({ length: capacity }, (_, i) => ({ id: String(i + 1), label: String(i + 1) }));
+  function width(key: string, value: number, change: (n: number) => void) {
+    return <div><span>{word(key)}</span><Select label={word(key)} disabled={busy}
+      value={String(Math.min(capacity, value))} options={slots} onChange={(id) => change(Number(id))} /></div>;
+  }
   const models = data?.models ?? [];
   const leader = data?.leader ?? "";
   function role(name: string, preset: string, choose: (value: string) => void, effort: string, change: (value: string) => void) {
@@ -93,7 +103,8 @@ export function useResearchMode(session: string, model: string, choices: Choices
   const ready = !!data && models.includes(leader) && (!worker || models.includes(worker)) && (!reviewer || models.includes(reviewer));
   const canSend = ready && consent;
   function request(question: string): ResearchStart {
-    return { action: "start", question, consent, profile, worker_preset: worker, reviewer_preset: reviewer,
+    return { action: "start", question, consent, profile, parallel: Math.min(parallel, capacity),
+      verifiers: Math.min(verifiers, capacity), worker_preset: worker, reviewer_preset: reviewer,
       leader_effort: leaderEffort, worker_effort: workerEffort ?? leaderEffort, reviewer_effort: reviewerEffort ?? leaderEffort };
   }
 
@@ -106,6 +117,11 @@ export function useResearchMode(session: string, model: string, choices: Choices
       {role("checkRole", reviewer, setReviewer, reviewerEffort ?? leaderEffort, setReviewerEffort)}
       <div><span>{word("time")}</span><Select label={word("duration")} value={profile} disabled={busy} onChange={setProfile}
         options={Object.entries(data.presets).map(([id, limit]) => ({ id, label: limit.seconds / 60 + " " + word("minutes"), hint: word(id) }))} /></div>
+    </div>}
+    {data && <div className="research-controls research-widths">
+      <span>{word("concurrency")}</span>
+      {width("parallel", parallel, setParallel)}
+      {width("verifiers", verifiers, setVerifiers)}
     </div>}
     {error || (data && !ready) ? <span role="alert">{error || word("modelBlocked")}</span> :
       <label><input type="checkbox" checked={consent} disabled={busy || !ready} onChange={(e) => setConsent(e.target.checked)} />

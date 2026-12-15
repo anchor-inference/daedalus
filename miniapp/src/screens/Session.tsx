@@ -7,7 +7,7 @@ import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } fr
 import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, plainPreview, shortDateTime, stamp, waitingWords } from "../format";
 import { useMinute } from "../minute";
 import { HostMark } from "../runon";
-import { Research } from "../research";
+import { Research, ResearchPanel, type Run as ResearchRun } from "../research";
 import { takeResearch } from "../researchstart";
 import { PrivateBadge, isPrivate } from "../privatechat";
 import { isProject } from "../grouping";
@@ -334,10 +334,11 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
     showSide("coach");
   };
-  const [researchStatus, setResearchStatus] = useState("");
+  const [researchRun, setResearchRun] = useState<ResearchRun>();
+  const researchStatus = researchRun?.delivered ? "" : researchRun?.status;
   const [research, setResearch] = useState<{ session: string; run: string } | null>(null);
   useEffect(() => {
-    setResearchStatus("");
+    setResearchRun(undefined);
     const arriving = takeResearch(id);
     if (arriving) setResearch(arriving);
   }, [id]);
@@ -393,7 +394,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   // The chat's own board is a tab of an ordinary chat and the main chat; an orchestrator's and a member's
   // Board tab is their project's. A guest's visit, a prompt coach's and a side question's chat have none.
   const boardOffered = !visit && !bare && !embedded && panelContext !== "orchestrator" && panelContext !== "member";
-  const panelTabs = tabsNow.current = tabsFor(panelContext, { approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents", artifacts: !!sessionArtifacts?.length || panel.state.tab === "artifacts" });
+  const panelTabs = tabsNow.current = tabsFor(panelContext, { research: !!researchRun || panel.state.tab === "research", approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents", artifacts: !!sessionArtifacts?.length || panel.state.tab === "artifacts" });
   // A conversation with another agent that starts, a reply that comes, a message that waits for the operator:
   // the Agents tab opens on that change, once. A phone opens no sheet over the chat for it, as it opens none
   // for a subagent; the approval sits over the composer there and the tab is a tile.
@@ -2160,6 +2161,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(questionsShown && waiting > 0 ? [{ tab: "questions" as PanelTab, name: t("panel.tab.questions"), text: plural("questions.line", waiting), tag: String(waiting), tone: "attn" as const }] : []),
     ...(changedFiles.length ? [{ tab: "changes" as PanelTab, name: t("panel.tab.changes"), text: changesSummary(changedFiles), tag: `+${chatChanges.data!.added} −${chatChanges.data!.removed}`, tone: "add" as const }] : []),
     ...(boardOffered && boardFigures.all > 0 ? [{ tab: "board" as PanelTab, name: t("panel.tab.board"), text: boardNow(chatBoard.tasks), tag: boardTag }] : []),
+    ...(researchRun && panelTabs.includes("research") ? [{ tab: "research" as PanelTab, name: t("research.title"), text: t(`research.${researchRun.status === "running" ? researchRun.stage : researchRun.status}`), tag: String(researchRun.source_count) + " " + t("research.sources") }] : []),
     ...(panelTabs.includes("subagents") && detail.subagents?.length ? [{ tab: "subagents" as PanelTab, name: t("panel.tab.subagents"), text: (runningHelpers[0] ?? detail.subagents[0]).name ?? plural("panel.ov.helpers", detail.subagents.length), tag: runningHelpers.length ? t("panel.ov.running", { n: runningHelpers.length }) : String(detail.subagents.length), tone: runningHelpers.length ? "live" as const : undefined }] : []),
     ...(panelTabs.includes("browser") && browserShown ? [{ tab: "browser" as PanelTab, name: t("panel.tab.browser"), text: t(browserShown.needs_you ? "panel.ov.browser.you" : browserShown.acting ? "panel.ov.browser.acting" : "panel.ov.browser.idle"), tone: browserShown.needs_you ? "attn" as const : undefined }] : []),
     ...(panel.state.stack.length > 0 ? [{ tab: "preview" as PanelTab, name: t("panel.tab.preview"), text: panel.state.stack[panel.state.at]?.path ?? "" }] : []),
@@ -2321,7 +2323,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           <ChatSearch sessionId={id} onPick={openMessage} />
           {/* Every pane of the split view keeps the switch, so a header does not change its shape under
               the press that focuses it; pressed in another pane, it brings the panel to that pane. */}
-          {!phone && <button className={`iconbtn panel-switch ${panel.state.tab ? "on" : ""}`} onClick={panel.toggle} aria-label={t("panel.toggle")} title={t("panel.toggle.title")} aria-pressed={!!panel.state.tab}>
+          {!phone && <button className={`iconbtn panel-switch ${panel.state.tab ? "on" : ""}`} onClick={() => !panel.state.tab && researchStatus ? panel.open("research") : panel.toggle()} aria-label={t("panel.toggle")} title={t("panel.toggle.title")} aria-pressed={!!panel.state.tab}>
             <Icon name="panel" />
           </button>}
           <OverflowMenu label={t("session.actions")} items={sessionMenu} />
@@ -2403,7 +2405,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                 </RunSpeeds.Provider>
                 </AwaitingCall.Provider>
               </SessionContext.Provider>
-              {canResearch && <Research onStatus={setResearchStatus} key={id} session={id} selected={research?.session === id ? research.run : undefined} />}
+              {canResearch && <Research onRun={setResearchRun} onOpen={() => panel.open("research")} key={id} session={id} selected={research?.session === id ? research.run : undefined} />}
               {flow}
               {/* The agent waiting in its browser is said in the conversation too, with Open, so the
                   request is not only a chip in the bar. */}
@@ -2540,11 +2542,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           onNavigateEntry={panel.replaceCurrent}
           onCloseTool={panel.closeTool}
           attention={waitingRequests.length || (questionsShown && waiting > 0) ? [...(waitingRequests.length ? ["approvals" as PanelTab] : []), ...(questionsShown && waiting > 0 ? ["questions" as PanelTab] : [])] : undefined}
-          alongside={boardOffered && boardFigures.open > 0 ? ["board"] : undefined}
+          alongside={[...(researchRun ? ["research" as const] : []), ...(boardOffered && boardFigures.open > 0 ? ["board" as const] : [])]}
           context={panelContext}
           figures={panelFigures}
           lower={!phone && (coach || btw) && sideMode !== "floating" ? { full: sideMode === "full", slot: setSideSlot } : undefined}
           pages={{
+            research: canResearch && researchRun && <ResearchPanel key={researchRun.id} session={id} run={researchRun} open={panel.openSubagent} files={() => panel.openFile({ base: sessionBase(id), path: "research/" + researchRun.id, dir: true })} />,
             overview: <Overview sessionId={id} board={chatBoard.tasks} status={overviewStatus} title={detail.title} meta={overviewMeta} rows={overviewRows} usage={panelTabs.includes("usage") ? overviewUsage : null} facts={panelTabs.includes("details") ? overviewFacts : undefined} onDifference={openDifference} jobs={panelTabs.includes("jobs")} onOpen={panel.open}
               goal={visit ? null : detail.goal} onGoal={goalChanged} toast={toast}
               onBoard={boardOffered ? () => panel.open("board") : () => navigate(pathFor("board", null, { scope: "chat", session: id }))}

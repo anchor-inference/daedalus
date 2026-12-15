@@ -1,0 +1,79 @@
+"""Materialize every research checkpoint inside the run's own workspace directory."""
+import json
+import os
+import re
+import secrets
+from pathlib import Path
+
+from .models import ResearchRun
+
+
+def documents(run: ResearchRun) -> dict[str, str]:
+    lines = [run.topic, "", f"{run.status} · {run.stage}", ""]
+    sources = []
+    for source in run.sources.values():
+        sources.extend([f"[{source.id}] {source.title}", source.url, ""])
+    for task in run.tasks:
+        lines.extend([f"{task.id} · {task.status} · {task.question}", ""])
+        if task.report:
+            lines.extend([task.report, ""])
+        for finding in run.findings:
+            if finding.task != task.id:
+                continue
+            lines.extend([finding.summary, ""])
+            for claim in finding.claims:
+                lines.append(f"[{claim.id} · {claim.verdict}] {claim.text}")
+                for key in claim.evidence:
+                    evidence = run.evidence.get(key)
+                    if evidence:
+                        lines.append(f"  [{evidence.source}] {evidence.quote}")
+                if claim.reason:
+                    lines.append("  " + claim.reason)
+                lines.append("")
+    if run.gaps:
+        lines.extend(["Open questions", *run.gaps, ""])
+    snapshot = run.model_dump(mode="json", include={
+        "topic", "stage", "status", "reason", "tasks", "sources", "evidence", "findings", "gaps", "synthesis",
+    })
+    files = {"findings.txt": "\n".join(lines), "sources.txt": "\n".join(sources),
+             "research.json": json.dumps(snapshot, ensure_ascii=False, indent=2)}
+    if run.synthesis:
+        files["draft.txt"] = run.synthesis
+    if run.answer:
+        files["answer.md"] = run.answer
+    return files
+
+
+def archive(root: Path, run: ResearchRun) -> None:
+    # A helper can change its folder while a snapshot is being saved. Pin each directory
+    # and replace file entries without following links into the rest of the project.
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run.id):
+        raise ValueError("Invalid research identifier")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for part in ("research", run.id):
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        for name, text in documents(run).items():
+            tmp = ".snapshot-" + secrets.token_hex(12)
+            handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    stream.write(text)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            finally:
+                try:
+                    os.unlink(tmp, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+        os.fsync(fd)
+    finally:
+        os.close(fd)

@@ -15,9 +15,11 @@ from daedalus.research.sources import public_text
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["start", "pause", "resume", "cancel"]
+    action: Literal["start", "pause", "resume", "cancel", "save"]
     id: str = Field("", max_length=32)
     question: str = Field("", max_length=600)
+    parallel: int | None = Field(None, ge=1, le=12, strict=True)
+    verifiers: int | None = Field(None, ge=1, le=12, strict=True)
     worker_preset: str = Field("", max_length=256)
     leader_effort: TaskEffort = ""
     worker_effort: TaskEffort = ""
@@ -62,13 +64,34 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 latest = await find(session_id, rid)
                 # Progress refreshes must not retransmit every quote, page title and old report.
                 progress = latest.model_dump(include={
-                    "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True,
+                    "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True, "archive_failed": True,
                     "limits": {"seconds"}, "used": {"seconds"}, "tasks": {"__all__": {"question", "status"}},
                 })
+                engine = service.engines.get(rid)
+                if engine and latest.status == "running":
+                    progress["used"]["seconds"] = engine.seconds()
+                    progress["ticking"] = True
+                if latest.stage == "verifying":
+                    claims = latest.claims()
+                    progress["checks"] = dict(done=sum(c.verdict != "unchecked" for c in claims), total=len(claims))
                 progress["source_count"] = len(latest.sources)
                 if not latest.delivered and latest.stage == "finished":
                     progress["synthesis"] = latest.synthesis
                 return {"runs": [progress]}
+            if selected.startswith("monitor:"):
+                run = await find(session_id, selected.removeprefix("monitor:"))
+                cited = {e.source for c in run.claims() if c.verdict == "supported"
+                         for ref in c.evidence if (e := run.evidence.get(ref))}
+                active = {}
+                for task in run.tasks:
+                    if task.child and task.status == "running":
+                        child = await app.manager.get_state(task.child)
+                        if child and child.running and child.metadata.get("research_run") == run.id and child.metadata.get("subagent_of") == session_id:
+                            active[task.id] = await app.extensions["subagents"].activity(child)
+                return {"active": active, "events": run.events, "model": run.model_for("worker")[0],
+                        "tasks": [dict(task.model_dump(include={"id", "question", "child", "read", "status"}), returned=bool(task.report))
+                                  for task in run.tasks],
+                        "sources": [dict(id=s.id, title=s.title, url=s.url, supported=s.id in cited) for s in run.sources.values()]}
             runs = [await find(session_id, row["id"]) if row["id"] == selected else dict(row) for row in rows]
         choices = {}
         if selected == "":
@@ -77,7 +100,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
             choices["labels"] = {pid: model.label for pid in choices["models"]
                                  if (model := app.config.presets.get(pid)) and model.label}
             choices["leader"] = app.manager.session_preset_id(await app.manager.live.load(session_id))
-        return {**choices, "presets": PRESETS, "runs": [
+        return {**choices, "max_active": app.config.subagents.max_active, "presets": PRESETS, "runs": [
             r.model_dump(exclude={"aliases": True, "queries": True, "sources": {"__all__": {"links", "pages"}}})
             if isinstance(r, ResearchRun) else r for r in runs
         ]}
@@ -116,15 +139,23 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     vision = preset if app.config.presets[preset].images else route[0] if route else ""
                     if vision not in models or not app.config.presets[vision].images:
                         raise HTTPException(422, "Choose an allowed image model in vision settings")
-                run = ResearchRun(vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
+                limits = PRESETS[body.profile].model_copy()
+                limits.parallel = min(body.parallel or limits.parallel, app.config.subagents.max_active)
+                limits.verifiers = min(body.verifiers or limits.verifiers, app.config.subagents.max_active)
+                run = ResearchRun(workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
                                   leader_effort=body.leader_effort, worker_effort=body.worker_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
-                                  limits=PRESETS[body.profile])
+                                  limits=limits)
                 if texts or images:
                     refs = await api_research_files.store(app.manager, images or [])
                     await app.db.kv_set(f"document:{run.id}:inputs", {"texts": texts, "images": refs})
             else:
                 run = await find(session_id, body.id)
+                if action == "save":
+                    if run.id in service.jobs:
+                        raise HTTPException(409)
+                    await service.save(run)
+                    return {"id": run.id}
                 valid = {"pause": ("running",), "cancel": ("running", "paused"), "resume": ("paused", "partial")}
                 if run.status not in valid[action] or run.stage == "delivering":
                     raise HTTPException(409)

@@ -278,7 +278,7 @@ function LowerPart({ full, slot }: { full: boolean; slot: (element: HTMLDivEleme
 }
 
 export const TAB_ICON: Record<PanelTab, IconName> = {
-  overview: "grid", details: "info", files: "folder", preview: "eye", jobs: "activity", notes: "note", subagents: "spawn", board: "board", brief: "pen", wakeups: "clock", folders: "folder",
+  overview: "grid", research: "search", details: "info", files: "folder", preview: "eye", jobs: "activity", notes: "note", subagents: "spawn", board: "board", brief: "pen", wakeups: "clock", folders: "folder",
   questions: "ask", browser: "globe", sources: "link", agents: "bots", changes: "changes", context: "gauge", usage: "coin", memory: "brain", artifacts: "shapes", attachments: "attach", approvals: "shield",
 };
 

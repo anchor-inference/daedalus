@@ -63,10 +63,9 @@ async def compare(runner: BenchRunner, path: Path, only: list[str] | None):
     preset = runner.preset or manager.session_preset_id({})
     if not preset:
         raise ValueError("Choose a preset")
-    limits = Limits()
     # Bench sessions otherwise inherit unlimited turns, making repeated tool failures dominate the trial.
     bounds = runner.config.limits
-    bounds.max_iterations = min(bounds.max_iterations or limits.calls, limits.calls)
+    bounds.max_iterations = min(bounds.max_iterations or 30, 30)
     runner.tools_off = [tool.name for tool in manager.tools.list_all() if tool.name not in ("WebSearch", "WebFetch")]
     app = SimpleNamespace(manager=manager, db=runner.db, config=runner.config)
     app.extensions = {"subagents": Subagents(app)}

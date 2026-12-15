@@ -12,16 +12,16 @@ class Limits(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     seconds: int = Field(900, ge=5, le=86400)
-    calls: int = Field(30, ge=1, le=1000)
-    parallel: int = Field(3, ge=1, le=12)
+    parallel: int = Field(8, ge=1, le=12)
+    verifiers: int = Field(8, ge=1, le=12)
     depth: int = Field(3, ge=1, le=10)
     usd: float | None = Field(None, gt=0, le=10000)
 
 
 PRESETS = {
     "standard": Limits(),
-    "deep": Limits(seconds=3600, calls=120, parallel=5, depth=5),
-    "exhaustive": Limits(seconds=14400, calls=500, parallel=8, depth=8),
+    "deep": Limits(seconds=3600, depth=5),
+    "exhaustive": Limits(seconds=14400, depth=8),
 }
 
 
@@ -37,6 +37,9 @@ class Usage(BaseModel):
 
 
 class ResearchTask(BaseModel):
+    child: str = ""
+    report: str = ""
+    attempt: int = 0
     id: str
     question: str
     depends: list[str] = []
@@ -94,6 +97,11 @@ class Finding(BaseModel):
 
 
 class ResearchRun(BaseModel):
+    answer: str = ""
+    archive_failed: bool = False
+    workspace: bool = False
+    events: list[tuple[int, str, str]] = []
+
     id: str = Field(default_factory=lambda: uuid4().hex)
     session: str
     topic: str
@@ -120,6 +128,9 @@ class ResearchRun(BaseModel):
     stale: int = 0
     covered: bool = False
     delivered: bool = False
+
+    def record(self, action: str, target: str = ""):
+        self.events.append((int(self.used.seconds), action, target))
 
     def model_for(self, role: str) -> tuple[str, TaskEffort]:
         if role == "visual":
