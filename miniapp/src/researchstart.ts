@@ -2,7 +2,7 @@ import type { Settings } from "./api";
 
 export type ResearchStart = {
   action: "start"; question: string; consent: boolean; profile: string;
-  worker_preset: string; reviewer_preset: string;
+  worker_preset: string; reviewer_preset: string; leader_effort: string; worker_effort: string; reviewer_effort: string;
 };
 
 export function researchQuestion(text: string) {

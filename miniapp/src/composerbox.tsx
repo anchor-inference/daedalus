@@ -53,7 +53,6 @@ import { AskCard, type AskCardHandle } from "./questions/AskCard";
 import { useDropTarget } from "./filedrop";
 import { DRAG_TYPE, type DragFiles } from "./fileops";
 import { CodeField, type CodeFieldHandle } from "./codefield";
-import { Research } from "./research";
 import { researchFiles, startResearch, useResearchMode } from "./researchbar";
 import { researchQuestion } from "./researchstart";
 import { btwCommand, btwQuestion } from "./btw/btw";
@@ -110,7 +109,6 @@ export type ComposerProps = {
   skills?: SkillEntry[];
   /** Run a slash command. Rejects on failure, and the draft comes back. */
   onResearch?: (run: string) => void;
-  researchRun?: string;
   onCommand: (line: string) => Promise<void>;
   model: string;
   fallback: ModelFallback | null;
@@ -357,7 +355,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [draft, setDraft, addFiles, modelOpen, modelAnchor],
   );
 
-  const mode = useResearchMode(sessionId, props.model, undefined, !!files.length, sending);
+  const mode = useResearchMode(sessionId, props.model, undefined, !!files.length, sending, props.thinking ? props.reasoningEffort || "medium" : "");
   const researching = !!props.onResearch && mode.enabled;
   function enterResearch(text: string) {
     mode.toggle(true);
@@ -773,8 +771,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ))}
         </div>
       )}
-      {props.onResearch && props.researchRun !== undefined && !researching &&
-        <Research key={props.researchRun} session={sessionId} selected={props.researchRun} />}
       {researching && mode.bar}
       <VoiceNoteFailed note={note} />
       <MeetingCard meeting={meeting} />

@@ -518,7 +518,7 @@ export function systemNote(m: Pick<MessageView, "role" | "text" | "origin" | "in
   // Before any test of the text's shape: a stranger can write a loop header, a heartbeat or a turn
   // context into a message, and read by shape it would be drawn as the host's own note in place of
   // the guest's card. The host's marker is what says whose words these are, and the words never do.
-  if (origin.startsWith("guest:")) return null;
+  if (origin.startsWith("guest:") || origin.startsWith("research:")) return null;
   const text = m.text ?? "";
   if (origin.startsWith("peer:")) return { kind: "peer", origin: origin.slice(5), body: text };
   const loop = LOOP_HEAD_RE.exec(text);

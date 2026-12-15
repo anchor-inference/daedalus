@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { isAudio } from "./meeting";
 import { blobToWav } from "./wav";
 import { Icon } from "./icons";
+import { ModelSelect } from "./modelselect";
 import { Select } from "./ui/primitives/select";
 import { errorText } from "./ui";
 import type { ResearchStart } from "./researchstart";
@@ -42,10 +43,13 @@ export function startResearch(session: string, request: ResearchStart, files: Fi
   return api.upload<{ id: string }>(path + "/upload", form, progress);
 }
 
-export function useResearchMode(session: string, model: string, choices: Choices | undefined, attached: boolean, busy: boolean) {
+export function useResearchMode(session: string, model: string, choices: Choices | undefined, attached: boolean, busy: boolean, leaderEffort: string) {
   const [enabled, setEnabled] = useState(false);
   const [worker, setWorker] = useState("");
   const [reviewer, setReviewer] = useState("");
+  const [workerEffort, setWorkerEffort] = useState<string>();
+  const [reviewerEffort, setReviewerEffort] = useState<string>();
+  const [picker, setPicker] = useState("");
   const [profile, setProfile] = useState("deep");
   const [consent, setConsent] = useState(false);
   const [remote, setRemote] = useState<Choices>();
@@ -53,6 +57,9 @@ export function useResearchMode(session: string, model: string, choices: Choices
   function toggle(on: boolean) {
     setEnabled(on);
     setConsent(false);
+    setPicker("");
+    setWorkerEffort(undefined);
+    setReviewerEffort(undefined);
     setWorker("");
     setReviewer("");
     setProfile("deep");
@@ -75,11 +82,19 @@ export function useResearchMode(session: string, model: string, choices: Choices
   const data = choices ?? remote;
   const models = data?.models ?? [];
   const leader = data?.leader ?? "";
-  const options = [{ id: "", label: word("same") }, ...models.map((id) => ({ id, label: data?.labels?.[id] || id, hint: id }))];
+  function role(name: string, preset: string, choose: (value: string) => void, effort: string, change: (value: string) => void) {
+    return <div><span>{word(name)}</span>
+      <ModelSelect allowedPresets={models} triggerLabel={word(name)} model={preset || leader} fallback={null}
+        open={picker === name} onOpenChange={(open) => setPicker(open && !busy ? name : "")}
+        onChoose={(choice) => { if ("preset" in choice) choose(choice.preset); }}
+        thinking={!!effort} effort={effort} onChooseEffort={(level) => change(level === "off" ? "" : level)} />
+    </div>;
+  }
   const ready = !!data && models.includes(leader) && (!worker || models.includes(worker)) && (!reviewer || models.includes(reviewer));
   const canSend = ready && consent;
   function request(question: string): ResearchStart {
-    return { action: "start", question, consent, profile, worker_preset: worker, reviewer_preset: reviewer };
+    return { action: "start", question, consent, profile, worker_preset: worker, reviewer_preset: reviewer,
+      leader_effort: leaderEffort, worker_effort: workerEffort ?? leaderEffort, reviewer_effort: reviewerEffort ?? leaderEffort };
   }
 
   const bar = enabled && <div className="research-bar" role="group" aria-label={word("title")}>
@@ -87,8 +102,8 @@ export function useResearchMode(session: string, model: string, choices: Choices
       <button type="button" className="iconbtn small" aria-label={t("common.close")} disabled={busy} onClick={() => toggle(false)}><Icon name="close" size={15} /></button>
     </div>
     {data && <div className="research-controls">
-      <div><span>{word("searchRole")}</span><Select label={word("collector")} value={worker} options={options} disabled={busy} onChange={setWorker} /></div>
-      <div><span>{word("checkRole")}</span><Select label={word("reviewer")} value={reviewer} options={options} disabled={busy} onChange={setReviewer} /></div>
+      {role("searchRole", worker, setWorker, workerEffort ?? leaderEffort, setWorkerEffort)}
+      {role("checkRole", reviewer, setReviewer, reviewerEffort ?? leaderEffort, setReviewerEffort)}
       <div><span>{word("time")}</span><Select label={word("duration")} value={profile} disabled={busy} onChange={setProfile}
         options={Object.entries(data.presets).map(([id, limit]) => ({ id, label: limit.seconds / 60 + " " + word("minutes"), hint: word(id) }))} /></div>
     </div>}

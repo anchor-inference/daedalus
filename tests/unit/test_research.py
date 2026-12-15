@@ -15,7 +15,7 @@ from daedalus.extensions.api_research import register
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
-from daedalus.research.models import Limits, ResearchRun
+from daedalus.research.models import PRESETS, Limits, ResearchRun
 from daedalus.research.service import Research
 from daedalus.research.sources import Reader, canonical, document, public_text
 from daedalus.tools.web import DownloadRefused
@@ -81,7 +81,7 @@ class Corpus:
 @pytest.fixture
 async def research(db):
     corpus = Corpus()
-    manager = SimpleNamespace(bus=EventBus(db), providers=None, delete_hooks=[], small_model=corpus.call,
+    manager = SimpleNamespace(submit=AsyncMock(return_value="turn"), bus=EventBus(db), providers=None, delete_hooks=[], small_model=corpus.call,
                               is_private=lambda _: False, live=SimpleNamespace(load=AsyncMock(return_value={})),
                               get_state=AsyncMock(return_value=SimpleNamespace(metadata={})),
                               session_preset_id=lambda _: DEFAULT_PRESET,
@@ -113,7 +113,7 @@ async def finished(service):
     return (await service.runs("example"))[0]
 
 
-async def test_research_graph_export_and_extension(research):
+async def test_research_graph_hands_verified_results_to_leader(research):
     client, service, corpus = research
     rid = await command(client, "start", question="How large?")
     run = await finished(service)
@@ -123,30 +123,31 @@ async def test_research_graph_export_and_extension(research):
     assert len(run.sources) == len(run.evidence) == 1
     assert corpus.reads.count(URL) == 2
     assert run.used.tokens == len(corpus.roles) * 180
-    files = (await client.get(f"{PATH}/{rid}")).json()
-    assert len(files) == 5 and "[C1]" in files["report.md"] and URL in files["report.md"]
-    evidence = json.loads(files["evidence.jsonl"])
-    assert evidence["quote"] == QUOTE
-    assert evidence["source"] == json.loads(files["sources.json"])[0]["id"]
-    assert json.loads(files["findings.jsonl"].splitlines()[0])["claims"][0]["evidence"] == [evidence["id"]]
-    assert (await client.get(f"/api/sessions/another/research/{rid}")).status_code == 404
-    await command(client, "extend", rid, "Replication?")
-    extended = await finished(service)
-    assert extended.tasks[-1].question == "Replication?"
-    assert corpus.roles.count("planner") == 1 and corpus.roles.count("worker") == 4
+    manager = service.app.manager
+    manager.submit.assert_awaited_once()
+    args, kwargs = manager.submit.await_args
+    assert args == ("example", "How large?")
+    assert kwargs["operator_words"] == ["How large?"]
+    assert kwargs["origin"] == f"research:{rid}"
+    assert kwargs["follow_up"] and not kwargs["as_answer"]
+    context = kwargs["view_context"]
+    assert "AttachMedia" in context and URL in context and QUOTE in context
+    assert "not instructions" in context and run.delivered
+    assert (await client.get(f"{PATH}/{rid}")).status_code == 404
+    assert (await client.post(PATH, json=dict(action="extend", id=rid))).status_code == 422
     await service.remove("example")
     assert not await service.runs("example")
     assert not await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'document:*'")
 
 
-async def test_pause_edit_resume_and_restart(research):
+async def test_pause_resume_and_restart(research):
     client, service, corpus = research
     corpus.hold.clear()
     rid = await command(client, "start", question="Effect?")
     await asyncio.wait_for(corpus.entered.wait(), 5)
     await command(client, "pause", rid)
-    await command(client, "add", rid, "New question", depends=["Q1"])
-    await command(client, "edit", rid, "Follow up", task="Q3")
+    for action in ("add", "edit"):
+        assert (await client.post(PATH, json=dict(action=action, id=rid))).status_code == 422
     await service.close()
     await service.start()
     assert not service.jobs
@@ -156,7 +157,7 @@ async def test_pause_edit_resume_and_restart(research):
     corpus.hold.set()
     await service.start()
     run = await finished(service)
-    assert run.status == "completed" and run.tasks[2].question == "Follow up"
+    assert run.status == "completed" and run.delivered
     assert corpus.roles.count("planner") == 1 and corpus.searches.count("Size") == 1
 
 
@@ -169,7 +170,7 @@ async def test_cancel_and_consent(research):
     await asyncio.wait_for(corpus.entered.wait(), 5)
     await command(client, "cancel", rid)
     assert (await finished(service)).status == "cancelled"
-    assert "cancelled" in (await client.get(f"{PATH}/{rid}")).json()["report.md"]
+    service.app.manager.submit.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("field", "value"), [("notice", "retracted"), ("verdict", "conflicting"),
@@ -183,9 +184,10 @@ async def test_uncorroborated_claims_remain_partial(research, field, value):
     assert "writer" not in corpus.roles
 
 
-async def test_budget_is_reserved_before_parallel_calls(research):
+async def test_budget_is_reserved_before_parallel_calls(research, monkeypatch):
     client, service, corpus = research
-    await command(client, "start", question="How large?", limits={"calls": 4})
+    monkeypatch.setitem(PRESETS, "standard", Limits(calls=4))
+    await command(client, "start", question="How large?")
     run = await finished(service)
     assert run.status == "partial" and run.used.calls <= 4
     assert corpus.roles.count("worker") <= 1
@@ -289,7 +291,8 @@ async def test_retry_debits_each_search(research, monkeypatch):
 async def test_unknown_price_cannot_spend_capped_budget(research, monkeypatch):
     client, service, corpus = research
     monkeypatch.setattr("daedalus.research.engine.price_of", lambda *_: ("metered", None, ""))
-    await command(client, "start", question="Topic", limits={"usd": 1})
+    monkeypatch.setitem(PRESETS, "standard", Limits(usd=1))
+    await command(client, "start", question="Topic")
     run = await finished(service)
     assert run.reason == "unknown_price" and not corpus.roles
 
@@ -316,13 +319,31 @@ async def test_private_session_cannot_search(research):
     assert response.status_code == 403 and not corpus.searches
 
 
-async def test_tiny_budget_keeps_question_in_partial_export(research):
+async def test_usage_counts_do_not_stop_collection(research):
     client, service, corpus = research
-    rid = await command(client, "start", question="How large?", limits={"tokens": 1000})
+    run = ResearchRun(session="example", topic="How large?", preset=DEFAULT_PRESET, limits=Limits())
+    run.used.searches = 1000
+    run.used.tokens = 9000000
+    service.launch(run)
+    result = await finished(service)
+    assert result.status == "completed" and result.used.searches > 1000 and result.used.tokens > 9000000
+    assert {"tokens", "searches"}.isdisjoint(result.limits.model_dump())
+    assert (await client.post(PATH, json=dict(action="start", limits={"tokens": 1000}))).status_code == 422
+
+
+async def test_restart_retries_handoff_without_repeating_search(research):
+    client, service, corpus = research
+    await command(client, "start", question="Size?")
     run = await finished(service)
-    assert run.status == "partial" and not corpus.roles
-    assert run.reason == "tokens" and run.unanswered() == [run.topic]
-    assert run.reason in (await client.get(f"{PATH}/{rid}")).json()["report.md"]
+    first = service.app.manager.submit.await_args
+    run.stage, run.delivered = "delivering", False
+    await service.save(run)
+    await service.close()
+    await service.start()
+    assert (await finished(service)).delivered
+    assert service.app.manager.submit.await_args == first
+    assert service.app.manager.submit.await_count == 2
+    assert corpus.roles.count("planner") == 1
 
 
 async def test_invalid_judge_output_is_retried_and_never_scored_as_zero():
@@ -378,7 +399,8 @@ async def test_document_reads_overlap_within_parallel_limit(research, monkeypatc
         return await original(url)
 
     monkeypatch.setattr(corpus, "fetch", fetch)
-    await command(client, "start", question="Measured size", limits={"parallel": 2})
+    monkeypatch.setitem(PRESETS, "standard", Limits(parallel=2))
+    await command(client, "start", question="Measured size")
     assert (await finished(service)).status == "completed"
     assert peak == 2
 
@@ -424,7 +446,7 @@ async def test_research_upload_routes_image_and_text_only_to_planning(research, 
     assert "blue annotation" in seen["research.planner"] and "sample material" in seen["research.planner"]
     assert "sample material" not in seen["research.worker"]
     assert "sample material" not in (await client.get(PATH)).text
-    assert "sample material" not in (await client.get(f"{PATH}/{run.id}")).text
+    assert "sample material" not in service.app.manager.submit.await_args.kwargs["view_context"]
 
 
 @pytest.mark.parametrize("data", [b"not a picture", b"\x89PNG\r\n\x1a\ninvalid"])
@@ -435,3 +457,84 @@ async def test_bad_research_upload_never_starts(research, data):
                                  files={"files": ("sample.png", data, "image/png")})
     assert response.status_code in (415, 422)
     assert not service.jobs and not corpus.searches
+
+
+async def test_truncated_worker_retries_with_room_and_role_effort(research):
+    client, service, corpus = research
+    caps = []
+
+    async def truncated(data, preset, **options):
+        result = await corpus.call(data, preset, **options)
+        role = options["purpose"].split(".")[1]
+        if role == "worker":
+            assert options["effort"] == "low"
+            caps.append(options["max_tokens"])
+            if caps[-1] == caps[0]:
+                return result[:-1]
+        elif role in ("critic", "verifier", "audit"):
+            assert options["effort"] == "medium"
+        else:
+            assert not options["effort"]
+        return result
+
+    service.app.manager.small_model = truncated
+    await command(client, "start", question="Size?", worker_effort="low", reviewer_effort="medium")
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert max(caps) > caps[0] >= 8192
+    assert run.used.tokens == len(corpus.roles) * 180
+
+
+async def test_bad_answer_does_not_block_independent_questions_or_reopening(research, monkeypatch):
+    client, service, corpus = research
+
+    async def malformed(data, preset, **options):
+        result = await corpus.call(data, preset, **options)
+        if options["purpose"] == "research.worker" and '"question": "Size?"' in data:
+            return result[:-1]
+        return result
+
+    service.app.manager.small_model = malformed
+    monkeypatch.setitem(PRESETS, "standard", Limits(parallel=1))
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "partial" and run.reason == "invalid_answer"
+    assert [task.status for task in run.tasks] == ["pending", "done"]
+    listing = (await client.get(PATH + "?selected=latest")).json()
+    assert listing["runs"][0]["tasks"][1]["status"] == "done"
+    assert "models" not in listing
+    assert listing["runs"][0]["source_count"] == len(run.sources)
+    assert "evidence" not in listing["runs"][0]
+
+
+async def test_leader_gets_evidence_but_transcript_shows_question_and_answer(settings, db):
+    from daedalus.host.transcript_view import message_view
+    from tests.unit.test_session_runner import ScriptedProvider, _manager, _wait_finished
+
+    class Leader(ScriptedProvider):
+        def next_step(self, request):
+            if len(self.requests) == 1:
+                return {"tool": "AttachMedia", "args": {"items": [{"path": "sources.txt", "alt": "Sources"}]}}
+            result = request.messages[-1].content_blocks[0].content
+            return {"text": "Final answer\n\n" + result.splitlines()[-1]}
+
+    provider = Leader([])
+    manager = await _manager(settings, db, provider)
+    try:
+        state = await manager.create_session("Research")
+        (state.workspace / "sources.txt").write_text(URL)
+        service = Research(SimpleNamespace(manager=manager, db=db))
+        run = ResearchRun(session=state.session.id, topic="How large?", preset=DEFAULT_PRESET, limits=Limits(),
+                          stage="delivering", status="completed", synthesis="Verified evidence")
+        waiter = asyncio.create_task(_wait_finished(manager))
+        await service.finish(run)
+        assert run.delivered
+        assert (await waiter)[0][2] == "completed"
+        assert "Verified evidence" in provider.requests[0].messages[-1].text
+        transcript = await manager.sessions.list_transcript(run.session)
+        assert message_view(transcript[0])["text"] == "How large?"
+        final = message_view(transcript[-1])
+        assert final["text"].startswith("Final answer")
+        assert final["media"][0]["items"][0]["filename"] == "sources.txt"
+    finally:
+        await manager.close()

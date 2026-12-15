@@ -5,13 +5,13 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from daedalus.config import TaskEffort
+
 
 class Limits(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    model_config = ConfigDict(allow_inf_nan=False)
 
     seconds: int = Field(900, ge=5, le=86400)
-    tokens: int = Field(120000, ge=1000, le=5000000)
-    searches: int = Field(12, ge=1, le=500)
     calls: int = Field(30, ge=1, le=1000)
     parallel: int = Field(3, ge=1, le=12)
     depth: int = Field(3, ge=1, le=10)
@@ -20,8 +20,8 @@ class Limits(BaseModel):
 
 PRESETS = {
     "standard": Limits(),
-    "deep": Limits(seconds=3600, tokens=500000, searches=50, calls=120, parallel=5, depth=5),
-    "exhaustive": Limits(seconds=14400, tokens=2000000, searches=200, calls=500, parallel=8, depth=8),
+    "deep": Limits(seconds=3600, calls=120, parallel=5, depth=5),
+    "exhaustive": Limits(seconds=14400, calls=500, parallel=8, depth=8),
 }
 
 
@@ -100,6 +100,9 @@ class ResearchRun(BaseModel):
     preset: str
     vision_preset: str = ""
     worker_preset: str = ""
+    leader_effort: TaskEffort = ""
+    worker_effort: TaskEffort = ""
+    reviewer_effort: TaskEffort = ""
     reviewer_preset: str = ""
     limits: Limits
     used: Usage = Usage()
@@ -116,15 +119,16 @@ class ResearchRun(BaseModel):
     synthesis: str = ""
     stale: int = 0
     covered: bool = False
+    delivered: bool = False
 
-    def model_for(self, role: str) -> str:
+    def model_for(self, role: str) -> tuple[str, TaskEffort]:
         if role == "visual":
-            return self.vision_preset
+            return self.vision_preset, ""
         if role == "worker":
-            return self.worker_preset or self.preset
+            return self.worker_preset or self.preset, self.worker_effort
         if role in ("critic", "verifier", "audit"):
-            return self.reviewer_preset or self.preset
-        return self.preset
+            return self.reviewer_preset or self.preset, self.reviewer_effort
+        return self.preset, self.leader_effort
 
     def add(self, question: str, depends: list[str]) -> bool:
         question = " ".join(question.split())[:600]

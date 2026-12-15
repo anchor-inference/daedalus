@@ -76,7 +76,7 @@ async def compare(runner: BenchRunner, path: Path, only: list[str] | None):
             continue
         if not name.replace("-", "").isalnum():
             raise ValueError("Invalid benchmark id")
-        baseline = await runner.run_task(Task(id=name, prompt=question + "\nUse web search and cite your sources. Finish within 12 searches or 30 model calls.", timeout_minutes=15))
+        baseline = await runner.run_task(Task(id=name, prompt=question + "\nUse web search and cite your sources. Finish within 30 model calls.", timeout_minutes=15))
         trajectory = runner.out_dir / "trajectories" / f"{name}.json"
         steps = json.loads(trajectory.read_text())["steps"] if trajectory.exists() else []
         calls = [" ".join(str(c["arguments"].get("query", "")).casefold().split())

@@ -5,9 +5,9 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from daedalus.config import TaskEffort
 from daedalus.extensions import api_research_files
-from daedalus.research.artifacts import artifacts
-from daedalus.research.models import PRESETS, Limits, ResearchRun
+from daedalus.research.models import PRESETS, ResearchRun
 from daedalus.research.service import Research, allowed, reset_workers
 from daedalus.research.sources import public_text
 
@@ -15,16 +15,16 @@ from daedalus.research.sources import public_text
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["start", "pause", "resume", "cancel", "extend", "add", "edit"]
+    action: Literal["start", "pause", "resume", "cancel"]
     id: str = Field("", max_length=32)
-    task: str = Field("", max_length=8)
     question: str = Field("", max_length=600)
-    depends: list[str] = Field(default_factory=list, max_length=100)
     worker_preset: str = Field("", max_length=256)
+    leader_effort: TaskEffort = ""
+    worker_effort: TaskEffort = ""
+    reviewer_effort: TaskEffort = ""
     reviewer_preset: str = Field("", max_length=256)
     consent: bool = False
     profile: Literal["standard", "deep", "exhaustive"] = "standard"
-    limits: Limits | None = None
 
 
 def register(api: FastAPI, app: Any, auth: Any, service: Research):
@@ -55,6 +55,20 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 " json_extract(value,'$.status') AS status FROM kv WHERE key GLOB 'research:*' AND json_valid(value)"
                 " AND json_extract(value,'$.session') = ? ORDER BY rowid DESC", (session_id,),
             )
+            if selected == "latest":
+                if not rows:
+                    return {"runs": []}
+                rid = next((row["id"] for row in rows if row["status"] == "running"), rows[0]["id"])
+                latest = await find(session_id, rid)
+                # Progress refreshes must not retransmit every quote, page title and old report.
+                progress = latest.model_dump(include={
+                    "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True,
+                    "limits": {"seconds"}, "used": {"seconds"}, "tasks": {"__all__": {"question", "status"}},
+                })
+                progress["source_count"] = len(latest.sources)
+                if not latest.delivered and latest.stage == "finished":
+                    progress["synthesis"] = latest.synthesis
+                return {"runs": [progress]}
             runs = [await find(session_id, row["id"]) if row["id"] == selected else dict(row) for row in rows]
         choices = {}
         if selected == "":
@@ -67,10 +81,6 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
             r.model_dump(exclude={"aliases": True, "queries": True, "sources": {"__all__": {"links", "pages"}}})
             if isinstance(r, ResearchRun) else r for r in runs
         ]}
-
-    @api.get(path + "/{rid}")
-    async def export(session_id: str, rid: str, _: None = Depends(owner)):
-        return artifacts(await find(session_id, rid))
 
     @api.post(path)
     async def control(session_id: str, body: Command, _: None = Depends(owner)):
@@ -89,10 +99,10 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
 
     async def apply(session_id: str, body: Command, texts: list[str] | None = None, images: list[bytes] | None = None):
         action = body.action
-        if action in ("start", "add", "edit", "extend") and (not body.consent or not public_text(body.question)):
+        if action == "start" and (not body.consent or not public_text(body.question)):
             raise HTTPException(422, "Public topic and explicit consent required")
         async with service.lock:
-            if action in ("start", "resume", "extend") and any(r.status == "running" for r in await service.runs(session_id)):
+            if action in ("start", "resume") and any(r.status == "running" or r.stage == "delivering" for r in await service.runs(session_id)):
                 raise HTTPException(409, "Research already running")
             if action == "start":
                 preset = app.manager.session_preset_id(await app.manager.live.load(session_id))
@@ -107,48 +117,30 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     if vision not in models or not app.config.presets[vision].images:
                         raise HTTPException(422, "Choose an allowed image model in vision settings")
                 run = ResearchRun(vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
+                                  leader_effort=body.leader_effort, worker_effort=body.worker_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
-                                  limits=body.limits or PRESETS[body.profile])
+                                  limits=PRESETS[body.profile])
                 if texts or images:
                     refs = await api_research_files.store(app.manager, images or [])
                     await app.db.kv_set(f"document:{run.id}:inputs", {"texts": texts, "images": refs})
             else:
                 run = await find(session_id, body.id)
-                valid = {"pause": ("running",), "cancel": ("running", "paused"), "resume": ("paused", "partial"),
-                         "extend": ("completed", "partial", "cancelled"), "add": ("paused",), "edit": ("paused",)}
-                if run.status not in valid[action]:
+                valid = {"pause": ("running",), "cancel": ("running", "paused"), "resume": ("paused", "partial")}
+                if run.status not in valid[action] or run.stage == "delivering":
                     raise HTTPException(409)
-                if action in ("pause", "cancel"):
+                if action == "resume":
+                    run.status = "running"
+                    run.reason = ""
+                    run.delivered = False
+                else:
                     await service.stop(run.id)
                     run = await find(session_id, run.id)
-                    if run.status not in valid[action]:
+                    if run.status not in valid[action] or run.stage == "delivering":
                         raise HTTPException(409)
                     reset_workers(run)
                     run.status = "paused" if action == "pause" else "cancelled"
                     if action == "cancel":
                         run.reason = run.status
-                if action == "edit":
-                    target = next((t for t in run.tasks if t.id == body.task), None)
-                    if not target or target.status != "pending" or target.rounds:
-                        raise HTTPException(409, "Only unstarted questions can be replaced")
-                    if any(t.question.casefold() == body.question.strip().casefold() for t in run.tasks):
-                        raise HTTPException(422, "Duplicate question")
-                    target.question = target.query = body.question.strip()
-                    target.candidates = []
-                    target.provider = "web"
-                if action in ("extend", "add"):
-                    if body.limits:
-                        run.limits = body.limits
-                    if not run.add(body.question, body.depends):
-                        raise HTTPException(422, "Invalid or duplicate question")
-                    run.tasks[-1].query = body.question
-                    run.covered, run.stale, run.synthesis = False, 0, ""
-                if action in ("resume", "extend"):
-                    if body.limits:
-                        run.limits = body.limits
-                    if run.status != "paused":
-                        run.reason = ""
-                    run.status = "running"
             await service.save(run)
             if run.status == "running":
                 service.launch(run)

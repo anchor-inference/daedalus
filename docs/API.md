@@ -726,9 +726,11 @@ In a chat, select **+ → Deep research** or type `/research` followed by an opt
 The controls above the composer default to Deep (60 minutes). Choose the two helper models and
 time there. Use the usual composer for the question, dictation and file edits. Confirm public
 search and press Send. The chat model stays in the composer.
-The chat model plans and writes. Search workers and reviewers each default to that model and can
-use different allowed presets. Expand the progress row or visit **Subagents → Deep research** to
-inspect progress and download files. Choose a session preset allowed for subagents. Enter a public question and explicitly allow searches derived from it. The host sends
+The chat model plans the work. Search workers and reviewers default to the chat model and
+reasoning effort. Choose another allowed preset or reasoning level for either role in the
+usual model picker. The conversation shows progress and the active question. The session
+leader receives verified claims and links, writes the final answer in the conversation and
+can attach material it creates with AttachMedia. The host sends
 the topic, selected passages and earlier findings to that model. Helpers receive no chat history,
 workspace tools, browser cookies or MCP servers. The configured web search can use its usual
 fallbacks. GitHub, OpenAlex, Semantic Scholar, Crossref, arXiv and PubMed have direct search
@@ -757,24 +759,13 @@ POST returns the run ID. To start, send this body.
 {"action":"start","question":"Which approaches reduce urban heat in dry climates?","profile":"standard","consent":true}
 ```
 
-Profiles are `standard`, `deep` and `exhaustive`. To customize, copy the chosen profile into
-`limits` and change `seconds`, `tokens`, `calls`, `searches`, `parallel`, `depth` or `usd`.
-These are cumulative limits across continuations. An omitted field in a custom object uses
-the standard default. A search counts one logical query including backend fallbacks. A retry
-counts again. Token and dollar reservations precede model calls. Interrupted calls may retain
-the entire reservation. A dollar limit requires known model pricing and excludes search fees.
+Profiles are `standard`, `deep` and `exhaustive`. The host tracks tokens and searches for
+accounting. Neither counter stops the run. Time and model calls remain bounded. Pass the
+reasoning levels in `leader_effort`, `worker_effort` and `reviewer_effort`. Use
+`?selected=latest` to load progress on reopening the chat.
 
-Send `{"action":"pause","id":"…"}` to pause. While paused, use `add` with a new `question`
-and optional `depends` array of existing question IDs, or `edit` with a pending `task` ID and
-replacement question. Both require `consent:true`. Use `resume` to continue or `cancel` to stop.
-Use `extend` with a new public question and consent on a finished run. Raise exhausted limits
-when continuing. The host recovers running work at startup. Deleting the chat removes its research.
-
-GET `/api/sessions/{id}/research/{run_id}` returns a JSON object mapping the five download names
-to file contents. Follow a report claim ID into `findings.jsonl`, its evidence IDs into
-`evidence.jsonl`, and the source ID into `sources.json`. Offsets are zero-based, end-exclusive
-character positions in normalized text with whitespace collapsed. PDF evidence includes a page
-number. `research_plan.json` records dependencies and usage.
+Send `{"action":"pause","id":"…"}` to pause. Use `resume` to continue or `cancel` to stop.
+The host recovers running work at startup. Deleting the chat removes its research.
 
 ### Paired evaluation
 

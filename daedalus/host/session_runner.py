@@ -5581,7 +5581,8 @@ class SessionManager:
             model=model,
             messages=[*lead, Message(role=MessageRole.user, content_blocks=[TextBlock(text=prompt)],
                                      metadata=_image_refs_metadata(image_refs or []))],
-            max_tokens=task_effort.helper_tokens(max_tokens, effort),
+            max_tokens=task_effort.helper_tokens(max_tokens, effort, self.config.presets[preset].max_output_tokens
+                                                 if exact and preset in self.config.presets else 0),
             temperature=temperature,
             # Off by default, and said as ``thinking_off``: on the Claude routes "not enabled" still thinks,
             # and a helper's small output budget went on thinking until the answer came back empty.

@@ -10,7 +10,6 @@ import { contextTone } from "./detailsmodel";
 import { useEvent, useStreamUp } from "./events";
 import { absDate, clock, duration, relTime, relTimeLong, shortModel } from "./format";
 import { plural, t } from "./i18n";
-import { Research } from "./research";
 import { Icon, type IconName } from "./icons";
 import { REASONING_EFFORTS } from "./models";
 import { pathFor, sessionPath } from "./router";
@@ -301,7 +300,6 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
   if (children.length === 0) {
     return (
       <div className="subagents">
-        <Research key={leaderId} session={leaderId} />
         <div className="subagents-empty">
           <span className="subagents-empty-mark" aria-hidden="true"><Icon name="spawn" size={20} /></span>
           <b>{t("subagents.empty.title")}</b>
@@ -316,7 +314,6 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
   const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} asks={asks?.[child.session_id] ?? 0} onAsks={onAsks} />;
   return (
     <div className="subagents">
-      <Research key={leaderId} session={leaderId} />
       <div className="subagents-summary" data-subagents-summary>
         <span className="subagents-tally" data-tally="working" data-none={summary.running ? undefined : ""}><i aria-hidden="true" />{t("subagents.sum.running", { n: summary.running })}</span>
         <span className="subagents-tally" data-tally="done" data-none={summary.done ? undefined : ""}><i aria-hidden="true" />{t("subagents.sum.done", { n: summary.done })}</span>

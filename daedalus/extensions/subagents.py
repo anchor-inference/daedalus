@@ -352,7 +352,8 @@ class Subagents:
         return list((await self.allowance(leader_id)).presets)
 
     async def isolated(self, leader_id: str, preset: str, role: str, instructions: str, data: str,
-                       max_tokens: int, on_usage: Callable[[Any], None], image_refs: list[tuple[str, str]] | None = None) -> str:
+                       max_tokens: int, on_usage: Callable[[Any], None], image_refs: list[tuple[str, str]] | None = None,
+                       *, effort: str = "") -> str:
         """Run one bounded role without workspace, transcript, MCP or tool access.
 
         An ordinary child inherits project access. External documents can contain instructions,
@@ -369,7 +370,7 @@ class Subagents:
         try:
             return await manager.small_model(
                 data, preset, purpose=f"research.{role}", session_id=leader_id, instructions=instructions,
-                max_tokens=max_tokens, exact=True, on_usage=on_usage, image_refs=image_refs,
+                max_tokens=max_tokens, exact=True, on_usage=on_usage, image_refs=image_refs, effort=effort,
             )
         finally:
             self._isolated[leader_id] -= 1

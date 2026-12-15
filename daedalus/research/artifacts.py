@@ -1,6 +1,5 @@
-"""Render every export from the same checkpoint, including interrupted runs."""
+"""Evidence for the offline comparison judge, including interrupted runs."""
 
-import json
 import re
 
 from .models import ResearchRun
@@ -34,13 +33,3 @@ def report(run: ResearchRun) -> str:
     for s in run.sources.values():
         lines.append(f"- [{s.id}](<{s.url}>) {literal(s.title)} · {s.verification} · Crossref {s.registry} · {s.notice}")
     return "\n\n".join(lines) + "\n"
-
-
-def artifacts(run: ResearchRun) -> dict[str, str]:
-    return {
-        "report.md": report(run),
-        "sources.json": json.dumps([s.model_dump() for s in run.sources.values()], ensure_ascii=False, indent=2),
-        "evidence.jsonl": "".join(e.model_dump_json() + "\n" for e in run.evidence.values()),
-        "findings.jsonl": "".join(f.model_dump_json() + "\n" for f in run.findings),
-        "research_plan.json": run.model_dump_json(exclude={"aliases", "queries", "sources", "findings", "evidence", "synthesis"}, indent=2),
-    }

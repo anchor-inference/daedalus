@@ -1299,7 +1299,7 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
     if (rel.startswith("/api/notes/") or (rel.startswith("/api/sessions/") and "/notes" in rel)) and fulfil_shared(route):
         return None
     # A session's helper models: the shared host's answer, the choice it was given, for reads and writes.
-    if rel.startswith("/api/sessions/") and rel.endswith("/subagent-models") and fulfil_shared(route):
+    if rel.startswith("/api/sessions/") and rel.endswith(("/subagent-models", "/research")) and fulfil_shared(route):
         return None
     # Its quick agent's models, and the quick agents a running call looks for its helper among.
     if rel.startswith("/api/sessions/") and rel.endswith(("/quick-models", "/quick-agents")) and fulfil_shared(route):

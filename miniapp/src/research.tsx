@@ -1,214 +1,114 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { useEvent } from "./events";
+import { Icon } from "./icons";
 import { t } from "./i18n";
 import { errorText } from "./ui";
-import { Select } from "./ui/primitives/select";
-import { Button } from "./ui/primitives";
 import "./research.css";
 
-type Limits = Record<string, number | null>;
 type Run = {
-  worker_preset?: string; reviewer_preset?: string; id: string; topic: string; status: string; stage: string; reason: string; preset: string;
-  limits: Limits; used: { seconds: number; calls: number; tokens: number; searches: number; usd: number; estimated?: boolean; unpriced?: boolean };
-  tasks: { id: string; question: string; depends: string[]; status: string; rounds: number; provider: string; query: string }[];
-  sources: Record<string, { id: string; title: string; url: string; verification: string; notice: string; published: string; full_text: string }>;
-  evidence: Record<string, { source: string; quote: string; page?: number; start: number; end: number }>;
-  findings: { task: string; summary: string; claims: { id: string; text: string; verdict: string; reason: string; evidence: string[] }[] }[];
-  gaps: string[];
+  id: string; topic: string; status: string; stage: string; reason: string;
+  delivered?: boolean; synthesis?: string; limits: { seconds: number }; used: { seconds: number };
+  tasks: { question: string; status: string }[];
+  source_count: number;
 };
-type Listing = { labels?: Record<string, string>; models?: string[]; leader?: string; presets: Record<string, Limits>; runs: Run[] };
 
-const word = (id: string) => t(`research.${id}`);
+const word = (key: string) => t(`research.${key}`);
 
-function download(name: string, body: string) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+function clock(seconds: number) {
+  const whole = Math.floor(seconds);
+  const parts = [Math.floor(whole / 60) % 60, whole % 60];
+  if (whole >= 3600) parts.unshift(Math.floor(whole / 3600));
+  return parts.map((value) => String(value).padStart(2, "0")).join(":");
 }
 
-export function Research({ session, selected }: { session: string; selected?: string }) {
-  const [worker, setWorker] = useState("");
-  const [reviewer, setReviewer] = useState("");
+export function Research({ session, selected, onStatus }: {
+  session: string; selected?: string; onStatus: (status: string) => void;
+}) {
   const path = "/api/sessions/" + session + "/research";
-  const [open, setOpen] = useState(false);
-  const [listing, setListing] = useState<Listing>();
-  const [id, setId] = useState(selected ?? "");
-  const [parent, setParent] = useState("");
-  const [task, setTask] = useState("");
-  const [question, setQuestion] = useState("");
-  const [consent, setConsent] = useState(false);
-  const [profile, setProfile] = useState("deep");
-  const [custom, setCustom] = useState<Limits>();
-  const [files, setFiles] = useState<Record<string, string>>();
+  const [run, setRun] = useState<Run>();
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const run = listing?.runs.find((r) => r.id === id && r.tasks);
-  const limits = custom ?? run?.limits ?? listing?.presets[profile] ?? listing?.presets.standard;
-  const models = (listing?.models ?? []).map((name) => ({ id: name, label: listing?.labels?.[name] || name, hint: listing?.labels?.[name] ? name : undefined }));
-  const leader = listing?.leader ?? "";
-  const unavailable = !!listing?.models && !listing.models.includes(leader);
   const running = run?.status === "running";
   const paused = run?.status === "paused";
-  const active = listing?.runs.some((r) => r.status === "running");
+  const delivering = run?.stage === "delivering";
 
   useEvent(["research.changed"], (event) => {
-    if (open && event.session_id === session && (!id || id === event.payload.run_id)) setRefresh((n) => n + 1);
-  }, [open, session, id]);
+    if (event.session_id === session) setRefresh((n) => n + 1);
+  }, [session]);
   useEffect(() => {
-    if (!open && !selected) return;
     let current = true;
-    const load = () => api.get<Listing>(path + "?selected=" + encodeURIComponent(id)).then((data) => {
-      if (!current) return;
-      setListing(data);
-    }).catch((e) => { if (current) setError(errorText(e)); });
+    let timer: number | undefined;
+    async function load() {
+      try {
+        const data = await api.get<{ runs: Run[] }>(path + "?selected=latest");
+        if (!current) return;
+        const latest = data.runs?.[0];
+        setLoadError("");
+        setRun(latest);
+        onStatus(latest?.delivered ? "" : latest?.status ?? "");
+        if (latest?.status !== "running" && latest?.stage !== "delivering") return;
+      } catch (e) {
+        if (!current || (e instanceof ApiError && e.status === 403)) return;
+        setLoadError(errorText(e));
+      }
+      timer = window.setTimeout(load, 5000);
+    }
     void load();
-    const timer = window.setInterval(load, active ? 5000 : 30000);
-    return () => { current = false; clearInterval(timer); };
-  }, [open, path, refresh, active, id]);
-
-  function select(value: string) {
-    setId(value);
-    setCustom(undefined);
-    setFiles(undefined);
-    setQuestion("");
-    setTask("");
-    setParent("");
-    setConsent(false);
-    setError("");
-  }
+    return () => { current = false; clearTimeout(timer); };
+  }, [path, selected, refresh, onStatus]);
 
   async function act(action: string) {
     setBusy(true);
     setError("");
     try {
-      if (action === "view") {
-        setFiles(await api.get<Record<string, string>>(path + "/" + id));
-      } else {
-        const answer = await api.post<{ id: string }>(path, { action, id, task, question, consent, profile, limits, worker_preset: worker, reviewer_preset: reviewer, depends: parent ? [parent] : [] });
-        select(answer.id);
-        setRefresh((n) => n + 1);
-      }
+      await api.post(path, { action, id: run?.id });
+      setRefresh((n) => n + 1);
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  const button = (action: string, disabled = false) => (
-    <button type="button" disabled={busy || disabled} onClick={() => void act(action)}>{word(action)}</button>
-  );
-  const content = <>
-    {error && <p role="alert">{error}</p>}
-    {listing && <div className="research-body">
-      <Select disabled={busy} label={word("title")} value={id} onChange={select} size="md" options={[
-        { id: "", label: word("new") },
-        ...listing.runs.map((r) => ({ id: r.id, label: word(r.status) + " · " + r.topic })),
-      ]} />
-      {run && <>
-        <strong>{run.topic}</strong>
-        <div role="status">{word(run.status)} · {word(run.stage)} · {run.preset}</div>
-        {run.worker_preset && <small>{word("collector")} · {run.worker_preset}</small>}
-        {run.reviewer_preset && <small>{word("reviewer")} · {run.reviewer_preset}</small>}
-        {run.reason && <div>{Object.hasOwn(run.limits, run.reason) && word("limitsReached") + " · "}{word(run.reason)}</div>}
-        {running && <div>{word("workers")} · {run.tasks.filter((item) => item.status === "running").map((item) => item.id).join(", ") || "—"}</div>}
-        <div className="research-actions">
-          {running && button("pause")}
-          {(paused || run.status === "partial") && button("resume", active)}
-          {(paused || running) && button("cancel")}
-          {button("view")}
+
+  // Once accepted, the normal transcript owns both the question and the leader's answer.
+  if (!run || run.delivered) return loadError ? <p role="alert">{loadError}</p> : null;
+  const done = run.tasks.filter((item) => item.status === "done").length;
+  const current = running && run.tasks.find((item) => item.status === "running");
+  const stage = delivering ? "delivering" : running ? run.stage : run.status;
+  const action = (id: string, icon: "pause" | "play" | "stop") =>
+    <button type="button" className="iconbtn" disabled={busy} title={word(id)} aria-label={word(id)} onClick={() => void act(id)}>
+      <Icon name={icon} size={16} />
+    </button>;
+
+  return <article className="research-turn">
+    <div className="msg-wrap"><div className="msg user"><div className="msg-text">{run.topic}</div></div></div>
+    <section className="research" data-status={run.status} aria-label={word("title")}>
+      <header>
+        <span className="research-symbol"><Icon name={running ? "search" : paused ? "pause" : "book"} size={19} /></span>
+        <div>
+          <small>{word("title")}</small>
+          <strong role="status">{word(stage)}</strong>
         </div>
-        <details open><summary>{word("budget")}{run.used.estimated && " ≈"}</summary>
-          {(["seconds", "tokens", "calls", "searches", "usd"] as const).map((k) =>
-            <div className="research-meter" key={k}>
-              <span>{word(k)}</span>
-              {run.limits[k] != null && <progress value={run.used[k]} max={run.limits[k] ?? 1} />}
-              <span>{k === "usd" && run.used.unpriced ? word("unpriced") : Number(run.used[k].toFixed(k === "usd" ? 5 : 0))} / {run.limits[k] ?? "—"}</span>
-            </div>)}
-        </details>
-        <details open><summary>{word("plan")} · {run.tasks.filter((item) => item.status === "done").length}/{run.tasks.length}</summary>
-        {run.tasks.map((task) => <div key={task.id} className="research-task" data-status={task.status}>
-          <b>{task.id} · {word(task.status)}</b> {task.depends.length > 0 && " ← " + task.depends.join(", ")}
-          <div>{task.question}</div>
-          {task.query && <small>{task.provider} · {task.query}</small>}
-        </div>)}
-        </details>
-        {run.gaps.map((gap, index) => <div key={index}>? {gap}</div>)}
-        <details><summary>{word("sources")} · {Object.keys(run.sources).length} · {word("verified")} {Object.values(run.sources).filter((s) => s.verification === "matched").length}</summary>
-          {Object.values(run.sources).map((s) => <p key={s.id}>
-            <a href={s.url} target="_blank" rel="noreferrer">{s.title || s.url}</a><br />
-            {s.published} · {word(s.verification)} · {word(s.full_text)}
-            {s.notice !== "unknown" && <strong> · {word(s.notice)}</strong>}
-          </p>)}
-        </details>
-        <details><summary>{word("findings")} · {run.findings.length}</summary>
-          {run.findings.map((f, i) => <div key={i}><p>{f.task} · {word("interim")} · {f.summary}</p>
-            {f.claims.map((c) => <details key={c.id}>
-              <summary>{c.id} · {word(c.verdict)} · {c.text}</summary>
-              <div>{c.reason}</div>
-              {c.evidence.map((key) => {
-                const quote = run.evidence[key];
-                const src = run.sources[quote.source];
-                return <blockquote key={key}>{quote.quote}<br />
-                  <a href={src.url + (quote.page ? "#page=" + quote.page : "")} target="_blank" rel="noreferrer">
-                    {src.title || src.id} · {quote.page ? word("page") + " " + quote.page : quote.start + "–" + quote.end}
-                  </a>
-                </blockquote>;
-              })}
-            </details>)}
-          </div>)}
-        </details>
-        {files && <>
-          <div className="research-actions">{Object.entries(files).map(([name, body]) =>
-            <button key={name} onClick={() => download(name, body)}>{name}</button>)}</div>
-          <pre>{files["report.md"]}</pre>
-        </>}
-      </>}
-      {(!id || run) && !running && limits && <>
-        {paused && <Select label={word("edit")} value={task} options={[
-          { id: "", label: word("add") },
-          ...run.tasks.filter((item) => item.status === "pending" && !item.rounds).map((item) => ({ id: item.id, label: item.id + " · " + item.question })),
-        ]} onChange={(key) => {
-          setTask(key);
-          setQuestion(run.tasks.find((item) => item.id === key)?.question ?? "");
-          setConsent(false);
-        }} />}
-        {run && !task && <Select label={word("after")} value={parent} options={[
-          { id: "", label: word("independent") },
-          ...run.tasks.map((item) => ({ id: item.id, label: word("after") + " " + item.id + " · " + item.question })),
-        ]} onChange={setParent} />}
-        <textarea aria-label={word(run ? "another" : "topic")} value={question} maxLength={600} placeholder={word(run ? "another" : "topic")} onChange={(e) => setQuestion(e.target.value)} />
-        {!run && <>
-          <div className="research-time" role="group" aria-label={word("duration")}>
-            {Object.entries(listing.presets).map(([p, budget]) =>
-              <button type="button" key={p} aria-pressed={profile === p} onClick={() => { setProfile(p); setCustom(undefined); }}>
-                <strong>{word(p)}</strong><span>{Number(budget.seconds) / 60} {word("minutes")}</span>
-              </button>)}
-          </div>
-          {unavailable ? <p role="alert">{word("modelBlocked")}</p> : models.length > 0 && <>
-            <div className="research-choice"><span>{word("collector")}</span>
-              <Select size="md" label={word("collector")} options={models} value={worker || leader} onChange={setWorker} /></div>
-            <div className="research-choice"><span>{word("reviewer")}</span>
-              <Select size="md" label={word("reviewer")} options={models} value={reviewer || leader} onChange={setReviewer} /></div>
-            <small>{word("leader")} · {listing.labels?.[leader] || leader}</small>
-          </>}
-        </>}
-        <details><summary>{word(run ? "limits" : "advanced")}</summary>
-          {Object.entries(limits).map(([k, v]) => <label key={k}>{word(k)}
-            <input type="number" min={0} step={k === "usd" ? "any" : 1} value={v ?? ""}
-              onChange={(e) => setCustom({ ...limits, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
-          </label>)}
-        </details>
-        <label><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />{word("consent")}</label>
-        <Button variant="primary" disabled={busy || !question.trim() || !consent || (!paused && active) || (!run && unavailable)}
-          onClick={() => void act(!run ? "start" : paused ? (task ? "edit" : "add") : "extend")}>
-          {word(!run ? "start" : paused ? (task ? "edit" : "add") : "extend")}
-        </Button>
-      </>}
-    </div>}
-  </>;
-  return <details className="research" onToggle={(e) => setOpen(e.currentTarget.open)}>
-    <summary>{word("title")}{selected && run ? " · " + word(run.status === "running" ? run.stage : run.status) : active && " · " + word("running")}</summary>
-    {content}
-  </details>;
+        {!delivering && <div className="research-actions">
+          {running && action("pause", "pause")}
+          {(paused || run.status === "partial") && action("resume", "play")}
+          {(paused || running) && action("cancel", "stop")}
+        </div>}
+      </header>
+      {current && <div className="research-current">{current.question}</div>}
+      {run.reason && !running && !delivering && run.reason !== run.status && run.reason !== "coverage" &&
+        <div className="research-current">{word(run.reason)}</div>}
+      {(error || loadError) && <p role="alert">{error || loadError}</p>}
+      <div className="research-track" role="progressbar" aria-label={word("questions")}
+        aria-valuemin={0} aria-valuemax={run.tasks.length || 1} aria-valuenow={run.tasks.length ? done : undefined}>
+        <span style={{ width: (run.tasks.length ? 100 * done / run.tasks.length : 0) + "%" }} />
+      </div>
+      <footer>
+        <span><Icon name="checkcircle" size={15} />{word("questions")} <b>{done}/{run.tasks.length || "—"}</b></span>
+        <span><Icon name="globe" size={15} />{word("sources")} <b>{run.source_count}</b></span>
+        <span><Icon name="clock" size={15} />{clock(run.used.seconds)} / {clock(run.limits.seconds)}</span>
+      </footer>
+    </section>
+    {!running && !delivering && run.synthesis && <div className="research-answer">{run.synthesis}</div>}
+  </article>;
 }

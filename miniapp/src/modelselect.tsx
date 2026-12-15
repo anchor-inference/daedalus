@@ -110,6 +110,8 @@ export type ModelSelectProps = {
   /** How many letters of the model's name the chip shows before it cuts. A chat's composer shares its
    *  row with more and keeps 22; the start page gives the model a row of its own. */
   labelMax?: number;
+  allowedPresets?: string[];
+  triggerLabel?: string;
 };
 
 /** Whether a preset is the one the session is set to: by its label, or by its provider/model pair. */
@@ -118,7 +120,7 @@ function isCurrent(id: string, p: Preset, model: string): boolean {
   return model === id || model === p.label || model === p.model || model === `${p.provider}/${p.model}`;
 }
 
-export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, effort, thinking, onChooseEffort, account, anchor = null, labelMax = 22 }: ModelSelectProps) {
+export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, effort, thinking, onChooseEffort, account, anchor = null, labelMax = 22, allowedPresets, triggerLabel }: ModelSelectProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [settingsCat, setCat] = useState<Catalogue | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -126,9 +128,13 @@ export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, eff
   // status command, and the list of every other model must not wait on that. They join when they arrive.
   const native = useNativeStatus() ?? null;
   const cat = useMemo(() => {
-    if (!settingsCat || !native) return settingsCat;
-    return { ...settingsCat, ...withNative(settingsCat.presets, settingsCat.providers, native), native };
-  }, [settingsCat, native]);
+    if (!settingsCat) return null;
+    const catalogue = native ? { ...settingsCat, ...withNative(settingsCat.presets, settingsCat.providers, native), native } : settingsCat;
+    if (!allowedPresets) return catalogue;
+    const presets = Object.fromEntries(Object.entries(catalogue.presets).filter(([id]) => allowedPresets.includes(id)));
+    // A role can only use an explicit allowed preset. The global default may be outside that set.
+    return { ...catalogue, presets, globalId: "" };
+  }, [settingsCat, native, allowedPresets]);
   useEffect(() => {
     if (!open) return;
     let gone = false;
@@ -188,7 +194,7 @@ export function ModelSelect({ model, fallback, open, onOpenChange, onChoose, eff
   }
   return (
     <>
-      <button ref={trigger} type="button" className={`model-select ${fallback ? "attn" : ""} ${ownOpen ? "on" : ""}`} onClick={() => onOpenChange(!ownOpen)} title={title} aria-label={t("session.model.for")} aria-haspopup="dialog" aria-expanded={ownOpen}>
+      <button ref={trigger} type="button" className={`model-select ${fallback ? "attn" : ""} ${ownOpen ? "on" : ""}`} onClick={() => onOpenChange(!ownOpen)} title={title} aria-label={triggerLabel ?? t("session.model.for")} aria-haspopup="dialog" aria-expanded={ownOpen}>
         {fallback && <span className="model-dot" aria-hidden />}
         {/* The effort is its own span so a long model name is what gives way: in one span the
             ellipsis ate the effort first and the chip read "DeepSeek Flash · l…". */}

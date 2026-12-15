@@ -12,6 +12,7 @@ import httpx
 
 from daedalus.host.helper_models import price_of
 from daedalus.host.summary_calls import all_or_nothing
+from daedalus.host.task_effort import helper_tokens
 from daedalus.security.redact import redact
 from daedalus.security.untrusted import fenced
 from daedalus.tools.web import DownloadRefused
@@ -100,20 +101,23 @@ class Engine:
                        "Use the topic's language. " + ROLES[role])
         raw = json.dumps(dict(topic=r.topic, providers=list(self.reader.providers), **data), ensure_ascii=False)
         prompt = fenced(raw, kind="research", origin="external", source="documents", quoted_by="host")
-        output = 2400 if role == "writer" else 1300
+        output = 16384 if role == "writer" else 8192
         pending = sum(c.verdict == "unchecked" for c in r.claims())
         reserve = {"audit": 0, "writer": 1, "verifier": 2}.get(role, 2 + (pending + 5) // 6 + int(role != "critic"))
         # Reserve before yielding to a sibling. Lost responses keep the reservation after a crash.
-        bound = len((instruction + prompt).encode()) + output + 256 + 5000 * len(images or [])
-        preset = r.model_for(role)
+        preset, effort = r.model_for(role)
+        overhead = len((instruction + prompt).encode()) + 256 + 5000 * len(images or [])
+        model = self.app.config.presets.get(preset)
+        ceiling = model.max_output_tokens if model else 0
         _, rate, _ = price_of(self.app.config, self.app.manager.providers, preset)
         if rate is None and limits.usd is not None:
             raise Stop("unknown_price")
         for attempt in range(3):
+            if ceiling:
+                output = min(output, ceiling)
+            bound = overhead + helper_tokens(output, effort, ceiling)
             if used.calls + reserve >= limits.calls:
                 raise Stop("calls")
-            if used.tokens + bound + reserve * 6000 > limits.tokens:
-                raise Stop("tokens")
             cost = bound * (rate or 0) / 1e6
             if limits.usd is not None and used.usd + cost + reserve * 6000 * (rate or 0) / 1e6 > limits.usd:
                 raise Stop("usd")
@@ -122,7 +126,7 @@ class Engine:
             used.usd += cost
             await self.save()
 
-            def settle(usage, cost=cost):
+            def settle(usage, cost=cost, bound=bound):
                 actual = usage.input_tokens + usage.output_tokens + usage.cache_read_tokens + (usage.cache_creation_input_tokens or 0)
                 if actual:
                     used.tokens += actual - bound
@@ -137,16 +141,23 @@ class Engine:
 
             try:
                 answer = await self.app.extensions["subagents"].isolated(
-                    r.session, preset, role, instruction, prompt, output, settle, images,
+                    r.session, preset, role, instruction, prompt, output, settle, images, effort=effort,
                 )
-                result = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
-                if isinstance(result, dict):
-                    return result
             except Exception:
                 used.estimated = True
                 if attempt == 2:
                     raise Stop(f"{role}_failed") from None
                 await asyncio.sleep(2**attempt)
+                continue
+            try:
+                result = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
+            except ValueError:
+                # Identical retries cut off the same JSON three times. Reserve a longer
+                # answer on the next attempt, still bounded by the preset and run.
+                output *= 2
+                continue
+            if isinstance(result, dict):
+                return result
         raise Stop("invalid_answer")
 
     async def search(self, task: ResearchTask) -> list[str]:
@@ -160,8 +171,6 @@ class Engine:
                 r.used.duplicates_avoided += 1
                 return r.queries[key]
             for attempt in range(3):
-                if r.used.searches >= r.limits.searches:
-                    raise Stop("searches")
                 r.used.searches += 1
                 await self.save()
                 await self.reader.pace()
@@ -224,7 +233,7 @@ class Engine:
 
     def propose(self, result: dict):
         r = self.run
-        for entry in items(result, "tasks")[:min(12, r.limits.searches)]:
+        for entry in items(result, "tasks")[:12]:
             if not isinstance(entry, dict):
                 continue
             parents = [clean(x) for x in items(entry, "depends")]
@@ -264,7 +273,6 @@ class Engine:
                 if len(docs) >= 3:
                     break
             result = await self.ask("worker", question=task.question, query=task.query, documents=docs, links=links,
-                                    searches_left=r.limits.searches - r.used.searches,
                                     prior=[f.summary for f in r.findings if f.task in [*task.depends, task.id]][-6:])
             claims = []
             for entry in items(result, "claims")[:6]:
@@ -290,8 +298,7 @@ class Engine:
             task.candidates = [follow] if follow in links and follow not in r.aliases else []
             task.query = clean(result.get("query"), 250)
             self.provider(task, result)
-            remaining = sum(t.status == "pending" for t in r.tasks)
-            if not task.candidates and (not task.query or r.limits.searches - r.used.searches <= remaining
+            if not task.candidates and (not task.query
                                         or task.provider + ":" + task.query.casefold() in r.queries):
                 break
             await self.save()
@@ -328,18 +335,26 @@ class Engine:
             if not r.tasks:
                 r.add(r.topic, [])
                 r.tasks[0].query = r.topic
+        # A malformed answer used to discard the rest of the queue. Leave that question
+        # pending for resume, but let independent questions finish in this run.
+        deferred = set()
         while True:
             done = {t.id for t in r.tasks if t.status == "done"}
-            ready = [t for t in r.tasks if t.status == "pending" and done.issuperset(t.depends)]
+            ready = [t for t in r.tasks if t.status == "pending" and t.id not in deferred and done.issuperset(t.depends)]
             if ready:
                 r.stage = "collecting"
                 before = len(r.evidence)
                 width = min(r.limits.parallel, self.app.config.subagents.max_active)
                 outcomes = await all_or_nothing(self.attempt(t) for t in ready[:width])
-                if any(outcomes):
-                    return next(reason for reason in outcomes if reason)
+                for task, reason in zip(ready[:width], outcomes, strict=True):
+                    if reason == "invalid_answer":
+                        deferred.add(task.id)
+                    elif reason:
+                        return reason
                 r.stale = r.stale + 1 if len(r.evidence) == before else 0
                 continue
+            if deferred:
+                return "invalid_answer"
             # A superficially complete outline can collapse when its citations are checked.
             # Let the critic see the verdicts while there is still time to change the graph.
             await self.verify()
@@ -348,13 +363,11 @@ class Engine:
             findings = [(f.task, f.summary, [(c.text, c.verdict, c.reason, c.origin) for c in f.claims[:3]])
                         for f in r.findings[-24:]]
             result = await self.ask("critic", questions=questions, findings=findings,
-                                    searches_left=r.limits.searches - r.used.searches, next_id=f"Q{len(r.tasks)+1}")
+                                    next_id=f"Q{len(r.tasks)+1}")
             r.gaps = [clean(g) for g in items(result, "gaps") if clean(g)][:30]
             if result.get("covered") is True and not r.unanswered() and not items(result, "tasks"):
                 r.covered = True
                 return "coverage"
-            if r.used.searches >= r.limits.searches:
-                return "searches"
             if r.stale >= 2:
                 return "diminishing_returns"
             before = len(r.tasks)

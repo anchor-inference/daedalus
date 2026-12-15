@@ -416,7 +416,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     else field.current?.focus();
   }, [phone, agent]);
 
-  const mode = useResearchMode("", model.leader, model.settings && researchChoices(model.settings, model.leader), !!files.length, busy);
+  const mode = useResearchMode("", model.leader, model.settings && researchChoices(model.settings, model.leader), !!files.length, busy, model.shownEffort.thinking ? model.shownEffort.effort : "");
   const canResearch = !agent && kind === "chat" && !secret;
   const researching = canResearch && mode.enabled;
   useEffect(() => { if (!canResearch) mode.toggle(false); }, [canResearch]);

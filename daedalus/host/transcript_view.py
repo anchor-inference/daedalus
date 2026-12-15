@@ -136,6 +136,9 @@ def message_view(message: Message) -> dict[str, Any]:
         body = str(guest.get("said") or body)
     else:
         guest = None
+    if message.role is MessageRole.user and isinstance(origin, str) and origin.startswith("research:"):
+        # Evidence is model context. Only the original question belongs in the chat bubble.
+        body = "\n\n".join(message.metadata.get(OPERATOR_WORDS_METADATA_KEY) or [])
     headline = ""
     if message.role is MessageRole.assistant:
         body, headline = split_headline(body)

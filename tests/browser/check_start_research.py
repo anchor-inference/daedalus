@@ -38,7 +38,7 @@ def check(page, lang):
                 return request.fulfill(json={"id": S2})
             if path.endswith("/research/upload"):
                 runs.append(dict(id="trial", status="running", stage="planning", topic=body["question"],
-                                 preset="lead", tasks=[], findings=[], gaps=[], sources={}, limits={"seconds": 3600},
+                                 preset="lead", tasks=[], findings=[], gaps=[], source_count=0, limits={"seconds": 3600},
                                  used=dict(seconds=1, calls=0, tokens=0, searches=0, usd=0)))
                 return request.fulfill(json={"id": "trial"})
         if path.endswith("/research"):
@@ -70,8 +70,8 @@ def check(page, lang):
     start.locator('[data-action="send"]').click()
     expect(field).to_contain_text("Public libraries")
     expect(start.locator('[data-action="send"]')).to_be_disabled()
-    bar.get_by_role("combobox").first.click()
-    page.get_by_role("option", name="Reader").click()
+    bar.locator(".model-select").first.click()
+    page.locator('.model-row[data-preset="reader"]').click()
     bar.locator("input[type=checkbox]").check()
     start.locator("button.plus").click()
     with page.expect_file_chooser() as chooser:
@@ -84,11 +84,11 @@ def check(page, lang):
     assert calls == []
     assert bar.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     start.locator('[data-action="send"]').click()
-    expect(page.locator(".composer .research > summary")).to_be_visible()
+    expect(page.locator(".timeline .research header")).to_be_visible()
     assert [path for path, _ in calls] == ["/api/sessions", f"/api/sessions/{S2}/research/upload"], calls
     assert calls[0][1]["preset"] == "lead" and calls[0][1]["title"] == "Public libraries"
     assert calls[1][1] == dict(action="start", consent=True, question="Public libraries", profile="deep",
-                               worker_preset="reader", reviewer_preset="")
+                               worker_preset="reader", reviewer_preset="", leader_effort="", worker_effort="", reviewer_effort="")
 
 
 if __name__ == "__main__":

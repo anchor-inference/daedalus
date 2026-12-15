@@ -7,6 +7,7 @@ import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } fr
 import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, plainPreview, shortDateTime, stamp, waitingWords } from "../format";
 import { useMinute } from "../minute";
 import { HostMark } from "../runon";
+import { Research } from "../research";
 import { takeResearch } from "../researchstart";
 import { PrivateBadge, isPrivate } from "../privatechat";
 import { isProject } from "../grouping";
@@ -333,8 +334,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
     showSide("coach");
   };
+  const [researchStatus, setResearchStatus] = useState("");
   const [research, setResearch] = useState<{ session: string; run: string } | null>(null);
   useEffect(() => {
+    setResearchStatus("");
     const arriving = takeResearch(id);
     if (arriving) setResearch(arriving);
   }, [id]);
@@ -1216,6 +1219,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
   // A history short enough to have arrived whole has no page before it: it is never asked for one,
   // and the line that says a page is on its way is not in its way.
+  const canResearch = !(bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of);
   const pageable = older !== "done" && (detail?.messages.length ?? 0) >= OLDER_PAGE;
 
   // The windowed list says when the oldest turn it holds is on screen. Held in a ref so the list
@@ -2109,6 +2113,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     : status === "running" ? { tone: "live", word: t("status.running"), since: detail?.run_started_at }
     : status === "waiting" || (questionsShown && waiting > 0) ? { tone: "attn", word: t("status.waiting"), since: status === "waiting" ? detail?.run_started_at : null }
     : status === "failed" ? { tone: "bad", word: t("status.failed") }
+    : canResearch && researchStatus ? { tone: researchStatus === "running" ? "live" : researchStatus === "partial" ? "attn" : "idle",
+        word: t("research.title") + " · " + t(`research.${researchStatus}`) }
     : { tone: "idle", word: waitingLine || t(detail?.messages.length ? "panel.ov.idle" : "panel.ov.fresh") };
   const overviewMeta = detail ? <>
     {orchestrating ? <span>{shortModel(detail.fallback?.to ?? detail.model, 32)}</span>
@@ -2348,7 +2354,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                   composer read as one that had not loaded. A screen around the chat that has its own opening words
                   (the Archivist's) hands them in as emptyState and they stand in its place: two empty states stacked
                   pushed the composer off a phone's screen. */}
-              {detail && !detail.imported && turns.length === 0 && !busy && !sendingMessages.length && (emptyState ?? (
+              {detail && !(canResearch && researchStatus) && !detail.imported && turns.length === 0 && !busy && !sendingMessages.length && (emptyState ?? (
                 <div className="chat-empty" role="status">
                   <Icon name="chat" size={20} />
                   <b>{t("session.empty")}</b>
@@ -2397,6 +2403,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                 </RunSpeeds.Provider>
                 </AwaitingCall.Provider>
               </SessionContext.Provider>
+              {canResearch && <Research onStatus={setResearchStatus} key={id} session={id} selected={research?.session === id ? research.run : undefined} />}
               {flow}
               {/* The agent waiting in its browser is said in the conversation too, with Open, so the
                   request is not only a chip in the bar. */}
@@ -2477,9 +2484,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             translationDefault={detail?.translation ? detail.translation.default ?? (detail.translation.explicit ? undefined : detail.translation.agent) : undefined}
             onAgentLang={bare || visit ? undefined : chooseAgentLang}
             onCoach={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : openCoach}
-            onResearch={bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of
+            onResearch={!canResearch
               ? undefined : (run) => setResearch({ session: id, run })}
-            researchRun={research?.session === id ? research.run : undefined}
             onBtw={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => openBtw(question)}
             place={{ project: detail?.project?.name, workspace: detail?.workspace_name || detail?.workspace, system: !!(detail?.project?.system || detail?.project?.settings.system) }}
             targetProject={detail?.project?.id}

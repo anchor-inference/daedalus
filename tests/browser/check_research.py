@@ -1,38 +1,39 @@
-"""Research is opt-in, even after an earlier run. Reports remain downloadable on a phone."""
+"""The chat recovers research on reload and the composer only prepares a request."""
 
 import os
 
 from api_stub import DEFAULT_APP
 from playwright.sync_api import expect, sync_playwright
-from screenshots import S2, stub
+from screenshots import S2, SETTINGS, stub
 
 
 def check(page, lang):
-    limits = dict(seconds=900, calls=30, searches=12, tokens=120000, usd=None, parallel=3, depth=3)
+    limits = dict(seconds=900, calls=30, usd=None, parallel=3, depth=3)
     runs = []
 
     def respond(route):
         if route.request.method == "POST":
             body = route.request.post_data_json
             assert body["consent"] and body["action"] == "start"
+            assert body["worker_effort"] == "medium" and body["worker_preset"] == "reader"
             runs.append(dict(id="example", topic=body["question"], preset="example", limits=limits,
                              used=dict(seconds=5, tokens=300, calls=4, searches=1, usd=0),
-                             status="completed", reason="coverage", stage="finished", tasks=[], gaps=[], findings=[], sources={}))
+                             status="running", reason="", stage="collecting", tasks=[dict(status="running", question="Public libraries")], source_count=0))
             route.fulfill(json={"id": "example"})
-        elif route.request.url.endswith("/example"):
-            route.fulfill(json={"report.md": "Result [C1]"})
         else:
             route.fulfill(json={"presets": {"standard": limits, "deep": dict(limits, seconds=3600),
                                             "exhaustive": dict(limits, seconds=14400)},
                                 "models": ["example", "reader"], "leader": "example", "runs": runs})
 
     page.route("**/api/**", stub)
+    presets = {key: dict(provider="example", model=key, label=key) for key in ("reader", "example", "blocked")}
+    page.route("**/api/settings", lambda route: route.fulfill(json={**SETTINGS, "presets": presets}))
     page.route("**/research**", respond)
     page.goto(f"{os.environ.get('APP_URL', DEFAULT_APP)}/agents/{S2}?token=t&lang={lang}")
     page.locator(".composer button.plus").first.click()
     page.locator('[data-action="research"]').click()
     bar = page.locator(".composer .research-bar")
-    expect(bar.get_by_role("combobox")).to_have_count(3)
+    expect(bar.get_by_role("combobox")).to_have_count(1)
     expect(bar).to_contain_text("60")
     assert bar.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     bar.locator(".research-heading button").click()
@@ -41,29 +42,24 @@ def check(page, lang):
     editor.fill("/research Public libraries")
     page.locator(".composer .roundbtn.primary").first.click()
     expect(editor).to_contain_text("Public libraries")
-    bar.get_by_role("combobox").first.click()
-    page.get_by_role("option", name="reader").click()
+    bar.locator(".model-select").first.click()
+    page.locator(".model-picker .model-effort-seg [role=radio]").nth(2).click()
+    expect(page.locator('.model-row[data-preset="blocked"]')).to_have_count(0)
+    page.locator('.model-row[data-preset="reader"]').click()
     expect(bar).to_contain_text("reader")
     assert not runs
     bar.locator("input[type=checkbox]").check()
     page.locator(".composer .roundbtn.primary").first.click()
-    expect(page.locator(".composer .research > summary")).to_be_visible()
+    expect(page.locator(".timeline .research header")).to_be_visible()
     assert len(runs) == 1 and runs[0]["topic"] == "Public libraries"
-    runs.clear()
     page.goto(f"{os.environ.get('APP_URL', DEFAULT_APP)}/agents/{S2}?token=t&lang={lang}&panel=subagents")
-    panel = page.locator(".research")
-    panel.locator("summary").first.click()
-    panel.locator("textarea").fill("Public libraries")
-    start = panel.get_by_text("Начать исследование" if lang == "ru" else "Start research", exact=True)
-    expect(start).to_be_disabled()
-    panel.locator("input[type=checkbox]").check()
-    start.click()
-    panel.get_by_text("Отчёт и файлы" if lang == "ru" else "Report and downloads", exact=True).click()
-    expect(panel.locator("pre")).to_contain_text("Result [C1]")
-    expect(panel.locator("input[type=checkbox]")).not_to_be_checked()
-    with page.expect_download() as event:
-        panel.get_by_text("report.md", exact=True).click()
-    assert event.value.suggested_filename == "report.md"
+    panel = page.locator(".timeline .research")
+    expect(panel).to_be_visible()
+    expect(page.locator(".composer .research, .subagents .research, .chat-empty")).to_have_count(0)
+    page.goto(f"{os.environ.get('APP_URL', DEFAULT_APP)}/agents/{S2}?token=t&lang={lang}")
+    expect(panel.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "0")
+    expect(panel.locator("textarea, input, details")).to_have_count(0)
+    expect(panel.get_by_role("button")).to_have_count(2)
     assert panel.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
 
 
