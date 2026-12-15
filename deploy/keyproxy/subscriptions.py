@@ -540,7 +540,8 @@ def chat_to_responses(
         # 0.167 sends the default explicitly; a request of its shape without the member is a
         # combination the CLI does not produce.
         out["tool_choice"] = "auto"
-    out["parallel_tool_calls"] = True
+    # codex_headers selects Responses Lite, which rejects parallel calls even without tools.
+    out["parallel_tool_calls"] = False
     effort = body.get("reasoning_effort")
     if effort:
         out["reasoning"] = {"effort": str(effort), "context": "all_turns"}

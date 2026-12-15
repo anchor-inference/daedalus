@@ -91,7 +91,7 @@ def test_the_responses_body_asks_for_encrypted_reasoning_and_carries_the_cache_k
     out = subs.chat_to_responses({"model": "gpt-6-sol", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "high", "prompt_cache_key": "sess-1234"})
     assert out["include"] == ["reasoning.encrypted_content"] and out["store"] is False
     assert out["prompt_cache_key"] == "sess-1234"
-    assert out["reasoning"] == {"effort": "high", "summary": "auto"}
+    assert out["reasoning"] == {"effort": "high", "context": "all_turns"}
 
 
 async def test_a_finished_reasoning_item_reaches_the_chat_stream_whole() -> None:
@@ -154,7 +154,8 @@ async def test_an_endpoint_that_does_not_replay_reasoning_keeps_none() -> None:
     assert deltas[-1].reasoning_items is None
 
 
-async def test_the_proxy_sends_the_session_header_and_retries_once_without_refused_reasoning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6-sol"])
+async def test_the_proxy_sends_the_session_header_and_retries_once_without_refused_reasoning(model: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen: list[httpx.Request] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
@@ -176,7 +177,8 @@ async def test_the_proxy_sends_the_session_header_and_retries_once_without_refus
     await app["client"].aclose()
     app["client"] = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     detail = {"type": "reasoning.encrypted", "format": subs.REASONING_FORMAT, "data": ENCRYPTED, "summary": SUMMARY}
-    body = {"model": "gpt-6-sol", "prompt_cache_key": "sess-1234", "messages": [
+    body = {"model": model, "prompt_cache_key": "sess-1234", "parallel_tool_calls": True,
+            "tools": [{"type": "function", "function": {"name": "Read"}}], "messages": [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "earlier", "reasoning_details": [detail]},
         {"role": "user", "content": "again"},
@@ -185,6 +187,11 @@ async def test_the_proxy_sends_the_session_header_and_retries_once_without_refus
         reply = await (await client.post("/codex/v1/chat/completions", json=body)).json()
     assert reply["choices"][0]["message"]["content"] == "OK"
     assert len(seen) == 2
+    for request in seen:
+        assert request.headers["x-openai-internal-codex-responses-lite"] == "true"
+        sent = json.loads(request.content)
+        assert sent["model"] == model and sent["tools"][0]["name"] == "Read"
+        assert sent["parallel_tool_calls"] is False
     assert all(r.headers["session-id"] == r.headers["thread-id"] == "sess-1234" and "session_id" not in r.headers for r in seen)
     assert [i["type"] for i in json.loads(seen[0].content)["input"]] == ["message", "reasoning", "message", "message"]
     assert [i["type"] for i in json.loads(seen[1].content)["input"]] == ["message", "message", "message"]

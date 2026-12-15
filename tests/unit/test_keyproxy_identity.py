@@ -143,6 +143,7 @@ def test_the_codex_envelope_carries_the_modern_headers_and_metadata() -> None:
     assert headers["session-id"] == headers["thread-id"] == "session-1"
     assert json.loads(headers["x-codex-turn-metadata"])["turn_id"] == "turn-1"
     body = subs.chat_to_responses({"model": "gpt-6.1-sol", "reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]}, identity=identity, turn_metadata=metadata, verbosity=True)
+    assert body["parallel_tool_calls"] is False
     assert body["reasoning"] == {"effort": "high", "context": "all_turns"}
     assert body["client_metadata"]["session_id"] == "session-1" and body["text"] == {"verbosity": "low"}
 
