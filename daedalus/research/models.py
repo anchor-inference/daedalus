@@ -1,0 +1,140 @@
+"""Durable research state. Document bodies live separately so a checkpoint never copies the corpus."""
+
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Limits(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    seconds: int = Field(900, ge=5, le=86400)
+    tokens: int = Field(120000, ge=1000, le=5000000)
+    searches: int = Field(12, ge=1, le=500)
+    calls: int = Field(30, ge=1, le=1000)
+    parallel: int = Field(3, ge=1, le=12)
+    depth: int = Field(3, ge=1, le=10)
+    usd: float | None = Field(None, gt=0, le=10000)
+
+
+PRESETS = {
+    "standard": Limits(),
+    "deep": Limits(seconds=3600, tokens=500000, searches=50, calls=120, parallel=5, depth=5),
+    "exhaustive": Limits(seconds=14400, tokens=2000000, searches=200, calls=500, parallel=8, depth=8),
+}
+
+
+class Usage(BaseModel):
+    seconds: float = 0
+    tokens: int = 0
+    searches: int = 0
+    calls: int = 0
+    usd: float = 0
+    estimated: bool = False
+    unpriced: bool = False
+    duplicates_avoided: int = 0
+
+
+class ResearchTask(BaseModel):
+    id: str
+    question: str
+    depends: list[str] = []
+    depth: int = 1
+    status: str = "pending"
+    query: str = ""
+    provider: str = "web"
+    candidates: list[str] = []
+    read: list[str] = []
+    rounds: int = 0
+    leads: list[str] = []
+
+
+class Source(BaseModel):
+    id: str
+    url: str
+    canonical_url: str
+    doi: str = ""
+    title: str
+    authors: list[str] = []
+    published: str = ""
+    retrieved: str
+    kind: str
+    full_text: str
+    digest: str
+    verification: str = "unchecked"
+    registry: str = "unknown"
+    notice: str = "unknown"
+    links: list[str] = []
+    pages: list[int] = []
+
+
+class Evidence(BaseModel):
+    id: str
+    source: str
+    start: int
+    end: int
+    quote: str
+    page: int | None = None
+
+
+class Claim(BaseModel):
+    id: str
+    text: str
+    evidence: list[str]
+    verdict: str = "unchecked"
+    reason: str = ""
+    origin: str = ""
+
+
+class Finding(BaseModel):
+    task: str
+    summary: str
+    claims: list[Claim]
+
+
+class ResearchRun(BaseModel):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    session: str
+    topic: str
+    preset: str
+    limits: Limits
+    used: Usage = Usage()
+    status: Literal["running", "paused", "cancelled", "partial", "completed"] = "running"
+    stage: str = "planning"
+    reason: str = ""
+    tasks: list[ResearchTask] = []
+    sources: dict[str, Source] = {}
+    aliases: dict[str, str] = {}
+    evidence: dict[str, Evidence] = {}
+    findings: list[Finding] = []
+    queries: dict[str, list[str]] = {}
+    gaps: list[str] = []
+    synthesis: str = ""
+    stale: int = 0
+    covered: bool = False
+
+    def add(self, question: str, depends: list[str]) -> bool:
+        question = " ".join(question.split())[:600]
+        depths = {t.id: t.depth for t in self.tasks}
+        if not question or any(t.question.casefold() == question.casefold() for t in self.tasks):
+            return False
+        # Only existing vertices can be parents, so a proposed cycle cannot enter the graph.
+        if not all(parent in depths for parent in depends):
+            return False
+        depth = 1 + max((depths[parent] for parent in depends), default=0)
+        if depth > self.limits.depth or len(self.tasks) >= 100:
+            if question not in self.gaps:
+                self.gaps.append(question)
+            return False
+        self.tasks.append(ResearchTask(id=f"Q{len(depths)+1}", question=question, depends=depends, depth=depth))
+        return True
+
+    def claims(self) -> list[Claim]:
+        return [c for f in self.findings for c in f.claims]
+
+    def unanswered(self) -> list[str]:
+        if not self.tasks:
+            return [self.topic]
+        supported = {f.task for f in self.findings if any(c.verdict == "supported" for c in f.claims)}
+        return list(dict.fromkeys([*self.gaps, *(t.question for t in self.tasks if t.id not in supported)]))

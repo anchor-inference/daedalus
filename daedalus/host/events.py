@@ -870,6 +870,12 @@ class GroupsChanged(TypedDict):
     project_id: NotRequired[str]
 
 
+class ResearchChanged(TypedDict):
+    run_id: str
+    stage: str
+    status: str
+
+
 class NotesChanged(TypedDict):
     scope: Literal["chat", "project"]
     scope_id: str
@@ -1011,6 +1017,7 @@ REGISTRY: dict[str, EventSpec] = {
     "groups.changed": EventSpec(GroupsChanged, persist=False),
     # Live only: an open panel reads its notes again, and one opened or reconnected later reads anyway.
     # Stored, an editor's autosave would write a row about every second of typing.
+    "research.changed": EventSpec(ResearchChanged, persist=False),
     "notes.changed": EventSpec(NotesChanged, persist=False),
     # Live only, for the same reason: an open view reads the artifact again, one opened later reads anyway.
     "artifact.changed": EventSpec(ArtifactChanged, persist=False),

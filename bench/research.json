@@ -1,0 +1,8 @@
+{
+  "name": "research",
+  "tasks": [
+    {"id":"urban-heat","prompt":"Compare green roofs and street trees for summer heat mitigation. Separate surface and air temperatures, assess study quality, water costs and transferability between climates.","rubric":["surface versus air","climate","water","methodology","counterevidence"]},
+    {"id":"archives","prompt":"Compare three approaches to long-term digital preservation of photographs. Discuss format migration, integrity checks, access and costs with primary guidance and failure cases.","rubric":["migration","integrity","access","cost","failure cases"]},
+    {"id":"transit","prompt":"Compare evidence for fare-free public transport in two cities. Distinguish ridership growth from replacement of car trips, sampling bias and changes in service.","rubric":["ridership","mode shift","bias","service changes","two cities"]}
+  ]
+}

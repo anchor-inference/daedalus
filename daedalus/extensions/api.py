@@ -132,6 +132,7 @@ from daedalus.extensions import (
     api_remote,
     api_remote_access,
     api_remote_relay,
+    api_research,
     api_resource_profiles,
     api_reveal,
     api_runtime,
@@ -1578,9 +1579,11 @@ def direct_usage_booking(manager: Any) -> Callable[[dict[str, Any]], Awaitable[d
 def build_app(app: Application, api_token: str) -> FastAPI:
     dependency_planner = DependencyPlanner(app)
     prompt_change_planner = PromptChangePlanner(app)
+    research = api_research.Research(app)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await research.start()
         calendar_stop = asyncio.Event()
         calendar_db = getattr(app, "db", None)
         calendar_task = asyncio.create_task(sync_loop(CalendarStore(calendar_db), calendar_stop, getattr(getattr(app, "settings", None), "secrets_dir", None))) if isinstance(calendar_db, Database) else None
@@ -1590,6 +1593,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             if calendar_task is not None:
                 calendar_stop.set()
                 await calendar_task
+            await research.close()
             await dependency_planner.close()
             await prompt_change_planner.close()
 
@@ -1900,6 +1904,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
     api_prompt_coach.register(api, app, auth)
     # A chat's side question (/btw): asked from the composer, answered in a window beside the chat.
     api_btw.register(api, app, auth)
+    api_research.register(api, app, auth, research)
     api_guest.register(api, app, auth)
     api_agent_talk.register(api, app, auth)
     api_contacts.register(api, app, auth)

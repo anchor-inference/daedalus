@@ -719,3 +719,62 @@ operator's own and answer sensitive pages too; nothing outside the mode reaches 
 
 Events on the stream: `atlas.drop.updated`, `atlas.node.changed`, `atlas.graph.changed`,
 `atlas.lint.ready`, `atlas.import.progress`, `atlas.telegram.login`.
+
+## Deep research
+
+Open **Subagents → Deep research** in an ordinary chat. Choose a session preset allowed for
+subagents. Enter a public question and explicitly allow searches derived from it. The host sends
+the topic, selected passages and earlier findings to that model. Helpers receive no chat history,
+workspace tools, browser cookies or MCP servers. The configured web search can use its usual
+fallbacks. GitHub, OpenAlex, Semantic Scholar, Crossref, arXiv and PubMed have direct search
+adapters. On repeated catalogue errors a worker can use domain-scoped web search. PubMed abstracts
+and GitHub repository READMEs come from their respective APIs. An abstract is labeled as such.
+The reader connects directly to public HTTP(S) sites, checks each redirect and accepts HTML
+and plain text up to two million bytes. It extracts the first 200 pages of PDFs up to 16 MB,
+with an isolated process and a two-million-character text limit. Images without a text layer
+and pages that require a browser cannot supply evidence.
+For a DOI in publication metadata the verifier also checks Crossref for identity and updates.
+A missing notice cannot establish that a work is current.
+
+Use the authenticated session route `/api/sessions/{id}/research`. GET lists the presets and
+saved runs. POST returns the run ID. To start, send this body.
+
+```json
+{"action":"start","question":"Which approaches reduce urban heat in dry climates?","profile":"standard","consent":true}
+```
+
+Profiles are `standard`, `deep` and `exhaustive`. To customize, copy the chosen profile into
+`limits` and change `seconds`, `tokens`, `calls`, `searches`, `parallel`, `depth` or `usd`.
+These are cumulative limits across continuations. An omitted field in a custom object uses
+the standard default. A search counts one logical query including backend fallbacks. A retry
+counts again. Token and dollar reservations precede model calls. Interrupted calls may retain
+the entire reservation. A dollar limit requires known model pricing and excludes search fees.
+
+Send `{"action":"pause","id":"…"}` to pause. While paused, use `add` with a new `question`
+and optional `depends` array of existing question IDs, or `edit` with a pending `task` ID and
+replacement question. Both require `consent:true`. Use `resume` to continue or `cancel` to stop.
+Use `extend` with a new public question and consent on a finished run. Raise exhausted limits
+when continuing. The host recovers running work at startup. Deleting the chat removes its research.
+
+GET `/api/sessions/{id}/research/{run_id}` returns a JSON object mapping the five download names
+to file contents. Follow a report claim ID into `findings.jsonl`, its evidence IDs into
+`evidence.jsonl`, and the source ID into `sources.json`. Offsets are zero-based, end-exclusive
+character positions in normalized text with whitespace collapsed. PDF evidence includes a page
+number. `research_plan.json` records dependencies and usage.
+
+### Paired evaluation
+
+Use a separate benchmark configuration and private output directory. Each trial spends model
+and public search budget. The web agent and research roles use the same selected preset.
+
+```sh
+daedalus-server --state-dir ./bench-state --workspaces-dir ./bench-work bench bench/research.json --research-compare --only urban-heat
+```
+
+The same command accepts the original encrypted BrowseComp CSV or LiveBrowseComp JSONL,
+with zero-based IDs such as `browsecomp-0` or `livebrowsecomp-0`. Keep trajectories private.
+Without `--only` the entire dataset runs. The comparison file contains model estimates of
+coverage, accuracy, citation precision and recall, source quality and depth. Judge costs are
+excluded. The baseline counts repeated search queries. Research counts repeated search attempts
+including retries and reports avoided duplicates separately in the run budget.
+Use the offline research tests for injected pages, interruptions and retries.

@@ -328,6 +328,7 @@ def run_started_at(state: Any) -> str | None:
 class Subagents:
     def __init__(self, app: Application) -> None:
         self.app = app
+        self._isolated: dict[str, int] = {}
         self._waited: set[str] = set()
         self._removals: set[asyncio.Task[None]] = set()
         self._removing: set[str] = set()
@@ -349,6 +350,31 @@ class Subagents:
 
     async def models(self, leader_id: str) -> list[str]:
         return list((await self.allowance(leader_id)).presets)
+
+    async def isolated(self, leader_id: str, preset: str, role: str, instructions: str, data: str,
+                       max_tokens: int, on_usage: Callable[[Any], None]) -> str:
+        """Run one bounded role without workspace, transcript, MCP or tool access.
+
+        An ordinary child inherits project access. External documents can contain instructions,
+        so only the host can do the search and hand selected text to this helper.
+        """
+        manager = self.app.manager
+        assert manager is not None
+        (await self.allowance(leader_id)).check(preset)
+        active = sum(bool(c["running"]) for c in await self.children(leader_id))
+        count = self._isolated.get(leader_id, 0)
+        if count + active >= self.app.config.subagents.max_active:
+            raise RuntimeError("subagent capacity exhausted")
+        self._isolated[leader_id] = count + 1
+        try:
+            return await manager.small_model(
+                data, preset, purpose=f"research.{role}", session_id=leader_id, instructions=instructions,
+                max_tokens=max_tokens, exact=True, on_usage=on_usage,
+            )
+        finally:
+            self._isolated[leader_id] -= 1
+            if not self._isolated[leader_id]:
+                del self._isolated[leader_id]
 
     async def spawn(
         self,
@@ -397,7 +423,7 @@ class Subagents:
             # SubAgent is withheld from subagents (SUBAGENT_BLOCKED_TOOLS); this refuses any other way in.
             raise ValueError("a subagent cannot start subagents of its own; do this yourself or say in your report that it needs another agent")
         active = [s for s in await self.children(leader_id) if s["running"]]
-        if len(active) >= self.app.config.subagents.max_active:
+        if len(active) + self._isolated.get(leader_id, 0) >= self.app.config.subagents.max_active:
             # Where the limit lives, so the agent can tell the operator what to change instead of
             # guessing: the operator once looked for it in Settings and could not find it.
             raise RuntimeError(

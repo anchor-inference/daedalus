@@ -118,6 +118,13 @@ async def cmd_bench(args: argparse.Namespace) -> int:
         args.state_dir = str(fallback)
     settings = _settings(args)
     config = RuntimeConfig.load(settings.config_path)
+    if args.research_compare:
+        from daedalus.bench.research import compare  # Lazy: each subcommand imports only what it runs
+
+        out = Path(args.out) if args.out else settings.state_dir / "bench" / datetime.now(UTC).strftime("research-%Y%m%d-%H%M%S")
+        async with BenchRunner(settings, config, preset=args.preset, out_dir=out) as runner:
+            await compare(runner, Path(args.manifest), args.only.split(",") if args.only else None)
+        return 0
     manifest = Manifest.load(Path(args.manifest))
     out_dir = Path(args.out) if args.out else settings.state_dir / "bench" / f"{manifest.name}-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
     only = [t.strip() for t in (args.only or "").split(",") if t.strip()] or None
@@ -277,6 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     component_install.add_argument("component", choices=["searxng"])
     bench = sub.add_parser("bench", help="run a task manifest headless and record pass/turns/tokens/cost per task")
     bench.add_argument("manifest", help="JSON manifest: {name, tasks: [{id, prompt, setup, check, files, timeout_minutes, tags}], tools_off}")
+    bench.add_argument("--research-compare", action="store_true", help="run paired public web and research trials with model grading")
     bench.add_argument("--preset", default=None, help="model preset id for every task (default: the configured default)")
     bench.add_argument("--concurrency", type=int, default=1)
     bench.add_argument("--only", default=None, help="comma-separated task ids")

@@ -5535,7 +5535,7 @@ class SessionManager:
                    "to_label": router.label(endpoint, to_account) if router is not None else ""}
         await self._notify_sinks(state.session.id, HostEvent(HostEventType.ACCOUNT_SWITCH, state.run_id or "", payload))
 
-    async def small_model(self, prompt: str, preset: str, *, purpose: str, session_id: str | None = None, max_tokens: int = 200, temperature: float = 0.0, instructions: str = "", effort: str = "", exact: bool = False) -> str:
+    async def small_model(self, prompt: str, preset: str, *, purpose: str, session_id: str | None = None, max_tokens: int = 200, temperature: float = 0.0, instructions: str = "", effort: str = "", exact: bool = False, on_usage: Callable[[Any], None] | None = None) -> str:
         """One short request to a preset for a helper around the operator's messages.
 
         ``purpose`` is the label the call's cost is booked under in Usage (``call_category="assist"``
@@ -5572,6 +5572,8 @@ class SessionManager:
             observability=LLMObservabilityContext(tenant_id=TENANT, session_id=session_id, call_purpose=purpose, call_category="assist"),
         )
         response = await provider.complete_text(request)
+        if on_usage is not None:
+            on_usage(response.usage)
         return "".join(block.text for block in response.message.content_blocks if isinstance(block, TextBlock))
 
     async def set_yagni(self, session_id: str, on: bool) -> bool:

@@ -1,0 +1,120 @@
+"""Operator-only research attached to a chat. The transcript is never part of a search."""
+
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from daedalus.research.artifacts import artifacts
+from daedalus.research.models import PRESETS, Limits, ResearchRun
+from daedalus.research.service import Research, allowed, reset_workers
+from daedalus.research.sources import public_text
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["start", "pause", "resume", "cancel", "extend", "add", "edit"]
+    id: str = Field("", max_length=32)
+    task: str = Field("", max_length=8)
+    question: str = Field("", max_length=600)
+    depends: list[str] = Field(default_factory=list, max_length=100)
+    consent: bool = False
+    profile: Literal["standard", "deep", "exhaustive"] = "standard"
+    limits: Limits | None = None
+
+
+def register(api: FastAPI, app: Any, auth: Any, service: Research):
+    path = "/api/sessions/{session_id}/research"
+
+    async def owner(session_id: str, who: dict = Depends(auth)):
+        if who.get("via") in ("share", "device", "panel") or not app.manager:
+            raise HTTPException(403)
+        if not await allowed(app, session_id):
+            raise HTTPException(403)
+
+    async def find(session: str, rid: str):
+        if len(rid) != 32:
+            raise HTTPException(404)
+        data = await app.db.kv_get("research:" + rid)
+        if not data or data["session"] != session:
+            raise HTTPException(404)
+        return ResearchRun.model_validate(data)
+
+    @api.get(path)
+    async def listing(session_id: str, selected: str | None = None, _: None = Depends(owner)):
+        if selected is None:
+            runs = await service.runs(session_id)
+        else:
+            # Changes can arrive several times per second. Old reports have no place in each refresh.
+            rows = await app.db.fetchall(
+                "SELECT json_extract(value,'$.id') AS id, json_extract(value,'$.topic') AS topic,"
+                " json_extract(value,'$.status') AS status FROM kv WHERE key GLOB 'research:*' AND json_valid(value)"
+                " AND json_extract(value,'$.session') = ? ORDER BY rowid DESC", (session_id,),
+            )
+            runs = [await find(session_id, row["id"]) if row["id"] == selected else dict(row) for row in rows]
+        return {"presets": PRESETS, "runs": [
+            r.model_dump(exclude={"aliases": True, "queries": True, "sources": {"__all__": {"links", "pages"}}})
+            if isinstance(r, ResearchRun) else r for r in runs
+        ]}
+
+    @api.get(path + "/{rid}")
+    async def export(session_id: str, rid: str, _: None = Depends(owner)):
+        return artifacts(await find(session_id, rid))
+
+    @api.post(path)
+    async def control(session_id: str, body: Command, _: None = Depends(owner)):
+        action = body.action
+        if action in ("start", "add", "edit", "extend") and (not body.consent or not public_text(body.question)):
+            raise HTTPException(422, "Public topic and explicit consent required")
+        async with service.lock:
+            if action in ("start", "resume", "extend") and any(r.status == "running" for r in await service.runs(session_id)):
+                raise HTTPException(409, "Research already running")
+            if action == "start":
+                preset = app.manager.session_preset_id(await app.manager.live.load(session_id))
+                agents = app.extensions.get("subagents")
+                if not preset or not agents or preset not in await agents.models(session_id):
+                    raise HTTPException(409, "Choose a session preset allowed for subagents")
+                run = ResearchRun(session=session_id, topic=body.question.strip(), preset=preset,
+                                  limits=body.limits or PRESETS[body.profile])
+            else:
+                run = await find(session_id, body.id)
+                valid = {"pause": ("running",), "cancel": ("running", "paused"), "resume": ("paused", "partial"),
+                         "extend": ("completed", "partial", "cancelled"), "add": ("paused",), "edit": ("paused",)}
+                if run.status not in valid[action]:
+                    raise HTTPException(409)
+                if action in ("pause", "cancel"):
+                    await service.stop(run.id)
+                    run = await find(session_id, run.id)
+                    if run.status not in valid[action]:
+                        raise HTTPException(409)
+                    reset_workers(run)
+                    run.status = "paused" if action == "pause" else "cancelled"
+                    if action == "cancel":
+                        run.reason = run.status
+                if action == "edit":
+                    target = next((t for t in run.tasks if t.id == body.task), None)
+                    if not target or target.status != "pending" or target.rounds:
+                        raise HTTPException(409, "Only unstarted questions can be replaced")
+                    if any(t.question.casefold() == body.question.strip().casefold() for t in run.tasks):
+                        raise HTTPException(422, "Duplicate question")
+                    target.question = target.query = body.question.strip()
+                    target.candidates = []
+                    target.provider = "web"
+                if action in ("extend", "add"):
+                    if body.limits:
+                        run.limits = body.limits
+                    if not run.add(body.question, body.depends):
+                        raise HTTPException(422, "Invalid or duplicate question")
+                    run.tasks[-1].query = body.question
+                    run.covered, run.stale, run.synthesis = False, 0, ""
+                if action in ("resume", "extend"):
+                    if body.limits:
+                        run.limits = body.limits
+                    if run.status != "paused":
+                        run.reason = ""
+                    run.status = "running"
+            await service.save(run)
+            if run.status == "running":
+                service.launch(run)
+            return {"id": run.id}

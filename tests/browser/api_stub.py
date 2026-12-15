@@ -2980,6 +2980,8 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         presets = list(chosen) if isinstance(chosen, list) else ["deepseek-flash"]
         return 200, "application/json", json.dumps({"presets": presets, "inherited": not isinstance(chosen, list), "allowed": [p for p in presets if p in {o["id"] for o in options}],
                                                     "default": ["deepseek-flash"], "options": options})
+    if len(parts) == 5 and parts[2] == "sessions" and parts[4] == "research":
+        return 200, "application/json", json.dumps({"runs": [], "presets": {"standard": {"seconds": 900, "calls": 30}}})
     if method.upper() == "GET" and len(parts) == 5 and parts[2] == "sessions" and parts[4] == "subagents":
         # The Atlas conversation's helpers, drawn under it: one at work on the operator's machine and one done in
         # the container, so every state of the card is read; any other chat's list is empty here.
