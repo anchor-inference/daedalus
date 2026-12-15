@@ -61,7 +61,13 @@ def prepare(root: Path, rid: str, qid: str):
 def source_urls(root: Path, rid: str, qid: str) -> list[str]:
     # Never parse scripts, search dumps or the body of a downloaded page as a bibliography.
     with directory(root, "research", rid, qid, create=False) as fd:
-        with os.fdopen(os.open("sources.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as stream:
+        # Researchers can remove an empty ledger or replace it between polls.
+        # Only its absence is normal. Keep refusing symlinks and unsafe directories.
+        try:
+            file = os.open("sources.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except FileNotFoundError:
+            return []
+        with os.fdopen(file, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 return []

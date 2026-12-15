@@ -577,6 +577,25 @@ async def test_truncated_worker_retries_with_room_and_role_effort(research):
     assert run.used.tokens == len(corpus.roles) * 180
 
 
+async def test_failed_researcher_leaves_independent_work_running(research, monkeypatch):
+    client, service, _ = research
+    started = asyncio.Event()
+
+    async def investigate(app, run, task, save):
+        if task.id == "Q1":
+            await started.wait()
+            raise OSError("Cannot read researcher directory")
+        started.set()
+        await asyncio.sleep(0.05)
+        return URL
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    await command(client, "start", question="Measure?")
+    run = await finished(service)
+    assert run.reason == "researcher_failed"
+    assert [t.status for t in run.tasks] == ["pending", "done"]
+
+
 async def test_bad_answer_does_not_block_independent_questions_or_reopening(research, monkeypatch):
     client, service, corpus = research
 
@@ -894,6 +913,10 @@ def test_research_folder_refuses_links_and_keeps_user_notes(tmp_path):
     (folder / "README.md").write_text("Personal notes")
     prepare(tmp_path, "paper", "Q1")
     assert (folder / "README.md").read_text() == "Personal notes"
+    (folder / "sources.txt").unlink()
+    assert source_urls(tmp_path, "paper", "Q1") == []
+    (folder / "sources.txt").write_text(URL)
+    assert source_urls(tmp_path, "paper", "Q1") == [URL]
     (folder / "sources.txt").unlink()
     (folder / "sources.txt").symlink_to(folder / "README.md")
     with pytest.raises(OSError):

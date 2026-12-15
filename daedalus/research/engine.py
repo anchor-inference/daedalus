@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import time
 from bisect import bisect_right
@@ -20,6 +21,8 @@ from daedalus.tools.web import DownloadRefused
 from .models import Claim, Evidence, Finding, ResearchRun, ResearchTask, Source
 from .sources import DOMAINS, Reader, WebProvider, canonical, public_text
 from .workspace import investigate
+
+logger = logging.getLogger(__name__)
 
 GRAPH = """Return tasks in dependency order as tasks:[{question,depends:["Q1"],query,provider}].
 IDs are Q1, Q2 ... in order. Depend only on earlier questions. Use independent tasks when possible.
@@ -264,6 +267,7 @@ class Engine:
         except PermissionError:
             raise
         except (RuntimeError, ValueError, OSError) as exc:
+            logger.warning("Researcher %s failed (%s)", task.id, type(exc).__name__)
             raise Stop("researcher_failed") from exc
         if not task.report:
             raise Stop("researcher_failed")
@@ -365,7 +369,9 @@ class Engine:
                     await self.worker(task)
             except Stop as exc:
                 task.status = "pending"
-                if str(exc) != "invalid_answer":
+                # A broken child or malformed reply blocks only its descendants.
+                # Authorization and shared resource failures still stop the run.
+                if str(exc) not in ("invalid_answer", "researcher_failed", "worker_failed"):
                     raise
                 failed[task.id] = str(exc)
             finally:
@@ -374,7 +380,7 @@ class Engine:
         # Reattach existing children first on restart. A saved report only needs extraction.
         tasks = sorted((t for t in r.tasks if t.id in pending), key=lambda t: not (t.child and not t.report))
         await all_or_nothing(process(t) for t in tasks)
-        return "invalid_answer" if failed else ""
+        return next(iter(failed.values()), "")
 
     async def parallel[T](self, items: Iterable[T], width: int, work: Callable[[T], Awaitable[None]]):
         # A slow document or provider should occupy only its own slot. Cancellation still
