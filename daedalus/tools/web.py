@@ -366,6 +366,8 @@ async def _download(context: ToolContext, url: str, save_to: str) -> ToolResult:
         return error(context, f"could not save the download: {exc}")
     finally:
         await asyncio.to_thread(spool.unlink, missing_ok=True)
+    if "research_urls" in services.extra:
+        services.extra["research_urls"].append(url)
     sha256 = digest.hexdigest()
     notes = _type_notes(content_type, final.name, head)
     report = saved_report(str(final), size, sha256, source=origin_of(current), content_type=content_type)
@@ -414,6 +416,8 @@ async def web_fetch(context: ToolContext, url: str, max_chars: int | None = None
         return error(context, str(exc))
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         return error(context, f"fetch failed: {http_failure(exc, current, timeout=web.fetch_timeout_seconds)}")
+    if response.is_success and "research_urls" in services.extra:
+        services.extra["research_urls"].append(url)
     content_type = response.headers.get("content-type", "")
     head = ""
     if "html" in content_type:

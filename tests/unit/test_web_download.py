@@ -77,8 +77,10 @@ async def test_a_pdf_lands_in_the_folder_named_with_a_sha256_that_matches_its_by
         200, content=PDF, headers={"content-type": "application/pdf", "content-disposition": "attachment; filename=\"report.pdf\"; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.pdf"},
     ))
     workspace, ctx = session(tmp_path)
+    locator.get(ctx.session_id).extra["research_urls"] = []
     result = await web_fetch().invoke(ctx, {"url": "https://files.example/papers/latest", "save_to": "docs/"})
     assert not result.is_error, result.content
+    assert locator.get(ctx.session_id).extra["research_urls"] == ["https://files.example/papers/latest"]
     saved = workspace / "docs" / "отчёт.pdf"
     assert saved.read_bytes() == PDF
     digest = hashlib.sha256(PDF).hexdigest()

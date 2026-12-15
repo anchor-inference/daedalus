@@ -1,5 +1,6 @@
 """Durable research state. Document bodies live separately so a checkpoint never copies the corpus."""
 
+import hashlib
 from typing import Literal
 from uuid import uuid4
 
@@ -49,8 +50,14 @@ class ResearchTask(BaseModel):
     provider: str = "web"
     candidates: list[str] = []
     read: list[str] = []
+    discovered: list[str] = []
     rounds: int = 0
     leads: list[str] = []
+
+    def register(self, urls: list[str]) -> bool:
+        known = set(self.discovered)
+        self.discovered.extend(dict.fromkeys(u for u in urls if u and u not in known))
+        return len(known) != len(self.discovered)
 
 
 class Source(BaseModel):
@@ -156,6 +163,23 @@ class ResearchRun(BaseModel):
             return False
         self.tasks.append(ResearchTask(id=f"Q{len(depths)+1}", question=question, depends=depends, depth=depth))
         return True
+
+    def source_index(self) -> tuple[dict[str, str], dict[str, list[str]]]:
+        # Map reported URLs to the reader's actual IDs once redirects and mirrors are known.
+        pending = {}
+        questions = {}
+        known = {s.url: s.id for s in self.sources.values()}
+        known.update({s.canonical_url: s.id for s in self.sources.values()})
+        for task in self.tasks:
+            ids = dict.fromkeys(task.read)
+            for url in task.discovered:
+                sid = self.aliases.get(url) or known.get(url)
+                if not sid:
+                    sid = "D" + hashlib.sha256(url.encode()).hexdigest()[:16]
+                    pending[sid] = url
+                ids[sid] = None
+            questions[task.id] = list(ids)
+        return pending, questions
 
     def claims(self) -> list[Claim]:
         return [c for f in self.findings for c in f.claims]

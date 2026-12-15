@@ -74,7 +74,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 if latest.stage == "verifying":
                     claims = latest.claims()
                     progress["checks"] = dict(done=sum(c.verdict != "unchecked" for c in claims), total=len(claims))
-                progress["source_count"] = len(latest.sources)
+                pending, _ = latest.source_index()
+                progress["source_count"] = len(latest.sources) + len(pending)
                 if not latest.delivered and latest.stage == "finished":
                     progress["synthesis"] = latest.synthesis
                 return {"runs": [progress]}
@@ -88,10 +89,13 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                         child = await app.manager.get_state(task.child)
                         if child and child.running and child.metadata.get("research_run") == run.id and child.metadata.get("subagent_of") == session_id:
                             active[task.id] = await app.extensions["subagents"].activity(child)
+                pending, by_task = run.source_index()
+                sources = [dict(id=s.id, title=s.title, url=s.url, supported=s.id in cited) for s in run.sources.values()]
+                sources.extend(dict(id=sid, title="", url=url, discovered=True, supported=False) for sid, url in pending.items())
                 return {"active": active, "events": run.events, "model": run.model_for("worker")[0],
-                        "tasks": [dict(task.model_dump(include={"id", "question", "child", "read", "status"}), returned=bool(task.report))
+                        "tasks": [dict(task.model_dump(include={"id", "question", "child", "status"}), read=by_task[task.id], returned=bool(task.report))
                                   for task in run.tasks],
-                        "sources": [dict(id=s.id, title=s.title, url=s.url, supported=s.id in cited) for s in run.sources.values()]}
+                        "sources": sources}
             runs = [await find(session_id, row["id"]) if row["id"] == selected else dict(row) for row in rows]
         choices = {}
         if selected == "":

@@ -4094,6 +4094,8 @@ class SessionManager:
             # walls: an orchestrator of a host project runs from a directory of its own, and the
             # member's document it was asked to attach was on the host, out of every wall it had.
             services.extra["deliver"] = _bind(self.deliverable, state.session.id)
+        if state.metadata.get("research_run"):
+            services.extra["research_urls"] = []
         state.services = services
         locator.register(services)
 

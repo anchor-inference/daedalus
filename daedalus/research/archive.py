@@ -3,6 +3,7 @@ import json
 import os
 import re
 import secrets
+from contextlib import contextmanager
 from pathlib import Path
 
 from .models import ResearchRun
@@ -13,6 +14,9 @@ def documents(run: ResearchRun) -> dict[str, str]:
     sources = []
     for source in run.sources.values():
         sources.extend([f"[{source.id}] {source.title}", source.url, ""])
+    pending, _ = run.source_index()
+    for key, url in pending.items():
+        sources.extend([f"[{key}] Discovered", url, ""])
     for task in run.tasks:
         lines.extend([f"{task.id} · {task.status} · {task.question}", ""])
         if task.report:
@@ -44,22 +48,31 @@ def documents(run: ResearchRun) -> dict[str, str]:
     return files
 
 
-def archive(root: Path, run: ResearchRun) -> None:
+@contextmanager
+def directory(root: Path, *parts: str, create: bool = True):
     # A helper can change its folder while a snapshot is being saved. Pin each directory
     # and replace file entries without following links into the rest of the project.
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", run.id):
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in parts):
         raise ValueError("Invalid research identifier")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
-        for part in ("research", run.id):
-            try:
-                os.mkdir(part, 0o700, dir_fd=fd)
-            except FileExistsError:
-                pass
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
             child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def archive(root: Path, run: ResearchRun) -> None:
+    with directory(root, "research", run.id) as fd:
         for name, text in documents(run).items():
             tmp = ".snapshot-" + secrets.token_hex(12)
             handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
@@ -75,5 +88,3 @@ def archive(root: Path, run: ResearchRun) -> None:
                 except FileNotFoundError:
                     pass
         os.fsync(fd)
-    finally:
-        os.close(fd)

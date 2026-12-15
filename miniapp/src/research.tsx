@@ -153,7 +153,7 @@ type Monitor = {
   active: Record<string, { tool?: string; steps: number }>;
   events: [number, string, string][];
   tasks: { id: string; question: string; child: string; returned: boolean; read: string[]; status: string }[];
-  sources: { id: string; title: string; url: string; supported: boolean }[];
+  sources: { id: string; title: string; url: string; discovered?: boolean; supported: boolean }[];
 };
 
 const sections = ["overview", "questions", "sources", "feed"] as const;
@@ -220,7 +220,7 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
           {workers.slice(0, Math.max(3, Object.keys(data.active).length)).map((q) =>
             <button className="dr-row" key={q.id} onClick={() => open(q.child)} title={word("session")}>
               <Icon name={data.active[q.id] ? "activity" : "spawn"} size={18} />
-              <span><span className="dr-title">{q.question}</span><small>{q.id} · {q.returned ? word("covered") : state(q)} · {data.model}</small></span>
+              <span><span className="dr-title">{q.question}</span><small>{q.id} · {word("sources")} {q.read.length} · {q.returned ? word("covered") : state(q)} · {data.model}</small></span>
               <Icon name="external" size={14} />
             </button>)}
           {workers.length > Math.max(3, Object.keys(data.active).length) && <button className="dr-link" onClick={() => go("questions")}>{word("questions")} · {tasks.length}</button>}
@@ -244,7 +244,7 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
         {visible.map((s) => <div key={s.id} id={"dr-" + s.id}>
           <button className="dr-row" aria-expanded={expanded === s.id} onClick={() => setExpanded(expanded === s.id ? "" : s.id)}>
             <Icon name={s.supported ? "checkcircle" : "globe"} size={16} />
-            <span>{s.title || s.id}<small>{s.url}</small></span><Icon name="chevron" size={14} />
+            <span>{s.discovered ? word("discovered") : s.title || s.id}<small>{s.url}</small></span><Icon name="chevron" size={14} />
           </button>
           {expanded === s.id && <div className="dr-inset">
             {/^https?:\/\//i.test(s.url) && <a className="dr-link" target="_blank" rel="noopener noreferrer" href={s.url}><Icon name="external" size={14} />{s.url}</a>}

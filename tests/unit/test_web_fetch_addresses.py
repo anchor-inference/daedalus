@@ -154,3 +154,15 @@ async def test_a_failure_with_an_empty_message_still_says_what_happened_and_what
     assert result.is_error
     assert result.content.startswith(f"fetch failed: {type(raised).__name__}")
     assert said in result.content and "pages.example" in result.content
+
+
+@respx.mock
+async def test_research_registers_only_successful_reads(tmp_path: Path, resolver: list[str]) -> None:
+    ctx = session(tmp_path)
+    urls = []
+    locator.get(ctx.session_id).extra["research_urls"] = urls
+    respx.get("https://93.184.216.34:443/notes").respond(200, text=PAGE)
+    respx.get("https://93.184.216.34:443/missing").respond(404)
+    for page in ("notes", "missing"):
+        await web_fetch().invoke(ctx, {"url": f"https://pages.example/{page}"})
+    assert urls == ["https://pages.example/notes"]

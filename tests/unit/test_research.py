@@ -611,6 +611,11 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         task = run.tasks[0]
         job = asyncio.create_task(investigate(app, run, task, AsyncMock()))
         await until(lambda: (leader.workspace / "marker").exists())
+        folder = leader.workspace / "research" / run.id / task.id
+        assert {p.name for p in folder.iterdir()} == {"sources", "notes", "scripts", "data", "output", "README.md", "sources.txt"}
+        (folder / "sources.txt").write_text(f"{URL}\n{URL}?utm_source=mirror\n")
+        await until(lambda: task.discovered == [URL])
+        assert not job.done()
         cid = task.child
         job.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -624,6 +629,7 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         assert await investigate(app, restored, restored.tasks[0], AsyncMock()) == "continued"
         assert restored.tasks[0].child == cid
         assert restored.tasks[0].attempt == 2
+        assert (folder / "sources.txt").read_text().startswith(URL)
     finally:
         await manager.close()
 
@@ -744,3 +750,46 @@ async def test_research_archive_survives_empty_workspace_and_recovers_write_fail
     assert snapshot["findings"] and snapshot["evidence"]
     assert not (await service.runs("example"))[0].archive_failed
     assert service.app.manager.submit.await_count == 1
+
+
+async def test_discovered_sources_join_verified_registry_without_duplicates(research, monkeypatch):
+    client, service, corpus = research
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def working(app, run, task, save):
+        task.register([URL])
+        await save()
+        entered.set()
+        await release.wait()
+        return URL + "\nhttps://example.org/another"
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", working)
+    rid = await command(client, "start", question="Size?")
+    await asyncio.wait_for(entered.wait(), 5)
+    latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    view = (await client.get(PATH + "?selected=monitor:" + rid)).json()
+    assert latest["source_count"] == len(view["sources"]) == 1
+    assert view["sources"][0]["discovered"] and not view["sources"][0]["supported"]
+    assert view["tasks"][0]["read"] == [view["sources"][0]["id"]]
+    release.set()
+    result = await finished(service)
+    assert URL in corpus.reads and "https://example.org/another" in corpus.reads
+    assert not result.source_index()[0]
+    assert (await client.get(PATH + "?selected=latest")).json()["runs"][0]["source_count"] == len(result.sources)
+
+
+def test_research_folder_refuses_links_and_keeps_user_notes(tmp_path):
+    from daedalus.research.workspace import prepare, source_urls
+
+    prepare(tmp_path, "paper", "Q1")
+    folder = tmp_path / "research/paper/Q1"
+    (folder / "README.md").write_text("Personal notes")
+    prepare(tmp_path, "paper", "Q1")
+    assert (folder / "README.md").read_text() == "Personal notes"
+    (folder / "sources.txt").unlink()
+    (folder / "sources.txt").symlink_to(folder / "README.md")
+    with pytest.raises(OSError):
+        source_urls(tmp_path, "paper", "Q1")
+    with pytest.raises(ValueError):
+        prepare(tmp_path, "paper", "../Q2")

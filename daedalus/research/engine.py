@@ -265,7 +265,8 @@ class Engine:
         if not task.report:
             raise Stop("researcher_failed")
         links = [canonical(line.strip()) for line in task.report.splitlines() if line.startswith("https://")]
-        task.candidates = list(dict.fromkeys(u for u in links if u and public_text(u)))
+        task.register(links)
+        task.candidates = list(dict.fromkeys(u for u in links if u)) or list(task.discovered)
         task.report = task.report[:5000]
         self.run.record("returned", task.id)
         await self.save()

@@ -6025,6 +6025,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "research.checked": { en: "Claims checked", ru: "Проверено утверждений" },
   "research.archiveFailed": { en: "Saved to the database. Could not write to the workspace.", ru: "Данные в базе. Не удалось записать файлы в рабочую папку." },
   "research.retrySave": { en: "Retry saving", ru: "Повторить сохранение" },
+  "research.discovered": { en: "Found by researcher", ru: "Найдено исследователем" },
   "research.title": { en: "Deep research", ru: "Глубокое исследование" },
   "research.start": { en: "Start research", ru: "Начать исследование" },
   "research.pause": { en: "Pause", ru: "Пауза" },
