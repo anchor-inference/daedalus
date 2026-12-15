@@ -122,9 +122,16 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             task.attempt += 1
             run.record("started", task.id)
             await save()
-            data = json.dumps(dict(topic=run.topic, question=task.question), ensure_ascii=False)
+            assignment = dict(topic=run.topic, question=task.question)
+            if task.gap:
+                parent = next(t for t in run.tasks if t.id == task.depends[0])
+                assignment.update(missing_evidence=task.gap, previous_question=parent.question,
+                                  previous_results=[f.summary for f in run.findings if f.task == parent.id],
+                                  previous_sources=[run.sources[sid].url for sid in parent.read])
+            data = json.dumps(assignment, ensure_ascii=False)
             prompt = (f"Overall time target: {target // 60} minutes, {int(run.used.seconds)} seconds elapsed. "
                   "Use this as guidance for scope only. Finish necessary work even past the target. "
+                  "For follow-ups investigate only the missing evidence. Reuse earlier results. "
                   f"Investigate the following topic. Output directory: {folder}/\n") + fenced(
                 data, kind="research", origin="external", source="assignment", quoted_by="host",
             )
@@ -144,12 +151,15 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                 await collect()
                 return await agents.answer(cid) or ""
             if state.running and target != run.limits.seconds:
+                previous_target = target
                 target = run.limits.seconds
                 # A researcher may finish between polling and steering. Never start another turn.
                 try:
                     await manager.submit(
-                        cid, f"The overall research time target is now {target // 60} minutes from the original start. "
-                        "Use the extra time if useful. This is guidance only.",
+                        cid, f"Added {(target - previous_target) // 60} minutes to the shared research time target. "
+                        f"The total for the entire research run increased from {previous_target // 60} to "
+                        f"{target // 60} minutes, including time already spent. "
+                        "This is a planning guide. Finish when your work is ready.",
                         steer=True, expected_running=True, as_answer=False, origin=f"subagent-task:{run.session}",
                     )
                 except Exception:

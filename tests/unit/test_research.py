@@ -15,6 +15,7 @@ from daedalus.extensions.api_research import register
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
+from daedalus.research.engine import Engine
 from daedalus.research.models import PRESETS, Limits, ResearchRun
 from daedalus.research.service import Research
 from daedalus.research.sources import Reader, canonical, document, public_text
@@ -67,7 +68,7 @@ class Corpus:
             return json.dumps({"summary": "Measured", "claims": [{"text": QUOTE, "source": sid, "quote": self.quote}]})
         if role == "critic":
             if self.roles.count("critic") == 1:
-                return json.dumps({"tasks": [{"question": "Bias?", "depends": ["Q1"], "query": "Bias"}]})
+                return json.dumps({"tasks": [{"question": "Bias?", "depends": ["Q1"], "gap": "Check sampling bias", "query": "Bias"}]})
             return '{"covered": true}'
         if role == "verifier":
             return json.dumps({"checks": [dict(id=cid, verdict=self.verdict, notice=self.notice, reason="Tested")
@@ -717,7 +718,7 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         manager.on_finished(agents.on_run_finished)
         leader = await manager.create_session("Research")
         agents.allowance = AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True))
-        run = ResearchRun(session=leader.session.id, topic="Example", preset=DEFAULT_PRESET, limits=Limits())
+        run = ResearchRun(session=leader.session.id, topic="Example", preset=DEFAULT_PRESET, limits=Limits(seconds=90 * 60))
         run.add("Collect material", [])
         task = run.tasks[0]
         job = asyncio.create_task(investigate(app, run, task, AsyncMock()))
@@ -727,9 +728,12 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         steer = AsyncMock()
         with monkeypatch.context() as patch:
             patch.setattr(manager, "submit", steer)
-            run.limits.seconds += 900
+            run.limits.seconds += 30 * 60
             await until(lambda: steer.await_count == 1)
-            assert steer.await_args.args[0] == task.child and "30 minutes" in steer.await_args.args[1]
+            cid, message = steer.await_args.args
+            assert cid == task.child
+            assert message.startswith("Added 30 minutes")
+            assert "from 90 to 120 minutes, including time already spent" in message
             assert steer.await_args.kwargs["expected_running"] and steer.await_args.kwargs["steer"]
         (folder / "sources.txt").write_text(f"{URL}\n{URL}?utm_source=mirror\n")
         await until(lambda: task.discovered == [URL])
@@ -839,6 +843,48 @@ async def test_research_parallelism_respects_session_capacity(research):
     assert PRESETS["standard"].parallel == PRESETS["standard"].verifiers == 8
 
 
+async def test_follow_up_requires_a_new_gap_and_time_for_evidence_review(research):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(seconds=900))
+    run.add("How does ocean lighting work?", [])
+    run.tasks[0].status = "done"
+    run.events = [(10, "started", "Q1"), (100, "started", "Q1"), (210, "returned", "Q1"),
+                  (310, "answered", "Q1"), (310, "verifying", ""), (350, "reviewing", "")]
+    run.used.seconds = 550
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    timing = engine.timing()
+    assert timing["researcher_seconds"] == {"Q1": 200}
+    assert timing["verification_seconds"] == [40]
+    assert timing["required_seconds"] == 380 and not timing["can_expand"]
+    proposal = dict(question="Measure surface caustics", depends=["Q1"], gap="Missing benchmark", query="Caustics")
+    engine.follow_up(dict(tasks=[proposal] * 12))
+    assert len(run.tasks) == 1 and run.gaps == ["Missing benchmark"]
+    run.limits.seconds += 1800
+    engine.follow_up(dict(tasks=[dict(proposal, depends=[]), dict(proposal, gap=""),
+                                 dict(proposal, question="Ocean lighting: how does it work?")]))
+    assert len(run.tasks) == 1
+    engine.follow_up(dict(tasks=[proposal, dict(proposal, question="Check wave cost")]))
+    assert len(run.tasks) == 2 and run.tasks[-1].gap == "Missing benchmark"
+    engine.follow_up(dict(tasks=[dict(proposal, question="Different test", gap="Another test", query="Wave cost")]))
+    assert len(run.tasks) == 2
+
+
+async def test_resume_discards_only_unstarted_unjustified_expansion(research, monkeypatch):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(), workspace=True)
+    for question in ("Original", "In progress", "Queued"):
+        run.add(question, [])
+    run.tasks[0].status = "done"
+    run.record("reviewing")
+    run.tasks[1].child = "existing"
+    run.tasks[1].attempt = 1
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    monkeypatch.setattr(engine, "pipeline", AsyncMock(return_value="researcher_failed"))
+    assert await engine.collect() == "researcher_failed"
+    assert [t.question for t in run.tasks] == ["Original", "In progress"]
+    assert run.tasks[1].child == "existing"
+
+
 async def test_time_target_is_guidance_even_on_resume(research):
     client, service, corpus = research
     instructions = []
@@ -853,7 +899,8 @@ async def test_time_target_is_guidance_even_on_resume(research):
     await service.save(run)
     await command(client, "resume", run.id)
     final = await finished(service)
-    assert final.status == "completed" and final.delivered
+    assert final.status == "partial" and final.delivered and final.synthesis
+    assert len(final.tasks) == 2 and "Check sampling bias" in final.gaps
     assert final.used.seconds > final.limits.seconds
     assert instructions and all("soft target of 60 minutes" in s for s in instructions)
     assert "verifier" in corpus.roles and "audit" in corpus.roles

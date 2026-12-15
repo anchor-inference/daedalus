@@ -41,6 +41,7 @@ class ResearchTask(BaseModel):
     child: str = ""
     report: str = ""
     attempt: int = 0
+    gap: str = ""
     id: str
     question: str
     depends: list[str] = []
