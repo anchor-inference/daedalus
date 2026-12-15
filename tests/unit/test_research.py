@@ -617,6 +617,14 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         await until(lambda: task.discovered == [URL])
         assert not job.done()
         cid = task.child
+        app._shut_down = True
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert (await manager.get_state(cid)).running
+        app._shut_down = False
+        job = asyncio.create_task(investigate(app, run, task, AsyncMock()))
+        await asyncio.sleep(.1)
         job.cancel()
         with pytest.raises(asyncio.CancelledError):
             await job
@@ -793,3 +801,17 @@ def test_research_folder_refuses_links_and_keeps_user_notes(tmp_path):
         source_urls(tmp_path, "paper", "Q1")
     with pytest.raises(ValueError):
         prepare(tmp_path, "paper", "../Q2")
+
+
+async def test_research_waits_for_host_recovery_before_running(research):
+    _, service, corpus = research
+    manager = service.app.manager
+    manager.recovering = True
+    run = ResearchRun(session="example", preset=DEFAULT_PRESET, topic="Size?", limits=PRESETS["standard"])
+    await service.save(run)
+    await service.close()
+    await service.start()
+    await asyncio.sleep(.15)
+    assert run.id in service.jobs and not corpus.roles
+    manager.recovering = False
+    assert (await finished(service)).delivered

@@ -139,7 +139,11 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             if loop.time() >= next_save:
                 next_save = loop.time() + 10
                 await save()
-    except (Exception, asyncio.CancelledError):
+    except (Exception, asyncio.CancelledError) as exc:
+        # API shutdown precedes the manager's snapshot-preserving drain. Only an operator
+        # pause or a real research failure should stop the underlying turn and its jobs.
+        if isinstance(exc, asyncio.CancelledError) and getattr(app, "_shut_down", False):
+            raise
         # Let the engine settle before a quick resume can see its cancelled turn as live.
         child_task = state.task if state else None
         await manager.stop(cid)

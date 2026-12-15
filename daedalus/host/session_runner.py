@@ -1196,6 +1196,7 @@ class SessionManager:
         """``(session_id, run_id)`` once a run the operator stopped has ended, before it is announced as
         over: what the run left open for the operator (its side questions) goes with it."""
         self.shutting_down = False
+        self._snapshot_locks: dict[Path, asyncio.Lock] = {}
         self._update_parked_run_ids: set[str] = set()
         self.budget_parked: dict[str, str] = {}
         """Unfinished runs boot recovery left alone because the daily cap was closed, run id to session
@@ -3456,7 +3457,11 @@ class SessionManager:
                     logger.warning("session %s: workspace exceeds ops.checkpoint_max_gb=%s; no snapshots, revert restores the history only", state.session.id, limit)
                 return None
             state.checkpoint_capped = False
-            sha = await Checkpoints(state.workspace, self.settings.checkpoints_dir).snapshot(f"{kind} seq={seq} run={run_id}", scan=scan)
+            # Siblings share one Git index. Serialize the whole add/commit/rev-parse
+            # sequence so a different turn cannot take the commit between these commands.
+            store = Checkpoints(state.workspace, self.settings.checkpoints_dir)
+            async with self._snapshot_locks.setdefault(store.git_dir, asyncio.Lock()):
+                sha = await store.snapshot(f"{kind} seq={seq} run={run_id}", scan=scan)
         except (CheckpointError, OSError) as exc:
             logger.warning("checkpoint failed for %s: %s", state.session.id, exc)
             return None

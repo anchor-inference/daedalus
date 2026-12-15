@@ -176,6 +176,10 @@ class Research:
         job.add_done_callback(finished)
 
     async def finish(self, run: ResearchRun):
+        # The API starts before saved child turns resume. Submitting during this window
+        # fails admission and stopping the seemingly idle children destroys their snapshots.
+        while getattr(self.app.manager, "recovering", False):
+            await asyncio.sleep(0.1)
         # The receipt closes the crash window between enqueueing the leader and saving delivery.
         if run.stage != "delivering":
             await self.drive(run, deliver=True)
