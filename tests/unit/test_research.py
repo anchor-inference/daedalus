@@ -114,6 +114,32 @@ async def finished(service):
     return (await service.runs("example"))[0]
 
 
+async def test_researchers_run_ahead_of_processing_and_resume_without_repeating(research, monkeypatch):
+    client, service, corpus = research
+    corpus.hold.clear()
+    returned = []
+
+    async def investigate(app, run, task, save):
+        returned.append(task.id)
+        return "Measured results"
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    rid = await command(client, "start", question="Size?", parallel=1, verifiers=1)
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    async with asyncio.timeout(5):
+        while True:
+            tasks = (await client.get(PATH + "?selected=latest")).json()["runs"][0]["tasks"]
+            if len(tasks) == 2 and all(t["returned"] for t in tasks):
+                break
+            await asyncio.sleep(0.01)
+    assert [t["status"] for t in tasks] == ["running", "pending"]
+    await command(client, "pause", rid)
+    corpus.hold.set()
+    await command(client, "resume", rid)
+    run = await finished(service)
+    assert run.status == "completed" and returned == ["Q1", "Q2", "Q3"]
+
+
 async def test_research_graph_hands_verified_results_to_leader(research):
     client, service, corpus = research
     rid = await command(client, "start", question="How large?")
@@ -420,6 +446,37 @@ async def test_research_role_models_are_allowed_and_accounted_separately(researc
     assert seen["research.planner"] == seen["research.writer"] == DEFAULT_PRESET
 
 
+@pytest.mark.parametrize("grounded, rounds", [(True, 1), (False, 2)])
+async def test_stop_refining_only_with_distinct_grounded_sources(research, monkeypatch, grounded, rounds):
+    client, service, corpus = research
+    urls = [URL + str(i) for i in range(8)]
+    monkeypatch.setattr("daedalus.research.engine.investigate", AsyncMock(return_value="Measurements\n" + "\n".join(urls)))
+
+    async def fetch(url):
+        corpus.reads.append(url)
+        return document(url, f"<title>Results</title><p>{QUOTE} {url[-1]}</p>")
+
+    async def call(data, preset, **kwargs):
+        answer = await corpus.call(data, preset, **kwargs)
+        if kwargs["purpose"] != "research.worker":
+            return answer
+        assert "Measurements" in data
+        ids = list(dict.fromkeys(re.findall(r"S[0-9a-f]{16}", data)))
+        result = json.loads(answer)
+        result["sufficient"] = True
+        result["claims"].append(dict(text=QUOTE, source=ids[1], quote=QUOTE if grounded else "Invented quote"))
+        return json.dumps(result)
+
+    monkeypatch.setattr(corpus, "fetch", fetch)
+    monkeypatch.setattr(service.app.manager, "small_model", call)
+    await command(client, "start", question="Measure?")
+    run = await finished(service)
+    assert run.status == "completed"
+    assert all(t.rounds == rounds for t in run.tasks)
+    assert all(c.verdict == "supported" for c in run.claims())
+    assert set(corpus.reads) == set(urls[:6] if grounded else urls)
+
+
 async def test_document_reads_overlap_within_parallel_limit(research, monkeypatch):
     client, service, corpus = research
     original = corpus.fetch
@@ -577,8 +634,10 @@ async def test_leader_gets_evidence_but_transcript_shows_question_and_answer(set
         await manager.close()
 
 
-async def test_workspace_researcher_keeps_tools_and_chat(settings, db):
+@pytest.mark.parametrize("effort", ["high", "none"])
+async def test_workspace_researcher_keeps_tools_and_chat(settings, db, effort):
     from daedalus.research.workspace import investigate
+    from tests.support.models import FALLBACK_PRESET
     from tests.unit.test_session_runner import ScriptedProvider, _manager
 
     provider = ScriptedProvider([
@@ -593,13 +652,20 @@ async def test_workspace_researcher_keeps_tools_and_chat(settings, db):
         app.extensions = {"subagents": agents}
         manager.on_finished(agents.on_run_finished)
         leader = await manager.create_session("Research")
-        agents.allowance = AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True))
+        agents.allowance = AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET, FALLBACK_PRESET), True))
         await manager.set_bypass(leader.session.id, True)
-        run = ResearchRun(id="example", session=leader.session.id, topic="Example", preset=DEFAULT_PRESET, limits=Limits())
+        await manager.set_model(leader.session.id, preset=DEFAULT_PRESET, thinking=True, reasoning_effort="xhigh")
+        run = ResearchRun(id="example", session=leader.session.id, topic="Example", preset=DEFAULT_PRESET, limits=Limits(),
+                          worker_preset=FALLBACK_PRESET, worker_effort=effort)
         run.add("Test the script", [])
         task = run.tasks[0]
         result = await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 20)
         child = await manager.get_state(task.child)
+        live = await manager.live.load(task.child)
+        assert live["preset"] == FALLBACK_PRESET
+        assert bool(live["thinking_enabled"]) == (effort == "high")
+        if effort == "high":
+            assert all(req.extra.get("reasoning_effort") == "high" for req in provider.requests)
         assert not child.bypass
         assert child.workspace == leader.workspace
         assert result == "research/example/Q1/out.txt"

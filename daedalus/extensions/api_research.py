@@ -68,6 +68,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True, "archive_failed": True,
                     "limits": {"seconds"}, "used": {"seconds"}, "tasks": {"__all__": {"question", "status"}},
                 })
+                for row, task in zip(progress["tasks"], latest.tasks, strict=True):
+                    row["returned"] = bool(task.report)
                 engine = service.engines.get(rid)
                 if engine and latest.status == "running":
                     progress["used"]["seconds"] = engine.seconds()
@@ -86,7 +88,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                          for ref in c.evidence if (e := run.evidence.get(ref))}
                 active = {}
                 for task in run.tasks:
-                    if task.child and task.status == "running":
+                    if task.child and not task.report and task.status == "running":
                         child = await app.manager.get_state(task.child)
                         if child and child.running and child.metadata.get("research_run") == run.id and child.metadata.get("subagent_of") == session_id:
                             active[task.id] = await app.extensions["subagents"].activity(child)

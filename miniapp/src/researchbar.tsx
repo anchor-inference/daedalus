@@ -105,7 +105,8 @@ export function useResearchMode(session: string, model: string, choices: Choices
   function request(question: string): ResearchStart {
     return { action: "start", question, consent, profile, parallel: Math.min(parallel, capacity),
       verifiers: Math.min(verifiers, capacity), worker_preset: worker, reviewer_preset: reviewer,
-      leader_effort: leaderEffort, worker_effort: workerEffort ?? leaderEffort, reviewer_effort: reviewerEffort ?? leaderEffort };
+      leader_effort: leaderEffort || "none", worker_effort: (workerEffort ?? leaderEffort) || "none",
+      reviewer_effort: (reviewerEffort ?? leaderEffort) || "none" };
   }
 
   const bar = enabled && <div className="research-bar" role="group" aria-label={word("title")}>

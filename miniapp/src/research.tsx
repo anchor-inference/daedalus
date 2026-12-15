@@ -9,7 +9,7 @@ import "./research.css";
 export type Run = {
   id: string; topic: string; status: string; stage: string; reason: string;
   delivered?: boolean; synthesis?: string; limits: { seconds: number }; used: { seconds: number };
-  tasks: { question: string; status: string }[];
+  tasks: { question: string; status: string; returned: boolean }[];
   archive_failed?: boolean; source_count: number; ticking?: boolean; checks?: { done: number; total: number };
 };
 
@@ -40,14 +40,31 @@ function Elapsed({ run }: { run: Run }) {
 
 function Progress({ run, done }: { run: Run; done: number }) {
   const live = run.status === "running" || run.stage === "delivering";
+  const collecting = run.stage === "collecting";
+  const returned = run.tasks.filter(q => q.returned || q.status === "done").length;
+  const active = run.tasks.filter(q => q.status === "running");
+  const processing = active.filter(q => q.returned).length;
   const checking = run.stage === "verifying" && run.checks;
   const track = (name: string, value: number, total: number, active: boolean) =>
     <div className="research-track" data-active={active} role="progressbar" aria-label={word(name)}
       aria-valuemin={0} aria-valuemax={total || 1} aria-valuenow={total ? value : undefined}>
       <span style={{ width: (total ? 100 * value / total : 0) + "%" }} />
     </div>;
+  const row = (name: string, count: number, working: number) =>
+    <div className="research-step">
+      <div className="research-checks">
+        <Icon name={name === "researched" ? "search" : "checkcircle"} size={15} />
+        {word(name)}
+        {live && working > 0 && <span>{word("activeCount")} {working}</span>}
+        <b>{count}/{run.tasks.length}</b>
+      </div>
+      {track(name, count, run.tasks.length, live && working > 0)}
+    </div>;
   return <div className="research-progress">
-    {run.tasks.length > 0 && track("questions", done, run.tasks.length, live && run.stage === "collecting")}
+    {collecting && run.tasks.length > 0 ? <>
+      {row("researched", returned, active.length - processing)}
+      {row("processed", done, processing)}
+    </> : run.tasks.length > 0 && track("questions", done, run.tasks.length, false)}
     {checking && checking.total > 0 ? <>
       <div className="research-checks">{word("checked")} <b>{checking.done}/{checking.total}</b></div>
       {track("checked", checking.done, checking.total, live)}
@@ -116,8 +133,10 @@ export function Research({ session, selected, onRun, onOpen }: {
   </div>;
   if (!run || run.delivered) return loadError ? <p role="alert">{loadError}</p> : failure || null;
   const done = run.tasks.filter((item) => item.status === "done").length;
-  const current = running && run.tasks.find((item) => item.status === "running");
-  const stage = delivering ? "delivering" : running ? run.stage : run.status;
+  const current = running && (run.tasks.find(item => item.status === "running" && item.returned)
+    ?? run.tasks.find(item => item.status === "running"));
+  const stage = delivering ? "delivering" : !running ? run.status
+    : current && current.returned ? "processing" : run.stage;
   const action = (id: string, icon: "pause" | "play" | "stop") =>
     <button type="button" className="iconbtn" disabled={busy} title={word(id)} aria-label={word(id)} onClick={() => void act(id)}>
       <Icon name={icon} size={16} />
@@ -145,10 +164,10 @@ export function Research({ session, selected, onRun, onOpen }: {
       {(error || loadError) && <p role="alert">{error || loadError}</p>}
       <Progress run={run} done={done} />
       <footer>
-        <span><Icon name="checkcircle" size={15} />{word("questions")} <b>{done}/{run.tasks.length || "—"}</b></span>
+        {run.stage !== "collecting" && <span><Icon name="checkcircle" size={15} />{word("questions")} <b>{done}/{run.tasks.length || "—"}</b></span>}
         <span><Icon name="globe" size={15} />{word("sources")} <b>{run.source_count}</b></span>
         <span><Icon name="clock" size={15} /><Elapsed run={run} /> · ≈ {minutes} {word("minutes")}
-          {canExtend && <button className="icon-btn" disabled={busy} aria-expanded={choosing}
+          {canExtend && <button type="button" className="iconbtn small" disabled={busy} aria-expanded={choosing}
             title={word("extend")} aria-label={word("extend")} onClick={() => setExtending(choosing ? "" : run.id)}>
             <Icon name={choosing ? "close" : "plus"} size={16} />
           </button>}
@@ -208,6 +227,7 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
     const activity = data?.active[q.id];
     if (activity) return [activity.tool || t("subagents.now.thinking"),
       activity.steps ? t("subagents.now.steps", { n: activity.steps }) : ""].filter(Boolean).join(" · ");
+    if (q.returned && q.status !== "done") return word(q.status === "running" ? "processing" : "queued");
     return word(q.status === "done" ? "covered" : q.status === "running" ? "running" : "waiting");
   };
   const log = (tab === "overview" ? events.slice(0, 4) : events).map(([time, action, id], i) => {
@@ -238,7 +258,7 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
           {workers.slice(0, Math.max(3, Object.keys(data.active).length)).map((q) =>
             <button className="dr-row" key={q.id} onClick={() => open(q.child)} title={word("session")}>
               <Icon name={data.active[q.id] ? "activity" : "spawn"} size={18} />
-              <span><span className="dr-title">{q.question}</span><small>{q.id} · {word("sources")} {q.read.length} · {q.returned ? word("covered") : state(q)} · {data.model}</small></span>
+              <span><span className="dr-title">{q.question}</span><small>{q.id} · {word("sources")} {q.read.length} · {state(q)} · {data.model}</small></span>
               <Icon name="external" size={14} />
             </button>)}
           {workers.length > Math.max(3, Object.keys(data.active).length) && <button className="dr-link" onClick={() => go("questions")}>{word("questions")} · {tasks.length}</button>}
