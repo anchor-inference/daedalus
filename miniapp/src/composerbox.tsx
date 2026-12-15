@@ -53,6 +53,8 @@ import { AskCard, type AskCardHandle } from "./questions/AskCard";
 import { useDropTarget } from "./filedrop";
 import { DRAG_TYPE, type DragFiles } from "./fileops";
 import { CodeField, type CodeFieldHandle } from "./codefield";
+import { Research } from "./research";
+import { researchFiles, startResearch, useResearchMode } from "./researchbar";
 import { researchQuestion } from "./researchstart";
 import { btwCommand, btwQuestion } from "./btw/btw";
 import type { Answer } from "./questions/ask";
@@ -107,7 +109,8 @@ export type ComposerProps = {
   /** Installed skills, offered in the same palette: picking one asks the agent to use it. */
   skills?: SkillEntry[];
   /** Run a slash command. Rejects on failure, and the draft comes back. */
-  onResearch?: (question: string) => void;
+  onResearch?: (run: string) => void;
+  researchRun?: string;
   onCommand: (line: string) => Promise<void>;
   model: string;
   fallback: ModelFallback | null;
@@ -354,6 +357,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [draft, setDraft, addFiles, modelOpen, modelAnchor],
   );
 
+  const mode = useResearchMode(sessionId, props.model, undefined, !!files.length, sending);
+  const researching = !!props.onResearch && mode.enabled;
+  function enterResearch(text: string) {
+    mode.toggle(true);
+    setDraft(text);
+    window.setTimeout(() => textarea.current?.focus(), 0);
+  }
+
   // ── the slash palette ──
   const paletteQuery = draft.startsWith("/") && !draft.includes("\n") && !draft.includes(" ") ? draft.slice(1).toLowerCase() : null;
   // The app's own /btw beside the host's commands: it is answered here, by the side question's window.
@@ -372,8 +383,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   };
   const pickCommand = (c: SlashCommand) => {
     if (c.name === "research" && props.onResearch) {
-      setDraft("");
-      props.onResearch("");
+      enterResearch("");
     } else if (c.args) {
       setDraft(`/${c.name} `);
       textarea.current?.focus();
@@ -405,10 +415,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // side question must never reach the run it is asked beside. Files and secrets stay in the pill for
   // the next real message.
   function sideQuestion(text: string): boolean {
+    if (researching) return false;
     const research = researchQuestion(text);
     if (research !== null && props.onResearch) {
-      setDraft("");
-      props.onResearch(research);
+      enterResearch(research);
       return true;
     }
     const question = props.onBtw ? btwQuestion(text) : null;
@@ -427,9 +437,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const quoted = replies;
     if (sending || fileReadySession !== sessionId || (!text && going.length === 0 && handed.length === 0 && quoted.length === 0)) return;
     if (sideQuestion(text)) return;
+    if (researching && (handed.length || quoted.length || replyTarget)) return toast(t("research.noSecrets"));
+    if (researching && (!mode.canSend || !text || text.length > 600)) return toast(t("research.draftRequired"));
     const queue = status === "running";
     // A command is a line of its own: with replies in the pill the words are a message about them.
-    if (quoted.length === 0 && text.startsWith("/") && going.length === 0 && commands.some((c) => c.name === text.slice(1).split(" ")[0].toLowerCase())) {
+    if (!researching && quoted.length === 0 && text.startsWith("/") && going.length === 0 && commands.some((c) => c.name === text.slice(1).split(" ")[0].toLowerCase())) {
       await runCommand(text);
       return;
     }
@@ -441,7 +453,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     // outcome; the same client message id is used if the operator explicitly retries.
     if (going.length) setProgress(0);
     try {
-      await onSend(body, going, queue, clientMessageId, going.length ? setProgress : undefined, handed.length ? handed : undefined, queue && interrupt);
+      if (researching) {
+        const prepared = await researchFiles(sessionId, going, setProgress);
+        const result = await startResearch(sessionId, mode.request(text), prepared, setProgress);
+        props.onResearch!(result.id);
+        mode.toggle(false);
+      } else {
+        await onSend(body, going, queue, clientMessageId, going.length ? setProgress : undefined, handed.length ? handed : undefined, queue && interrupt);
+      }
       clearSendIntent(sessionId);
       setDraftState("");
       clearDraft(sessionId);
@@ -479,7 +498,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       setSending(false);
     }
   }
-  const keepFirst = !!props.save && status !== "running" && savesFirst(draft, files.length);
+  const keepFirst = !researching && !!props.save && status !== "running" && savesFirst(draft, files.length);
   // The message past the queue: the call under way is broken off and the agent reads it at once, where the
   // round button holds it for the end of the turn (or the next step, in the panel).
   const interruptButton = (
@@ -508,7 +527,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // can have back exactly what was heard with one press, and the offer goes once the words are edited.
   const [versions, setVersions] = useState<Versions | null>(null);
   const landHeard = (words: string, go: boolean, raw: string, by: string) => {
-    const landed = landWords(draftNow.current, words, go);
+    const landed = landWords(draftNow.current, words, go && !researching);
     if (landed.send) void send(landed.text);
     else {
       setDraft(landed.text);
@@ -662,7 +681,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const ctx = props.context ?? null;
   const pct = ctx && ctx.window > 0 ? Math.round((100 * ctx.tokens) / ctx.window) : null;
   const steers = props.midRun === "steer";
-  const primaryLabel = keepFirst ? props.save!.label : action === "stop" ? t("session.stop") : action === "reply" ? t("composer.reply") : action === "queue" ? t(steers ? "composer.steer.send" : "composer.queue") : props.save ? props.save.send : t("session.send");
+  const primaryLabel = researching && action !== "stop" && action !== "reply" ? t("research.start") : keepFirst ? props.save!.label : action === "stop" ? t("session.stop") : action === "reply" ? t("composer.reply") : action === "queue" ? t(steers ? "composer.steer.send" : "composer.queue") : props.save ? props.save.send : t("session.send");
   const fieldWords = steers && status === "running" ? t("session.composer.running.steer") : t(placeholderKey(status, asking));
   const place = composerContext(props.place);
 
@@ -754,6 +773,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ))}
         </div>
       )}
+      {props.onResearch && props.researchRun !== undefined && !researching &&
+        <Research key={props.researchRun} session={sessionId} selected={props.researchRun} />}
+      {researching && mode.bar}
       <VoiceNoteFailed note={note} />
       <MeetingCard meeting={meeting} />
       <MeetingNotesSheet meeting={meeting} />
@@ -820,7 +842,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {(commands.length > 0 || (props.skills?.length ?? 0) > 0) && <MenuRow role="menuitem" icon="bolt" label={t("ph.plus.commands")} kbd="/" data={{ action: "commands" }} onSelect={() => { setPlusOpen(false); setDraft("/"); window.setTimeout(() => textarea.current?.focus(), 0); }} />}
               {(props.onCoach || props.onBtw) && <div className="menu-group" role="presentation">{t("helpers.group")}</div>}
               {props.onCoach && <MenuRow role="menuitem" icon="wand" label={t("coach.open")} sub={t("coach.open.hint")} data={{ action: "coach" }} onSelect={() => { setPlusOpen(false); props.onCoach!(draft); }} />}
-              {props.onResearch && <MenuRow role="menuitem" icon="search" label={t("research.title")} kbd="/research" data={{ action: "research" }} onSelect={() => { setPlusOpen(false); props.onResearch!(""); }} />}
+              {props.onResearch && !researching && <MenuRow role="menuitem" icon="search" label={t("research.title")} kbd="/research" data={{ action: "research" }} onSelect={() => { setPlusOpen(false); enterResearch(researchQuestion(draft) ?? draft); }} />}
               {props.onBtw && <MenuRow role="menuitem" icon="ask" label={t("btw.open")} sub={t("btw.open.hint")} kbd="/btw" data={{ action: "btw" }} onSelect={() => { setPlusOpen(false); props.onBtw!(""); }} />}
               {place.length > 0 && <div className="menu-sep" role="separator" />}
               {place.length > 0 && <MenuRow icon="folder" label={t("ph.plus.place")} aside={place.map((chip) => chip.name).join(" · ")} data={{ place: "" }} />}
@@ -863,7 +885,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 <Icon name="download" size={16} />{(!phone || draft.trim() || files.length > 0) && props.save.label}
               </button>
             )}
-            <button type="button" className={`roundbtn primary ${action}`} onClick={primary} disabled={!enabled || fileReadySession !== sessionId || (phone && offline && action !== "stop")} aria-label={primaryLabel} title={primaryLabel} data-action={action}>
+            <button type="button" className={`roundbtn primary ${action}`} onClick={primary} disabled={!enabled || (researching && action !== "stop" && action !== "reply" && (!mode.canSend || !draft.trim())) || fileReadySession !== sessionId || (phone && offline && action !== "stop")} aria-label={primaryLabel} title={primaryLabel} data-action={action}>
               <Icon name={action === "stop" ? "stop" : action === "reply" ? "send" : "up"} />
             </button>
           </div>

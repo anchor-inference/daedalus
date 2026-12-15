@@ -5535,7 +5535,7 @@ class SessionManager:
                    "to_label": router.label(endpoint, to_account) if router is not None else ""}
         await self._notify_sinks(state.session.id, HostEvent(HostEventType.ACCOUNT_SWITCH, state.run_id or "", payload))
 
-    async def small_model(self, prompt: str, preset: str, *, purpose: str, session_id: str | None = None, max_tokens: int = 200, temperature: float = 0.0, instructions: str = "", effort: str = "", exact: bool = False, on_usage: Callable[[Any], None] | None = None) -> str:
+    async def small_model(self, prompt: str, preset: str, *, purpose: str, session_id: str | None = None, max_tokens: int = 200, temperature: float = 0.0, instructions: str = "", effort: str = "", exact: bool = False, on_usage: Callable[[Any], None] | None = None, image_refs: list[tuple[str, str]] | None = None) -> str:
         """One short request to a preset for a helper around the operator's messages.
 
         ``purpose`` is the label the call's cost is booked under in Usage (``call_category="assist"``
@@ -5563,7 +5563,8 @@ class SessionManager:
         lead = [Message(role=MessageRole.system, content_blocks=[TextBlock(text=instructions)])] if instructions.strip() else []
         request = LLMRequest(
             model=model,
-            messages=[*lead, Message(role=MessageRole.user, content_blocks=[TextBlock(text=prompt)])],
+            messages=[*lead, Message(role=MessageRole.user, content_blocks=[TextBlock(text=prompt)],
+                                     metadata=_image_refs_metadata(image_refs or []))],
             max_tokens=task_effort.helper_tokens(max_tokens, effort),
             temperature=temperature,
             # Off by default, and said as ``thinking_off``: on the Claude routes "not enabled" still thinks,

@@ -723,9 +723,11 @@ Events on the stream: `atlas.drop.updated`, `atlas.node.changed`, `atlas.graph.c
 ## Deep research
 
 In a chat, select **+ → Deep research** or type `/research` followed by an optional question.
-The dialog defaults to Deep (60 minutes). The time buttons also select the associated budget.
+The controls above the composer default to Deep (60 minutes). Choose the two helper models and
+time there. Use the usual composer for the question, dictation and file edits. Confirm public
+search and press Send. The chat model stays in the composer.
 The chat model plans and writes. Search workers and reviewers each default to that model and can
-use different allowed presets. Open the dialog again or visit **Subagents → Deep research** to
+use different allowed presets. Expand the progress row or visit **Subagents → Deep research** to
 inspect progress and download files. Choose a session preset allowed for subagents. Enter a public question and explicitly allow searches derived from it. The host sends
 the topic, selected passages and earlier findings to that model. Helpers receive no chat history,
 workspace tools, browser cookies or MCP servers. The configured web search can use its usual
@@ -738,6 +740,13 @@ with an isolated process and a two-million-character text limit. Images without 
 and pages that require a browser cannot supply evidence.
 For a DOI in publication metadata the verifier also checks Crossref for identity and updates.
 A missing notice cannot establish that a work is current.
+
+For files, POST multipart data to `/api/sessions/{id}/research/upload`. Send the JSON start
+command in `command` and one to six `files` totaling up to 24 MiB. Static JPEG, PNG, GIF, WebP,
+text and PDF with a text layer are supported. Images go to the chat model if it accepts images,
+otherwise to the configured vision preset if allowed. File passages and image descriptions guide
+planning and can influence public search queries. Only attach public material. Uploaded files
+cannot count as independent citations.
 
 Use the authenticated session route `/api/sessions/{id}/research`. GET lists the presets and
 saved runs. An empty `?selected=` returns summaries and allowed model IDs in `models`, with

@@ -7,8 +7,8 @@
 // only the live chats above it; the full list is the Chats page (Chats.tsx), at ?view=chats.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ResearchSheet } from "../research";
-import { researchChoices, researchQuestion, showResearchOnArrival, type ResearchStart } from "../researchstart";
+import { researchFiles, startResearch, useResearchMode } from "../researchbar";
+import { researchChoices, researchQuestion, showResearchOnArrival } from "../researchstart";
 import { api, ApiError, AsrStatus, Preset, Project, SessionList, SessionSummary, Settings } from "../api";
 import { AttachmentCard, useComposerFocus } from "../composerbox";
 import { layerOpen, Popover, Sheet } from "../ui/dialogs";
@@ -416,17 +416,26 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     else field.current?.focus();
   }, [phone, agent]);
 
-  const [research, setResearch] = useState<string | null>(null);
-  const canResearch = !agent && kind === "chat" && !secret && !files.length && !busy;
+  const mode = useResearchMode("", model.leader, model.settings && researchChoices(model.settings, model.leader), !!files.length, busy);
+  const canResearch = !agent && kind === "chat" && !secret;
+  const researching = canResearch && mode.enabled;
+  useEffect(() => { if (!canResearch) mode.toggle(false); }, [canResearch]);
   const prefix = draft.trim().toLowerCase().replace(/^\\/, "/");
-  const suggesting = canResearch && prefix.startsWith("/") && ["/research", "/deep-research", "/deepresearch"].some((cmd) => cmd.startsWith(prefix));
+  const suggesting = canResearch && !researching && prefix.startsWith("/") && ["/research", "/deep-research", "/deepresearch"].some((cmd) => cmd.startsWith(prefix));
   function offerResearch(text: string) {
     setPlusOpen(false);
-    setResearch(researchQuestion(text) ?? (suggesting ? "" : text.trim()));
+    mode.toggle(true);
+    setDraft(researchQuestion(text) ?? (suggesting ? "" : text));
+    window.setTimeout(() => field.current?.focus(), 0);
   }
 
-  async function send(words?: string, request?: ResearchStart) {
-    const text = request?.question ?? (words ?? draft).trim();
+  async function send(words?: string) {
+    const text = (words ?? draft).trim();
+    if (researching && (!mode.canSend || !text || text.length > 600)) {
+      toast(t("research.draftRequired"));
+      return;
+    }
+    const request = researching ? mode.request(text) : undefined;
     if (!request && (researchQuestion(text) !== null || (words === undefined && suggesting))) {
       if (canResearch) offerResearch(text);
       else toast(t("research.startChatOnly"));
@@ -446,6 +455,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     let sent = false;
     let submitted = false;
     try {
+      const prepared = request ? await researchFiles("", files, setProgress) : files;
       const loop = agent && extra.loop.on
         ? { instruction: extra.loop.text.trim(), mode: extra.loop.mode, interval_minutes: extra.loop.mode === "interval" ? Math.max(1, Number(extra.loop.minutes) || 10) : null, max_runs: extra.loop.max.trim() ? Math.max(1, Number(extra.loop.max) || 1) : null }
         : undefined;
@@ -477,7 +487,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       if (kind === "chrome") await api.put(`${USER_STATUS}/sessions/${encodeURIComponent(created.id)}`, { env: "user", consent: true });
       if (request) {
         submitted = true;
-        const result = await api.post<{ id: string }>(`/api/sessions/${created.id}/research`, request);
+        const result = await startResearch(created.id, request, prepared, setProgress);
         showResearchOnArrival(created.id, result.id);
       } else if (!text && files.length === 0) {
         // Nothing to send yet: a computer or Chrome chat opened empty, or an idle agent.
@@ -491,7 +501,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
         await api.post(`/api/sessions/${created.id}/messages`, { text });
       }
       sent = true;
-      setResearch(null);
+      mode.toggle(false);
       setDraft("");
       setFiles([]);
       setEffort(null);
@@ -554,7 +564,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     sessionId: "",
     asr,
     onWords: (words, go) => {
-      const landed = landWords(draftNow.current, words, go);
+      const landed = landWords(draftNow.current, words, go && !researching);
       if (landed.send) void send(landed.text);
       else {
         setDraft(landed.text);
@@ -568,9 +578,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
   const chooseEffort = (value: string) => setEffort(effortOf(value));
   const placeholder = secret ? t("private.placeholder") : agent ? t("start.agent.task") : kind === "chat" ? t("session.composer.idle") : t(`kind.placeholder.${kind}`);
   const input = (<>
-    {research !== null && model.settings && <ResearchSheet session="" topic={research} onClose={() => { if (!busy) setResearch(null); }}
-      launch={{ choices: researchChoices(model.settings, model.leader), start: (request) => send(undefined, request) }} />}
-    {suggesting && research === null && !plusOpen && <div className="palette" role="listbox" aria-label={t("composer.palette")}>
+    {suggesting && !plusOpen && <div className="palette" role="listbox" aria-label={t("composer.palette")}>
       <button type="button" className="palette-item active" role="option" aria-selected onClick={() => offerResearch(draft)}>
         <span className="palette-name mono">/research</span>
         <span className="palette-desc">{t("research.title")}</span>
@@ -646,8 +654,8 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
   // Send stays live on an empty field for a computer or Chrome chat, which may open with nothing typed,
   // and for an agent with a name, which is made idle.
   const idle = empty && kind === "chat" && !(agent && extra.name.trim());
-  const blocked = agent && extra.loop.on && !extra.loop.text.trim();
-  const sendLabel = agent ? t("start.agent.create") : t("session.send");
+  const blocked = researching ? !mode.canSend || !draft.trim() : agent && extra.loop.on && !extra.loop.text.trim();
+  const sendLabel = researching ? t("research.start") : agent ? t("start.agent.create") : t("session.send");
   const folderRow = folderChoice.length > 0 && <MenuRow role="menuitem" icon="folder" label={t("newagent.folder")} aside={folderWord} chevron data={{ option: "folder" }} onSelect={() => { setPlusOpen(false); setFoldersOpen(true); }} />;
   // One menu at every size (a sheet on a phone), as the chat's own composer has: what goes into the
   // message, then what the new chat will be. The phone has no kind chip to say "agent" with, so its
@@ -658,7 +666,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       {phone && <MenuRow role="menuitem" icon="camera" label={t("composer.photo")} data={{ action: "photo" }} onSelect={() => { setPlusOpen(false); photoInput.current?.click(); }} />}
       {phone && <MenuRow role="menuitem" icon="image" label={t("ph.plus.photos")} data={{ action: "photos" }} onSelect={() => { setPlusOpen(false); photosInput.current?.click(); }} />}
       {asr?.configured && <MenuRow role="menuitem" icon="mic" label={t("session.mic.menu")} disabled={!note.supported || note.state.phase !== "idle"} data={{ action: "record" }} onSelect={() => { setPlusOpen(false); void note.start(); }} />}
-      {canResearch && <MenuRow role="menuitem" icon="search" label={t("research.title")} kbd="/research" data={{ action: "research" }} onSelect={() => offerResearch(draft)} />}
+      {canResearch && !researching && <MenuRow role="menuitem" icon="search" label={t("research.title")} kbd="/research" data={{ action: "research" }} onSelect={() => offerResearch(draft)} />}
       <MenuRow icon="eyeoff" label={t("private.menu")} sub={`${t("private.menu.hint")}. ${t("private.newagent.hint")}`} data={{ private: "" }}
         toggle={{ checked: secret, onChange: (next) => { setPlusOpen(false); setSecret(next); } }} />
       {phone && !agent && <MenuRow role="menuitem" icon={AGENT_ICON} label={t("start.agent.switch")} sub={t("kind.mode.agent.hint")} chevron data={{ option: "agent" }} onSelect={() => { setPlusOpen(false); onAgent(true); }} />}
@@ -685,6 +693,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
   if (!phone) {
     return (
       <div className="start-composer composer" data-primary="send" data-agent={agent ? "" : undefined} data-private={secret ? "" : undefined} onDragOver={(event) => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); }} onDrop={(event) => { if (!event.dataTransfer?.files.length) return; event.preventDefault(); addFiles(event.dataTransfer.files); }}>
+        {researching && mode.bar}
         <VoiceNoteFailed note={note} />
         <div className={`composer-box ${voiceBar ? "voicing" : ""}`}>
           {voiceBar && <VoiceBar note={note} />}
@@ -746,6 +755,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     <div className="start-composer composer" data-primary="send" data-shape={shape} data-typed={draft.trim() ? "" : undefined} data-agent={agent ? "" : undefined} data-private={secret ? "" : undefined}
       onFocus={focus.onFocus}
       onBlur={focus.onBlur}>
+      {researching && mode.bar}
       <VoiceNoteFailed note={note} />
       {loopFields}
       <div className={`composer-box ${voiceBar ? "voicing" : ""}`} onClick={(e) => { if (e.target === e.currentTarget) field.current?.focus(); }}>

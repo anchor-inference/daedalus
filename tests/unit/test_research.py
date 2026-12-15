@@ -381,3 +381,57 @@ async def test_document_reads_overlap_within_parallel_limit(research, monkeypatc
     await command(client, "start", question="Measured size", limits={"parallel": 2})
     assert (await finished(service)).status == "completed"
     assert peak == 2
+
+
+async def test_research_upload_routes_image_and_text_only_to_planning(research, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from tests.support.models import VISION_PRESET
+
+    client, service, corpus = research
+    manager = service.app.manager
+    manager.blobs = SimpleNamespace(put=AsyncMock(return_value=SimpleNamespace(ref="picture")))
+    manager.vision_preset_for = lambda _: (VISION_PRESET, service.app.config.presets[VISION_PRESET])
+    manager.subagent_allowance = lambda *a, **kw: Allowance("all", (DEFAULT_PRESET, VISION_PRESET), True)
+    seen = {}
+
+    async def call(data, preset, **kwargs):
+        role = kwargs["purpose"]
+        seen[role] = data
+        if role == "research.visual":
+            assert preset == VISION_PRESET and kwargs["image_refs"][0][0] == "picture"
+            kwargs["on_usage"](LLMResponseUsage(input_tokens=500, output_tokens=14))
+            return '{"description":"blue annotation"}'
+        assert not kwargs.get("image_refs")
+        return await corpus.call(data, preset, **kwargs)
+
+    monkeypatch.setattr(manager, "small_model", call)
+    photo = io.BytesIO()
+    Image.new("RGB", (18, 12), "blue").save(photo, format="PNG")
+    files = [("files", ("image.png", photo.getvalue(), "image/png")),
+             ("files", ("sample.txt", b"sample material", "text/plain"))]
+    command = {"action": "start", "question": "How large?"}
+    denied = await client.post(PATH + "/upload", data={"command": json.dumps(command)}, files=files)
+    assert denied.status_code == 422 and not service.jobs
+    command["consent"] = True
+    response = await client.post(PATH + "/upload", data={"command": json.dumps(command)}, files=files)
+    assert response.status_code == 200, response.text
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert run.used.tokens == len(corpus.roles) * 180 + 514
+    assert "blue annotation" in seen["research.planner"] and "sample material" in seen["research.planner"]
+    assert "sample material" not in seen["research.worker"]
+    assert "sample material" not in (await client.get(PATH)).text
+    assert "sample material" not in (await client.get(f"{PATH}/{run.id}")).text
+
+
+@pytest.mark.parametrize("data", [b"not a picture", b"\x89PNG\r\n\x1a\ninvalid"])
+async def test_bad_research_upload_never_starts(research, data):
+    client, service, corpus = research
+    command = {"action": "start", "question": "How large?", "consent": True}
+    response = await client.post(PATH + "/upload", data={"command": json.dumps(command)},
+                                 files={"files": ("sample.png", data, "image/png")})
+    assert response.status_code in (415, 422)
+    assert not service.jobs and not corpus.searches

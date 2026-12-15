@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import { t } from "./i18n";
+import { isAudio } from "./meeting";
+import { blobToWav } from "./wav";
+import { Icon } from "./icons";
+import { Select } from "./ui/primitives/select";
+import { errorText } from "./ui";
+import type { ResearchStart } from "./researchstart";
+import "./research.css";
+
+type Choices = { models: string[]; leader: string; labels: Record<string, string>; presets: Record<string, { seconds: number }> };
+const word = (key: string) => t(`research.${key}`);
+
+// Audio goes through the same recogniser as dictation, before the session or paid run exists.
+export async function researchFiles(session: string, files: File[], progress: (n: number) => void) {
+  if (files.length > 6 || files.reduce((total, file) => total + file.size, 0) > 24 * 1024 * 1024) {
+    throw new Error(word("fileLimit"));
+  }
+  const prepared: File[] = [];
+  for (const file of files) {
+    if (!isAudio(file)) {
+      prepared.push(file);
+      continue;
+    }
+    const form = new FormData();
+    form.append("audio", await blobToWav(file), "recording.wav");
+    const path = session ? `/api/sessions/${session}/transcribe` : "/api/transcribe";
+    const result = await api.upload<{ transcript: string }>(path, form, progress);
+    if (!result.transcript?.trim()) throw new Error(word("emptyAudio"));
+    prepared.push(new File([result.transcript], "transcript.txt", { type: "text/plain" }));
+  }
+  return prepared;
+}
+
+export function startResearch(session: string, request: ResearchStart, files: File[], progress: (n: number) => void) {
+  const path = "/api/sessions/" + session + "/research";
+  if (!files.length) return api.post<{ id: string }>(path, request);
+  const form = new FormData();
+  form.append("command", JSON.stringify(request));
+  for (const file of files) form.append("files", file);
+  return api.upload<{ id: string }>(path + "/upload", form, progress);
+}
+
+export function useResearchMode(session: string, model: string, choices: Choices | undefined, attached: boolean, busy: boolean) {
+  const [enabled, setEnabled] = useState(false);
+  const [worker, setWorker] = useState("");
+  const [reviewer, setReviewer] = useState("");
+  const [profile, setProfile] = useState("deep");
+  const [consent, setConsent] = useState(false);
+  const [remote, setRemote] = useState<Choices>();
+  const [error, setError] = useState("");
+  function toggle(on: boolean) {
+    setEnabled(on);
+    setConsent(false);
+    setWorker("");
+    setReviewer("");
+    setProfile("deep");
+    setRemote(undefined);
+    setError("");
+  }
+  useEffect(() => { toggle(false); }, [session]);
+  useEffect(() => { setConsent(false); }, [model, attached]);
+  useEffect(() => {
+    if (!session || !enabled) return;
+    let current = true;
+    setRemote(undefined);
+    setError("");
+    void api.get<Choices>(`/api/sessions/${session}/research?selected=`).then((data) => {
+      if (current) setRemote(data);
+    }).catch((e) => { if (current) setError(errorText(e)); });
+    return () => { current = false; };
+  }, [enabled, session, model]);
+
+  const data = choices ?? remote;
+  const models = data?.models ?? [];
+  const leader = data?.leader ?? "";
+  const options = [{ id: "", label: word("same") }, ...models.map((id) => ({ id, label: data?.labels?.[id] || id, hint: id }))];
+  const ready = !!data && models.includes(leader) && (!worker || models.includes(worker)) && (!reviewer || models.includes(reviewer));
+  const canSend = ready && consent;
+  function request(question: string): ResearchStart {
+    return { action: "start", question, consent, profile, worker_preset: worker, reviewer_preset: reviewer };
+  }
+
+  const bar = enabled && <div className="research-bar" role="group" aria-label={word("title")}>
+    <div className="research-heading"><Icon name="search" size={16} /><strong>{word("title")}</strong>
+      <button type="button" className="iconbtn small" aria-label={t("common.close")} disabled={busy} onClick={() => toggle(false)}><Icon name="close" size={15} /></button>
+    </div>
+    {data && <div className="research-controls">
+      <div><span>{word("searchRole")}</span><Select label={word("collector")} value={worker} options={options} disabled={busy} onChange={setWorker} /></div>
+      <div><span>{word("checkRole")}</span><Select label={word("reviewer")} value={reviewer} options={options} disabled={busy} onChange={setReviewer} /></div>
+      <div><span>{word("time")}</span><Select label={word("duration")} value={profile} disabled={busy} onChange={setProfile}
+        options={Object.entries(data.presets).map(([id, limit]) => ({ id, label: limit.seconds / 60 + " " + word("minutes"), hint: word(id) }))} /></div>
+    </div>}
+    {error || (data && !ready) ? <span role="alert">{error || word("modelBlocked")}</span> :
+      <label><input type="checkbox" checked={consent} disabled={busy || !ready} onChange={(e) => setConsent(e.target.checked)} />
+        {word(attached ? "filesConsent" : "publicConsent")}</label>}
+  </div>;
+  return { enabled, toggle, bar, canSend, request };
+}

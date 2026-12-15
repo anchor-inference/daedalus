@@ -4,10 +4,7 @@ import { useEvent } from "./events";
 import { t } from "./i18n";
 import { errorText } from "./ui";
 import { Select } from "./ui/primitives/select";
-import { Sheet } from "./ui/dialogs";
 import { Button } from "./ui/primitives";
-import { Icon } from "./icons";
-import type { ResearchStart } from "./researchstart";
 import "./research.css";
 
 type Limits = Record<string, number | null>;
@@ -32,29 +29,18 @@ function download(name: string, body: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-type Launch = { choices: Listing; start: (request: ResearchStart) => Promise<void> };
-type ResearchProps = { session: string; topic?: string; selected?: string; launch?: Launch };
-
-export function ResearchSheet({ onClose, ...props }: ResearchProps & { onClose: () => void }) {
-  return <Sheet title={word("title")} size="sm" className="research-sheet" onClose={onClose}>
-    <Research {...props} />
-  </Sheet>;
-}
-
-export function Research({ session, topic, selected, launch }: ResearchProps) {
-  const dialog = topic !== undefined;
+export function Research({ session, selected }: { session: string; selected?: string }) {
   const [worker, setWorker] = useState("");
   const [reviewer, setReviewer] = useState("");
   const path = "/api/sessions/" + session + "/research";
-  const [open, setOpen] = useState(dialog);
-  const [saved, setListing] = useState<Listing>();
-  const listing = launch?.choices ?? saved;
+  const [open, setOpen] = useState(false);
+  const [listing, setListing] = useState<Listing>();
   const [id, setId] = useState(selected ?? "");
   const [parent, setParent] = useState("");
   const [task, setTask] = useState("");
-  const [question, setQuestion] = useState(topic ?? "");
+  const [question, setQuestion] = useState("");
   const [consent, setConsent] = useState(false);
-  const [profile, setProfile] = useState(dialog ? "deep" : "standard");
+  const [profile, setProfile] = useState("deep");
   const [custom, setCustom] = useState<Limits>();
   const [files, setFiles] = useState<Record<string, string>>();
   const [error, setError] = useState("");
@@ -73,14 +59,10 @@ export function Research({ session, topic, selected, launch }: ResearchProps) {
     if (open && event.session_id === session && (!id || id === event.payload.run_id)) setRefresh((n) => n + 1);
   }, [open, session, id]);
   useEffect(() => {
-    if (!open || launch) return;
+    if (!open && !selected) return;
     let current = true;
     const load = () => api.get<Listing>(path + "?selected=" + encodeURIComponent(id)).then((data) => {
       if (!current) return;
-      if (dialog && !listing && !topic) {
-        const background = data.runs.find((item) => item.status === "running");
-        if (background) setId(background.id);
-      }
       setListing(data);
     }).catch((e) => { if (current) setError(errorText(e)); });
     void load();
@@ -103,10 +85,7 @@ export function Research({ session, topic, selected, launch }: ResearchProps) {
     setBusy(true);
     setError("");
     try {
-      if (launch) {
-        await launch.start({ action: "start", question: question.trim(), consent, profile,
-          worker_preset: worker || leader, reviewer_preset: reviewer || leader });
-      } else if (action === "view") {
+      if (action === "view") {
         setFiles(await api.get<Record<string, string>>(path + "/" + id));
       } else {
         const answer = await api.post<{ id: string }>(path, { action, id, task, question, consent, profile, limits, worker_preset: worker, reviewer_preset: reviewer, depends: parent ? [parent] : [] });
@@ -120,13 +99,12 @@ export function Research({ session, topic, selected, launch }: ResearchProps) {
     <button type="button" disabled={busy || disabled} onClick={() => void act(action)}>{word(action)}</button>
   );
   const content = <>
-    {dialog && !id && <div className="research-intro"><Icon name="search" size={20} /><span>{word("info")}</span></div>}
     {error && <p role="alert">{error}</p>}
     {listing && <div className="research-body">
-      {(listing.runs.length > 0 || !dialog) && <Select disabled={busy} label={word("title")} value={id} onChange={select} size="md" options={[
+      <Select disabled={busy} label={word("title")} value={id} onChange={select} size="md" options={[
         { id: "", label: word("new") },
         ...listing.runs.map((r) => ({ id: r.id, label: word(r.status) + " · " + r.topic })),
-      ]} />}
+      ]} />
       {run && <>
         <strong>{run.topic}</strong>
         <div role="status">{word(run.status)} · {word(run.stage)} · {run.preset}</div>
@@ -215,12 +193,12 @@ export function Research({ session, topic, selected, launch }: ResearchProps) {
             <small>{word("leader")} · {listing.labels?.[leader] || leader}</small>
           </>}
         </>}
-        {!launch && <details><summary>{word(run ? "limits" : "advanced")}</summary>
+        <details><summary>{word(run ? "limits" : "advanced")}</summary>
           {Object.entries(limits).map(([k, v]) => <label key={k}>{word(k)}
             <input type="number" min={0} step={k === "usd" ? "any" : 1} value={v ?? ""}
               onChange={(e) => setCustom({ ...limits, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
           </label>)}
-        </details>}
+        </details>
         <label><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />{word("consent")}</label>
         <Button variant="primary" disabled={busy || !question.trim() || !consent || (!paused && active) || (!run && unavailable)}
           onClick={() => void act(!run ? "start" : paused ? (task ? "edit" : "add") : "extend")}>
@@ -229,9 +207,8 @@ export function Research({ session, topic, selected, launch }: ResearchProps) {
       </>}
     </div>}
   </>;
-  if (dialog) return <div className="research research-dialog">{content}</div>;
   return <details className="research" onToggle={(e) => setOpen(e.currentTarget.open)}>
-    <summary>{word("title")}{active && " · " + word("running")}</summary>
+    <summary>{word("title")}{selected && run ? " · " + word(run.status === "running" ? run.stage : run.status) : active && " · " + word("running")}</summary>
     {content}
   </details>;
 }

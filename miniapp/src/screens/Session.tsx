@@ -8,7 +8,6 @@ import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, 
 import { useMinute } from "../minute";
 import { HostMark } from "../runon";
 import { takeResearch } from "../researchstart";
-import { ResearchSheet } from "../research";
 import { PrivateBadge, isPrivate } from "../privatechat";
 import { isProject } from "../grouping";
 import { readPrefs, type Prefs } from "../appearance";
@@ -334,10 +333,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
     showSide("coach");
   };
-  const [research, setResearch] = useState<{ session: string; topic: string; run?: string } | null>(null);
+  const [research, setResearch] = useState<{ session: string; run: string } | null>(null);
   useEffect(() => {
     const arriving = takeResearch(id);
-    if (arriving) setResearch({ ...arriving, topic: "" });
+    if (arriving) setResearch(arriving);
   }, [id]);
   const openBtw = (question: string, prefill?: string) => {
     setBtw((open) => ({ question, prefill, ask: (open?.ask ?? 0) + 1 }));
@@ -2479,7 +2478,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             onAgentLang={bare || visit ? undefined : chooseAgentLang}
             onCoach={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : openCoach}
             onResearch={bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of
-              ? undefined : (topic) => setResearch({ session: id, topic })}
+              ? undefined : (run) => setResearch({ session: id, run })}
+            researchRun={research?.session === id ? research.run : undefined}
             onBtw={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => openBtw(question)}
             place={{ project: detail?.project?.name, workspace: detail?.workspace_name || detail?.workspace, system: !!(detail?.project?.system || detail?.project?.settings.system) }}
             targetProject={detail?.project?.id}
@@ -2640,7 +2640,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
       {receipt && <ReceiptDialog sessionId={id} receipt={receipt} onClose={() => setReceipt(null)} />}
 
-      {research?.session === id && <ResearchSheet session={id} topic={research.topic} selected={research.run} onClose={() => setResearch(null)} />}
       {computerOpen && <ComputerSheet sessionId={id} onClose={() => setComputerOpen(false)} />}
       {phoneSheet === "menu" && <SessionMenuSheet tiles={phoneTiles} rows={phoneRows} onClose={() => setPhoneSheet(null)} />}
       {phoneSheet === "search" && <SearchSheet sessionId={id} onPick={openMessage} onClose={() => setPhoneSheet(null)} />}

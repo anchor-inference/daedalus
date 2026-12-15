@@ -98,6 +98,7 @@ class ResearchRun(BaseModel):
     session: str
     topic: str
     preset: str
+    vision_preset: str = ""
     worker_preset: str = ""
     reviewer_preset: str = ""
     limits: Limits
@@ -117,6 +118,8 @@ class ResearchRun(BaseModel):
     covered: bool = False
 
     def model_for(self, role: str) -> str:
+        if role == "visual":
+            return self.vision_preset
         if role == "worker":
             return self.worker_preset or self.preset
         if role in ("critic", "verifier", "audit"):

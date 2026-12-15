@@ -2,9 +2,10 @@
 
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from daedalus.extensions import api_research_files
 from daedalus.research.artifacts import artifacts
 from daedalus.research.models import PRESETS, Limits, ResearchRun
 from daedalus.research.service import Research, allowed, reset_workers
@@ -73,6 +74,20 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
 
     @api.post(path)
     async def control(session_id: str, body: Command, _: None = Depends(owner)):
+        return await apply(session_id, body)
+
+    @api.post(path + "/upload")
+    async def upload(session_id: str, command: str = Form(...), files: list[UploadFile] = File(...), _: None = Depends(owner)):
+        try:
+            body = Command.model_validate_json(command)
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid research settings") from exc
+        if body.action != "start" or not body.consent or not public_text(body.question):
+            raise HTTPException(422, "Public topic and consent required")
+        texts, images = await api_research_files.prepare(files)
+        return await apply(session_id, body, texts, images)
+
+    async def apply(session_id: str, body: Command, texts: list[str] | None = None, images: list[bytes] | None = None):
         action = body.action
         if action in ("start", "add", "edit", "extend") and (not body.consent or not public_text(body.question)):
             raise HTTPException(422, "Public topic and explicit consent required")
@@ -85,9 +100,18 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 models = await agents.models(session_id) if agents else []
                 if not preset or not {preset, body.worker_preset or preset, body.reviewer_preset or preset}.issubset(models):
                     raise HTTPException(409, "Choose a session preset allowed for subagents")
-                run = ResearchRun(session=session_id, topic=body.question.strip(), preset=preset,
+                vision = ""
+                if images:
+                    route = app.manager.vision_preset_for(session_id)
+                    vision = preset if app.config.presets[preset].images else route[0] if route else ""
+                    if vision not in models or not app.config.presets[vision].images:
+                        raise HTTPException(422, "Choose an allowed image model in vision settings")
+                run = ResearchRun(vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
                                   limits=body.limits or PRESETS[body.profile])
+                if texts or images:
+                    refs = await api_research_files.store(app.manager, images or [])
+                    await app.db.kv_set(f"document:{run.id}:inputs", {"texts": texts, "images": refs})
             else:
                 run = await find(session_id, body.id)
                 valid = {"pause": ("running",), "cancel": ("running", "paused"), "resume": ("paused", "partial"),
