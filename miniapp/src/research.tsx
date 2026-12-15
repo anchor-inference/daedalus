@@ -93,11 +93,17 @@ export function Research({ session, selected, onRun, onOpen }: {
     return () => { current = false; clearTimeout(timer); };
   }, [path, selected, refresh, onRun]);
 
-  async function act(action: string) {
+  const [extending, setExtending] = useState("");
+  const minutes = run ? run.limits.seconds / 60 : 0;
+  const increments = [15, 30, 60].filter(extra => extra <= 1440 - minutes);
+  const canExtend = running && !delivering && increments.length > 0;
+  const choosing = canExtend && extending === run.id;
+  async function act(action: string, target_minutes?: number) {
     setBusy(true);
     setError("");
     try {
-      await api.post(path, { action, id: run?.id });
+      await api.post(path, { action, id: run?.id, target_minutes });
+      setExtending("");
       setRefresh((n) => n + 1);
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
@@ -141,8 +147,20 @@ export function Research({ session, selected, onRun, onOpen }: {
       <footer>
         <span><Icon name="checkcircle" size={15} />{word("questions")} <b>{done}/{run.tasks.length || "—"}</b></span>
         <span><Icon name="globe" size={15} />{word("sources")} <b>{run.source_count}</b></span>
-        <span><Icon name="clock" size={15} /><Elapsed run={run} /> · ≈ {run.limits.seconds / 60} {word("minutes")}</span>
+        <span><Icon name="clock" size={15} /><Elapsed run={run} /> · ≈ {minutes} {word("minutes")}
+          {canExtend && <button className="icon-btn" disabled={busy} aria-expanded={choosing}
+            title={word("extend")} aria-label={word("extend")} onClick={() => setExtending(choosing ? "" : run.id)}>
+            <Icon name={choosing ? "close" : "plus"} size={16} />
+          </button>}
+        </span>
       </footer>
+      {choosing && <div className="research-extend" role="group" aria-label={word("extend")}>
+        <span>{word("targetHint")}</span>
+        {increments.map(extra =>
+          <button key={extra} disabled={busy} onClick={() => void act("extend", minutes + extra)}>
+            +{extra} {word("minutes")}
+          </button>)}
+      </div>}
     </section>
     {!running && !delivering && run.synthesis && <div className="research-answer">{run.synthesis}</div>}
   </article>;

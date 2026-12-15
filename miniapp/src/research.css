@@ -48,6 +48,10 @@
 .research-progress { flex-shrink:0; }
 .research footer { flex-wrap:wrap; gap:8px 20px; font-variant-numeric:tabular-nums; font-size:var(--fs-13); color:var(--fg-2); }
 .research footer span { gap:6px; }
+.research-extend { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:12px; font-size:var(--fs-13); }
+.research-extend span { flex:1 1 220px; color:var(--fg-2); }
+.research-extend button { font:inherit; color:var(--fg); background:color-mix(in srgb,currentColor 6%,transparent); border:0; border-radius:8px; padding:8px 12px; cursor:pointer; }
+.research-extend button:hover { background:color-mix(in srgb,currentColor 12%,transparent); }
 .research footer b { color:var(--fg); font-weight:500; }
 .research footer span:last-child { margin-left:auto; }
 .research-answer { white-space:pre-wrap; line-height:1.65; }

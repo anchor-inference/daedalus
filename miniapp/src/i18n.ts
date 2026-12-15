@@ -5988,6 +5988,8 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "research.delivering": { en: "Preparing the final answer", ru: "Подготовка ответа" },
   "research.delivery_failed": { en: "Could not pass the findings to the chat", ru: "Не удалось передать результаты в чат" },
   "research.questions": { en: "Questions", ru: "Вопросы" },
+  "research.extend": { en: "Extend research time", ru: "Увеличить время исследования" },
+  "research.targetHint": { en: "The time target guides the researchers. Work can continue past it.", ru: "Время служит ориентиром. Исследование может продолжиться и после этого срока." },
   "research.minutes": { en: "min", ru: "мин" },
   "research.duration": { en: "Time target", ru: "Ориентир по времени" },
   "research.searchRole": { en: "Search", ru: "Поиск" },

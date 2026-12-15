@@ -146,6 +146,32 @@ async def test_research_graph_hands_verified_results_to_leader(research):
     assert not await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'document:*'")
 
 
+async def test_extend_active_research(research):
+    client, service, corpus = research
+    corpus.hold.clear()
+    rid = await command(client, "start", question="Effect?", profile="exhaustive")
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    engine = service.engines[rid]
+    for minutes in (None, -1, 1.5, 1441):
+        response = await client.post(PATH, json=dict(action="extend", id=rid, target_minutes=minutes))
+        assert response.status_code == 422
+    await command(client, "extend", rid, target_minutes=300)
+    assert engine is service.engines[rid] and engine.run.limits.seconds == 18000
+    latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert latest["limits"]["seconds"] == 18000
+    for minutes in (240, 300):
+        response = await client.post(PATH, json=dict(action="extend", id=rid, target_minutes=minutes))
+        assert response.status_code == 409
+    await command(client, "pause", rid)
+    assert (await client.post(PATH, json=dict(action="extend", id=rid, target_minutes=360))).status_code == 409
+    await service.close()
+    await service.start()
+    corpus.hold.set()
+    await command(client, "resume", rid)
+    run = await finished(service)
+    assert run.limits.seconds == 18000 and run.status == "completed"
+
+
 async def test_pause_resume_and_restart(research):
     client, service, corpus = research
     corpus.hold.clear()
@@ -591,7 +617,7 @@ async def test_workspace_researcher_keeps_tools_and_chat(settings, db):
         await manager.close()
 
 
-async def test_research_pause_stops_script_and_resumes_same_session(settings, db):
+async def test_research_pause_stops_script_and_resumes_same_session(settings, db, monkeypatch):
     from daedalus.research.workspace import investigate
     from tests.support.waiting import until, until_await
     from tests.unit.test_session_runner import ScriptedProvider, _manager
@@ -613,6 +639,13 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         await until(lambda: (leader.workspace / "marker").exists())
         folder = leader.workspace / "research" / run.id / task.id
         assert {p.name for p in folder.iterdir()} == {"sources", "notes", "scripts", "data", "output", "README.md", "sources.txt"}
+        steer = AsyncMock()
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "submit", steer)
+            run.limits.seconds += 900
+            await until(lambda: steer.await_count == 1)
+            assert steer.await_args.args[0] == task.child and "30 minutes" in steer.await_args.args[1]
+            assert steer.await_args.kwargs["expected_running"] and steer.await_args.kwargs["steer"]
         (folder / "sources.txt").write_text(f"{URL}\n{URL}?utm_source=mirror\n")
         await until(lambda: task.discovered == [URL])
         assert not job.done()

@@ -15,7 +15,8 @@ from daedalus.research.sources import public_text
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["start", "pause", "resume", "cancel", "save"]
+    action: Literal["start", "pause", "resume", "cancel", "save", "extend"]
+    target_minutes: int | None = Field(None, ge=1, le=1440, strict=True)
     id: str = Field("", max_length=32)
     question: str = Field("", max_length=600)
     parallel: int | None = Field(None, ge=1, le=12, strict=True)
@@ -155,6 +156,20 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     await app.db.kv_set(f"document:{run.id}:inputs", {"texts": texts, "images": refs})
             else:
                 run = await find(session_id, body.id)
+                if action == "extend":
+                    if body.target_minutes is None:
+                        raise HTTPException(422, "Choose a time target")
+                    engine = service.engines.get(run.id)
+                    if not engine or engine.run.status != "running":
+                        raise HTTPException(409, "Research is not active")
+                    # The engine checkpoints its own object throughout the run. An absolute
+                    # target also prevents a retried request from adding time twice.
+                    target = body.target_minutes * 60
+                    if target <= engine.run.limits.seconds:
+                        raise HTTPException(409, "Choose a later time target")
+                    engine.run.limits.seconds = target
+                    await engine.save()
+                    return {"id": run.id}
                 if action == "save":
                     if run.id in service.jobs:
                         raise HTTPException(409)

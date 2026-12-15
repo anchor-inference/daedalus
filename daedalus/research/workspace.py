@@ -1,6 +1,7 @@
 """The workspace pass finds material. Only the separate evidence pipeline can certify it."""
 import asyncio
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -12,6 +13,8 @@ from daedalus.security.untrusted import fenced
 from .archive import directory
 from .models import ResearchRun, ResearchTask
 from .sources import canonical
+
+logger = logging.getLogger(__name__)
 
 BRIEF = """You are a researcher in the shared project. Investigate only the operator's topic and the
 assigned question. Use the topic's language. Search public material, never private workspace data.
@@ -98,6 +101,7 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         if task.register(urls):
             await save()
 
+    target = run.limits.seconds
     try:
         await collect()
         if not state.running and not state.pending and not await manager.queued_input(cid):
@@ -113,7 +117,7 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             run.record("started", task.id)
             await save()
             data = json.dumps(dict(topic=run.topic, question=task.question), ensure_ascii=False)
-            prompt = (f"Overall time target: {run.limits.seconds // 60} minutes, {int(run.used.seconds)} seconds elapsed. "
+            prompt = (f"Overall time target: {target // 60} minutes, {int(run.used.seconds)} seconds elapsed. "
                   "Use this as guidance for scope only. Finish necessary work even past the target. "
                   f"Investigate the following topic. Output directory: {folder}/\n") + fenced(
                 data, kind="research", origin="external", source="assignment", quoted_by="host",
@@ -133,6 +137,17 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                     raise RuntimeError("Researcher interrupted")
                 await collect()
                 return await agents.answer(cid) or ""
+            if state.running and target != run.limits.seconds:
+                target = run.limits.seconds
+                # A researcher may finish between polling and steering. Never start another turn.
+                try:
+                    await manager.submit(
+                        cid, f"The overall research time target is now {target // 60} minutes from the original start. "
+                        "Use the extra time if useful. This is guidance only.",
+                        steer=True, expected_running=True, as_answer=False, origin=f"subagent-task:{run.session}",
+                    )
+                except Exception:
+                    logger.warning("Could not update the active researcher's time target", exc_info=True)
             await asyncio.sleep(1)
             await collect()
             # Persist elapsed time while the child runs without host-side evidence calls.
