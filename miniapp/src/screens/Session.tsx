@@ -7,6 +7,7 @@ import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } fr
 import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, plainPreview, shortDateTime, stamp, waitingWords } from "../format";
 import { useMinute } from "../minute";
 import { HostMark } from "../runon";
+import { takeResearch } from "../researchstart";
 import { ResearchSheet } from "../research";
 import { PrivateBadge, isPrivate } from "../privatechat";
 import { isProject } from "../grouping";
@@ -333,7 +334,11 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
     showSide("coach");
   };
-  const [research, setResearch] = useState<{ session: string; topic: string } | null>(null);
+  const [research, setResearch] = useState<{ session: string; topic: string; run?: string } | null>(null);
+  useEffect(() => {
+    const arriving = takeResearch(id);
+    if (arriving) setResearch({ ...arriving, topic: "" });
+  }, [id]);
   const openBtw = (question: string, prefill?: string) => {
     setBtw((open) => ({ question, prefill, ask: (open?.ask ?? 0) + 1 }));
     showSide("btw");
@@ -2635,7 +2640,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
       {receipt && <ReceiptDialog sessionId={id} receipt={receipt} onClose={() => setReceipt(null)} />}
 
-      {research?.session === id && <ResearchSheet session={id} topic={research.topic} onClose={() => setResearch(null)} />}
+      {research?.session === id && <ResearchSheet session={id} topic={research.topic} selected={research.run} onClose={() => setResearch(null)} />}
       {computerOpen && <ComputerSheet sessionId={id} onClose={() => setComputerOpen(false)} />}
       {phoneSheet === "menu" && <SessionMenuSheet tiles={phoneTiles} rows={phoneRows} onClose={() => setPhoneSheet(null)} />}
       {phoneSheet === "search" && <SearchSheet sessionId={id} onPick={openMessage} onClose={() => setPhoneSheet(null)} />}

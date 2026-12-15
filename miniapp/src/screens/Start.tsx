@@ -7,7 +7,9 @@
 // only the live chats above it; the full list is the Chats page (Chats.tsx), at ?view=chats.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, AsrStatus, Preset, Project, SessionList, SessionSummary, Settings } from "../api";
+import { ResearchSheet } from "../research";
+import { researchChoices, researchQuestion, showResearchOnArrival, type ResearchStart } from "../researchstart";
+import { api, ApiError, AsrStatus, Preset, Project, SessionList, SessionSummary, Settings } from "../api";
 import { AttachmentCard, useComposerFocus } from "../composerbox";
 import { layerOpen, Popover, Sheet } from "../ui/dialogs";
 import { effortBody, effortOf, presetEffort, startUpstream, type Effort } from "../starteffort";
@@ -350,7 +352,7 @@ function useStartModel() {
     // An account names a plan of one subscription; another model may go through another one.
     setAccount("");
   }
-  return { chosen, label, effort, setEffort, shownEffort, choose, open, setOpen, account: accountChoice, setAccount };
+  return { settings: settings.data, leader: preset ? presetId : "", chosen, label, effort, setEffort, shownEffort, choose, open, setOpen, account: accountChoice, setAccount };
 }
 
 /** What Agent mode adds to a new chat, beyond the model and the project the composer already asks. */
@@ -414,8 +416,22 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     else field.current?.focus();
   }, [phone, agent]);
 
-  async function send(words?: string) {
-    const text = (words ?? draft).trim();
+  const [research, setResearch] = useState<string | null>(null);
+  const canResearch = !agent && kind === "chat" && !secret && !files.length && !busy;
+  const prefix = draft.trim().toLowerCase().replace(/^\\/, "/");
+  const suggesting = canResearch && prefix.startsWith("/") && ["/research", "/deep-research", "/deepresearch"].some((cmd) => cmd.startsWith(prefix));
+  function offerResearch(text: string) {
+    setPlusOpen(false);
+    setResearch(researchQuestion(text) ?? (suggesting ? "" : text.trim()));
+  }
+
+  async function send(words?: string, request?: ResearchStart) {
+    const text = request?.question ?? (words ?? draft).trim();
+    if (!request && (researchQuestion(text) !== null || (words === undefined && suggesting))) {
+      if (canResearch) offerResearch(text);
+      else toast(t("research.startChatOnly"));
+      return;
+    }
     const name = agent ? extra.name.trim() : "";
     // A computer or Chrome chat may begin with nothing typed: what it may control is chosen first, in
     // the sheet that opens on arrival, and the task is said after. An agent may too, once it is named:
@@ -428,6 +444,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
     setBusy(true);
     let created: { id: string } | null = null;
     let sent = false;
+    let submitted = false;
     try {
       const loop = agent && extra.loop.on
         ? { instruction: extra.loop.text.trim(), mode: extra.loop.mode, interval_minutes: extra.loop.mode === "interval" ? Math.max(1, Number(extra.loop.minutes) || 10) : null, max_runs: extra.loop.max.trim() ? Math.max(1, Number(extra.loop.max) || 1) : null }
@@ -436,10 +453,10 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       // reads it. Sending both in the create call would start the run on the default model.
       created = await api.post<{ id: string }>("/api/sessions", {
         // A name given is kept as given; otherwise the first message names the chat.
-        autotitle: !name,
+        autotitle: !name && !request,
         title: name || text || files[0]?.name || (kind === "chat" ? undefined : t(`kind.title.${kind}`)),
         kind: kind === "chat" ? undefined : kind,
-        preset: chosen && "preset" in chosen ? chosen.preset : undefined,
+        preset: request ? model.leader : chosen && "preset" in chosen ? chosen.preset : undefined,
         project_id: project || undefined,
         // Exactly what the group chip says: a chat of its own joins the chosen group; a chat in a project
         // is in its project's group already, so nothing is sent for it.
@@ -450,15 +467,19 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       });
       // The model and the effort in one change, before the message: the first turn is the one
       // that has to think the way the operator asked.
-      const model = chosen && !("preset" in chosen) ? { model: chosen.model } : null;
+      const customModel = chosen && !("preset" in chosen) ? { model: chosen.model } : null;
       const chosenAccount = account?.chosen ? { account: account.chosen } : null;
-      if (model || effort || chosenAccount) {
-        await api.post(`/api/sessions/${created.id}/model`, { ...model, ...(effort ? effortBody(effort) : {}), ...chosenAccount });
+      if (customModel || effort || chosenAccount) {
+        await api.post(`/api/sessions/${created.id}/model`, { ...customModel, ...(effort ? effortBody(effort) : {}), ...chosenAccount });
       }
       if (bypass) await api.post(`/api/sessions/${created.id}/bypass`, { on: true });
       // The consent the operator just gave, recorded on the chat as its own switch records it.
       if (kind === "chrome") await api.put(`${USER_STATUS}/sessions/${encodeURIComponent(created.id)}`, { env: "user", consent: true });
-      if (!text && files.length === 0) {
+      if (request) {
+        submitted = true;
+        const result = await api.post<{ id: string }>(`/api/sessions/${created.id}/research`, request);
+        showResearchOnArrival(created.id, result.id);
+      } else if (!text && files.length === 0) {
         // Nothing to send yet: a computer or Chrome chat opened empty, or an idle agent.
       } else if (files.length) {
         const form = new FormData();
@@ -470,6 +491,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
         await api.post(`/api/sessions/${created.id}/messages`, { text });
       }
       sent = true;
+      setResearch(null);
       setDraft("");
       setFiles([]);
       setEffort(null);
@@ -478,6 +500,19 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       setBypass(false);
       setExtra(NO_AGENT);
     } catch (e) {
+      if (request) {
+        // A lost acknowledgement may hide an active, paid run. Never delete it or start a second one.
+        if (created && submitted && (!(e instanceof ApiError) || e.status >= 500)) {
+          invalidate("/api/sessions");
+          showResearchOnArrival(created.id, "");
+          navigate(sessionPath(created.id));
+          toast(errorText(e));
+          return;
+        }
+        if (created) await api.delete(`/api/sessions/${created.id}`).catch(() => undefined);
+        invalidate("/api/sessions");
+        throw e;
+      }
       toast(errorText(e));
     } finally {
       setBusy(false);
@@ -532,7 +567,15 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
   const voiceBar = note.state.phase === "recording" || note.state.phase === "transcribing";
   const chooseEffort = (value: string) => setEffort(effortOf(value));
   const placeholder = secret ? t("private.placeholder") : agent ? t("start.agent.task") : kind === "chat" ? t("session.composer.idle") : t(`kind.placeholder.${kind}`);
-  const input = (
+  const input = (<>
+    {research !== null && model.settings && <ResearchSheet session="" topic={research} onClose={() => { if (!busy) setResearch(null); }}
+      launch={{ choices: researchChoices(model.settings, model.leader), start: (request) => send(undefined, request) }} />}
+    {suggesting && research === null && !plusOpen && <div className="palette" role="listbox" aria-label={t("composer.palette")}>
+      <button type="button" className="palette-item active" role="option" aria-selected onClick={() => offerResearch(draft)}>
+        <span className="palette-name mono">/research</span>
+        <span className="palette-desc">{t("research.title")}</span>
+      </button>
+    </div>}
     <CodeField
       hidden={voiceBar}
       ref={field}
@@ -547,13 +590,17 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
         addFiles(pasted);
       }}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.shiftKey && enterSends()) {
+        if (event.nativeEvent.isComposing) return;
+        if (suggesting && (event.key === "Tab" || (event.key === "Enter" && enterSends())) && !event.shiftKey) {
+          event.preventDefault();
+          offerResearch(draft);
+        } else if (event.key === "Enter" && !event.shiftKey && enterSends()) {
           event.preventDefault();
           void send();
         }
       }}
     />
-  );
+  </>);
   // The agent's name heads the field: the one question New agent asks that a chat does not. Enter in
   // it goes on to the task, so a name and a task are typed without the mouse.
   const nameInput = agent && !voiceBar && (
@@ -611,6 +658,7 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       {phone && <MenuRow role="menuitem" icon="camera" label={t("composer.photo")} data={{ action: "photo" }} onSelect={() => { setPlusOpen(false); photoInput.current?.click(); }} />}
       {phone && <MenuRow role="menuitem" icon="image" label={t("ph.plus.photos")} data={{ action: "photos" }} onSelect={() => { setPlusOpen(false); photosInput.current?.click(); }} />}
       {asr?.configured && <MenuRow role="menuitem" icon="mic" label={t("session.mic.menu")} disabled={!note.supported || note.state.phase !== "idle"} data={{ action: "record" }} onSelect={() => { setPlusOpen(false); void note.start(); }} />}
+      {canResearch && <MenuRow role="menuitem" icon="search" label={t("research.title")} kbd="/research" data={{ action: "research" }} onSelect={() => offerResearch(draft)} />}
       <MenuRow icon="eyeoff" label={t("private.menu")} sub={`${t("private.menu.hint")}. ${t("private.newagent.hint")}`} data={{ private: "" }}
         toggle={{ checked: secret, onChange: (next) => { setPlusOpen(false); setSecret(next); } }} />
       {phone && !agent && <MenuRow role="menuitem" icon={AGENT_ICON} label={t("start.agent.switch")} sub={t("kind.mode.agent.hint")} chevron data={{ option: "agent" }} onSelect={() => { setPlusOpen(false); onAgent(true); }} />}

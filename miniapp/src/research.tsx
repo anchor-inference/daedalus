@@ -7,6 +7,7 @@ import { Select } from "./ui/primitives/select";
 import { Sheet } from "./ui/dialogs";
 import { Button } from "./ui/primitives";
 import { Icon } from "./icons";
+import type { ResearchStart } from "./researchstart";
 import "./research.css";
 
 type Limits = Record<string, number | null>;
@@ -31,20 +32,24 @@ function download(name: string, body: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-export function ResearchSheet({ session, topic, onClose }: { session: string; topic: string; onClose: () => void }) {
+type Launch = { choices: Listing; start: (request: ResearchStart) => Promise<void> };
+type ResearchProps = { session: string; topic?: string; selected?: string; launch?: Launch };
+
+export function ResearchSheet({ onClose, ...props }: ResearchProps & { onClose: () => void }) {
   return <Sheet title={word("title")} size="sm" className="research-sheet" onClose={onClose}>
-    <Research session={session} topic={topic} />
+    <Research {...props} />
   </Sheet>;
 }
 
-export function Research({ session, topic }: { session: string; topic?: string }) {
+export function Research({ session, topic, selected, launch }: ResearchProps) {
   const dialog = topic !== undefined;
   const [worker, setWorker] = useState("");
   const [reviewer, setReviewer] = useState("");
   const path = "/api/sessions/" + session + "/research";
   const [open, setOpen] = useState(dialog);
-  const [listing, setListing] = useState<Listing>();
-  const [id, setId] = useState("");
+  const [saved, setListing] = useState<Listing>();
+  const listing = launch?.choices ?? saved;
+  const [id, setId] = useState(selected ?? "");
   const [parent, setParent] = useState("");
   const [task, setTask] = useState("");
   const [question, setQuestion] = useState(topic ?? "");
@@ -68,7 +73,7 @@ export function Research({ session, topic }: { session: string; topic?: string }
     if (open && event.session_id === session && (!id || id === event.payload.run_id)) setRefresh((n) => n + 1);
   }, [open, session, id]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || launch) return;
     let current = true;
     const load = () => api.get<Listing>(path + "?selected=" + encodeURIComponent(id)).then((data) => {
       if (!current) return;
@@ -98,7 +103,10 @@ export function Research({ session, topic }: { session: string; topic?: string }
     setBusy(true);
     setError("");
     try {
-      if (action === "view") {
+      if (launch) {
+        await launch.start({ action: "start", question: question.trim(), consent, profile,
+          worker_preset: worker || leader, reviewer_preset: reviewer || leader });
+      } else if (action === "view") {
         setFiles(await api.get<Record<string, string>>(path + "/" + id));
       } else {
         const answer = await api.post<{ id: string }>(path, { action, id, task, question, consent, profile, limits, worker_preset: worker, reviewer_preset: reviewer, depends: parent ? [parent] : [] });
@@ -207,12 +215,12 @@ export function Research({ session, topic }: { session: string; topic?: string }
             <small>{word("leader")} · {listing.labels?.[leader] || leader}</small>
           </>}
         </>}
-        <details><summary>{word(run ? "limits" : "advanced")}</summary>
+        {!launch && <details><summary>{word(run ? "limits" : "advanced")}</summary>
           {Object.entries(limits).map(([k, v]) => <label key={k}>{word(k)}
             <input type="number" min={0} step={k === "usd" ? "any" : 1} value={v ?? ""}
               onChange={(e) => setCustom({ ...limits, [k]: e.target.value === "" ? null : Number(e.target.value) })} />
           </label>)}
-        </details>
+        </details>}
         <label><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />{word("consent")}</label>
         <Button variant="primary" disabled={busy || !question.trim() || !consent || (!paused && active) || (!run && unavailable)}
           onClick={() => void act(!run ? "start" : paused ? (task ? "edit" : "add") : "extend")}>

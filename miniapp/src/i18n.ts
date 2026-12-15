@@ -6007,6 +6007,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "research.leader": { en: "Planning and report", ru: "План и итоговый отчёт" },
   "research.modelBlocked": { en: "Choose a chat model allowed for subagents.", ru: "Выберите в чате модель, разрешённую для субагентов." },
   "research.info": { en: "Runs in the background. Return here to check progress or download the report.", ru: "Работает в фоне. Здесь можно следить за ходом исследования и скачать отчёт." },
+  "research.startChatOnly": { en: "Start research in a regular chat without attachments.", ru: "Для исследования нужен обычный чат без вложений." },
   "research.title": { en: "Deep research", ru: "Глубокое исследование" },
   "research.new": { en: "New research", ru: "Новое исследование" },
   "research.start": { en: "Start research", ru: "Начать исследование" },

@@ -53,6 +53,7 @@ import { AskCard, type AskCardHandle } from "./questions/AskCard";
 import { useDropTarget } from "./filedrop";
 import { DRAG_TYPE, type DragFiles } from "./fileops";
 import { CodeField, type CodeFieldHandle } from "./codefield";
+import { researchQuestion } from "./researchstart";
 import { btwCommand, btwQuestion } from "./btw/btw";
 import type { Answer } from "./questions/ask";
 import { clearQuoteReplies, removeQuoteReply, replyPreview, serialiseReplies, useQuoteReplies } from "./quotereply";
@@ -404,10 +405,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // side question must never reach the run it is asked beside. Files and secrets stay in the pill for
   // the next real message.
   function sideQuestion(text: string): boolean {
-    const research = /^[\/\\](?:research|deep[-_ ]?research)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-    if (research && props.onResearch) {
+    const research = researchQuestion(text);
+    if (research !== null && props.onResearch) {
       setDraft("");
-      props.onResearch(research[1]?.trim() ?? "");
+      props.onResearch(research);
       return true;
     }
     const question = props.onBtw ? btwQuestion(text) : null;
