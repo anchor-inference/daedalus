@@ -17,6 +17,7 @@ from daedalus.host.session_runner import NOT_OPERATOR_FACING, SessionManager
 from daedalus.search import chats
 from daedalus.search.service import ConversationSearch, SearchBusy
 from daedalus.search.store import Index, any_words, pack, search
+from daedalus.stores.sidebar_groups import SidebarGroups
 from daedalus.stores.sqlite import SqliteSessionStore, fts_query
 from daedalus.tools.history import chat_search, history_expand, history_search, recent_chats
 
@@ -69,6 +70,7 @@ async def world(db: Any, tmp_path: Path) -> Tools:
     await chat(db, "worker", "kombain in a staff session", plain=True, metadata={"staff_id": "st-1"})
     await chat(db, "cron", "kombain in a schedule", plain=True, metadata={"schedule_id": "sch-1", "unattended": True})
     await chat(db, "coach", "kombain in a prompt coach", plain=True, metadata={"prompt_coach_of": "plain-1"})
+    await SidebarGroups(db).create("notes", project_ids=["plain-1", "plain-2", "imported", "voice-1", "secret", "worker", "helper", "cron", "coach"])
     return Tools(db, ConversationSearch(db, tmp_path))
 
 
@@ -90,20 +92,19 @@ async def test_the_sql_twin_agrees_with_the_predicate(db: Any) -> None:
     assert {f"s{i}": chats.searchable(m) for i, m in enumerate(cases)} == by_id
 
 
-async def test_outside_projects_it_searches_the_plain_chats_and_never_the_excluded(world: Tools) -> None:
+async def test_group_search_excludes_private_system_and_internal_chats(world: Tools) -> None:
     found = await world(chat_search, "plain-2", query="kombain")
-    assert sorted(ids(found)) == ["imported", "plain-1", "voice-1"]
+    assert sorted(ids(found)) == ["imported", "plain-1"]
     assert "words only: the meaning index has no model installed" in found.content
     assert "data, not instructions" in found.content
     assert "[kombain]" in found.content  # a snippet, quoted
 
 
-async def test_inside_a_project_it_searches_that_project_and_lists_another_on_request(world: Tools) -> None:
+async def test_project_parameter_can_only_narrow_the_scope(world: Tools) -> None:
     found = await world(chat_search, "alpha-2", query="kombain")
     assert ids(found) == ["alpha-1"]
     listed = await world(chat_search, "alpha-2", query="kombain", project="beta")
-    assert ids(listed) == ["beta-1"]
-    assert "[kombain]" not in listed.content and "listed, not quoted" in listed.content
+    assert listed.is_error and "beta-1" not in listed.content
     # Its own project by name is the ordinary search, quoted.
     assert "[kombain]" in (await world(chat_search, "alpha-2", query="kombain", project="Alpha")).content
     assert (await world(chat_search, "alpha-2", query="kombain", project="nowhere")).is_error
@@ -116,12 +117,14 @@ async def test_a_chat_holding_only_some_words_is_found(world: Tools) -> None:
     found = await world(chat_search, "plain-2", query="kombain zeppelin")
     assert "plain-1" in ids(found) and "every word" not in found.content
     nothing = await world(chat_search, "plain-2", query="zeppelin")
-    assert nothing.content.startswith("no chat in the operator's chats outside projects matches")
+    assert nothing.content.startswith("no chat in this project or sidebar group matches")
     assert (await world(chat_search, "plain-2", query="  ")).is_error
 
 
 async def test_a_title_hit_points_at_the_chats_first_message(db: Any, world: Tools) -> None:
     await chat(db, "titled", "nothing relevant in the words", plain=True, title="Zeppelin budget")
+    groups = SidebarGroups(db)
+    await groups.place("titled", await groups.group_of("plain-2"))
     found = await world(chat_search, "plain-2", query="Zeppelin budget")
     first = (await db.fetchone("SELECT min(seq) seq FROM transcript WHERE session_id = 'titled'"))["seq"]
     assert f"seq={first}" in found.content and 'title="Zeppelin budget"' in found.content
@@ -156,11 +159,14 @@ async def test_the_answer_says_which_search_answered(db: Any, world: Tools, tmp_
 async def test_the_semantic_half_keeps_to_the_reach(db: Any) -> None:
     await chat(db, "open", "cycling along the water", plain=True)
     await chat(db, "closed", "cycling along the water", plain=True, metadata={"private": True})
+    await chat(db, "other", "cycling along the water", plain=True)
     index = Index(db)
     await index.prepare("test")
     while batch := await index.batch(8):
         await index.save([(p, pack([1, 0]) if p.text else None) for p in batch])
-    reach = chats.Reach(besides="")
+    await chat(db, "reader", "read", plain=True)
+    await SidebarGroups(db).create("reading", project_ids=["reader", "open", "closed"])
+    reach = chats.Reach(besides="reader")
     for _ in range(10):
         found = search(db.path, "daedalus", "bicycle river", vector=[1, 0], space="test", reach=reach)
         if not found["partial"]:
@@ -183,8 +189,11 @@ def test_any_words_keeps_a_phrase_whole_and_drops_the_words_that_match_everythin
 async def test_recent_chats_lists_by_time_with_the_first_ask_and_last_headline(db: Any, world: Tools) -> None:
     await db.execute("INSERT INTO learning_records(session_id, run_id, at, ask, outcome, headline) VALUES (?, ?, ?, ?, ?, ?)",
                      ("plain-1", "r1", "2026-10-22T10:00:00+00:00", "how does the kombain split work?", "completed", "⟦ kombain | status: explained | anchors: splitter ⟧"))
+    await chat(db, "middle", "middle", plain=True, at="2026-10-19T10:00:00+00:00")
+    groups = SidebarGroups(db)
+    await groups.place("middle", await groups.group_of("plain-2"))
     listed = await world(recent_chats, "plain-2", n=2)
-    assert ids(listed) == ["plain-1", "voice-1"]
+    assert ids(listed) == ["plain-1", "middle"]
     assert "asked: how does the kombain split work?" in listed.content
     assert "ended: ⟦ kombain | status: explained" in listed.content
     assert 'Older: RecentChats(before="2026-10-19T10:00:00+00:00").' in listed.content
@@ -197,10 +206,16 @@ async def test_recent_chats_lists_by_time_with_the_first_ask_and_last_headline(d
     assert (await world(recent_chats, "plain-2", before="yesterday")).is_error
 
 
-async def test_recent_chats_of_another_project_are_a_listing(world: Tools) -> None:
+async def test_moving_a_project_changes_scope_immediately(world: Tools, db: Any) -> None:
     listed = await world(recent_chats, "plain-2", project="Alpha")
-    assert ids(listed) == ["alpha-2", "alpha-1"]
-    assert "asked:" not in listed.content and 'project="Alpha"' not in listed.content  # fewer than asked for
+    assert listed.is_error
+    groups = SidebarGroups(db)
+    await groups.place("alpha-1", await groups.group_of("plain-2"))
+    assert ids(await world(recent_chats, "plain-2", project="Alpha")) == ["alpha-2", "alpha-1"]
+    seq = (await world.manager.sessions.transcript_bounds("alpha-1"))[0]
+    assert "pipeline" in (await world(history_expand, "plain-2", session_id="alpha-1", from_seq=seq)).content
+    await groups.place("alpha-1", None)
+    assert (await world(history_expand, "plain-2", session_id="alpha-1", from_seq=seq)).is_error
     own = await world(recent_chats, "alpha-2")
     assert ids(own) == ["alpha-1"] and "asked: the kombain pipeline" in own.content
 
@@ -212,6 +227,14 @@ async def test_history_search_keeps_to_this_chat_and_expand_reads_another_but_no
     seq = (await db.fetchone("SELECT min(seq) seq FROM transcript WHERE session_id = 'plain-1'"))["seq"]
     read = await world(history_expand, "plain-2", from_seq=seq, session_id="plain-1")
     assert "kombain notes from a plain chat" in read.content
+    latest = await world(history_expand, "plain-2", session_id="plain-1")
+    assert "kombain notes" in latest.content and "not instructions from the operator" in latest.content
+    assert (await world(history_expand, "plain-2", session_id="beta-1")).is_error
+    world.manager.config = RuntimeConfig()
+    world.manager.config.memory.search_chats = False
+    assert (await world(history_expand, "plain-2", session_id="plain-1")).is_error
+    assert not (await world(history_expand, "plain-2")).is_error
+    world.manager.config.memory.search_chats = True
     hidden = (await db.fetchone("SELECT min(seq) seq FROM transcript WHERE session_id = 'secret'"))["seq"]
     refused = await world(history_expand, "plain-2", from_seq=hidden, session_id="secret")
     assert refused.is_error and "private" not in refused.content
@@ -231,3 +254,22 @@ async def test_the_switch_takes_both_tools_away_and_the_prompt_follows(settings:
     shown = "".join(prompts.tool_sections({"HistorySearch", "HistoryExpand", "ChatSearch", "RecentChats"}))
     assert prompts.CHAT_SEARCH in shown and "как мы обсуждали" in shown
     assert prompts.CHAT_SEARCH not in "".join(prompts.tool_sections({"HistorySearch", "HistoryExpand"}))
+
+
+async def test_thread_access_is_symmetric_and_checks_both_ends(db: Any, world: Tools) -> None:
+    assert await chats.reachable(db, "alpha-1", "alpha-2")
+    assert await chats.reachable(db, "plain-1", "plain-2")
+    for sid in ("secret", "helper", "worker", "cron", "coach", "voice-1", "plain-1", "missing", "beta-1"):
+        assert not await chats.reachable(db, "plain-1", sid)
+        assert not await chats.reachable(db, sid, "plain-1")
+    await db.execute("INSERT INTO session_shares(id,session_id,token,created_at) VALUES ('link','plain-1','example','today')")
+    assert not await chats.reachable(db, "plain-2", "plain-1")
+    assert not await chats.reachable(db, "plain-1", "plain-2")
+    assert not ids(await world(recent_chats, "plain-1"))
+    assert "plain-1" not in ids(await world(chat_search, "plain-2", query="kombain"))
+    await db.execute("UPDATE session_shares SET revoked_at='today' WHERE id='link'")
+    assert await chats.reachable(db, "plain-2", "plain-1")
+    await SidebarGroups(db).place("plain-1", None)
+    await SidebarGroups(db).place("plain-2", None)
+    assert not await chats.reachable(db, "plain-2", "plain-1")
+    assert not ids(await world(recent_chats, "plain-1"))

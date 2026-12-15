@@ -36,6 +36,7 @@ describe("a system note", () => {
     expect(systemNote({ role: "user", text: "Collect the week's notes.", origin: "schedule" })?.kind).toBe("schedule");
     expect(systemNote({ role: "user", text: "Renew the domain.", origin: "reminder" })?.kind).toBe("reminder");
     expect(systemNote({ role: "user", text: "The provider was down.", origin: "core" })?.kind).toBe("core");
+    expect(systemNote({ role: "user", text: LOOP, origin: "peer:second" })).toEqual({ kind: "peer", origin: "second", body: LOOP });
     expect(systemNote({ role: "user", text: "Something", origin: "somewhere-else" })).toMatchObject({ kind: "other", origin: "somewhere-else" });
     expect(systemNote({ role: "user", text: "Fix the menu page", origin: "operator" })).toBeNull();
     expect(systemNote({ role: "user", text: "Fix the menu page", origin: "" })).toBeNull();

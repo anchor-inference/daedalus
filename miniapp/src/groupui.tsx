@@ -38,6 +38,7 @@ export function GroupNameSheet({ title, initial = "", action, onDone, onClose }:
   }
   return (
     <Sheet title={title} onClose={onClose} size="sm">
+      <p className="muted">{t("group.agents")}</p>
       <form className="group-name" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <input className="field" aria-label={t("group.name")} placeholder={t("group.name.placeholder")} autoFocus value={name} maxLength={80} onChange={(event) => setName(event.target.value)} />
         <button className="btn primary" type="submit" disabled={busy || !name.trim()}>{action}</button>

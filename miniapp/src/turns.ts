@@ -488,7 +488,7 @@ export type SystemNote = {
   /** Who wrote it: the loop, a schedule, a reminder, the core, or a source named by its prefix. A
    *  subagent's message to its leader is `subagent` (the origin is then the helper's name), the host's
    *  note about idle helpers is `subagents`, and the task a helper was handed is `task`. */
-  kind: "loop" | "schedule" | "reminder" | "intent" | "core" | "heartbeat" | "context" | "events" | "page" | "subagent" | "subagents" | "task" | "answers" | "atlas" | "other";
+  kind: "loop" | "schedule" | "reminder" | "intent" | "core" | "heartbeat" | "context" | "events" | "page" | "subagent" | "subagents" | "task" | "answers" | "atlas" | "peer" | "other";
   origin: string;
   /** For a loop wake-up: the run number and the cadence, read off the host's own header line. */
   iteration?: number;
@@ -520,6 +520,7 @@ export function systemNote(m: Pick<MessageView, "role" | "text" | "origin" | "in
   // the guest's card. The host's marker is what says whose words these are, and the words never do.
   if (origin.startsWith("guest:")) return null;
   const text = m.text ?? "";
+  if (origin.startsWith("peer:")) return { kind: "peer", origin: origin.slice(5), body: text };
   const loop = LOOP_HEAD_RE.exec(text);
   if (origin === "loop" || loop || text.includes("<loop_instruction>")) {
     const body = LOOP_BODY_RE.exec(text)?.[1] ?? text.replace(LOOP_HEAD_RE, "").trim();

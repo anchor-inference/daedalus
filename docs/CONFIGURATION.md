@@ -146,7 +146,7 @@ provider_retry_base_seconds = 30.0   # the first wait; it doubles up to provider
 provider_retry_max_seconds = 600.0
 
 [memory]
-search_chats = true          # the agent may search and list your other chats (ChatSearch, RecentChats)
+search_chats = true          # the agent may find and read other chats in this project or sidebar group
 generate = true              # learn from your chats in the background, filing what lasts into entries
 synthesis_preset = ""        # the memory model (background pass, "tell it what to change"); any preset,
                              # empty = opencode.deepseek-v4.1-flash when configured, else a cheap one

@@ -230,7 +230,7 @@ async def chat_lookup(context: ToolContext, query: str, limit: int = 5) -> ToolR
     service = manager.service_hooks.get(CHAT_SEARCH_HOOK)
     if service is None:
         return error(context, "chat search is not available on this installation")
-    found = await service.query(" ".join(query.split())[:500], limit=max(1, min(int(limit), 10)), reach=chats.Reach(project="", besides=context.session_id))
+    found = await service.query(" ".join(query.split())[:500], limit=max(1, min(int(limit), 10)), reach=chats.Reach(besides=context.session_id, archive=True))
     about = await chats.described(manager.db, [str(h["session_id"]) for h in found["hits"]])
     lines = []
     for hit in found["hits"]:

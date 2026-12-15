@@ -186,6 +186,7 @@ from daedalus.providers.image_fit import FittedImages
 from daedalus.providers.openai_compat import CACHE_ROUTING
 from daedalus.providers.registry import ProviderRegistry
 from daedalus.remote.turns import EXTERNAL_CALL, RemoteTurns
+from daedalus.search import chats
 from daedalus.security import operator_secrets, redact
 from daedalus.stores.blobs import FileBlobStore
 from daedalus.stores.database import Database
@@ -538,6 +539,8 @@ class SessionState:
     see :meth:`SessionManager.set_bypass` for what that lifts and what stays."""
     run_origin: str = "operator"
     """Who started the current run (``operator``, ``schedule``, ``reminder``, ``subagent:…``): StaySilent and the reply routing read it."""
+    peer_depth: int = 0
+    """The current chain belongs to a turn. A later operator turn must start at zero."""
     guest_turn: guest_turns.GuestTurn | None = None
     """What the current run may do when a guest's message started it. Set with ``run_origin``, from the
     message that opens the run, and kept through a continued turn, so an answer to an approval card does
@@ -4563,6 +4566,7 @@ class SessionManager:
         translated: dict[str, Any] | None = None,
         background_translation: bool = False,
         view_context: str = "",
+        peer_from: str = "",
         _provider_resume: tuple[str, str, str] | None = None,
         _outgoing: translation.Outgoing | None = None,
     ) -> str:
@@ -4686,6 +4690,18 @@ class SessionManager:
                 raise NoModelConfigured
             if self.shutting_down:
                 raise RuntimeError("the bot is stopping; the run starts after the restart")
+            if peer_from:
+                # Two senders may both have seen an idle recipient. Only the one admitted here
+                # can start a turn. A peer must never steer a run or answer an operator prompt.
+                sender = self.live_state(peer_from)
+                if (not sender or sender.share_id or sender.guest_turn
+                        or not await chats.reachable(self.db, peer_from, session_id)):
+                    raise ValueError("thread unavailable in this project or group")
+                if await self._busy_for_guest(state):
+                    raise RuntimeError("recipient is busy or waiting for the operator")
+                if sender.peer_depth >= self.config.peers.max_depth:
+                    raise ValueError("peer chain too deep")
+                words = {**words, "daedalus.peer_depth": sender.peer_depth + 1}
             if guest is not None and await self._busy_for_guest(state):
                 raise guest_turns.GuestTurnBusy(session_id)
             if (self.settings.state_dir / "dependencies" / "maintenance").exists():
@@ -6375,6 +6391,7 @@ class SessionManager:
         state.run_cause = None
         state.last_compaction = None
         if not continue_turn:
+            state.peer_depth = int(message.metadata.get("daedalus.peer_depth", 0)) if message else 0
             state.share_id = self._share_of_run(state, message)
         elif (answering := share_turns.starting_share(None)) and not state.share_id:
             # A visitor's answer takes the rest of the turn on as theirs: what follows was their choice.

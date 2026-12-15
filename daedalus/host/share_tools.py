@@ -85,7 +85,7 @@ GOES: dict[str, str] = {
     **dict.fromkeys(("ChatSearch", "RecentChats", "LearningReport"), "chats"),
     "Remember": "memory", "Recall": "memory", "Forget": "memory",
     # Other agents.
-    **dict.fromkeys(("SpawnAgent", "Delegate", "Agents", "AgentResult", "StopAgent", "AskPeer", "PeerList", "AgentTalk",
+    **dict.fromkeys(("SpawnAgent", "Delegate", "Agents", "AgentResult", "StopAgent", "AskPeer", "PeerList", "SendMessageToThread", "AgentTalk",
                      "ListAgents", "ReadAgent", "SendToAgent", "Explore"), "agents"),
     # Projects and their teams: the orchestrator's and staff's tools, and the project-wide records.
     **dict.fromkeys(("Team", "Tell", "Hire", "Dismiss", "Assign", "Interrupt", "Pause", "Release", "StaffEdit", "StaffSessions",

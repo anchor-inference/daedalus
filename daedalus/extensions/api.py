@@ -1446,7 +1446,7 @@ async def _run_search(work: Callable[..., Any], *args: Any) -> Any:
 
 _TOOL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Self-development", ("Self", "LearningReport")),
-    ("Agents & peers", ("SubAgent", "SpawnAgent", "AskPeer", "PeerList")),
+    ("Agents & peers", ("SubAgent", "SpawnAgent", "AskPeer", "PeerList", "SendMessageToThread")),
     ("Scheduling & board", ("Schedule", "Board", "Intent", "StaySilent", "Loop")),
     ("Services", ("Service",)),
     ("MCP", ("Mcp",)),

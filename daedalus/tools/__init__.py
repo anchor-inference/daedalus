@@ -137,7 +137,7 @@ class ToolGroupSpec:
 TOOL_GROUPS: dict[str, ToolGroupSpec] = {
     "agents": ToolGroupSpec(
         "Hand work to other agents: a helper in this workspace for a bounded piece of the task (SubAgent), an "
-        "independent agent with its own chat and workspace (SpawnAgent), a question to a named peer session (AskPeer)",
+        "independent agent with its own chat and workspace (SpawnAgent), a named peer (AskPeer), or message a chat in this project or group (SendMessageToThread)",
         "auto",
     ),
     "agent_talk": ToolGroupSpec(

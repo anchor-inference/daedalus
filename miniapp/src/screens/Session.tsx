@@ -2822,6 +2822,7 @@ function noteTitle(note: SystemNote): string {
     const head = note.iteration === undefined ? t("turn.note.loop.plain") : note.total ? t("turn.note.loop.of", { n: note.iteration, total: note.total }) : t("turn.note.loop", { n: note.iteration });
     return [head, note.cadence, t("turn.note.instruction")].filter(Boolean).join(" · ");
   }
+  if (note.kind === "peer") return t("turn.note.peer", { origin: note.origin });
   if (note.kind === "other") return t("turn.note.other", { origin: note.origin });
   if (note.kind === "subagent" && note.notice) return t(`turn.note.subagent.${note.notice.state}`, { name: note.origin });
   if (note.kind === "subagent") return t("turn.note.subagent", { name: note.origin });
@@ -3751,6 +3752,8 @@ function describe(item: ToolItem, workspace?: string): { verb: string; family: s
       return { verb: verb("ReportToLeader", r), family: "ReportToLeader", detail: str("text").split("\n")[0].slice(0, 80), icon: "spawn" };
     case "SpawnAgent":
       return { verb: verb("SpawnAgent", r), family: "SpawnAgent", detail: str("title"), icon: "spawn" };
+    case "SendMessageToThread":
+      return { verb: verb(item.name, r), family: item.name, detail: str("session_id"), icon: "send" };
     case "AskPeer":
       return { verb: verb("AskPeer", r), family: "AskPeer", detail: str("name"), icon: "question" };
     case "StaySilent":

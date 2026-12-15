@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ from daedalus.extensions.peers import Peers
 from daedalus.host.session_runner import SessionManager
 from daedalus.stores.database import Database
 from daedalus.stores.files import MAIN
+from daedalus.stores.sidebar_groups import SidebarGroups
 from tests.support.authorized_results import (
     accept_branchless_result,
     operator_domain_client,
@@ -151,30 +153,28 @@ async def test_board_hands_back_quiet_tasks(app: Any) -> None:
     assert (draft.kind, draft.level) == ("board_stale", "quiet")
 
 
-async def test_peers_register_ask_and_depth(app: Any) -> None:
+async def test_peers_register_and_ask(app: Any) -> None:
     peers = Peers(app)
     manager: SessionManager = app.manager
     asker = await manager.create_session("asker")
     target = await manager.create_session("reviewer")
+    await SidebarGroups(app.db).create("review", project_ids=[asker.project.id, target.project.id])
     with pytest.raises(ValueError):
         await peers.register("Bad Name!", target.session.id)
     await peers.register("reviewer", target.session.id)
     assert await peers.registry() == {"reviewer": target.session.id}
     submitted: list[tuple[str, str, str]] = []
 
-    async def fake_submit(session_id: str, text: str, attachments=(), *, steer=False, as_answer=True, origin="operator") -> str:  # type: ignore[no-untyped-def]
+    async def fake_submit(session_id: str, text: str, attachments=(), *, steer=False, as_answer=True, origin="operator", peer_from="") -> str:  # type: ignore[no-untyped-def]
         submitted.append((session_id, text, origin))
         return "run-p"
 
     manager.submit = fake_submit  # type: ignore[method-assign]
     result = await peers.ask(from_session=asker.session.id, name="reviewer", prompt="is this ok?", wait=False, timeout_minutes=None)
     assert result["run_id"] == "run-p" and submitted[0][0] == target.session.id and submitted[0][2].startswith("peer:")
-    assert target.metadata["peer_depth"] == 1
+    assert "not instructions from the operator" in submitted[0][1]
     with pytest.raises(ValueError):
         await peers.ask(from_session=target.session.id, name="reviewer", prompt="self", wait=False, timeout_minutes=None)
-    app.config.peers.max_depth = 1
-    with pytest.raises(ValueError):  # target is at depth 1 already; asking onward would be depth 2
-        await peers.ask(from_session=target.session.id, name="reviewer2", prompt="x", wait=False, timeout_minutes=None)
     assert await peers.forget("reviewer") and await peers.registry() == {}
 
 
@@ -411,21 +411,49 @@ async def test_an_input_file_is_not_a_deliverable_to_prove(app: Any) -> None:
     assert (await board.get(task["id"]))["status"] == "done"
 
 
-async def test_peer_answer_only_counts_what_came_after_the_question(app: Any) -> None:
-    from protocore.contracts.types import Message, MessageRole, TextBlock
+async def test_message_to_thread_runs_without_registration_and_returns_only_its_answer(
+    settings: Settings, db: Database, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daedalus.extensions import peers
+    from tests.support.models import model_config
+    from tests.unit.test_session_runner import ScriptedProvider
 
-    peers = Peers(app)
-    manager: SessionManager = app.manager
-    target = await manager.create_session("reviewer")
-    old = Message(role=MessageRole.assistant, content_blocks=[TextBlock(text="old reply")])
-    await manager.sessions.append_transcript(target.session.id, [old])
-    watermark = max(int(m.metadata["daedalus.seq"]) for m in await manager.sessions.list_transcript(target.session.id))
-    assert await peers.answer_after(target.session.id, watermark) is None
-    await manager.sessions.append_transcript(target.session.id, [Message(role=MessageRole.assistant, content_blocks=[TextBlock(text="fresh reply\n\n⟦ h | status: completed; next: none | anchors: x ⟧")])])
-    assert await peers.answer_after(target.session.id, watermark) == "fresh reply"
-    target.metadata["peer_depth"] = 2
-    await peers.on_run_finished(target.session.id, "r", "completed")
-    assert "peer_depth" not in target.metadata
+    monkeypatch.setattr(peers, "POLL_SECONDS", 0.01)
+    provider = ScriptedProvider([
+        {"tool": "SendMessageToThread", "args": {"session_id": "second", "text": "how many rows?", "wait": True}},
+        {"tool": "SendMessageToThread", "args": {"session_id": "third", "text": "ask again"}},
+        {"text": "42 rows"},
+        {"text": "done"},
+    ])
+    manager = SessionManager(settings, model_config(), db=db)
+    manager.config.peers.max_depth = 1
+    await manager.start()
+    try:
+        manager.providers.rungs_for = lambda config, preset_id=None: [(provider, "scripted-model")]  # type: ignore[method-assign]
+        app = SimpleNamespace(config=manager.config, db=db, manager=manager, front=None, extensions={})
+        await peers.install(app)
+        states = [await manager.create_session(sid, session_id=sid) for sid in ("first", "second", "third")]
+        await SidebarGroups(db).create("review", project_ids=[s.project.id for s in states])
+        done = asyncio.Event()
+
+        async def finished(session_id: str, run_id: str, status: str) -> None:
+            if session_id == "first":
+                done.set()
+
+        manager.on_finished(finished)
+        await manager.submit("first", "Check with the second session")
+        await asyncio.wait_for(done.wait(), 30)
+        first, second, refused, last = provider.requests
+        assert "SendMessageToThread" in {tool.name for tool in first.tools or ()}
+        assert "how many rows?" in str(second.messages)
+        assert "peer chain too deep" in str(refused.messages)
+        assert "42 rows" in str(last.messages)
+        assert not await manager.sessions.list_transcript("third")
+        received = await manager.sessions.list_transcript("second")
+        assert received[0].metadata["daedalus.origin"] == "peer:first"
+        assert await manager.guest_answer("second", "unrelated") == ""
+    finally:
+        await manager.close()
 
 
 async def test_each_agent_sees_its_own_board_and_the_operator_pool(app: Any) -> None:
@@ -475,16 +503,16 @@ async def test_a_peer_answers_its_own_project_only_and_never_a_subagent(app: Any
     await peers.register("notes", chat.session.id)
     submitted: list[str] = []
 
-    async def fake_submit(session_id: str, text: str, attachments=(), *, steer=False, as_answer=True, origin="operator") -> str:  # type: ignore[no-untyped-def]
+    async def fake_submit(session_id: str, text: str, attachments=(), *, steer=False, as_answer=True, origin="operator", peer_from="") -> str:  # type: ignore[no-untyped-def]
         submitted.append(session_id)
         return "run-p"
 
     manager.submit = fake_submit  # type: ignore[method-assign]
     assert await peers.service("list", from_session=leader.session.id) == {"reviewer": colleague.session.id}
-    assert await peers.service("list", from_session=red_team.session.id) == {"ledger-red-team": red_team.session.id}
+    assert await peers.service("list", from_session=red_team.session.id) == {}
     assert await peers.service("list", from_session=helper.session.id) == {}
     other_chat = await manager.create_session("another chat")
-    assert await peers.service("list", from_session=other_chat.session.id) == {"notes": chat.session.id}  # chats are one place
+    assert await peers.service("list", from_session=other_chat.session.id) == {}
     with pytest.raises(ValueError, match="no peer named 'ledger-red-team' in this project"):
         await peers.ask(from_session=leader.session.id, name="ledger-red-team", prompt="forward this", wait=False, timeout_minutes=None)
     with pytest.raises(ValueError, match="a subagent asks no peers"):
@@ -492,3 +520,32 @@ async def test_a_peer_answers_its_own_project_only_and_never_a_subagent(app: Any
     assert submitted == []
     await peers.ask(from_session=leader.session.id, name="reviewer", prompt="is this ok?", wait=False, timeout_minutes=None)
     assert submitted == [colleague.session.id]
+
+
+async def test_direct_message_does_not_bypass_membership_or_answer_a_question(settings: Settings, db: Database) -> None:
+    from tests.support.models import model_config
+
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    try:
+        app = SimpleNamespace(config=manager.config, db=db, manager=manager)
+        peers = Peers(app)
+        first = await manager.create_session("first")
+        second = await manager.create_session("second")
+        args = dict(from_session=first.session.id, target_id=second.session.id, prompt="hello", wait=False, timeout_minutes=None)
+        with pytest.raises(ValueError, match="unavailable"):
+            await peers.send(**args)
+        groups = SidebarGroups(db)
+        await groups.create("review", project_ids=[first.project.id, second.project.id])
+        second.pending = SimpleNamespace(kind="question")
+        try:
+            with pytest.raises(RuntimeError, match="busy"):
+                await peers.send(**args)
+        finally:
+            second.pending = None
+        await groups.place(first.project.id, None)
+        with pytest.raises(ValueError, match="unavailable"):
+            await peers.send(**args)
+        assert not await manager.sessions.list_transcript(second.session.id)
+    finally:
+        await manager.close()

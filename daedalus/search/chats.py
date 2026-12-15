@@ -45,18 +45,15 @@ def searchable(metadata: Any) -> bool:
     return conversation(metadata) and not private(metadata)
 
 
-def _unset(key: str) -> str:
-    # A JSON false reads as 0 and a missing key as NULL; both mean the mark is absent, as in Python.
-    return f"coalesce(json_extract(s.metadata, '$.{key}'), '') IN ('', 0)"
+def _searchable_sql(alias: str, excluded: tuple[str, ...]) -> str:
+    # A JSON false reads as 0 and a missing key as NULL. CASE guards malformed metadata.
+    unset = " AND ".join(f"coalesce(json_extract({alias}.metadata, '$.{key}'), '') IN ('', 0)" for key in excluded)
+    return f"(CASE WHEN json_valid({alias}.metadata) THEN {unset} AND {public_sessions_sql(alias)} ELSE 0 END)"
 
 
-SEARCHABLE_SQL = (
-    "(CASE WHEN json_valid(s.metadata) THEN "
-    + " AND ".join(_unset(key) for key in NOT_CONVERSATION_KEYS)
-    + f" AND {public_sessions_sql('s')} ELSE 1 END)"
-)
-""":func:`searchable` over the row ``s`` of ``sessions``. ``CASE`` rather than ``AND`` because only it
-promises that ``json_extract`` never sees text that is not JSON."""
+SEARCHABLE_SQL = _searchable_sql("s", NOT_CONVERSATION_KEYS)
+""":func:`searchable` over the row ``s`` of ``sessions``."""
+
 
 PLAIN_PROJECT_SQL = "(p.system != '' OR CASE WHEN json_valid(p.settings) THEN coalesce(json_extract(p.settings, '$.ephemeral'), 0) = 1 ELSE 0 END)"
 """Whether the row ``p`` of ``projects`` is no project of the operator's: the scratch project a plain chat
@@ -65,20 +62,41 @@ gets (``ephemeral``), or one the installation keeps for itself (the voice concie
 PLAIN_SQL = f"s.project_id IN (SELECT p.id FROM projects p WHERE {PLAIN_PROJECT_SQL})"
 
 
+def _thread_sql(alias: str) -> str:
+    # The team and dispatcher have separate channels. An ordinary chat cannot wake them by id.
+    excluded = (*NOT_CONVERSATION_KEYS, "orchestrator_of", "orchestrator_retired_of", "dispatcher",
+                "dispatcher_retired", "companion")
+    return f"""{_searchable_sql(alias, excluded)}
+        AND NOT EXISTS (SELECT 1 FROM session_shares link WHERE link.session_id = {alias}.id
+            AND link.revoked_at IS NULL AND coalesce(julianday(link.expires_at) > julianday('now'), 1))"""
+
+
+# Check both ends in the same snapshot. An empty group must never join unrelated scratch chats.
+THREAD_SQL = f"""{_thread_sql("s")} AND s.project_id IN (SELECT id FROM projects WHERE system = '')
+    AND EXISTS (SELECT 1 FROM sessions sender JOIN projects home ON home.id = sender.project_id
+        WHERE sender.id = ? AND sender.id != s.id AND sender.tenant_id = s.tenant_id
+        AND home.system = '' AND {_thread_sql("sender")}
+        AND ((sender.project_id = s.project_id AND CASE WHEN json_valid(home.settings)
+                  THEN NOT coalesce(json_extract(home.settings, '$.ephemeral'), 0) ELSE 0 END)
+            OR EXISTS (SELECT 1 FROM sidebar_group_items a JOIN sidebar_group_items b USING(group_id)
+                       WHERE a.project_id = sender.project_id AND b.project_id = s.project_id)))"""
+
+
 @dataclass(frozen=True, slots=True)
 class Reach:
-    """The conversations one search or listing may answer from.
+    """An agent searches from its own session. A project filter can only narrow the result."""
 
-    ``project`` empty is the plain chats, all together, as the peers see them: every plain chat has a
-    project of its own underneath, and taken literally "this project's chats" would be the chat alone.
-    """
-
+    besides: str
     project: str = ""
-    besides: str = ""
-    """The asking session: it already has its own history, and HistorySearch searches it."""
+    archive: bool = False
+    """Atlas has its own explicit permission to search the archive of plain chats."""
 
     def where(self) -> tuple[str, tuple[str, ...]]:
         """The SQL condition over ``sessions s`` and its parameters."""
+        if not self.archive:
+            if self.project:
+                return THREAD_SQL + " AND s.project_id = ?", (self.besides, self.project)
+            return THREAD_SQL, (self.besides,)
         clause = f"{SEARCHABLE_SQL} AND " + ("s.project_id = ?" if self.project else PLAIN_SQL)
         params: tuple[str, ...] = (self.project,) if self.project else ()
         if self.besides:
@@ -89,32 +107,25 @@ class Reach:
 
 @dataclass(frozen=True, slots=True)
 class Place:
-    """Where a session lives for chat search: a project of the operator's, or the plain chats (``id`` empty)."""
+    """An optional project filter within the caller's reach."""
 
     id: str = ""
     name: str = ""
 
 
-async def place_of(db: Any, session_id: str) -> Place:
-    row = await db.fetchone(
-        f"SELECT p.id, p.name, {PLAIN_PROJECT_SQL} plain FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = ?",
-        (session_id,),
-    )
-    if row is None or row["plain"]:
-        return Place()
-    return Place(str(row["id"]), str(row["name"]))
+async def reachable(db: Any, sender: str, target: str) -> bool:
+    clause, args = Reach(besides=sender).where()
+    return await db.fetchone(f"SELECT 1 FROM sessions s WHERE s.id = ? AND {clause}", (target, *args)) is not None
 
 
-async def project_named(db: Any, wanted: str) -> Place | None:
-    """The operator's project with this id or, ignoring case, this name; the most recently active of
-    several with one name. Plain chats' scratch projects are nobody's to name."""
-    wanted = wanted.strip()
-    if not wanted:
-        return None
+async def project_named(db: Any, wanted: str, sender: str) -> Place | None:
+    """A name can narrow the caller's reach, never widen it or reveal another project."""
+    clause, args = Reach(besides=sender).where()
     row = await db.fetchone(
-        f"SELECT p.id, p.name FROM projects p WHERE NOT {PLAIN_PROJECT_SQL} AND (p.id = ? OR lower(p.name) = lower(?))"
-        " ORDER BY p.id = ? DESC, (SELECT max(last_message_at) FROM sessions WHERE project_id = p.id) DESC LIMIT 1",
-        (wanted, wanted, wanted),
+        f"SELECT p.id, p.name FROM projects p JOIN sessions s ON s.project_id = p.id WHERE {clause}"
+        f" AND NOT {PLAIN_PROJECT_SQL} AND (p.id = ? OR lower(p.name) = lower(?))"
+        " ORDER BY p.id = ? DESC, s.last_message_at DESC LIMIT 1",
+        (*args, wanted, wanted, wanted),
     )
     return Place(str(row["id"]), str(row["name"])) if row is not None else None
 
@@ -128,7 +139,7 @@ def _line(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
 
 
-async def described(db: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
+async def described(db: Any, ids: list[str], *, reach: Reach | None = None) -> dict[str, dict[str, Any]]:
     """Title, project, dates, transcript range and last headline of each session, by id, in one query.
 
     The headline is the hidden line every final reply ends with (task, status, anchors), which the
@@ -136,13 +147,14 @@ async def described(db: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)
+    clause, args = reach.where() if reach else ("1", ())
     rows = await db.fetchall(
         f"SELECT s.id, s.title, s.created_at, s.last_message_at, p.name project, {PLAIN_PROJECT_SQL} plain,"
         " (SELECT min(seq) FROM transcript WHERE session_id = s.id) first_seq,"
         " (SELECT max(seq) FROM transcript WHERE session_id = s.id) last_seq,"
         " (SELECT headline FROM learning_records WHERE session_id = s.id AND coalesce(headline, '') != '' ORDER BY id DESC LIMIT 1) headline"
-        f" FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id IN ({marks})",
-        tuple(ids),
+        f" FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id IN ({marks}) AND {clause}",
+        (*ids, *args),
     )
     return {
         str(r["id"]): {
@@ -174,7 +186,7 @@ async def recent(db: Any, tenant: str, reach: Reach, *, limit: int, before: date
         (tenant, *params, limit),
     )
     ids = [str(r["id"]) for r in rows]
-    about = await described(db, ids)
+    about = await described(db, ids, reach=reach)
     out: list[dict[str, Any]] = []
     for sid in ids:
         info = about.get(sid)
@@ -201,9 +213,9 @@ __all__ = [
     "Reach",
     "conversation",
     "described",
-    "place_of",
     "private",
     "project_named",
+    "reachable",
     "recent",
     "searchable",
 ]

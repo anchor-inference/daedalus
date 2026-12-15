@@ -1,6 +1,6 @@
 """Groups in the sidebar: a named, coloured place holding projects and chats that belong to one theme.
 
-A group is only a place in the list. It changes no folder, permission or secret of what it holds, and
+A group also lets ordinary chats read and message each other. It changes no folder or secret, and
 deleting it ungroups: its projects and chats go back to the plain lists. It lives on the host because
 the operator opens the same list on several devices.
 

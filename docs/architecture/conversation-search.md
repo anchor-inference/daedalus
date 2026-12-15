@@ -121,18 +121,26 @@ The agent reaches the same service through two tools. `ChatSearch(query, project
 operator's other chats by topic, one hit per chat with its id, title, last activity, the seq of the
 best passage and a snippet; `RecentChats(n, before, after, project)` lists them by last activity with
 what was first asked and the headline the last reply ended with, from SQL alone. `HistoryExpand`
-reads either kind of hit back by seq; `HistorySearch` searches only the current chat. Both new tools
+reads either kind of hit back by seq or returns the latest 12 rows when given only a session id. `HistorySearch` searches only the current chat. Both new tools
 are offered while `[memory] search_chats` is on.
 
-Inside a project both tools reach that project's chats; elsewhere they reach the chats outside
-projects (every plain chat's scratch project and the installation's own projects, taken together).
-Naming another project lists its matching chats with their headlines and without snippets, for when
-the operator asks about it. Never included: the asking chat, a chat marked private
-(`{"private": true}` in its metadata), and every session that is not the operator talking — a
-subagent, a staff member, a schedule, a heartbeat or other unattended run, a prompt coach, a side
-question. Imported conversations are included. The rule is one predicate in
-`daedalus/search/chats.py` with an SQL twin applied inside both retrieval halves and the snippet
-read, and `HistoryExpand` refuses a private chat named by id.
+Ordinary chats may reach each other when they share a project or a sidebar group, including
+different projects placed in one group. Two loose chats outside groups have no shared scope.
+A project name can narrow the search. The caller and target must be distinct conversations
+in the same tenant. Private chats, active shared links, system projects and internal sessions
+are excluded. A helper retains its dedicated access to its own leader.
+
+`SendMessageToThread(session_id, text, wait=false)` starts a turn in an idle neighbour found
+through either search tool. The default returns immediately. With `wait=true`, only the answer
+from that run is returned. A pending question or an active run prevents delivery. The existing
+`[peers]` limits apply to both direct messages and `AskPeer`. A name registered with `/peer`
+grants no extra access. Removing a project from a group cuts off subsequent access, including
+an outstanding reply. Messages already delivered remain in their destination transcripts.
+
+`daedalus/search/chats.py` checks current membership during lexical and semantic retrieval,
+direct transcript reads, peer lookup and delivery. This scope concerns the agent tools.
+The operator's own search and the Archivist's separately enabled archive lookup retain their
+own rules.
 
 Every answer says which search answered: hybrid when the semantic half was ready, words only (with
 the reason) otherwise. The tools see only the service's `query` and its `semantic`, `reason` and

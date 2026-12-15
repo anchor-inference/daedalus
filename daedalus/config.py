@@ -1993,7 +1993,7 @@ AGENT_MESH_TOOLS = ["ListAgents", "ReadAgent", "SendToAgent"]
 """The tools that reach the other agents of a project. A project's staff and its orchestrator have
 them; every other session is blocked from them, having no team to talk to."""
 
-SUBAGENT_BLOCKED_TOOLS = ["Notify", "SettingsChange", "AskUser", "SideQuestion", "DropSideQuestion", "AskPeer", "PeerList", "SubAgent", "SpawnAgent",
+SUBAGENT_BLOCKED_TOOLS = ["Notify", "SettingsChange", "AskUser", "SideQuestion", "DropSideQuestion", "AskPeer", "PeerList", "SendMessageToThread", "SubAgent", "SpawnAgent",
                           "QuickAgent", *AGENT_MESH_TOOLS]
 """What a subagent may not call, whoever its leader is. Its work reaches the operator through the
 agent that started it, which decides what is worth the operator's attention; a subagent that could
@@ -2114,7 +2114,7 @@ class BoardConfig(BaseModel):
 
 class PeersConfig(BaseModel):
     max_depth: int = Field(default=3, ge=1)
-    """How many AskPeer hops may chain (a peer asking a peer …) before the call is refused."""
+    """How many AskPeer or SendMessageToThread hops may chain (a peer asking a peer …) before the call is refused."""
     wait_timeout_minutes: int = Field(default=30, ge=1)
 
 

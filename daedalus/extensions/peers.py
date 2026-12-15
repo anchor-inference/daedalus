@@ -1,14 +1,7 @@
-"""Named peers: sessions other sessions can talk to.
+"""Sessions can address neighbours by id or by an optional operator-assigned name.
 
-The operator names a topic (``/peer here reviewer``); a session of the same project can then
-AskPeer it — the question runs as a turn in the peer's session and the peer's final reply comes
-back as the tool result. A depth counter stops a peer from asking a peer from asking a peer
-forever, and a peer that is busy or waiting on the operator says so instead of queueing silently.
-
-A peer is reachable only from its own project, and never by a subagent. The registry was once
-global: a subagent of a client project, told to notify its leader, listed the peers, found a
-red-team session of another project and asked it to forward the client's deployment details,
-which then sat in that project's transcript.
+A registration survives moving to another group. Resolve membership for each delivery and
+again before returning an answer so that a name never confers access on its own.
 """
 
 from __future__ import annotations
@@ -18,9 +11,9 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from protocore.contracts.types import MessageRole, TextBlock
-
-from daedalus.host.prompts import split_headline
+from daedalus.search import chats
+from daedalus.security.redact import redact
+from daedalus.security.untrusted import fenced, inert
 
 if TYPE_CHECKING:
     from daedalus.app import Application
@@ -64,24 +57,13 @@ class Peers:
         return True
 
     async def visible(self, from_session: str) -> dict[str, str]:
-        """The peers ``from_session`` may see: those whose session is in its own project.
-
-        A plain chat has a scratch project of its own (``ephemeral``), so chats count as one place
-        together: one chat may still consult another, and neither reaches into a project the
-        operator made, nor such a project into them. A subagent sees none: it answers its leader,
-        and asks nobody else."""
         manager = self.app.manager
         assert manager is not None
-        origin = await manager.get_state(from_session)
-        if origin is None or origin.metadata.get("subagent_of"):
+        sender = await manager.get_state(from_session)
+        if not sender or sender.guest_turn or sender.share_id:
             return {}
-        here = _place(origin)
-        seen: dict[str, str] = {}
-        for name, session_id in (await self.registry()).items():
-            target = await manager.get_state(session_id)
-            if target is not None and _place(target) == here:
-                seen[name] = session_id
-        return seen
+        return {name: sid for name, sid in (await self.registry()).items()
+                if await chats.reachable(self.app.db, from_session, sid)}
 
     async def ask(self, *, from_session: str, name: str, prompt: str, wait: bool, timeout_minutes: int | None) -> dict[str, Any]:
         manager = self.app.manager
@@ -93,68 +75,57 @@ class Peers:
         target_id = peers.get(name.strip().lower())
         if target_id is None:
             raise ValueError(f"no peer named {name!r} in this project; known: {', '.join(sorted(peers)) or 'none'}")
-        if target_id == from_session:
-            raise ValueError("a session cannot ask itself")
-        target = await manager.get_state(target_id)
-        if target is None:
-            await self.forget(name)
-            raise ValueError(f"peer {name!r} points at a session that no longer exists; it was forgotten")
-        depth = int(origin.metadata.get("peer_depth", 0)) + 1 if origin is not None else 1
-        if depth > self.app.config.peers.max_depth:
-            raise ValueError(f"peer chain too deep ({depth} > {self.app.config.peers.max_depth}); answer this yourself")
-        if target.running or target.pending is not None:
-            raise RuntimeError(f"peer {name!r} is busy" + (" waiting for the operator's answer" if target.pending is not None else "") + "; ask again later or leave a note on the board")
-        from_name = origin.metadata.get("peer_name") if origin is not None else None
-        who = f"peer {from_name!r}" if from_name else f"session {from_session}"
-        text = f"[question from {who} via AskPeer — answer it in your final reply; the reply is returned to them verbatim]\n\n{prompt}"
-        # Only what the peer writes after this point counts as its answer to this question.
-        watermark = max((int(m.metadata.get("daedalus.seq", 0)) for m in await manager.sessions.list_transcript(target_id)), default=0)
-        async with target.lock:
-            if target.running or target.pending is not None:
-                raise RuntimeError(f"peer {name!r} just became busy; ask again later")
-            target.metadata["peer_depth"] = depth  # cleared when the peer's run ends
-        run_id = await manager.submit(target_id, text, as_answer=False, origin=f"peer:{from_name or from_session}")
+        return await self.send(from_session=from_session, target_id=target_id, prompt=prompt, wait=wait, timeout_minutes=timeout_minutes)
+
+    async def send(self, *, from_session: str, target_id: str, prompt: str, wait: bool, timeout_minutes: int | None) -> dict[str, Any]:
+        manager = self.app.manager
+        assert manager is not None
+        prompt = inert(prompt)
+        if not prompt or len(prompt) > 12000:
+            raise ValueError("send 1 to 12000 characters")
+        if timeout_minutes is not None and not 1 <= timeout_minutes <= 60:
+            raise ValueError("timeout_minutes must be between 1 and 60")
+        sender = await manager.get_state(from_session)
+        if (not sender or sender.share_id or sender.guest_turn
+                or not await chats.reachable(self.app.db, from_session, target_id)):
+            raise ValueError("thread unavailable in this project or group")
+        text = fenced(redact(prompt), kind="peer message", origin=f"session {from_session}",
+                      source="another agent", quoted_by="the sender")
+        text += ("\nAnswer in your final reply. It will be returned automatically." if wait else
+                 "\nThe sender is not waiting. No acknowledgement needed.")
+        try:
+            run_id = await manager.submit(target_id, text, as_answer=False, origin=f"peer:{from_session}", peer_from=from_session)
+        except KeyError as exc:
+            raise ValueError("thread unavailable in this project or group") from exc
         if not wait:
             return {"session_id": target_id, "run_id": run_id, "answer": None}
         deadline = asyncio.get_running_loop().time() + 60 * (timeout_minutes or self.app.config.peers.wait_timeout_minutes)
         while asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(POLL_SECONDS)
             state = await manager.get_state(target_id)
+            if not await chats.reachable(self.app.db, from_session, target_id):
+                raise ValueError("thread no longer available")
             if state is None:
                 raise RuntimeError("the peer session disappeared")
+            if state.run_id != run_id:
+                break
             if state.pending is not None:
                 return {"session_id": target_id, "run_id": run_id, "answer": None, "note": "the peer is waiting for the operator's answer; ask again later"}
             if not state.running:
                 break
         else:
             return {"session_id": target_id, "run_id": run_id, "answer": None, "note": "the peer did not finish in time; its answer will be in its topic"}
-        answer = await self.answer_after(target_id, watermark)
-        if answer is None:
+        # A later operator turn may have completed between polls. Match only our own run.
+        answer = await manager.guest_answer(target_id, run_id)
+        if not await chats.reachable(self.app.db, from_session, target_id):
+            raise ValueError("thread no longer available")
+        if not answer:
             return {"session_id": target_id, "run_id": run_id, "answer": None, "note": "the peer's run ended without a reply (it may have failed or been stopped); see its topic"}
         return {"session_id": target_id, "run_id": run_id, "answer": answer}
 
-    async def answer_after(self, session_id: str, watermark: int) -> str | None:
-        """The peer's latest final reply written after transcript ``watermark``, or None when there is none."""
-        manager = self.app.manager
-        assert manager is not None
-        rows = await manager.sessions.list_transcript(session_id)
-        for m in reversed(rows):
-            if int(m.metadata.get("daedalus.seq", 0)) <= watermark:
-                break
-            if m.role is MessageRole.assistant:
-                text = "".join(b.text for b in m.content_blocks if isinstance(b, TextBlock)).strip()
-                if text:
-                    return split_headline(text)[0]
-        return None
-
-    async def on_run_finished(self, session_id: str, run_id: str, status: str) -> None:
-        """A peer's depth belongs to the question it is answering; it goes with the run."""
-        manager = self.app.manager
-        state = await manager.get_state(session_id) if manager is not None else None
-        if state is not None and status != "awaiting":
-            state.metadata.pop("peer_depth", None)
-
     async def service(self, op: str, **kwargs: Any) -> Any:
+        if op == "send":
+            return await self.send(**kwargs)
         if op == "ask":
             return await self.ask(**kwargs)
         if op == "list":
@@ -165,20 +136,11 @@ class Peers:
         raise ValueError(op)
 
 
-def _place(state: Any) -> str:
-    """Where a session is for the peers: its project, or the chats, all together."""
-    project = state.project
-    if project is None or project.settings.ephemeral:
-        return "chats"
-    return f"project:{project.id}"
-
-
 async def install(app: Application) -> list[asyncio.Task[None]]:
     peers = Peers(app)
     app.extensions["peers"] = peers
     assert app.manager is not None
     app.manager.service_hooks["peers"] = peers.service
-    app.manager.on_finished(peers.on_run_finished)
     front = app.front
     if front is not None:
 
