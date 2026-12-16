@@ -60,6 +60,9 @@ class Usage(BaseModel):
     estimated: bool = False
     unpriced: bool = False
     duplicates_avoided: int = 0
+    stalled: float = 0
+    """Seconds of ``seconds`` spent waiting out an outage, counted once however many calls waited
+    together. The time target is measured without them."""
     children: Spend = Spend()
     leader: Spend = Spend()
     leader_turns: dict[str, Spend] = {}
@@ -123,6 +126,8 @@ class ResearchTask(BaseModel):
     read: list[str] = []
     discovered: list[str] = []
     rounds: int = 0
+    failures: int = 0
+    """Attempts that failed. The third gives the task up as ``abandoned``; a resume reopens it."""
     sufficient: list[bool] = []
     """One entry per extraction round: whether the model called the evidence sufficient. Rounds with
     no documents never ask it and add nothing. Says why the early exit did or did not fire."""
@@ -165,6 +170,10 @@ class Source(BaseModel):
     links: list[str] = []
     pages: list[int] = []
     snapshot: Snapshot | None = None
+    # Rereads for verification that failed for now, and the run second before which the next is
+    # not tried. Only the third failure settles the source as unavailable.
+    rereads_failed: int = 0
+    reread_after: float = 0
 
 
 class Evidence(BaseModel):
@@ -236,6 +245,9 @@ class ResearchRun(BaseModel):
     tasks: list[ResearchTask] = []
     sources: dict[str, Source] = {}
     aliases: dict[str, str] = {}
+    # Pages whose read failed for now, by the run second when a task may try them again. Unlike
+    # an empty alias they are not refused for the rest of the run.
+    unreachable: dict[str, float] = {}
     evidence: dict[str, Evidence] = {}
     findings: list[Finding] = []
     queries: dict[str, list[str]] = {}

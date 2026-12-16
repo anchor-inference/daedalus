@@ -40,7 +40,9 @@ class WebProvider:
 
     async def search(self, query: str) -> list[str]:
         result = await websearch.search(websearch.SearchQuery(query, limit=6, domains=self.domains), self.config)
-        if result.attempts and all(a.error for a in result.attempts):
+        # No hits while a backend failed is not an empty answer: the failed one may have had
+        # them. Cached as empty, it finished the question without evidence for the whole run.
+        if not result.hits and any(a.error for a in result.attempts):
             raise OSError("search unavailable")
         return [hit.url for hit in result.hits]
 

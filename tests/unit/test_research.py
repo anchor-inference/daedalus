@@ -3,19 +3,21 @@
 import asyncio
 import json
 import re
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from protocore.contracts.llm import LLMResponseUsage
+from protocore.contracts.llm import LLMProviderError, LLMResponseUsage, ProviderFailure, ProviderFailureReason
 from protocore.contracts.tools import ToolContext
 
 from daedalus.extensions.api_research import anchor_from_child, register
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
+from daedalus.research import engine as research_engine
 from daedalus.research.engine import Engine, proportional
 from daedalus.research.models import (
     ACCOUNTING,
@@ -98,6 +100,12 @@ class Corpus:
 @pytest.fixture
 async def research(db, monkeypatch, tmp_path):
     monkeypatch.setattr("daedalus.research.engine.investigate", AsyncMock(return_value="No additional sources"))
+    # The waits are minutes in production. Zero keeps every retry path in the suite instant
+    # without patching asyncio.sleep, which would patch it for everything in the process.
+    for name in ("TASK_WAITS", "SEARCH_WAITS", "FETCH_WAITS"):
+        monkeypatch.setattr(f"daedalus.research.engine.{name}", (0,) * len(getattr(research_engine, name)))
+    monkeypatch.setattr("daedalus.research.engine.FETCH_COOLDOWN", 0)
+    monkeypatch.setattr("daedalus.research.engine.REREAD_COOLDOWN", 0)
     corpus = Corpus()
     manager = SimpleNamespace(submit=AsyncMock(return_value="turn"), bus=EventBus(db), providers=None, delete_hooks=[], small_model=corpus.call,
                               is_private=lambda _: False, live=SimpleNamespace(load=AsyncMock(return_value={})),
@@ -515,11 +523,11 @@ async def test_a_helper_call_rides_out_a_provider_outage(research, monkeypatch):
 
     slept = []
 
-    async def sleep(seconds):
+    async def stall(self, seconds):
         slept.append(seconds)
 
     monkeypatch.setattr(service.app.manager, "small_model", flaky)
-    monkeypatch.setattr("daedalus.research.engine.asyncio.sleep", sleep)
+    monkeypatch.setattr(Engine, "stall", stall)
     await client.post(PATH, json={"action": "start", "question": "Topic", "consent": True})
     run = await finished(service)
     assert run.status == "completed", run.reason
@@ -901,8 +909,10 @@ async def test_failed_researcher_leaves_independent_work_running(research, monke
     monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
     await command(client, "start", question="Measure?")
     run = await finished(service)
-    assert run.reason == "researcher_failed"
-    assert [t.status for t in run.tasks] == ["pending", "done"]
+    # Each failure sent the task back to the queue; the third gave it up and the run went on.
+    assert run.reason != "researcher_failed" and run.status == "partial"
+    assert [t.status for t in run.tasks] == ["abandoned", "done"] and run.tasks[0].failures == 3
+    assert "Size?" in run.unanswered()
 
 
 async def test_bad_answer_does_not_block_independent_questions_or_reopening(research, monkeypatch):
@@ -918,8 +928,8 @@ async def test_bad_answer_does_not_block_independent_questions_or_reopening(rese
     monkeypatch.setitem(PRESETS, "standard", Limits(parallel=1))
     await command(client, "start", question="Size?")
     run = await finished(service)
-    assert run.status == "partial" and run.reason == "invalid_answer"
-    assert [task.status for task in run.tasks] == ["pending", "done"]
+    assert run.status == "partial" and run.reason != "invalid_answer"
+    assert [task.status for task in run.tasks] == ["abandoned", "done"]
     listing = (await client.get(PATH + "?selected=latest")).json()
     assert listing["runs"][0]["tasks"][1]["status"] == "done"
     assert "models" not in listing
@@ -1332,8 +1342,10 @@ async def test_resume_discards_only_unstarted_unjustified_expansion(research, mo
     run.tasks[1].child = "existing"
     run.tasks[1].attempt = 1
     engine = Engine(service.app, run, service.reader, AsyncMock())
-    monkeypatch.setattr(engine, "pipeline", AsyncMock(return_value="researcher_failed"))
-    assert await engine.collect() == "researcher_failed"
+    # A spending stop ends collection at its first pass, after the resume has sorted the queue.
+    monkeypatch.setattr(engine, "pipeline", AsyncMock(side_effect=Stop("usd")))
+    with pytest.raises(Stop, match="usd"):
+        await engine.collect()
     assert [t.question for t in run.tasks] == ["Original", "In progress"]
     assert run.tasks[1].child == "existing"
 
@@ -1454,8 +1466,8 @@ async def test_unexpected_exception_isolated_to_task(research, monkeypatch):
     monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
     await command(client, "start", question="Measure?")
     run = await finished(service)
-    assert run.reason == "researcher_failed"
-    assert [t.status for t in run.tasks] == ["pending", "done"]
+    assert run.reason != "researcher_failed"
+    assert [t.status for t in run.tasks] == ["abandoned", "done"]
     # The sibling that finished was reviewed instead of the run jumping straight to writing.
     assert "critic" in corpus.roles
 
@@ -1490,6 +1502,26 @@ async def test_fourth_run_shows_that_it_is_waiting_for_a_slot(research):
     corpus.hold.set()
     await asyncio.gather(*service.jobs.values())
     assert (await service.app.db.kv_get("research:" + second.id))["stage"] == "finished"
+
+
+async def test_a_hand_off_refused_once_is_tried_again(research, monkeypatch):
+    client, service, corpus = research
+    real = service.app.manager.submit
+    refusals = iter([RuntimeError("database is locked")])
+
+    async def submit(*args, **kwargs):
+        if kwargs.get("origin", "").startswith("research:") and (error := next(refusals, None)):
+            raise error
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(service.app.manager, "submit", submit)
+    monkeypatch.setattr("daedalus.research.service.asyncio.sleep", AsyncMock())
+    run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(), stage="delivering",
+                      status="partial", reason="time_target", synthesis="Measured change [C1].")
+    await service.save(run)
+    service.launch(run)
+    final = await finished(service)
+    assert final.delivered and final.reason == "time_target"
 
 
 async def test_failed_delivery_is_retried_without_repeating_the_review(research):
@@ -2109,7 +2141,7 @@ async def test_finish_withholds_a_follow_up_that_has_not_started(research):
     engine = Engine(service.app, run, service.reader, AsyncMock())
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("daedalus.research.engine.investigate", investigate)
-        assert await engine.pipeline() == ""
+        assert await engine.pipeline() == []
     investigate.assert_not_awaited()
     assert queued.status == "retired" and "Queued follow-up" in run.unanswered()
     assert any(action == "retired" and key == "Q2" for _, action, key in run.events)
@@ -2219,3 +2251,298 @@ async def test_old_checkpoint_start_is_its_creation_time_even_without_a_child(re
     first = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
     assert first["started_at"] == "2025-12-16T10:00:00+00:00"
     assert (await service.app.db.kv_get("research:" + old.id))["started_at"] == first["started_at"]
+
+
+async def test_a_failed_task_is_tried_again_and_its_descendant_waits_for_it(research, monkeypatch):
+    client, service, corpus = research
+    attempts = []
+
+    async def investigate(app, run, task, save):
+        attempts.append(task.id)
+        if task.id == "Q1" and attempts.count("Q1") < 3:
+            raise RuntimeError("provider unavailable")
+        return URL
+
+    async def planned(data, preset, **options):
+        if options["purpose"] == "research.planner":
+            corpus.roles.append("planner")
+            options["on_usage"](LLMResponseUsage(input_tokens=120, output_tokens=60))
+            return json.dumps({"tasks": [{"question": "Size?", "query": "Size"},
+                                         {"question": "Method?", "query": "size", "depends": ["Q1"]}]})
+        return await corpus.call(data, preset, **options)
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    service.app.manager.small_model = planned
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert run.tasks[0].failures == 2 and run.tasks[0].status == run.tasks[1].status == "done"
+    # The descendant ran once, after its parent's third attempt answered.
+    assert attempts.count("Q2") == 1 and attempts.index("Q2") > 2
+
+
+async def test_a_given_up_task_gives_up_its_descendants_and_a_resume_reopens_them(research, monkeypatch):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(), workspace=True)
+    run.add("Parent", [])
+    run.add("Child", ["Q1"])
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    monkeypatch.setattr("daedalus.research.engine.investigate", AsyncMock(side_effect=RuntimeError("down")))
+    assert await engine.pipeline() == ["Q1", "Q2"]
+    assert [t.status for t in run.tasks] == ["abandoned", "abandoned"]
+    assert {"Parent", "Child"} <= set(run.unanswered())
+    monkeypatch.setattr(engine, "collect", AsyncMock(return_value="coverage"))
+    await engine.execute()
+    assert [(t.status, t.failures) for t in run.tasks] == [("pending", 0), ("pending", 0)]
+
+
+async def test_a_database_fault_in_one_task_does_not_cancel_its_siblings(research, monkeypatch):
+    client, service, _ = research
+    original = Engine.worker
+    faults = []
+
+    async def worker(self, task):
+        if task.id == "Q1" and not faults:
+            faults.append(task.id)
+            raise sqlite3.OperationalError("database is locked")
+        await original(self, task)
+
+    monkeypatch.setattr(Engine, "worker", worker)
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert run.tasks[0].failures == 1 and all(t.status == "done" for t in run.tasks)
+
+
+async def test_a_search_outage_is_not_an_empty_answer(research, monkeypatch):
+    client, service, corpus = research
+    original = corpus.search
+    down = len(research_engine.SEARCH_WAITS) + 1
+
+    async def search(query):
+        if len(corpus.searches) < down:
+            corpus.searches.append(query)
+            raise OSError("search backend unavailable")
+        return await original(query)
+
+    monkeypatch.setattr(corpus, "search", search)
+    monkeypatch.setitem(PRESETS, "standard", Limits(parallel=1, verifiers=1))
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    # The first task's search failed every attempt: it was not cached, not marked done with
+    # nothing, and its next attempt found the evidence.
+    assert run.status == "completed", run.reason
+    assert run.tasks[0].failures == 1 and run.tasks[0].status == "done"
+    assert all(run.queries.values())
+
+
+async def test_a_web_search_with_a_failed_backend_and_no_hits_is_unavailable(monkeypatch):
+    from daedalus.research.sources import WebProvider
+    from daedalus.tools import websearch
+
+    outcome = websearch.SearchOutcome(hits=[], backend="", attempts=[
+        websearch.Attempt(backend="searxng", error="timeout"), websearch.Attempt(backend="other")])
+    monkeypatch.setattr("daedalus.research.sources.websearch.search", AsyncMock(return_value=outcome))
+    provider = WebProvider(SimpleNamespace(), ())
+    with pytest.raises(OSError):
+        await provider.search("query")
+
+
+async def test_a_page_that_failed_for_now_is_read_again_and_a_refused_one_is_not(research, monkeypatch):
+    _, service, corpus = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits())
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    original = corpus.fetch
+    failures = {URL: [httpx.HTTPStatusError("busy", request=httpx.Request("GET", URL), response=httpx.Response(503))] * 3,
+                URL + "/gone": [httpx.HTTPStatusError("gone", request=httpx.Request("GET", URL), response=httpx.Response(404))]}
+
+    async def fetch(url):
+        if failures.get(url):
+            raise failures[url].pop()
+        return await original(url)
+
+    monkeypatch.setattr(corpus, "fetch", fetch)
+    assert await engine.read(URL) is None
+    assert URL not in run.aliases and URL in run.unreachable
+    assert await engine.read(URL + "/gone") == ""
+    assert run.aliases[URL + "/gone"] == ""
+    assert (sid := await engine.read(URL)) and run.aliases[URL] == sid and URL not in run.unreachable
+    assert await engine.read(URL + "/gone") == "" and corpus.reads == [URL]
+
+
+async def test_a_task_whose_pages_all_failed_for_now_is_not_finished_empty(research, monkeypatch):
+    client, service, corpus = research
+    original = corpus.fetch
+    reads = []
+
+    async def fetch(url):
+        reads.append(url)
+        if len(reads) <= len(research_engine.FETCH_WAITS) + 1:
+            raise httpx.ConnectError("unreachable")
+        return await original(url)
+
+    monkeypatch.setattr(corpus, "fetch", fetch)
+    monkeypatch.setitem(PRESETS, "standard", Limits(parallel=1, verifiers=1))
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert all(t.status == "done" for t in run.tasks) and "" not in run.aliases.values()
+
+
+async def test_a_reread_that_fails_for_now_leaves_claims_waiting_until_it_fails_repeatedly(research, monkeypatch):
+    client, service, corpus = research
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    for source in run.sources.values():
+        source.snapshot, source.verification = None, "unchecked"
+    for claim in run.claims():
+        claim.verdict, claim.reason = "unchecked", ""
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    monkeypatch.setattr(corpus, "fetch", AsyncMock(side_effect=httpx.ReadTimeout("slow")))
+    for attempt in range(1, research_engine.REREAD_ATTEMPTS):
+        await engine.verify()
+        assert all(c.verdict == "unchecked" for c in run.claims()), attempt
+        assert all(s.snapshot is None and s.rereads_failed == attempt for s in run.sources.values())
+    await engine.verify()
+    assert all(s.verification == "unavailable" for s in run.sources.values())
+    assert all(c.verdict == "unsupported" for c in run.claims())
+
+
+async def test_one_failed_verification_batch_leaves_the_others(research, monkeypatch):
+    client, service, corpus = research
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    for claim in run.claims():
+        claim.verdict, claim.reason = "unchecked", ""
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    original = Engine.verify_batch
+    batches = []
+
+    async def verify_batch(self, batch):
+        batches.append(batch)
+        if len(batches) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        await original(self, batch)
+
+    monkeypatch.setattr(Engine, "verify_batch", verify_batch)
+    await engine.parallel([[c] for c in run.claims()], 1, engine.check)
+    assert len(batches) == len(run.claims()) > 1
+    assert [c.verdict for c in run.claims()] == ["unchecked"] + ["supported"] * (len(batches) - 1)
+
+
+async def test_planner_and_critic_failures_cost_a_plan_and_a_round_not_the_run(research, monkeypatch):
+    client, service, corpus = research
+
+    refused = []
+
+    async def failing(data, preset, **options):
+        role = options["purpose"].split(".")[1]
+        # Every attempt of the plan and of the first review comes back unreadable.
+        if role == "planner" or (role == "critic" and refused.count("critic") < 3):
+            refused.append(role)
+            return "no json here"
+        return await corpus.call(data, preset, **options)
+
+    service.app.manager.small_model = failing
+    await command(client, "start", question="How large?")
+    run = await finished(service)
+    assert [t.question for t in run.tasks][0] == "How large?"
+    assert run.synthesis and run.reason not in ("planner_failed", "critic_failed", "invalid_answer")
+    assert any(action == "planner_failed" for _, action, _ in run.events)
+    assert any(action == "review_failed" for _, action, _ in run.events)
+
+
+async def test_a_draft_is_kept_when_its_audit_fails(research, monkeypatch):
+    client, service, corpus = research
+
+    async def no_audit(data, preset, **options):
+        if options["purpose"] == "research.audit":
+            raise ValueError("model 'x' is not allowed for helpers of this session")
+        return await corpus.call(data, preset, **options)
+
+    service.app.manager.small_model = no_audit
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "partial" and run.reason == "audit_failed"
+    assert run.unaudited_draft == "Measured change [C1]." and run.claims()
+
+
+async def test_a_permanent_refusal_fails_at_once_and_an_outage_wait_is_not_work(research, monkeypatch):
+    _, service, corpus = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits())
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    stall = AsyncMock()
+    monkeypatch.setattr(engine, "stall", stall)
+    for refusal in (ValueError("model 'x' is not allowed for helpers of this session"), KeyError("preset"),
+                    RuntimeError("daily inference budget exceeded"), AssertionError("a fault in the code"),
+                    LLMProviderError("inference budget: spent", classified=ProviderFailure(
+                        reason=ProviderFailureReason.budget, retryable=False, provider_message="spent"))):
+        service.app.manager.small_model = AsyncMock(side_effect=refusal)
+        with pytest.raises(Stop, match="critic_failed"):
+            await engine.ask("critic")
+    stall.assert_not_awaited()
+    service.app.manager.small_model = AsyncMock(side_effect=PermissionError("denied"))
+    with pytest.raises(PermissionError):
+        await engine.ask("critic")
+    stall.assert_not_awaited()
+
+    # Calls waiting together count their shared wait once, and the time target does not see it.
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    clock = iter(range(100, 1000, 10))
+    monkeypatch.setattr(engine, "seconds", lambda: next(clock))
+    await asyncio.gather(engine.stall(0), engine.stall(0))
+    assert run.used.stalled == 10
+    monkeypatch.setattr(engine, "seconds", lambda: 400)
+    assert engine.working() == 390
+
+
+async def test_a_reply_cut_off_at_the_ceiling_is_asked_for_a_shorter_one(research, monkeypatch):
+    _, service, corpus = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits())
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    service.app.config.presets[DEFAULT_PRESET].max_output_tokens = 8192
+    seen = []
+
+    async def cut(data, preset, *, instructions, **options):
+        seen.append(instructions)
+        return '{"tasks": [' if len(seen) == 1 else '{"covered": true}'
+
+    service.app.manager.small_model = cut
+    assert await engine.ask("critic") == {"covered": True}
+    assert "shorter" not in seen[0] and "fewer items" in seen[1]
+
+
+async def test_a_researcher_without_a_report_hands_its_sources_to_the_worker(research, monkeypatch):
+    client, service, _ = research
+
+    async def investigate(app, run, task, save):
+        task.register([URL])
+        return ""
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert all(t.status == "done" and t.failures == 0 for t in run.tasks)
+
+
+async def test_timing_statistics_that_fail_do_not_fail_the_run(research, monkeypatch):
+    client, service, _ = research
+    db = service.app.db
+    kv_get, kv_set = db.kv_get, db.kv_set
+
+    async def get(key):
+        if key == research_engine.TIMING_KEY:
+            raise sqlite3.OperationalError("database is locked")
+        return await kv_get(key)
+
+    async def put(key, value):
+        if key == research_engine.TIMING_KEY:
+            raise sqlite3.OperationalError("database is locked")
+        return await kv_set(key, value)
+
+    monkeypatch.setattr(db, "kv_get", get)
+    monkeypatch.setattr(db, "kv_set", put)
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.status == "completed", run.reason
