@@ -192,6 +192,11 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             if not state:
                 raise ValueError("Missing researcher")
             if not state.running and not state.pending and not manager.unfinished_jobs(cid) and not await manager.queued_input(cid):
+                if manager.awaiting_outage_retry(cid):
+                    # The provider is down and the host drives the turn again after a wait. The
+                    # researcher's failure is decided when the host gives up, not at the first 503.
+                    await asyncio.sleep(1)
+                    continue
                 if state.last_error_kind or manager.ended_asking(cid, state.run_id or ""):
                     raise RuntimeError("Researcher stopped")
                 if not state.run_id or (await manager.runs.get(state.run_id, TENANT)).status not in ("completed", "partial"):

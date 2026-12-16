@@ -26,6 +26,8 @@ class Limits(BaseModel):
 # The operator's question, typed or dictated. The planner turns it into short search queries,
 # so its length only costs planning tokens; a dictated question of several minutes fits.
 TOPIC_LIMIT = 8000
+# A researcher's question, start to report, measured over recent runs.
+TASK_SECONDS = 1600
 
 
 PRESETS = {
@@ -238,6 +240,9 @@ class ResearchRun(BaseModel):
     findings: list[Finding] = []
     queries: dict[str, list[str]] = {}
     gaps: list[str] = []
+    # Planned questions past the plan's size. They stay open questions of the report and the critic
+    # may take one up as a follow-up; the plan used to drop them without a trace.
+    deferred: list[str] = []
     claims_dropped: dict[str, int] = {}
     """Claims the extraction model returned that were discarded, by reason."""
     synthesis: str = ""
@@ -263,6 +268,13 @@ class ResearchRun(BaseModel):
     # Links in the leader's answer that no verified claim cites. The answer itself is
     # left as written; the list lets the reader tell checked support from leads.
     unverified_links: list[str] = []
+
+    @property
+    def plan_size(self) -> int:
+        """How many questions the first plan may hold. A researcher's question took about 26 minutes
+        in the runs measured; the plan fills about half of what the parallel slots carry within the
+        target, leaving the rest to follow-ups. It was a fixed 12 whatever the target or the topic."""
+        return max(6, min(40, round(self.limits.parallel * self.limits.seconds / TASK_SECONDS / 2)))
 
     @property
     def label(self) -> str:
@@ -330,4 +342,4 @@ class ResearchRun(BaseModel):
         if not self.tasks:
             return [self.topic]
         supported = {f.task for f in self.findings if any(c.verdict == "supported" for c in f.claims)}
-        return list(dict.fromkeys([*self.gaps, *(t.question for t in self.tasks if t.id not in supported)]))
+        return list(dict.fromkeys([*self.gaps, *(t.question for t in self.tasks if t.id not in supported), *self.deferred]))

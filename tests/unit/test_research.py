@@ -403,7 +403,7 @@ async def test_unpriced_researcher_usage_stops_a_dollar_limited_run(tmp_path, mo
     state = SimpleNamespace(metadata={"subagent_of": "leader", "research_run": run.id}, workspace=tmp_path, services=None,
                             running=True, pending=False, task=None)
     manager = SimpleNamespace(get_state=AsyncMock(return_value=state), queued_input=AsyncMock(return_value=False),
-                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={"child": {"server": object()}})
+                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={"child": {"server": object()}}, awaiting_outage_retry=lambda _: False)
     agents = SimpleNamespace(allowance=AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True)))
     app = SimpleNamespace(manager=manager, extensions={"subagents": agents})
 
@@ -418,6 +418,21 @@ async def test_unpriced_researcher_usage_stops_a_dollar_limited_run(tmp_path, mo
     manager.stop_task.assert_awaited_once_with("child", "server")
 
 
+
+
+def test_the_plan_scales_with_the_target_and_keeps_what_did_not_fit():
+    from daedalus.research.engine import Engine
+
+    assert ResearchRun(session="s", topic="T", preset=DEFAULT_PRESET, limits=Limits(seconds=3600, parallel=5)).plan_size == 6
+    assert ResearchRun(session="s", topic="T", preset=DEFAULT_PRESET, limits=Limits(seconds=8100, parallel=8)).plan_size == 20
+    run = ResearchRun(session="s", topic="T", preset=DEFAULT_PRESET, limits=Limits(seconds=14400, parallel=10))
+    assert run.plan_size == 40
+    engine = Engine.__new__(Engine)
+    engine.run, engine.reader = run, SimpleNamespace(providers={"web": None})
+    engine.propose({"tasks": [{"question": f"Direction {n}", "query": f"direction {n}"} for n in range(45)]})
+    assert len(run.tasks) == 40
+    assert run.deferred == [f"Direction {n}" for n in range(40, 45)]
+    assert "Direction 44" in run.unanswered()
 
 
 def test_unpriced_usage_is_over_a_dollar_limit_only():
@@ -439,7 +454,7 @@ async def test_researcher_finishing_between_spend_polls_is_still_checked(tmp_pat
     idle = SimpleNamespace(**(vars(busy) | dict(running=False)))
     states = iter([busy, busy])
     manager = SimpleNamespace(get_state=AsyncMock(side_effect=lambda _: next(states, idle)), queued_input=AsyncMock(return_value=False),
-                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={}, unfinished_jobs=lambda _: False,
+                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={}, unfinished_jobs=lambda _: False, awaiting_outage_retry=lambda _: False,
                               ended_asking=lambda *_: False, runs=SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status="completed"))),
                               submit=AsyncMock())
     agents = SimpleNamespace(allowance=AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True)),
@@ -458,6 +473,57 @@ async def test_researcher_finishing_between_spend_polls_is_still_checked(tmp_pat
         await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5)
     # A recovered turn that already answered is not run again just to be checked.
     manager.submit.assert_not_awaited()
+
+
+async def test_a_researcher_waits_out_a_provider_outage_instead_of_failing(tmp_path, monkeypatch):
+    from daedalus.research.workspace import investigate
+
+    run = ResearchRun(session="leader", topic="Topic", preset=DEFAULT_PRESET, limits=Limits())
+    run.add("Question", [])
+    task = run.tasks[0]
+    task.child, task.attempt = "child", 1
+    dropped = SimpleNamespace(metadata={"subagent_of": "leader", "research_run": run.id}, workspace=tmp_path, services=None,
+                              running=False, pending=False, task=None, run_id="failed", last_error_kind="llm_provider_error")
+    answered = SimpleNamespace(**(vars(dropped) | dict(run_id="retried", last_error_kind="")))
+    # The host drives the turn again after a wait; the poll sees the dropped run three times first.
+    outage = iter([True, True, True])
+    states = iter([dropped, dropped, dropped, dropped])
+    manager = SimpleNamespace(get_state=AsyncMock(side_effect=lambda _: next(states, answered)), queued_input=AsyncMock(return_value=False),
+                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={}, unfinished_jobs=lambda _: False,
+                              awaiting_outage_retry=lambda _: next(outage, False),
+                              ended_asking=lambda *_: False, runs=SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status="failed"))),
+                              submit=AsyncMock())
+    manager.runs.get = AsyncMock(side_effect=lambda run_id, _: SimpleNamespace(status="completed" if run_id == "retried" else "failed"))
+    agents = SimpleNamespace(allowance=AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True)),
+                             answer=AsyncMock(return_value="Report"))
+    app = SimpleNamespace(manager=manager, extensions={"subagents": agents})
+    monkeypatch.setattr("daedalus.research.workspace.children_spend", AsyncMock())
+    monkeypatch.setattr("daedalus.research.workspace.asyncio.sleep", AsyncMock())
+    assert await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5) == "Report"
+    manager.stop.assert_not_awaited()
+
+
+async def test_a_helper_call_rides_out_a_provider_outage(research, monkeypatch):
+    client, service, corpus = research
+    failures = iter([RuntimeError("HTTP 503")] * 6)
+    real = corpus.call
+
+    async def flaky(data, preset, **kwargs):
+        if kwargs.get("purpose") == "research.planner" and (error := next(failures, None)):
+            raise error
+        return await real(data, preset, **kwargs)
+
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(service.app.manager, "small_model", flaky)
+    monkeypatch.setattr("daedalus.research.engine.asyncio.sleep", sleep)
+    await client.post(PATH, json={"action": "start", "question": "Topic", "consent": True})
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert slept[:6] == [2, 4, 15, 30, 60, 120]
 
 
 async def test_unpriced_leader_never_receives_a_dollar_limited_result(research, monkeypatch):

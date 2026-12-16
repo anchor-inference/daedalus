@@ -581,6 +581,9 @@ class SessionState:
     """Consecutive runs the model provider failed; each one waits longer before the work is driven again."""
     outage_task: asyncio.Task[None] | None = None
     """The wait before the next attempt after a provider failure, so a session sleeps at most once."""
+    outage_settled: str | None = None
+    """The failed run whose retry has been decided (scheduled, given up or stopped). Until then a run the
+    provider dropped is still owed another attempt, though the hook that schedules it has not run yet."""
     housekeeping: asyncio.Task[None] | None = None
     """What the last run left to do after its answer was on the screen: the snapshot, the run-finished
     callbacks, the queue it drains, the compaction check. The run itself is over while this is going —
@@ -5754,8 +5757,31 @@ class SessionManager:
             return RunBounds(bounds.max_iterations, bounds.usd_per_run, "dispatcher.usd_per_run")
         return None
 
+    def awaiting_outage_retry(self, session_id: str) -> bool:
+        """Whether the provider dropped the session's last run and the host will drive it again.
+
+        True from the moment the run fails until the retry starts or is given up, including the
+        moment between the run's end and the hook that schedules the retry. A caller that waits on
+        the session (a research run waits on its researchers) reads the failed run as final otherwise,
+        though the host is about to resume it: one 503 outage of a few minutes ended a whole research
+        run while its twelve researchers went on working for nobody."""
+        state = self._states.get(session_id)
+        if state is None or state.running:
+            return False
+        if state.outage_task is not None and not state.outage_task.done():
+            return True
+        return (state.last_error_kind in PROVIDER_OUTAGE_KINDS and not state.last_error_permanent
+                and state.run_id is not None and state.outage_settled != state.run_id)
+
     async def stop(self, session_id: str) -> bool:
         state = self._states.get(session_id)
+        if state is not None and state.outage_task is not None and not state.outage_task.done():
+            # A stopped session must not wake up later: the scheduled retry outlived its stopped
+            # owner and drove the turn of a research run that had already finished.
+            state.outage_task.cancel()
+            state.outage_settled = state.run_id
+            if not state.running:
+                return True
         if state is not None and not state.running and state.pending is not None and state.pending.kind == EXTERNAL_CALL:
             return await self.cancel_remote_wait(session_id)
         if state is not None and state.running and self.native.active(session_id) is not None:
@@ -7236,6 +7262,7 @@ class SessionManager:
             # and while this task is unfinished the session reads as running — which blocks the
             # next message in submit() and tells the app a run is in progress that is not one.
             state.auto_compaction = self._spawn_background(self._maybe_auto_compact(state), f"auto-compact:{session_id}")
+        state.outage_settled = run_id
         if status == "completed":
             state.overflow_streak = 0
             state.outage_streak = 0

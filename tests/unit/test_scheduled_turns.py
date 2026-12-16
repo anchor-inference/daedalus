@@ -184,6 +184,31 @@ async def test_provider_outage_drives_the_turn_again_with_a_growing_wait(setting
         await manager.close()
 
 
+async def test_a_run_dropped_by_the_provider_awaits_its_retry_until_stopped(settings: Settings, db: Database) -> None:
+    """Callers waiting on a session see a provider outage as pending, not final, from the run's end until
+    the retry is decided; stopping the session cancels the retry so nothing wakes up for a stopped owner."""
+    manager = SessionManager(settings, model_config(), db=db)
+    manager.config.ops.provider_retry_base_seconds = 3600.0
+    await manager.start()
+    try:
+        state = await manager.create_session("s")
+        state.run_id, state.running = "r1", False
+        state.last_error_kind = "llm_provider_error"
+        # Between the run's end and the hook that schedules the retry.
+        assert manager.awaiting_outage_retry("s")
+        manager._schedule_outage_recovery(state)
+        state.outage_settled = "r1"
+        assert manager.awaiting_outage_retry("s")
+        assert await manager.stop("s")
+        await asyncio.sleep(0)
+        assert state.outage_task.cancelled() and not manager.awaiting_outage_retry("s")
+        # A refusal is final at once.
+        state.run_id, state.outage_settled, state.last_error_permanent = "r2", None, True
+        assert not manager.awaiting_outage_retry("s")
+    finally:
+        await manager.close()
+
+
 async def test_the_prompt_prefix_is_stable_across_runs_and_the_turn_context_rides_on_the_message(settings: Settings, db: Database) -> None:
     """The system prompt has no clock and no board in it; both travel at the end of the run's opening
     message, so the provider's prompt cache holds from one run of a session to the next."""
