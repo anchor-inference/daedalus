@@ -64,6 +64,19 @@ class ResearchTask(BaseModel):
         return len(known) != len(self.discovered)
 
 
+class Snapshot(BaseModel):
+    """The second read of a source that settled its verification for the rest of the run.
+
+    It lives in the checkpoint because a restart used to empty an in-memory cache, read the page
+    again and could reach the opposite verdict for claims citing the same passage."""
+    digest: str = ""
+    title: str = ""
+    authors: list[str] = []
+    doi: str = ""
+    canonical_url: str = ""
+    differs: list[str] = []
+
+
 class Source(BaseModel):
     id: str
     url: str
@@ -81,6 +94,7 @@ class Source(BaseModel):
     notice: str = "unknown"
     links: list[str] = []
     pages: list[int] = []
+    snapshot: Snapshot | None = None
 
 
 class Evidence(BaseModel):

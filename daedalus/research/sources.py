@@ -65,6 +65,84 @@ def canonical(url: str) -> str:
         return ""
 
 
+OPENALEX_WORK = re.compile(r"https?://(?:www\.|api\.)?openalex\.org/(?:works/)?(W\d+)/?", re.I)
+
+
+def listing(url: str) -> bool:
+    """Whether an address is a catalogue listing or search page rather than one document.
+
+    A listing is regenerated from its index on every visit, so a passage quoted from it has no
+    stable home and its re-read looks like a substituted page. On openalex.org everything except a
+    single work is such a page: keywords, topics, authors, sources and the search screen."""
+    u = urlsplit(url)
+    host = (u.hostname or "").removeprefix("www.")
+    segments = [s for s in u.path.lower().split("/") if s]
+    if host in ("openalex.org", "api.openalex.org"):
+        return not OPENALEX_WORK.fullmatch(url)
+    if host.startswith("scholar.google."):
+        return True
+    if host == "pubmed.ncbi.nlm.nih.gov" and not segments:
+        return True
+    if host == "github.com" and segments[:1] in (["search"], ["topics"]):
+        return True
+    if host == "arxiv.org" and segments[:1] in (["list"], ["a"], ["search"]):
+        return True
+    return bool({"search", "keywords"} & set(segments))
+
+
+def openalex_record(endpoint: str, record: dict) -> tuple[Source, str]:
+    """A work from the OpenAlex API, identified by its DOI when it has one.
+
+    The openalex.org page is a script-built application whose title and author tags differ between
+    visits, so it is read through the JSON record and filed under the DOI it names."""
+    doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", record.get("doi") or "", flags=re.I).lower()
+    positions = record.get("abstract_inverted_index") or {}
+    words = sorted((place, word) for word, places in positions.items() for place in places)
+    abstract = " ".join(word for _, word in words)
+    location = record.get("primary_location") or {}
+    venue = (location.get("source") or {}).get("display_name") or ""
+    facts = [f"Type: {record.get('type') or 'unknown'}", f"Published: {record.get('publication_date') or ''}"]
+    if venue:
+        facts.append(f"Venue: {venue}")
+    authors = [a["author"]["display_name"] for a in record.get("authorships", [])
+               if (a.get("author") or {}).get("display_name")]
+    metadata = [("citation_title", record.get("display_name") or record.get("title") or ""), ("citation_doi", doi),
+                ("citation_publication_date", record.get("publication_date") or "")]
+    metadata.extend(("citation_author", a) for a in authors)
+    head = "".join(f'<meta name="{key}" content="{html.escape(value)}">' for key, value in metadata)
+    text = "\n".join([record.get("display_name") or "", *facts, abstract])
+    source, body = document(endpoint, head + "<p>" + html.escape(text) + "</p>")
+    if source.doi:
+        source.canonical_url = "https://doi.org/" + source.doi
+    source.full_text = "abstract" if abstract else "unknown"
+    oa = record.get("best_oa_location") or {}
+    source.links = [link for link in dict.fromkeys(canonical(x or "") for x in (
+        oa.get("pdf_url"), oa.get("landing_page_url"), location.get("landing_page_url"))) if link]
+    return source, body
+
+
+def differences(stored: Source, fresh: Source) -> dict[str, tuple]:
+    """The fields in which a re-read names a different document, with both values for the log.
+
+    The DOI and the canonical address are compared exactly: they are what tells a substituted page.
+    Authors compare as a set of normalised names, because catalogues reorder and re-case them and
+    write "Surname, Given" as often as "Given Surname", and the title by its words, because the same
+    title arrives with different spacing and punctuation."""
+    def words(text: str) -> str:
+        return " ".join(re.findall(r"\w+", text.casefold()))
+
+    def names(authors: list[str]) -> list[str]:
+        return sorted({" ".join(sorted(words(a).split())) for a in authors} - {""})
+
+    pairs = {
+        "doi": (stored.doi, fresh.doi),
+        "canonical_url": (stored.canonical_url, fresh.canonical_url),
+        "title": (words(stored.title), words(fresh.title)),
+        "authors": (names(stored.authors), names(fresh.authors)),
+    }
+    return {field: pair for field, pair in pairs.items() if pair[0] != pair[1]}
+
+
 class Head(HTMLParser):
     def __init__(self, url: str):
         super().__init__()
@@ -167,6 +245,15 @@ class Reader:
         return data
 
     async def fetch(self, url: str) -> tuple[Source, str]:
+        if listing(url):
+            raise ValueError("listing page")
+        if match := OPENALEX_WORK.fullmatch(url):
+            endpoint = "https://api.openalex.org/works/" + match[1].upper()
+            _, raw, _ = await self._get(endpoint, registry=True)
+            try:
+                return openalex_record(endpoint, json.loads(raw))
+            except (TypeError, AttributeError) as exc:
+                raise ValueError("malformed catalogue record") from exc
         if match := re.fullmatch(r"https://pubmed\.ncbi\.nlm\.nih\.gov/(\d+)/?", url):
             uid = match[1]
             endpoint = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&retmode=xml&id=" + uid
@@ -189,6 +276,8 @@ class Reader:
             source.kind, source.title = "repository", match[1]
             return source, body
         target, raw, mime = await self._get(url)
+        if listing(target):
+            raise ValueError("listing page")
         if mime == "application/pdf":
             parsed = await pdf.pages(raw)
             text = "\n".join(f"[Page {i}]\n{page}" for i, page in enumerate(parsed["pages"], 1))

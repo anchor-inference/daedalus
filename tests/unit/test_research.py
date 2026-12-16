@@ -16,9 +16,9 @@ from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
 from daedalus.research.engine import Engine
-from daedalus.research.models import PRESETS, Limits, ResearchRun
+from daedalus.research.models import PRESETS, Claim, Evidence, Finding, Limits, ResearchRun
 from daedalus.research.service import Research
-from daedalus.research.sources import Reader, canonical, document, public_text
+from daedalus.research.sources import Reader, canonical, differences, document, listing, public_text
 from daedalus.tools.web import DownloadRefused
 from tests.support.models import DEFAULT_PRESET, model_config
 
@@ -1162,3 +1162,151 @@ async def test_latest_run_follows_creation_not_rewrite_order(research):
     assert [r.id for r in await service.runs("example")] == [newer.id, older.id]
     listing = (await client.get(PATH + "?selected=latest")).json()
     assert listing["runs"][0]["id"] == newer.id
+
+
+PAGE = f"<title>Results</title><meta name=\"citation_author\" content=\"Ada Lovelace\"><p>{QUOTE}</p>"
+
+
+async def cited(service, claims: int) -> ResearchRun:
+    """A run whose claims all quote one passage of one source, as claims from separate questions do."""
+    run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits())
+    run.add("Size?", [])
+    source, body = document(URL, PAGE)
+    run.sources[source.id] = source
+    await service.app.db.kv_set(f"document:{run.id}:{source.id}", body)
+    start = body.find(QUOTE)
+    run.evidence["E1"] = Evidence(id="E1", source=source.id, start=start, end=start + len(QUOTE), quote=QUOTE)
+    run.findings.append(Finding(task=run.tasks[0].id, summary="", claims=[
+        Claim(id=f"C{i}", text=f"{i} {QUOTE}", evidence=["E1"]) for i in range(1, claims + 1)]))
+    return run
+
+
+def reads(corpus, *pages):
+    """Serve the given pages on successive re-reads, then keep serving the last one."""
+    served = []
+
+    async def fetch(url):
+        served.append(url)
+        return document(url, pages[min(len(served), len(pages)) - 1])
+
+    corpus.fetch = fetch
+    return served
+
+
+async def test_same_evidence_gets_same_verdict_across_batches(research):
+    _, service, corpus = research
+    run = await cited(service, 7)
+    # A checkpoint from an earlier pass: the first claim was rejected for its source, which a
+    # later read found intact, and the other claims were never checked.
+    source = next(iter(run.sources.values()))
+    source.verification = "matched"
+    run.claims()[0].verdict, run.claims()[0].reason = "unsupported", "changed"
+    served = reads(corpus, PAGE)
+    await Engine(service.app, run, corpus, AsyncMock()).verify()
+    assert {c.verdict for c in run.claims()} == {"supported"} and len(served) == 1
+    # A second read that repeats a substituted title rejects every claim, including accepted ones.
+    run = await cited(service, 7)
+    reads(corpus, PAGE.replace("Results", "Other"))
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    await engine.verify_batch(run.claims()[:1])
+    run.claims()[1].verdict = "supported"
+    await engine.verify()
+    assert {(c.verdict, c.reason) for c in run.claims()} == {("unsupported", "changed")}
+
+
+async def test_changed_requires_repeat(research, caplog):
+    _, service, corpus = research
+    run = await cited(service, 1)
+    served = reads(corpus, PAGE.replace("Results", "Loading"), PAGE)
+    await Engine(service.app, run, corpus, AsyncMock()).verify()
+    source = next(iter(run.sources.values()))
+    assert len(served) == 2 and source.verification == "matched" and run.claims()[0].verdict == "supported"
+    run = await cited(service, 1)
+    served = reads(corpus, PAGE.replace("Results", "Loading"), PAGE.replace("Results", "Another work"))
+    await Engine(service.app, run, corpus, AsyncMock()).verify()
+    source = next(iter(run.sources.values()))
+    assert len(served) == 2 and source.verification == "changed" and source.snapshot.differs == ["title"]
+    assert "'title': ('results', 'another work')" in caplog.text
+    # A difference that the second read cannot confirm leaves the source unread rather than changed.
+    run = await cited(service, 1)
+
+    async def gone(url):
+        if gone.calls:
+            return None
+        gone.calls += 1
+        return document(url, PAGE.replace("Results", "Loading"))
+
+    gone.calls = 0
+    corpus.fetch = gone
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    engine.fetch = gone
+    await engine.verify()
+    assert next(iter(run.sources.values())).verification == "unavailable"
+
+
+def test_author_order_is_not_a_change():
+    stored, _ = document(URL, '<meta name="citation_author" content="Ada Lovelace">'
+                              '<meta name="citation_author" content="Grace Hopper"><title>Results: a trial</title>')
+    fresh, _ = document(URL, '<meta name="citation_author" content="HOPPER,  Grace">'
+                             '<meta name="citation_author" content=" ada lovelace"><title>Results — A Trial</title>')
+    fresh.authors = ["Hopper,  Grace", "ADA LOVELACE "]
+    assert differences(stored, fresh) == {}
+    fresh.doi, fresh.canonical_url = "10.1234/other", URL + "/other"
+    assert set(differences(stored, fresh)) == {"doi", "canonical_url"}
+    fresh.authors = ["Grace Hopper"]
+    assert "authors" in differences(stored, fresh)
+
+
+async def test_openalex_listing_rejected_as_evidence():
+    for url in ("https://openalex.org/keywords/godot-engine", "https://openalex.org/works?search=godot",
+                "https://openalex.org/topics/T10320", "https://api.openalex.org/works?filter=doi:x",
+                "https://example.org/search?q=godot", "https://github.com/topics/godot", "https://pubmed.ncbi.nlm.nih.gov/?term=x"):
+        assert listing(url), url
+    for url in ("https://openalex.org/works/W3002587897", "https://openalex.org/W3002587897", URL,
+                "https://github.com/godotengine/godot", "https://pubmed.ncbi.nlm.nih.gov/123/"):
+        assert not listing(url), url
+    # Refused before any request: a listing never becomes a registered source.
+    with pytest.raises(ValueError, match="listing page"):
+        await Reader(model_config().tools.web).fetch("https://openalex.org/keywords/godot-engine")
+
+
+async def test_openalex_work_resolved_to_doi_or_api(monkeypatch):
+    requested = []
+    record = {"doi": "https://doi.org/10.1234/PCGRL", "display_name": "PCGRL: level generation", "type": "article",
+              "publication_date": "2020-01-24", "abstract_inverted_index": {"We": [0], "investigate": [1], "levels": [2]},
+              "authorships": [{"author": {"display_name": "Someone"}}], "best_oa_location": {"pdf_url": "https://example.org/a.pdf"}}
+
+    async def get(self, url, *, registry=False):
+        requested.append((url, registry))
+        return url, json.dumps(record).encode(), "application/json"
+
+    monkeypatch.setattr(Reader, "_get", get)
+    reader = Reader(model_config().tools.web)
+    source, body = await reader.fetch("https://openalex.org/works/w3002587897")
+    assert requested == [("https://api.openalex.org/works/W3002587897", True)]
+    assert source.doi == "10.1234/pcgrl" and source.canonical_url == "https://doi.org/10.1234/pcgrl"
+    assert source.authors == ["Someone"] and "We investigate levels" in body and "Type: article" in body
+    publisher, _ = document(URL, '<meta name="citation_doi" content="10.1234/PCGRL"><p>PCGRL</p>')
+    assert source.id == publisher.id and source.links == ["https://example.org/a.pdf"]
+    record.pop("doi")
+    source, _ = await reader.fetch("https://openalex.org/W3002587897")
+    assert source.canonical_url == source.url == "https://api.openalex.org/works/W3002587897" and not source.doi
+
+
+async def test_restart_keeps_snapshot_digest(research):
+    _, service, corpus = research
+    run = await cited(service, 2)
+    # The page grew since collection, so its re-read differs from the stored document.
+    served = reads(corpus, PAGE + "<p>An added paragraph.</p>")
+    first = run.claims()[1]
+    first.verdict = "supported"
+    await Engine(service.app, run, corpus, AsyncMock()).verify()
+    source = next(iter(run.sources.values()))
+    assert source.snapshot.digest != source.digest and len(served) == 1
+    restored = ResearchRun.model_validate_json(run.model_dump_json())
+    restored.findings[0].claims.append(Claim(id="C3", text=QUOTE, evidence=["E1"]))
+    # After a restart the page now reads as another work. The run keeps the settled snapshot.
+    served = reads(corpus, PAGE.replace("Results", "Another work"))
+    await Engine(service.app, restored, corpus, AsyncMock()).verify()
+    assert not served and {c.verdict for c in restored.claims()} == {"supported"}
+    assert restored.sources[source.id].snapshot == source.snapshot
