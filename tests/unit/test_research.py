@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from protocore.contracts.llm import LLMResponseUsage
 from protocore.contracts.tools import ToolContext
 
-from daedalus.extensions.api_research import register
+from daedalus.extensions.api_research import anchor_from_child, register
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
@@ -2066,3 +2066,64 @@ def test_link_key_keeps_hash_routes_apart():
     assert link_key("https://app.example/#/a") != link_key("https://app.example/#/b")
     assert link_key("https://app.example/#!/a") != link_key("https://app.example/#!/b")
     assert link_key("https://example.org/page#section") == link_key("https://example.org/page")
+
+
+def test_anchor_reads_stamps_with_and_without_a_zone():
+    # A stamp without a zone is UTC; an aware one is converted, so both give the same instant.
+    assert anchor_from_child("2026-12-16 10:02:00", 120) == "2026-12-16T10:00:00+00:00"
+    assert anchor_from_child("2026-12-16T10:02:00+00:00", 120) == "2026-12-16T10:00:00+00:00"
+    assert anchor_from_child("2026-12-16T13:02:00+03:00", 120) == "2026-12-16T10:00:00+00:00"
+
+
+async def test_old_checkpoint_gets_its_start_once(research):
+    client, service, _ = research
+    db = service.app.db
+    await db.execute("INSERT INTO projects(id,name,created_at) VALUES ('project','work','2026-12-16T09:00:00+00:00')")
+    await db.execute("INSERT INTO sessions(id,tenant_id,project_id,title,created_at,last_message_at,metadata)"
+                     " VALUES ('child','tenant','project','child','2026-12-16 10:02:00','2026-12-16 10:02:00','{}')")
+    # No creation time, so the child chat is the only evidence of when the run began.
+    old = ResearchRun(created=0, session="example", topic="Old", preset=DEFAULT_PRESET, limits=Limits(),
+                      status="completed", stage="finished")
+    old.add("Size?", [])
+    task = old.tasks[0]
+    task.child = "child"
+    old.events.append((120, "started", task.id))
+    await service.save(old)
+    first = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert first["started_at"] == "2026-12-16T10:00:00+00:00"
+    # The value is now in the checkpoint, so the next poll needs no lookup of the child chat.
+    assert (await db.kv_get("research:" + old.id))["started_at"] == first["started_at"]
+    await db.execute("DELETE FROM sessions WHERE id = 'child'")
+    again = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert again["started_at"] == first["started_at"]
+
+
+async def test_monitor_reports_spend_breakdown_and_refused_draft_only_when_stopped(research):
+    client, service, _ = research
+    run = ResearchRun(created=1.0, session="example", topic="Spent", preset=DEFAULT_PRESET, limits=Limits(),
+                      status="partial", stage="finished", reason="usd", unaudited_draft="UNAUDITED DRAFT. text",
+                      rejections=[Rejection(by="audit", revision="Cite it", length=20)])
+    run.used.tokens, run.used.usd = 100, 0.5
+    run.used.children.tokens, run.used.children.usd = 300, 1.5
+    run.used.leader.tokens, run.used.leader.usd = 50, 0.25
+    await service.save(run)
+    view = (await client.get(PATH + "?selected=monitor:" + run.id)).json()
+    assert view["used"]["children"]["usd"] == 1.5 and view["used"]["leader"]["tokens"] == 50 and view["used"]["usd"] == 0.5
+    assert view["unaudited_draft"].startswith("UNAUDITED") and view["rejections"][0]["revision"] == "Cite it"
+    running = run.model_copy(update={"id": "b" * 32, "status": "running", "created": 2.0})
+    await service.save(running)
+    view = (await client.get(PATH + "?selected=monitor:" + running.id)).json()
+    assert view["unaudited_draft"] == "" and view["rejections"] == []
+
+
+async def test_old_checkpoint_start_is_its_creation_time_even_without_a_child(research):
+    client, service, _ = research
+    created = 1765879200.0
+    old = ResearchRun(created=created, session="example", topic="Old", preset=DEFAULT_PRESET, limits=Limits(),
+                      status="paused", stage="collecting")
+    # Active seconds and a late child chat would put the start later than the run's own creation.
+    old.events.append((900, "started", "t1"))
+    await service.save(old)
+    first = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert first["started_at"] == "2025-12-16T10:00:00+00:00"
+    assert (await service.app.db.kv_get("research:" + old.id))["started_at"] == first["started_at"]

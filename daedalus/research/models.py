@@ -201,6 +201,7 @@ class Rejection(BaseModel):
 class ResearchRun(BaseModel):
     answer: str = ""
     archive_failed: bool = False
+    started_at: str = ""
     workspace: bool = False
     events: list[tuple[int, str, str]] = []
 

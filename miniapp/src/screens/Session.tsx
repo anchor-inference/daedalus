@@ -7,7 +7,7 @@ import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } fr
 import { absDate, absTime, clock, commandPreview, duration, fullTime, planName, plainPreview, shortDateTime, stamp, waitingWords } from "../format";
 import { useMinute } from "../minute";
 import { HostMark } from "../runon";
-import { Research, ResearchPanel, type Run as ResearchRun } from "../research";
+import { Research, ResearchPanel, researchPhase, useResearch } from "../research";
 import { takeResearch } from "../researchstart";
 import { PrivateBadge, isPrivate } from "../privatechat";
 import { isProject } from "../grouping";
@@ -18,7 +18,7 @@ import { Icon, IconName } from "../icons";
 import { AuthImg, FilePreview, PreviewSource, canPreview, downloadHref, fileGlyph, previewKind, sessionBase } from "../preview";
 import { followSession } from "../sessionstream";
 import { useEvent } from "../events";
-import { Activity, LiveStore, RunFailure, Segment, SummaryItem, SystemNote, ToolItem, Turn, activitySummary, answerTime, applyLive, buildTurns, closingText, createLiveStore, currentStep, cutOff, execJob, familyCounts, isOlderPage, liveAfter, liveBase, prepend, producedFiles, reconcile, splitActivity } from "../turns";
+import { Activity, LiveStore, RunFailure, Segment, SummaryItem, SystemNote, ToolItem, Turn, activitySummary, answerTime, applyLive, buildTurns, closingText, createLiveStore, currentStep, cutOff, execJob, familyCounts, isOlderPage, liveAfter, liveBase, instant, prepend, producedFiles, reconcile, researchRows, splitActivity } from "../turns";
 import { mergeSpeeds, speedWords } from "../turnspeed";
 import { uiStep } from "../computerstep";
 import { Explorer } from "../explorerpanel";
@@ -334,11 +334,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setCoach((open) => ({ draft: open?.draft ?? draft, raise: (open?.raise ?? 0) + 1 }));
     showSide("coach");
   };
-  const [researchRun, setResearchRun] = useState<ResearchRun>();
-  const researchStatus = researchRun?.delivered ? "" : researchRun?.status;
   const [research, setResearch] = useState<{ session: string; run: string } | null>(null);
+  const canResearch = !(bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of);
+  const researchState = useResearch(canResearch ? id : "", research?.session === id ? research.run : undefined);
+  const researchRun = researchState.run;
+  const researchStatus = researchRun?.delivered ? "" : researchRun?.status;
   useEffect(() => {
-    setResearchRun(undefined);
     const arriving = takeResearch(id);
     if (arriving) setResearch(arriving);
   }, [id]);
@@ -1195,7 +1196,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   // change comes back as the same object, so `memo` on the view holds and a streamed token
   // re-renders the turn it belongs to instead of all of them.
   const built = useRef<Turn[]>([]);
-  const turns = useMemo(() => {
+  const transcript = useMemo(() => {
     built.current = buildTurns(detail?.messages ?? [], built.current);
     return built.current;
   }, [detail?.messages]);
@@ -1204,9 +1205,22 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   }, [detail?.messages]);
   // What the receipts under the operator's messages measure "read" against.
   useAnsweredMark(id, detail?.messages, orchestrating);
+  const researchId = researchRun?.id;
+  const startedAt = instant(researchRun?.started_at);
+  const { turns, index: researchIndex } = useMemo(() => {
+    if (!researchId) return { turns: transcript, index: -1 };
+    if (researchRun?.delivered && !transcript.some(turn => turn.user?.origin === "research:" + researchId))
+      return { turns: transcript, index: -1 };
+    return researchRows(transcript, researchId, startedAt);
+  }, [transcript, researchId, startedAt, researchRun?.delivered]);
   const tail = busy ? liveBase(turns, detail?.run_id) : null;
   const settled = useMemo(() => (tail ? turns.slice(0, -1) : turns), [turns, tail]);
-  const turnKeys = useMemo(() => settled.map((t) => t.key), [settled]);
+  const cardIndex = researchId && researchIndex >= 0 ? Math.min(researchIndex, settled.length) : -1;
+  const turnKeys = useMemo(() => {
+    const keys = settled.map(t => t.key);
+    if (cardIndex >= 0) keys.splice(cardIndex, 0, "research:" + researchId);
+    return keys;
+  }, [settled, cardIndex, researchId]);
 
   // A page of older messages is put in front of everything the reader is looking at, so the screen
   // moves down by its height unless the distance to the end is restored.
@@ -1220,7 +1234,6 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
 
   // A history short enough to have arrived whole has no page before it: it is never asked for one,
   // and the line that says a page is on its way is not in its way.
-  const canResearch = !(bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of);
   const pageable = older !== "done" && (detail?.messages.length ?? 0) >= OLDER_PAGE;
 
   // The windowed list says when the oldest turn it holds is on screen. Held in a ref so the list
@@ -2161,7 +2174,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     ...(questionsShown && waiting > 0 ? [{ tab: "questions" as PanelTab, name: t("panel.tab.questions"), text: plural("questions.line", waiting), tag: String(waiting), tone: "attn" as const }] : []),
     ...(changedFiles.length ? [{ tab: "changes" as PanelTab, name: t("panel.tab.changes"), text: changesSummary(changedFiles), tag: `+${chatChanges.data!.added} −${chatChanges.data!.removed}`, tone: "add" as const }] : []),
     ...(boardOffered && boardFigures.all > 0 ? [{ tab: "board" as PanelTab, name: t("panel.tab.board"), text: boardNow(chatBoard.tasks), tag: boardTag }] : []),
-    ...(researchRun && panelTabs.includes("research") ? [{ tab: "research" as PanelTab, name: t("research.title"), text: t(`research.${researchRun.status === "running" ? researchRun.stage : researchRun.status}`), tag: String(researchRun.source_count) + " " + t("research.sources") }] : []),
+    ...(researchRun && panelTabs.includes("research") ? [{ tab: "research" as PanelTab, name: t("research.title"), text: researchPhase(researchRun), tag: String(researchRun.source_count) + " " + t("research.sources") }] : []),
     ...(panelTabs.includes("subagents") && detail.subagents?.length ? [{ tab: "subagents" as PanelTab, name: t("panel.tab.subagents"), text: (runningHelpers[0] ?? detail.subagents[0]).name ?? plural("panel.ov.helpers", detail.subagents.length), tag: runningHelpers.length ? t("panel.ov.running", { n: runningHelpers.length }) : String(detail.subagents.length), tone: runningHelpers.length ? "live" as const : undefined }] : []),
     ...(panelTabs.includes("browser") && browserShown ? [{ tab: "browser" as PanelTab, name: t("panel.tab.browser"), text: t(browserShown.needs_you ? "panel.ov.browser.you" : browserShown.acting ? "panel.ov.browser.acting" : "panel.ov.browser.idle"), tone: browserShown.needs_you ? "attn" as const : undefined }] : []),
     ...(panel.state.stack.length > 0 ? [{ tab: "preview" as PanelTab, name: t("panel.tab.preview"), text: panel.state.stack[panel.state.at]?.path ?? "" }] : []),
@@ -2388,14 +2401,18 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                   dragging={() => userScrolling.current}
                   onTop={onTopOfList}
                   handle={windowHandle}
-                  render={(i) => (
-                    <Safe>
+                  render={(row) => {
+                    if (row === cardIndex) return <Safe>
+                      <Research state={researchState} onOpen={() => panel.open("research")} />
+                    </Safe>;
+                    const i = cardIndex >= 0 && row > cardIndex ? row - 1 : row;
+                    return <Safe>
                       {i > 0 && !settled[i].imported && !!settled[i - 1].imported && <HandoffLine at={settled[i].startedAt} />}
                       {/* The newest answer keeps its row of actions in view, as the last thing in the chat
                           and what the operator acts on next; the earlier ones show theirs on hover. */}
                       <TurnView turn={settled[i]} live={false} latest={!busy && i === settled.length - 1} onTurnAction={turnAction} />
-                    </Safe>
-                  )}
+                    </Safe>;
+                  }}
                 />
                 {busy && <LiveTurn base={tail} live={live} since={detail?.run_started_at} onTurnAction={turnAction} onRender={pinBottom} />}
                 {/* A message the host is holding is drawn once, as its card above the composer, where
@@ -2405,7 +2422,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                 </RunSpeeds.Provider>
                 </AwaitingCall.Provider>
               </SessionContext.Provider>
-              {canResearch && <Research onRun={setResearchRun} onOpen={() => panel.open("research")} key={id} session={id} selected={research?.session === id ? research.run : undefined} />}
+              {canResearch && !researchRun && researchState.loadError && <p role="alert">{researchState.loadError}</p>}
               {flow}
               {/* The agent waiting in its browser is said in the conversation too, with Open, so the
                   request is not only a chip in the bar. */}

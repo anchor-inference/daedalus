@@ -1,6 +1,8 @@
 """Operator-only research attached to a chat. The transcript is never part of a search."""
 
+import asyncio
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
@@ -41,6 +43,15 @@ def finisher(run: ResearchRun, by: str) -> str:
     return "operator" if "operator" in (by, run.finish_by) else by
 
 
+def anchor_from_child(created_at: str, offset: int) -> str:
+    """When a run began, read back from its first child chat: the child was created ``offset``
+    active seconds after the start. A stored stamp may lack a zone (it then means UTC) and an
+    aware one is converted, so the two forms compare against the transcript the same way."""
+    created = datetime.fromisoformat(created_at)
+    created = created.replace(tzinfo=UTC) if created.tzinfo is None else created.astimezone(UTC)
+    return (created - timedelta(seconds=offset)).isoformat()
+
+
 def register(api: FastAPI, app: Any, auth: Any, service: Research):
     path = "/api/sessions/{session_id}/research"
 
@@ -57,6 +68,34 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         if not data or data["session"] != session:
             raise HTTPException(404)
         return ResearchRun.model_validate(data)
+
+    async def anchor(latest: ResearchRun):
+        """Give a checkpoint from before ``started_at`` existed its start, once.
+
+        The value is written back so a poll every few seconds does not repeat the lookup. A run
+        without a creation time and without a child chat yet is left empty and asked again."""
+        if latest.created > 0:
+            # The run was created when it was started. Reconstructing from the first child chat
+            # and the active seconds would lose any time spent paused or queued.
+            latest.started_at = datetime.fromtimestamp(latest.created, UTC).isoformat()
+        else:
+            first = next((task for task in latest.tasks if task.child), None)
+            if not first:
+                return
+            child = await app.db.fetchone("SELECT created_at FROM sessions WHERE id = ?", (first.child,))
+            if not child:
+                return
+            offset = next((sec for sec, event, key in latest.events if event == "started" and key == first.id), 0)
+            latest.started_at = anchor_from_child(child["created_at"], offset)
+        engine = service.engines.get(latest.id)
+        if engine:
+            # The engine owns the checkpoint of a live run; it saves the value with its next one.
+            engine.run.started_at = latest.started_at
+            return
+        async with service.writes.setdefault(latest.id, asyncio.Lock()):
+            data = await app.db.kv_get("research:" + latest.id)
+            if data and not data.get("started_at"):
+                await app.db.kv_set("research:" + latest.id, {**data, "started_at": latest.started_at})
 
     @api.get(path)
     async def listing(session_id: str, selected: str | None = None, _: None = Depends(owner)):
@@ -81,6 +120,9 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     "limits": {"seconds", "usd", "tokens"},
                     "used": {"seconds", "total_usd", "total_tokens", "total_unpriced"}, "tasks": {"__all__": {"question", "status"}},
                 })
+                if not latest.started_at:
+                    await anchor(latest)
+                progress["started_at"] = latest.started_at
                 for row, task in zip(progress["tasks"], latest.tasks, strict=True):
                     row["returned"] = bool(task.report)
                 engine = service.engines.get(rid)
@@ -108,7 +150,12 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 pending, by_task = run.source_index()
                 sources = [dict(id=s.id, title=s.title, url=s.url, supported=s.id in cited) for s in run.sources.values()]
                 sources.extend(dict(id=sid, title="", url=url, discovered=True, supported=False) for sid, url in pending.items())
+                # The draft is large and only changes while the run works, so a running run does not carry it.
+                refused = run.status != "running"
                 return {"active": active, "events": run.events, "model": run.model_for("worker")[0], "claims_dropped": run.claims_dropped,
+                        "used": run.used.model_dump(include={"tokens": True, "usd": True, "unpriced": True, "children": True, "leader": True}),
+                        "rejections": [r.model_dump() for r in run.rejections] if refused else [],
+                        "unaudited_draft": run.unaudited_draft if refused else "",
                         "tasks": [dict(task.model_dump(include={"id", "question", "child", "status", "rounds", "sufficient"}), read=by_task[task.id], returned=bool(task.report))
                                   for task in run.tasks],
                         "sources": sources}
@@ -205,7 +252,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 limits.verifiers = min(body.verifiers or limits.verifiers, app.config.subagents.max_active)
                 limits.usd = body.usd or limits.usd
                 limits.tokens = body.tokens or limits.tokens
-                run = ResearchRun(created=time.time(), workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
+                run = ResearchRun(created=time.time(), started_at=datetime.now(UTC).isoformat(), workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
                                   leader_effort=body.leader_effort, worker_effort=body.worker_effort, extract_effort=body.extract_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
                                   limits=limits, accounting=ACCOUNTING)

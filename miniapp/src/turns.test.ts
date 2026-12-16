@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MessageView } from "./api";
 import type { LiveState } from "./turns";
-import { activitySummary, applyLive, buildTurns, createLiveStore, currentStep, EMPTY_LIVE, isOlderPage, liveAfter, liveBase, prepend, reconcile, splitActivity, stripHeadline } from "./turns";
+import { activitySummary, applyLive, buildTurns, createLiveStore, currentStep, EMPTY_LIVE, isOlderPage, liveAfter, liveBase, instant, prepend, reconcile, researchRows, splitActivity, stripHeadline } from "./turns";
 import { sentMessageReachedTranscript } from "./pending-message";
 
 let clock = 1_700_000_000_000;
@@ -631,5 +631,41 @@ describe("the live store's pace", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("research chronology", () => {
+  it("keeps the card before subsequent turns and leaves the final answer in place", () => {
+    const history = [user(1, "earlier"), answer(2, "ok"), user(3, "poke"), answer(4, "here")];
+    const startedAt = Date.parse(history[1].created_at) + 100;
+    expect(researchRows(buildTurns(history), "demo", startedAt).index).toBe(1);
+    const turns = buildTurns([...history, { ...user(5, "topic"), origin: "research:demo" }, answer(6, "result")]);
+    const rows = researchRows(turns, "demo", startedAt);
+    expect(rows.index).toBe(1);
+    expect(rows.turns.map(t => t.user?.text)).toEqual(["earlier", "poke", undefined]);
+    expect(rows.turns[2].answer).toBe("result");
+    expect(turns[2].user?.text).toBe("topic");
+  });
+
+  it("hides every receipt of the run, not only the first", () => {
+    const history = [user(1, "earlier"), answer(2, "ok"), { ...user(3, "topic"), origin: "research:demo" }, answer(4, "first"),
+      { ...user(5, "topic"), origin: "research:demo" }, answer(6, "second"), { ...user(7, "topic"), origin: "research:other" }];
+    const rows = researchRows(buildTurns(history), "demo", Date.parse(history[1].created_at) + 100);
+    expect(rows.turns.map(t => t.user?.text)).toEqual(["earlier", undefined, undefined, "topic"]);
+    expect(rows.turns.map(t => t.answer)).toEqual(["ok", "first", "second", ""]);
+  });
+});
+
+describe("instant", () => {
+  it("reads a stamp without a zone as UTC and respects one with a zone", () => {
+    const utc = Date.UTC(2026, 11, 16, 10, 2, 0);
+    expect(instant("2026-12-16T10:02:00")).toBe(utc);
+    expect(instant("2026-12-16 10:02:00")).toBe(utc);
+    expect(instant("2026-12-16T10:02:00Z")).toBe(utc);
+    expect(instant("2026-12-16T10:02:00+00:00")).toBe(utc);
+    expect(instant("2026-12-16T13:02:00+03:00")).toBe(utc);
+    expect(instant("2026-12-16T05:02:00-05:00")).toBe(utc);
+    expect(instant("2026-12-16T10:02:00.123456+00:00")).toBe(utc + 123);
+    expect(instant("")).toBeNaN();
   });
 });
