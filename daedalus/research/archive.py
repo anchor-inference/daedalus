@@ -6,6 +6,8 @@ import secrets
 from contextlib import contextmanager
 from pathlib import Path
 
+from daedalus.host.filesystem import open_file
+
 from .models import ResearchRun
 
 
@@ -81,7 +83,7 @@ def archive(root: Path, run: ResearchRun) -> None:
     with directory(root, "research", run.id) as fd:
         for name, text in documents(run).items():
             tmp = ".snapshot-" + secrets.token_hex(12)
-            handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+            handle = open_file(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
             try:
                 with os.fdopen(handle, "w", encoding="utf-8") as stream:
                     stream.write(text)

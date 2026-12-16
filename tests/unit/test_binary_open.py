@@ -19,6 +19,7 @@ DIRECTORY_OPENS = {
     # A directory has no bytes to translate, and these flush or hold one, named here because their
     # flags (a bare ``O_RDONLY``) do not say it is a directory.
     ("daedalus/host/boot_guard.py", "_fsync_dir"),
+    ("daedalus/research/archive.py", "directory"),
     ("daedalus/stores/blobs.py", "sync_directory"),
     ("daedalus/tools/guest_box.py", "keep"),
 }

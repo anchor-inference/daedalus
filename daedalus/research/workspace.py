@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 from daedalus.host.engine_factory import TENANT
+from daedalus.host.filesystem import open_file
 from daedalus.host.task_effort import settings_effort
 from daedalus.security.untrusted import fenced
 
@@ -49,7 +50,7 @@ def prepare(root: Path, rid: str, qid: str):
     with directory(root, *parts) as fd:
         for name, contents in (("README.md", guide), ("sources.txt", "")):
             try:
-                file = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+                file = open_file(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
             except FileExistsError:
                 if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                     raise ValueError("Unsafe researcher file") from None
@@ -64,7 +65,7 @@ def source_urls(root: Path, rid: str, qid: str) -> list[str]:
         # Researchers can remove an empty ledger or replace it between polls.
         # Only its absence is normal. Keep refusing symlinks and unsafe directories.
         try:
-            file = os.open("sources.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            file = open_file("sources.txt", os.O_RDONLY, dir_fd=fd, nofollow=True, nonblock=True)
         except FileNotFoundError:
             return []
         with os.fdopen(file, "rb") as stream:
