@@ -37,12 +37,18 @@ def documents(run: ResearchRun) -> dict[str, str]:
     if run.gaps:
         lines.extend(["Open questions", *run.gaps, ""])
     snapshot = run.model_dump(mode="json", include={
-        "topic", "stage", "status", "reason", "tasks", "sources", "evidence", "findings", "gaps", "synthesis",
+        "topic", "stage", "status", "reason", "tasks", "sources", "evidence", "findings", "gaps", "synthesis", "unaudited_draft", "rejections",
     })
     files = {"findings.txt": "\n".join(lines), "sources.txt": "\n".join(sources),
              "research.json": json.dumps(snapshot, ensure_ascii=False, indent=2)}
     if run.synthesis:
         files["draft.txt"] = run.synthesis
+    elif run.unaudited_draft:
+        # Kept so the writing is not lost, and headed so nobody mistakes it for a checked answer.
+        reasons = [f"- {x.by}: {x.revision}" + "".join(f"\n  {i.kind}: {i.detail or i.quote}" for i in x.issues)
+                   for x in run.rejections]
+        files["draft.txt"] = "\n".join(["UNAUDITED DRAFT. The audit did not accept this text; do not cite it as verified.",
+                                         "Why it was refused:", *reasons, "", run.unaudited_draft])
     if run.answer:
         files["answer.md"] = run.answer
     return files

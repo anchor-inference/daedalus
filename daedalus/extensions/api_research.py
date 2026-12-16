@@ -170,6 +170,9 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     if target <= engine.run.limits.seconds:
                         raise HTTPException(409, "Choose a later time target")
                     engine.run.limits.seconds = target
+                    # Without a mark in the log, a later reading cannot tell which target
+                    # a decision to expand was measured against.
+                    engine.record("extended", str(body.target_minutes))
                     await engine.save()
                     return {"id": run.id}
                 if action == "save":
