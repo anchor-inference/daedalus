@@ -761,7 +761,8 @@ POST returns the run ID. To start, send this body.
 
 Profiles are `standard`, `deep` and `exhaustive`. The host tracks tokens and searches for
 accounting. Neither counter stops the run. Time and model calls remain bounded. Pass the
-reasoning levels in `leader_effort`, `worker_effort` and `reviewer_effort`. Use
+reasoning levels in `leader_effort`, `worker_effort`, `extract_effort` and `reviewer_effort`.
+`extract_effort` sets the evidence-extraction calls alone; empty uses `worker_effort`. Use
 `?selected=latest` to load progress on reopening the chat.
 
 Send `{"action":"pause","id":"…"}` to pause. Use `resume` to continue or `cancel` to stop.

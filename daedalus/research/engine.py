@@ -322,20 +322,47 @@ class Engine:
                 docs[sid] = dict(title=src.title, published=src.published, url=src.url, access=src.full_text,
                                  text=passage(body, task.question + " " + task.query))
                 links.extend(src.links[-6:])
+            if not docs:
+                # Nothing readable or new in this batch, so there is nothing to extract from: a model
+                # call would only spend a round and its latency on an empty prompt. Without a result
+                # there is no refined query either, so an exhausted candidate list ends the task.
+                # The loop still ends: each pass drops a non-empty batch of candidates.
+                task.candidates = task.candidates[len(batch):]
+                if not task.candidates:
+                    break
+                await self.save()
+                continue
             result = await self.ask("worker", question=task.question, query=task.query, documents=docs, links=links,
                                     researcher_notes=notes,
                                     prior=[f.summary for f in r.findings if f.task in [*task.depends, task.id]][-6:])
             claims = []
-            for entry in items(result, "claims")[:6]:
+            entries = items(result, "claims")
+            # A dropped claim is invisible in the answer, so each way of losing one is counted by
+            # reason: a high count of quote mismatches means the model is paraphrasing, or the
+            # passage's whitespace differs from the normalised quote.
+            r.drop("over_limit", len(entries) - 6)
+            for entry in entries[:6]:
                 if not isinstance(entry, dict):
+                    r.drop("malformed")
                     continue
                 sid, quote = clean(entry.get("source")), clean(entry.get("quote"), 401)
                 quote = " ".join(quote.split())
                 text = clean(entry.get("text"))
-                if sid not in docs or not text or not 8 <= len(quote) <= 400 or quote not in docs[sid]["text"]:
+                if sid not in docs:
+                    r.drop("unknown_source")
+                    continue
+                if not text:
+                    r.drop("empty_text")
+                    continue
+                if not 8 <= len(quote) <= 400:
+                    r.drop("quote_length")
+                    continue
+                if quote not in docs[sid]["text"]:
+                    r.drop("quote_mismatch")
                     continue
                 start = bodies[sid].find(quote)
                 if start < 0:
+                    r.drop("quote_not_in_source")
                     continue
                 eid = f"{sid}@{start}-{start+len(quote)}"
                 page = bisect_right(r.sources[sid].pages, start) or None
@@ -347,7 +374,12 @@ class Engine:
             task.leads.extend(clean(x) for x in items(result, "leads")[:3] if clean(x))
             follow = clean(result.get("follow"), 2048)
             task.candidates = task.candidates[len(batch):]
-            if result.get("sufficient") is True and len({r.evidence[c.evidence[0]].source for c in claims}) >= 2:
+            task.sufficient.append(result.get("sufficient") is True)
+            # Sources are counted across the task's rounds: a later round that confirms what an
+            # earlier one found would otherwise never reach two sources of its own.
+            sources = {e.source for f in r.findings if f.task == task.id for c in f.claims
+                       if (e := r.evidence.get(c.evidence[0]))}
+            if task.sufficient[-1] and len(sources) >= 2:
                 break
             if follow in links and follow not in r.aliases:
                 task.candidates.insert(0, follow)

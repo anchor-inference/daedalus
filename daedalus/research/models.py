@@ -53,6 +53,9 @@ class ResearchTask(BaseModel):
     read: list[str] = []
     discovered: list[str] = []
     rounds: int = 0
+    sufficient: list[bool] = []
+    """One entry per extraction round: whether the model called the evidence sufficient. Rounds with
+    no documents never ask it and add nothing. Says why the early exit did or did not fire."""
     leads: list[str] = []
 
     def register(self, urls: list[str]) -> bool:
@@ -121,6 +124,8 @@ class ResearchRun(BaseModel):
     worker_preset: str = ""
     leader_effort: TaskEffort = ""
     worker_effort: TaskEffort = ""
+    extract_effort: TaskEffort = ""
+    """Effort of the extraction calls alone; empty means the researchers' ``worker_effort``."""
     reviewer_effort: TaskEffort = ""
     reviewer_preset: str = ""
     limits: Limits
@@ -135,6 +140,8 @@ class ResearchRun(BaseModel):
     findings: list[Finding] = []
     queries: dict[str, list[str]] = {}
     gaps: list[str] = []
+    claims_dropped: dict[str, int] = {}
+    """Claims the extraction model returned that were discarded, by reason."""
     synthesis: str = ""
     stale: int = 0
     covered: bool = False
@@ -143,11 +150,19 @@ class ResearchRun(BaseModel):
     def record(self, action: str, target: str = ""):
         self.events.append((int(self.used.seconds), action, target))
 
+    def drop(self, reason: str, count: int = 1):
+        if count > 0:
+            self.claims_dropped[reason] = self.claims_dropped.get(reason, 0) + count
+
     def model_for(self, role: str) -> tuple[str, TaskEffort]:
         if role == "visual":
             return self.vision_preset, ""
-        if role == "worker":
+        if role == "researcher":
             return self.worker_preset or self.preset, self.worker_effort
+        if role == "worker":
+            # The extraction call is short and structured; it may want a different effort than a
+            # researcher that runs a whole agent loop. Empty keeps them the same.
+            return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
         if role in ("critic", "verifier", "audit"):
             return self.reviewer_preset or self.preset, self.reviewer_effort
         return self.preset, self.leader_effort
