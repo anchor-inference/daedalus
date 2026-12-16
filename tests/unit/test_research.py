@@ -1813,7 +1813,8 @@ async def test_old_checkpoint_gets_its_start_once(research):
     await db.execute("INSERT INTO projects(id,name,created_at) VALUES ('project','work','2026-12-16T09:00:00+00:00')")
     await db.execute("INSERT INTO sessions(id,tenant_id,project_id,title,created_at,last_message_at,metadata)"
                      " VALUES ('child','tenant','project','child','2026-12-16 10:02:00','2026-12-16 10:02:00','{}')")
-    old = ResearchRun(created=1.0, session="example", topic="Old", preset=DEFAULT_PRESET, limits=Limits(),
+    # No creation time, so the child chat is the only evidence of when the run began.
+    old = ResearchRun(created=0, session="example", topic="Old", preset=DEFAULT_PRESET, limits=Limits(),
                       status="completed", stage="finished")
     old.add("Size?", [])
     task = old.tasks[0]
@@ -1845,3 +1846,16 @@ async def test_monitor_reports_spend_breakdown_and_refused_draft_only_when_stopp
     await service.save(running)
     view = (await client.get(PATH + "?selected=monitor:" + running.id)).json()
     assert view["unaudited_draft"] == "" and view["rejections"] == []
+
+
+async def test_old_checkpoint_start_is_its_creation_time_even_without_a_child(research):
+    client, service, _ = research
+    created = 1765879200.0
+    old = ResearchRun(created=created, session="example", topic="Old", preset=DEFAULT_PRESET, limits=Limits(),
+                      status="paused", stage="collecting")
+    # Active seconds and a late child chat would put the start later than the run's own creation.
+    old.events.append((900, "started", "t1"))
+    await service.save(old)
+    first = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert first["started_at"] == "2025-12-16T10:00:00+00:00"
+    assert (await service.app.db.kv_get("research:" + old.id))["started_at"] == first["started_at"]

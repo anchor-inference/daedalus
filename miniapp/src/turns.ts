@@ -498,7 +498,7 @@ export function answerTime(turn: Turn, closing: TextSegment | null, live: boolea
   if (turn.outcome && !turn.outcome.answered) return null;
   const at = turn.answer ? turn.answerAt : closing?.at;
   if (!at) return null;
-  const opened = turn.user ? Date.parse(turn.user.created_at) : NaN;
+  const opened = turn.user ? instant(turn.user.created_at) : NaN;
   return { at, took: Number.isFinite(opened) && at >= opened ? at - opened : null };
 }
 

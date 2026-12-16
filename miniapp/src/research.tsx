@@ -52,8 +52,11 @@ function SpendBlock({ run, used }: { run: Run; used?: Monitor["used"] }) {
 function Diagnostics({ run, data }: { run: Run; data: Monitor }) {
   const dropped = counts(data.claims_dropped, "claimDrop");
   const turned = counts(run.rejected_follow_ups, "followUp");
-  const refusals = data.rejections ?? [];
-  if (!dropped && !turned && !data.unaudited_draft && !refusals.length) return null;
+  // The reasons belong to a stopped run; a monitor read from before it resumed must not show them.
+  const stopped = run.status !== "running";
+  const refusals = stopped ? data.rejections ?? [] : [];
+  const draft = stopped ? data.unaudited_draft : "";
+  if (!dropped && !turned && !draft && !refusals.length) return null;
   return <div className="dr-diagnostics">
     {dropped && <small>{word("claimsDropped")}: {dropped}</small>}
     {turned && <small>{word("followUpsRejected")}: {turned}</small>}
@@ -63,7 +66,7 @@ function Diagnostics({ run, data }: { run: Run; data: Monitor }) {
         {item.issues.map((issue, j) => <p key={j}><small>{issue.kind}{issue.detail && " · " + issue.detail}{issue.quote && " · “" + issue.quote + "”"}</small></p>)}
       </div>)}
     </details>}
-    {data.unaudited_draft && <details><summary>{word("unaudited")}</summary><pre>{data.unaudited_draft}</pre></details>}
+    {draft && <details><summary>{word("unaudited")}</summary><pre>{draft}</pre></details>}
   </div>;
 }
 
@@ -179,7 +182,9 @@ export function Research({ state, onOpen }: { state: ReturnType<typeof useResear
   const [extending, setExtending] = useState("");
   const minutes = run ? run.limits.seconds / 60 : 0;
   const increments = [15, 30, 60].filter(extra => extra <= 1440 - minutes);
-  const canExtend = running && !delivering && increments.length > 0;
+  // A run waiting for a slot has no engine yet, and the host refuses to extend it. Wrapping it up
+  // works: the host marks the waiting run, and the engine honours the mark when it starts.
+  const canExtend = running && !delivering && run?.stage !== "queued" && increments.length > 0;
   const choosing = canExtend && extending === run.id;
   async function act(action: string, target_minutes?: number) {
     setBusy(true);
@@ -281,6 +286,10 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
   const [filter, setFilter] = useState("all");
   useEffect(() => {
     let current = true;
+    // The draft and the refusals belong to a stopped run. When it works again they are out of date,
+    // and if the next read fails they would otherwise stay on screen for good.
+    if (run.status === "running") setData((old) => old && (old.unaudited_draft || old.rejections?.length)
+      ? { ...old, unaudited_draft: "", rejections: [] } : old);
     api.get<Monitor>("/api/sessions/" + session + "/research?selected=monitor:" + run.id).then((next) => {
       if (current) { setData(next); setError(""); }
     }).catch((e) => { if (current) setError(errorText(e)); });

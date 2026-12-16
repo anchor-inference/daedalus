@@ -66,15 +66,20 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         """Give a checkpoint from before ``started_at`` existed its start, once.
 
         The value is written back so a poll every few seconds does not repeat the lookup. A run
-        with no child chat yet is left empty and is asked again, which costs nothing."""
-        first = next((task for task in latest.tasks if task.child), None)
-        if not first:
-            return
-        child = await app.db.fetchone("SELECT created_at FROM sessions WHERE id = ?", (first.child,))
-        if not child:
-            return
-        offset = next((sec for sec, event, key in latest.events if event == "started" and key == first.id), 0)
-        latest.started_at = anchor_from_child(child["created_at"], offset)
+        without a creation time and without a child chat yet is left empty and asked again."""
+        if latest.created > 0:
+            # The run was created when it was started. Reconstructing from the first child chat
+            # and the active seconds would lose any time spent paused or queued.
+            latest.started_at = datetime.fromtimestamp(latest.created, UTC).isoformat()
+        else:
+            first = next((task for task in latest.tasks if task.child), None)
+            if not first:
+                return
+            child = await app.db.fetchone("SELECT created_at FROM sessions WHERE id = ?", (first.child,))
+            if not child:
+                return
+            offset = next((sec for sec, event, key in latest.events if event == "started" and key == first.id), 0)
+            latest.started_at = anchor_from_child(child["created_at"], offset)
         engine = service.engines.get(latest.id)
         if engine:
             # The engine owns the checkpoint of a live run; it saves the value with its next one.

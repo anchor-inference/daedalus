@@ -145,3 +145,18 @@ describe("the minute clock", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("a stamp the host wrote without a zone", () => {
+  // The test project has no Node typings; the runtime's environment is what moves the local zone.
+  const env = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+  const zone = env.TZ;
+  afterEach(() => { if (zone === undefined) delete env.TZ; else env.TZ = zone; });
+
+  it("is read as UTC for the whole turn, so a 30 second answer does not take five hours", () => {
+    // Asia/Almaty is UTC+5 all year; `Date.parse` would read the opening stamp as local time.
+    env.TZ = "Asia/Almaty";
+    const bare = (s: number) => new Date(T0 + s * 1000).toISOString().replace("Z", "");
+    const [turn] = buildTurns([user(1, 0, "go", { created_at: bare(0) }), msg(2, 30, { text: "Done.", created_at: bare(30) })]);
+    expect(timeOf(turn)).toEqual({ at: T0 + 30_000, took: 30_000 });
+  });
+});
