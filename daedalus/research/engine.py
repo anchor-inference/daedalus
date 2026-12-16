@@ -739,8 +739,10 @@ class Engine:
                 excerpts.append(inputs["description"])
             self.propose(await self.ask("planner", attachments=excerpts))
             if not r.tasks:
+                # Without a plan the question itself is the one task; a long question would be
+                # a useless search, so the query is cut like any planned one.
                 r.add(r.topic, [])
-                r.tasks[0].query = r.topic
+                r.tasks[0].query = clean(r.topic, 250)
         # A saved review can contain a queued expansion. Never discard a started
         # child, a returned report or an initial assignment on recovery.
         if any(action == "reviewing" for _, action, _ in r.events):

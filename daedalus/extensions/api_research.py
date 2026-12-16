@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from daedalus.config import TaskEffort
 from daedalus.extensions import api_research_files
 from daedalus.research.engine import unpriced_models
-from daedalus.research.models import ACCOUNTING, PRESETS, ResearchRun
+from daedalus.research.models import ACCOUNTING, PRESETS, TOPIC_LIMIT, ResearchRun
 from daedalus.research.service import UNDELIVERED, Research, allowed, reset_workers
 from daedalus.research.sources import public_text
 
@@ -22,7 +22,7 @@ class Command(BaseModel):
     action: Literal["start", "pause", "resume", "cancel", "save", "extend", "finish"]
     target_minutes: int | None = Field(None, ge=1, le=1440, strict=True)
     id: str = Field("", max_length=32)
-    question: str = Field("", max_length=600)
+    question: str = Field("", max_length=TOPIC_LIMIT)
     parallel: int | None = Field(None, ge=1, le=12, strict=True)
     verifiers: int | None = Field(None, ge=1, le=12, strict=True)
     worker_preset: str = Field("", max_length=256)
@@ -192,10 +192,10 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         except HTTPException as exc:
             raise ValueError(str(exc.detail)) from None
         return {
-            "finish": f"Wrapping up the research «{run.topic}»: the questions in progress complete, nothing new starts, then the "
+            "finish": f"Wrapping up the research «{run.label}»: the questions in progress complete, nothing new starts, then the "
                       "findings are verified and written up. The result arrives in this chat on its own; do not wait for it.",
-            "pause": f"Paused the research «{run.topic}».",
-            "resume": f"Resumed the research «{run.topic}».",
+            "pause": f"Paused the research «{run.label}».",
+            "resume": f"Resumed the research «{run.label}».",
         }[action]
 
     async def turn_line(state: Any) -> str:
@@ -205,10 +205,10 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         if run is None:
             return ""
         if run.finishing:
-            return f"- Deep research «{run.topic}» in this chat is wrapping up; its result arrives here on its own."
+            return f"- Deep research «{run.label}» in this chat is wrapping up; its result arrives here on its own."
         if "research" not in app.manager.loaded_groups_for(state):
             await app.manager._queue_group_load(state, "research")
-        return (f"- Deep research «{run.topic}» is running in this chat. When the operator asks to wrap up, finish, stop "
+        return (f"- Deep research «{run.label}» is running in this chat. When the operator asks to wrap up, finish, stop "
                 "researching or «закругляйся», call ResearchControl(action='finish'): messages to the researchers do not stop it.")
 
     # A stand-in manager without the hooks serves the API alone, as it did before the leader could steer.
@@ -216,22 +216,30 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         app.manager.service_hooks["research"] = steer
         app.manager.turn_line_hooks.append(turn_line)
 
+    def refuse_start(body: Command):
+        # One message for both causes left the operator guessing which one to fix.
+        if not body.consent:
+            raise HTTPException(422, "Allow public searches to start the research")
+        if not public_text(body.question):
+            raise HTTPException(422, "The question goes to public searches: remove links, e-mail and IP addresses, credentials and instructions to the model")
+
     @api.post(path + "/upload")
     async def upload(session_id: str, command: str = Form(...), files: list[UploadFile] = File(...), _: None = Depends(owner)):
         try:
             body = Command.model_validate_json(command)
         except ValidationError as exc:
             raise HTTPException(422, "Invalid research settings") from exc
-        if body.action != "start" or not body.consent or not public_text(body.question):
-            raise HTTPException(422, "Public topic and consent required")
+        if body.action != "start":
+            raise HTTPException(422, "Attachments go only with a new research")
+        refuse_start(body)
         texts, images = await api_research_files.prepare(files)
         return await apply(session_id, body, texts, images)
 
     async def apply(session_id: str, body: Command, texts: list[str] | None = None, images: list[bytes] | None = None,
                     by: Literal["operator", "leader"] = "operator"):
         action = body.action
-        if action == "start" and (not body.consent or not public_text(body.question)):
-            raise HTTPException(422, "Public topic and explicit consent required")
+        if action == "start":
+            refuse_start(body)
         async with service.lock:
             if action in ("start", "resume") and any(r.status == "running" or r.stage == "delivering" for r in await service.runs(session_id)):
                 raise HTTPException(409, "Research already running")

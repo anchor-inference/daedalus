@@ -53,7 +53,7 @@ import { AskCard, type AskCardHandle } from "./questions/AskCard";
 import { useDropTarget } from "./filedrop";
 import { DRAG_TYPE, type DragFiles } from "./fileops";
 import { CodeField, type CodeFieldHandle } from "./codefield";
-import { researchFiles, startResearch, useResearchMode } from "./researchbar";
+import { QUESTION_LIMIT, researchFiles, startResearch, useResearchMode } from "./researchbar";
 import { researchQuestion } from "./researchstart";
 import { btwCommand, btwQuestion } from "./btw/btw";
 import type { Answer } from "./questions/ask";
@@ -436,7 +436,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     if (sending || fileReadySession !== sessionId || (!text && going.length === 0 && handed.length === 0 && quoted.length === 0)) return;
     if (sideQuestion(text)) return;
     if (researching && (handed.length || quoted.length || replyTarget)) return toast(t("research.noSecrets"));
-    if (researching && (!mode.canSend || !text || text.length > 600)) return toast(t("research.draftRequired"));
+    // One message for three causes once sent the operator to shorten a question that only lacked consent.
+    if (researching && !text) return toast(t("research.questionRequired"));
+    if (researching && text.length > QUESTION_LIMIT) return toast(t("research.questionTooLong", { n: text.length, limit: QUESTION_LIMIT }));
+    if (researching && !mode.consent) return toast(t("research.consentRequired"));
+    if (researching && !mode.canSend) return toast(t("research.modelsRequired"));
     const queue = status === "running";
     // A command is a line of its own: with replies in the pill the words are a message about them.
     if (!researching && quoted.length === 0 && text.startsWith("/") && going.length === 0 && commands.some((c) => c.name === text.slice(1).split(" ")[0].toLowerCase())) {

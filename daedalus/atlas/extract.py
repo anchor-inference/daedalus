@@ -489,7 +489,7 @@ def document_text(data: bytes, mime: str, name: str) -> tuple[str, str]:
     from ``word/document.xml``. Anything else (a spreadsheet, a presentation, an archive) is kept in
     ``raw/`` as it is, and the note says so, rather than half-reading it badly."""
     lowered = name.lower()
-    if mime.startswith("text/") or mime in _TEXT_TYPES or lowered.endswith((".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".toml", ".xml", ".log")):
+    if mime.startswith("text/") or mime in _TEXT_TYPES or lowered.endswith((".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".toml", ".xml", ".log", ".tsv")):
         for encoding in ("utf-8", "cp1251"):
             try:
                 return data.decode(encoding), ""
@@ -499,6 +499,9 @@ def document_text(data: bytes, mime: str, name: str) -> tuple[str, str]:
     if lowered.endswith(".docx") or mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                # A few megabytes of zip can inflate to gigabytes; a real document's text is far below this.
+                if archive.getinfo("word/document.xml").file_size > 64 * 1024 * 1024:
+                    return "", "the Word document is too large to read; it is kept as it is"
                 xml = archive.read("word/document.xml").decode("utf-8", errors="replace")
         except (zipfile.BadZipFile, KeyError, OSError) as exc:
             return "", f"the Word document could not be opened ({exc}); it is kept as it is"

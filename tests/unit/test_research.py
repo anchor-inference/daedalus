@@ -666,6 +666,32 @@ async def test_research_upload_routes_image_and_text_only_to_planning(research, 
     assert "sample material" not in service.app.manager.submit.await_args.kwargs["view_context"]
 
 
+async def test_a_long_dictated_question_with_a_word_document_starts(research, monkeypatch):
+    import io
+    import zipfile
+
+    client, service, corpus = research
+    seen = {}
+
+    async def call(data, preset, **kwargs):
+        seen.setdefault(kwargs.get("purpose"), data)
+        return await corpus.call(data, preset, **kwargs)
+
+    monkeypatch.setattr(service.app.manager, "small_model", call)
+    word = io.BytesIO()
+    with zipfile.ZipFile(word, "w") as archive:
+        archive.writestr("word/document.xml", '<w:document><w:body><w:p><w:r><w:t>hexapod gait notes</w:t></w:r></w:p></w:body></w:document>')
+    # A question dictated for minutes runs far past the old limit of 600 characters.
+    question = "How does a legged body keep its footing on a ridge? " * 60
+    files = [("files", ("notes.docx", word.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))]
+    response = await client.post(PATH + "/upload", data={"command": json.dumps({"action": "start", "question": question, "consent": True})}, files=files)
+    assert response.status_code == 200, response.text
+    run = await finished(service)
+    assert run.status == "completed", run.reason
+    assert "hexapod gait notes" in seen["research.planner"]
+    assert len(run.topic) > 600 and len(run.label) <= 120
+
+
 @pytest.mark.parametrize("data", [b"not a picture", b"\x89PNG\r\n\x1a\ninvalid"])
 async def test_bad_research_upload_never_starts(research, data):
     client, service, corpus = research

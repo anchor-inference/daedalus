@@ -23,6 +23,11 @@ class Limits(BaseModel):
     tokens: int | None = Field(None, gt=0)
 
 
+# The operator's question, typed or dictated. The planner turns it into short search queries,
+# so its length only costs planning tokens; a dictated question of several minutes fits.
+TOPIC_LIMIT = 8000
+
+
 PRESETS = {
     "standard": Limits(),
     "deep": Limits(seconds=3600, depth=5),
@@ -258,6 +263,12 @@ class ResearchRun(BaseModel):
     # Links in the leader's answer that no verified claim cites. The answer itself is
     # left as written; the list lets the reader tell checked support from leads.
     unverified_links: list[str] = []
+
+    @property
+    def label(self) -> str:
+        """The topic cut to a line, for messages that repeat it on every turn of the chat."""
+        topic = " ".join(self.topic.split())
+        return topic if len(topic) <= 120 else topic[:119].rstrip() + "…"
 
     def record(self, action: str, target: str = ""):
         self.events.append((int(self.used.seconds), action, target))

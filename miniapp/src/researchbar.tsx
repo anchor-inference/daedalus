@@ -14,6 +14,9 @@ type Choices = { max_active?: number; models: string[]; leader: string; labels: 
 const word = (key: string) => t(`research.${key}`);
 
 // Audio goes through the same recogniser as dictation, before the session or paid run exists.
+// The server's limit on the question; the planner turns it into short searches, so a dictated question fits.
+export const QUESTION_LIMIT = 8000;
+
 export async function researchFiles(session: string, files: File[], progress: (n: number) => void) {
   if (files.length > 6 || files.reduce((total, file) => total + file.size, 0) > 24 * 1024 * 1024) {
     throw new Error(word("fileLimit"));
@@ -128,5 +131,5 @@ export function useResearchMode(session: string, model: string, choices: Choices
       <label><input type="checkbox" checked={consent} disabled={busy || !ready} onChange={(e) => setConsent(e.target.checked)} />
         {word(attached ? "filesConsent" : "publicConsent")}</label>}
   </div>;
-  return { enabled, toggle, bar, canSend, request };
+  return { enabled, toggle, bar, canSend, consent, request };
 }

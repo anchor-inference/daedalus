@@ -7,7 +7,7 @@
 // only the live chats above it; the full list is the Chats page (Chats.tsx), at ?view=chats.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { researchFiles, startResearch, useResearchMode } from "../researchbar";
+import { QUESTION_LIMIT, researchFiles, startResearch, useResearchMode } from "../researchbar";
 import { researchChoices, researchQuestion, showResearchOnArrival } from "../researchstart";
 import { api, ApiError, AsrStatus, Preset, Project, SessionList, SessionSummary, Settings } from "../api";
 import { AttachmentCard, useComposerFocus } from "../composerbox";
@@ -431,9 +431,16 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
 
   async function send(words?: string) {
     const text = (words ?? draft).trim();
-    if (researching && (!mode.canSend || !text || text.length > 600)) {
-      toast(t("research.draftRequired"));
-      return;
+    // One message for three causes once sent the operator to shorten a question that only lacked consent.
+    if (researching) {
+      const refusal = !text ? t("research.questionRequired")
+        : text.length > QUESTION_LIMIT ? t("research.questionTooLong", { n: text.length, limit: QUESTION_LIMIT })
+        : !mode.consent ? t("research.consentRequired")
+        : !mode.canSend ? t("research.modelsRequired") : "";
+      if (refusal) {
+        toast(refusal);
+        return;
+      }
     }
     const request = researching ? mode.request(text) : undefined;
     if (!request && (researchQuestion(text) !== null || (words === undefined && suggesting))) {
@@ -464,7 +471,8 @@ function StartComposer({ phone, project, toast, model, run, kind, onKind, offers
       created = await api.post<{ id: string }>("/api/sessions", {
         // A name given is kept as given; otherwise the first message names the chat.
         autotitle: !name && !request,
-        title: name || text || files[0]?.name || (kind === "chat" ? undefined : t(`kind.title.${kind}`)),
+        // A research question may run to pages; the chat's name is its opening line.
+        title: name || (request ? text.slice(0, 120) : text) || files[0]?.name || (kind === "chat" ? undefined : t(`kind.title.${kind}`)),
         kind: kind === "chat" ? undefined : kind,
         preset: request ? model.leader : chosen && "preset" in chosen ? chosen.preset : undefined,
         project_id: project || undefined,
