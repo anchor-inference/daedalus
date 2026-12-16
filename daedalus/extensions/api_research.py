@@ -24,6 +24,7 @@ class Command(BaseModel):
     worker_preset: str = Field("", max_length=256)
     leader_effort: TaskEffort = ""
     worker_effort: TaskEffort = ""
+    extract_effort: TaskEffort = ""
     reviewer_effort: TaskEffort = ""
     reviewer_preset: str = Field("", max_length=256)
     consent: bool = False
@@ -95,8 +96,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 pending, by_task = run.source_index()
                 sources = [dict(id=s.id, title=s.title, url=s.url, supported=s.id in cited) for s in run.sources.values()]
                 sources.extend(dict(id=sid, title="", url=url, discovered=True, supported=False) for sid, url in pending.items())
-                return {"active": active, "events": run.events, "model": run.model_for("worker")[0],
-                        "tasks": [dict(task.model_dump(include={"id", "question", "child", "status"}), read=by_task[task.id], returned=bool(task.report))
+                return {"active": active, "events": run.events, "model": run.model_for("worker")[0], "claims_dropped": run.claims_dropped,
+                        "tasks": [dict(task.model_dump(include={"id", "question", "child", "status", "rounds", "sufficient"}), read=by_task[task.id], returned=bool(task.report))
                                   for task in run.tasks],
                         "sources": sources}
             runs = [await find(session_id, row["id"]) if row["id"] == selected else dict(row) for row in rows]
@@ -150,7 +151,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 limits.parallel = min(body.parallel or limits.parallel, app.config.subagents.max_active)
                 limits.verifiers = min(body.verifiers or limits.verifiers, app.config.subagents.max_active)
                 run = ResearchRun(workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
-                                  leader_effort=body.leader_effort, worker_effort=body.worker_effort, reviewer_effort=body.reviewer_effort,
+                                  leader_effort=body.leader_effort, worker_effort=body.worker_effort, extract_effort=body.extract_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
                                   limits=limits)
                 if texts or images:

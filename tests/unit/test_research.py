@@ -552,6 +552,98 @@ async def test_bad_research_upload_never_starts(research, data):
     assert not service.jobs and not corpus.searches
 
 
+async def test_worker_skips_model_when_no_documents(research, monkeypatch):
+    client, service, corpus = research
+    monkeypatch.setattr("daedalus.research.engine.investigate", AsyncMock(return_value="Measurements\n" + URL))
+
+    async def unreadable(url):
+        corpus.reads.append(url)
+
+    monkeypatch.setattr(corpus, "fetch", unreadable)
+    await command(client, "start", question="Measure?")
+    run = await finished(service)
+    assert corpus.reads
+    assert "worker" not in corpus.roles
+    assert all(t.rounds == 0 and t.sufficient == [] for t in run.tasks)
+    assert not run.claims_dropped
+
+
+async def test_worker_stops_on_cumulative_sources(research, monkeypatch):
+    client, service, corpus = research
+    urls = [URL + str(i) for i in range(18)]
+    monkeypatch.setattr("daedalus.research.engine.investigate", AsyncMock(return_value="Measurements\n" + "\n".join(urls)))
+
+    async def fetch(url):
+        corpus.reads.append(url)
+        return document(url, f"<title>Results</title><p>{QUOTE} {url}</p>")
+
+    async def call(data, preset, **kwargs):
+        answer = await corpus.call(data, preset, **kwargs)
+        if kwargs["purpose"] != "research.worker":
+            return answer
+        # One grounded source per round: no single round ever shows two, together they do.
+        result = json.loads(answer)
+        result["sufficient"] = True
+        return json.dumps(result)
+
+    monkeypatch.setattr(corpus, "fetch", fetch)
+    monkeypatch.setattr(service.app.manager, "small_model", call)
+    await command(client, "start", question="Measure?")
+    run = await finished(service)
+    assert run.status == "completed"
+    for task in run.tasks:
+        assert task.rounds == 2 and task.sufficient == [True, True]
+    assert not run.claims_dropped
+
+
+async def test_dropped_quote_is_counted(research, monkeypatch):
+    client, service, corpus = research
+
+    async def call(data, preset, **kwargs):
+        answer = await corpus.call(data, preset, **kwargs)
+        if kwargs["purpose"] != "research.worker":
+            return answer
+        sid = re.search(r"S[0-9a-f]{16}", data)[0]
+        result = json.loads(answer)
+        result["claims"] = [
+            dict(text=QUOTE, source=sid, quote="This was never said"),
+            dict(text=QUOTE, source=sid, quote="  The measured   change\nwas twelve percent. "),
+            dict(text=QUOTE, source="S0000000000000000", quote=QUOTE),
+            dict(text=QUOTE, source=sid, quote="short"),
+            "not a claim",
+        ]
+        result["sufficient"] = False
+        return json.dumps(result)
+
+    monkeypatch.setattr(service.app.manager, "small_model", call)
+    await command(client, "start", question="Measure?")
+    run = await finished(service)
+    rounds = sum(t.rounds for t in run.tasks)
+    assert rounds
+    # The whitespace-damaged quote is repaired by normalisation, so it is the only one that survives.
+    assert run.claims_dropped == {"quote_mismatch": rounds, "unknown_source": rounds, "quote_length": rounds, "malformed": rounds}
+    assert all(t.sufficient == [False] * t.rounds for t in run.tasks)
+    assert run.claims()
+
+
+@pytest.mark.parametrize(("extract", "expected"), [("", "low"), ("high", "high")])
+async def test_extract_effort_is_separate_from_researcher_effort(research, extract, expected):
+    client, service, corpus = research
+    efforts = {}
+
+    async def call(data, preset, **options):
+        efforts.setdefault(options["purpose"].split(".")[1], options["effort"])
+        return await corpus.call(data, preset, **options)
+
+    service.app.manager.small_model = call
+    await command(client, "start", question="Size?", worker_effort="low", extract_effort=extract)
+    run = await finished(service)
+    assert efforts["worker"] == expected
+    assert run.extract_effort == extract
+    assert run.model_for("researcher") == (DEFAULT_PRESET, "low")
+    assert (await client.get(PATH)).json()["runs"][0]["extract_effort"] == extract
+
+
 async def test_truncated_worker_retries_with_room_and_role_effort(research):
     client, service, corpus = research
     caps = []

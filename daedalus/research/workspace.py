@@ -78,7 +78,7 @@ def source_urls(root: Path, rid: str, qid: str) -> list[str]:
 async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
     manager = app.manager
     agents = app.extensions["subagents"]
-    preset, effort = run.model_for("worker")
+    preset, effort = run.model_for("researcher")
     folder = f"research/{run.id}/{task.id}"
     leader = await manager.get_state(run.session)
     await asyncio.to_thread(prepare, leader.workspace, run.id, task.id)
