@@ -107,6 +107,9 @@ body.resizing-rows { cursor: row-resize; }
 .reply-input { flex: 1; min-width: 0; height: var(--ctl-h); padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--card); box-shadow: var(--drop-xs); color: var(--fg); font: inherit; font-size: var(--fs-14); }
 .reply-input:focus { outline: none; border-color: var(--fg-3); }
 .reply-form .reply-add { width: var(--ctl-h); height: var(--ctl-h); flex: none; }
+/* The popover is a `.menu`, whose rule makes every button a full-width row: the mic took the whole line
+   and squeezed the field to a square, and the send button off the edge. */
+.reply-form .iconbtn.mic { flex: none; width: var(--ctl-h); height: var(--ctl-h); min-height: 0; padding: 0; justify-content: center; }
 /* The passage being answered stays lit while the popover holds the focus, and the passage a sent
    quote leads back to is lit for a moment when it is reached. */
 ::highlight(reply-pick) { background-color: color-mix(in srgb, var(--accent) 32%, transparent); }

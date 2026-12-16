@@ -116,6 +116,10 @@ def stub(route) -> None:  # type: ignore[no-untyped-def]
         body = {**HOST.detail(), "id": SIDE, "title": "Side question", "status": "idle", "run_id": None, "btw_of": CHAT, "messages": []}
     elif rel.startswith(f"/api/sessions/{CHAT}/") or rel.startswith(f"/api/sessions/{SIDE}/"):
         body = []
+    elif rel == "/api/asr":
+        # Configured, so the reply's mic is drawn: unconfigured, the button never rendered and a layout that
+        # stretched it over the whole row and squeezed the field to a square passed this check.
+        body = {"configured": True, "reason": "", "provider": "local", "model": "whisper", "max_seconds": 120, "autosend": False}
     elif rel == "/api/settings":
         body = {"model": {"preset": "opus"}, "presets": PRESETS}
     elif rel == "/api/sessions":
@@ -186,6 +190,17 @@ def add_reply(page: Page, phone: bool, text: str, say) -> bool:  # type: ignore[
         page.wait_for_selector(f"{root} .reply-input", timeout=4000)
     except Exception:  # noqa: BLE001 - reported
         say(f"Reply did not open the {'sheet' if phone else 'popover'}")
+        return False
+    row = page.evaluate("""(root) => {
+        const box = (sel) => { const el = document.querySelector(`${root} ${sel}`); if (!el) return null; const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, width: r.width }; };
+        return { form: box('.reply-form'), input: box('.reply-input'), mic: box('.reply-form .mic'), send: box('.reply-add') };
+    }""", root)
+    if not row["mic"]:
+        say("the reply has no mic although speech recognition is configured")
+        return False
+    form, field, mic, send = row["form"], row["input"], row["mic"], row["send"]
+    if field["width"] < form["width"] * 0.6 or mic["width"] > 48 or not (field["right"] <= mic["left"] <= send["left"] and send["right"] <= form["right"] + 1) or abs(mic["top"] - send["top"]) > 8:
+        say(f"the reply's field, mic and send are not one row with the field widest: {row}")
         return False
     page.locator(f"{root} .reply-input").fill(text)
     page.locator(f"{root} .reply-input").press("Enter")
