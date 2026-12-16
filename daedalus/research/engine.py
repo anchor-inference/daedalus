@@ -232,9 +232,11 @@ class Engine:
     def working(self) -> float:
         """Active seconds less the time spent waiting out an outage, which is what the time
         target is measured against. A run that sat through a provider's ten-minute 503 was
-        otherwise retired for time it never had to work in."""
+        otherwise retired for time it never had to work in. The excluded time is capped at half the
+        target: a stalled call among working researchers pauses this clock too, and one flaky
+        backend stalling call after call must not keep a run going for ever."""
         stalled = self.run.used.stalled + (self.seconds() - self.stall_began if self.waiting else 0)
-        return max(0.0, self.seconds() - stalled)
+        return max(0.0, self.seconds() - min(stalled, self.run.limits.seconds / 2))
 
     async def stall(self, seconds: float):
         """Sleep out an outage. Calls that wait together count their shared wall time once:
@@ -1222,6 +1224,16 @@ class Engine:
                 task.status = "pending"
         try:
             await self.verify()
+            # The last verification has no later round: a source whose reread failed for now would
+            # leave its claims unchecked and out of the answer. Wait out its cooldown and read again
+            # until it settles or runs out of attempts.
+            for _ in range(REREAD_ATTEMPTS):
+                waiting = [s.reread_after for s in r.sources.values()
+                           if s.reread_after > self.seconds() and 0 < s.rereads_failed < REREAD_ATTEMPTS and s.snapshot is None]
+                if not waiting:
+                    break
+                await self.stall(min(waiting) - self.seconds())
+                await self.verify()
         except Stop as exc:
             r.reason = str(exc)
         # The last refused draft stays until a new one replaces it: a writer that fails on a

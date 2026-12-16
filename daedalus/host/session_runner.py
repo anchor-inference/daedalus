@@ -7281,7 +7281,7 @@ class SessionManager:
                 # The guest has been told it failed, and can send them again. A stopped session stays stopped.
                 pass
             elif status == "failed" and state.last_error_kind == "llm_context_window_exceeded" and not state.running:
-                await self._recover_from_overflow(state, origin)
+                await self._recover_from_overflow(state, origin, run_id)
             elif status == "failed" and state.last_error_kind in PROVIDER_OUTAGE_KINDS and state.last_error_permanent:
                 # A refusal is not an outage: the provider said what is wrong with the request, key or model, and
                 # driving the turn again after a wait sends it the same request to refuse the same way. The failed
@@ -7374,7 +7374,7 @@ class SessionManager:
         "The history has been compacted into the summary above; continue the work from where it stopped.]"
     )
 
-    async def _recover_from_overflow(self, state: SessionState, origin: str = "core") -> None:
+    async def _recover_from_overflow(self, state: SessionState, origin: str = "core", failed_run_id: str | None = None) -> None:
         """A run the provider refused for size is not the end of the task: shrink the history and drive the turn again."""
         if self.shutting_down:
             return  # the interrupted run resumes after the restart; recovery would start a run into a closing process
@@ -7391,6 +7391,10 @@ class SessionManager:
                 except RuntimeError as exc:
                     logger.warning("session %s: overflow recovery could not compact: %s", state.session.id, exc)
                     return
+        if failed_run_id is not None and (state.recovery_stopped == failed_run_id or state.run_id != failed_run_id):
+            # Stopped (or moved on) while the history was compacted: a stopped researcher was driven
+            # again after its research had been paused.
+            return
         logger.warning("session %s: context overflow; history compacted, driving the turn again", state.session.id)
         try:
             await self.submit(state.session.id, self.OVERFLOW_NOTE, as_answer=False, origin=origin)

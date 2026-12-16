@@ -314,8 +314,8 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
     const activity = data?.active[q.id];
     if (activity) return [activity.tool || t("subagents.now.thinking"),
       activity.steps ? t("subagents.now.steps", { n: activity.steps }) : ""].filter(Boolean).join(" · ");
-    if (q.returned && q.status !== "done") return word(q.status === "running" ? "processing" : "queued");
-    return word(q.status === "done" ? "covered" : q.status === "retired" ? "retired" : q.status === "running" ? "running" : "waiting");
+    if (q.returned && q.status !== "done" && q.status !== "abandoned") return word(q.status === "running" ? "processing" : "queued");
+    return word(q.status === "done" ? "covered" : q.status === "retired" ? "retired" : q.status === "abandoned" ? "abandoned" : q.status === "running" ? "running" : "waiting");
   };
   const log = (tab === "overview" ? events.slice(0, 4) : events).map(([time, action, id], i) => {
     const source = sources.find((s) => s.id === id);

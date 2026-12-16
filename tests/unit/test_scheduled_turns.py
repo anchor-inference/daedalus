@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from protocore.contracts.tools import ToolContext
@@ -240,6 +241,30 @@ async def test_a_stop_before_the_retry_is_scheduled_still_keeps_the_session_stop
         state.run_id, state.recovery_stopped = "r3", None
         await manager._recover_from_outage(state, "r3", 0, "research:abc")
         assert origins == ["research:abc"]
+    finally:
+        await manager.close()
+
+
+async def test_a_researcher_stopped_while_its_history_is_compacted_is_not_driven_again(settings: Settings, db: Database) -> None:
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    submitted: list[str] = []
+
+    async def fake_submit(session_id, text, attachments=(), *, steer=False, as_answer=True, origin="operator"):  # type: ignore[no-untyped-def]
+        submitted.append(origin)
+        return "run-2"
+
+    async def compact(*args, **kwargs):  # type: ignore[no-untyped-def]
+        await manager.stop(state.session.id)  # the research is paused while the history shrinks
+
+    manager.submit = fake_submit  # type: ignore[method-assign]
+    manager._compact_locked = compact  # type: ignore[method-assign]
+    manager.context_status = AsyncMock(return_value={"messages": 10**6})  # type: ignore[method-assign]
+    try:
+        state = await manager.create_session("s")
+        state.run_id = "r1"
+        await manager._recover_from_overflow(state, "core", "r1")
+        assert submitted == []
     finally:
         await manager.close()
 

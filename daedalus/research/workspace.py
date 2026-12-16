@@ -82,6 +82,10 @@ SPEND_POLL_SECONDS = 5
 would queue on the database lock behind every other chat for a figure that moves by cents."""
 
 
+# How often a waiting researcher's session is looked at.
+POLL_SECONDS = 1
+# Failed reads of the spend ledger in a row a researcher under a spending limit tolerates.
+SPEND_MISSES = 6
 # Waits for a free subagent slot before a question gives up, about ten minutes in all.
 CAPACITY_WAITS = (5, 10, 15, 30, 60, 120, 120, 240, None)
 
@@ -150,13 +154,21 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
     if not state or state.metadata.get("subagent_of") != run.session or state.metadata.get("research_run") != run.id:
         raise ValueError("Research session unavailable")
 
+    unread = 0
+
     async def within_limits():
+        nonlocal unread
         try:
             await children_spend(app, run)
+            unread = 0
         except Exception:  # noqa: BLE001 — a busy ledger is read again at the next poll
             # A failed read of the spend ledger stopped a healthy researcher. The limits are checked
-            # against the last figures until the next read succeeds.
-            logger.warning("Could not read the research spend; checking the last figures", exc_info=True)
+            # against the last figures for a while; a ledger that stays unreadable must not switch
+            # the spending limits off, so the researcher fails after several misses in a row.
+            unread += 1
+            logger.warning("Could not read the research spend (%d in a row)", unread, exc_info=True)
+            if unread >= SPEND_MISSES and (run.limits.usd is not None or run.limits.tokens is not None):
+                raise
         if over := run.used.over(run.limits):
             raise Stop(over)
 
@@ -238,7 +250,7 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                     )
                 except Exception:
                     logger.warning("Could not update the active researcher's time target", exc_info=True)
-            await asyncio.sleep(1)
+            await asyncio.sleep(POLL_SECONDS)
             await collect()
             # Persist elapsed time while the child runs without host-side evidence calls.
             if loop.time() >= next_save:

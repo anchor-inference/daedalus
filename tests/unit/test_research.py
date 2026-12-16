@@ -506,7 +506,7 @@ async def test_a_researcher_waits_out_a_provider_outage_instead_of_failing(tmp_p
                              answer=AsyncMock(return_value="Report"))
     app = SimpleNamespace(manager=manager, extensions={"subagents": agents})
     monkeypatch.setattr("daedalus.research.workspace.children_spend", AsyncMock())
-    monkeypatch.setattr("daedalus.research.workspace.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("daedalus.research.workspace.POLL_SECONDS", 0)
     assert await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5) == "Report"
     manager.stop.assert_not_awaited()
 
@@ -1515,7 +1515,7 @@ async def test_a_hand_off_refused_once_is_tried_again(research, monkeypatch):
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(service.app.manager, "submit", submit)
-    monkeypatch.setattr("daedalus.research.service.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("daedalus.research.service.DELIVERY_WAITS", (0, None))
     run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(), stage="delivering",
                       status="partial", reason="time_target", synthesis="Measured change [C1].")
     await service.save(run)
@@ -2340,12 +2340,52 @@ async def test_a_web_search_with_a_failed_backend_and_no_hits_is_unavailable(mon
     from daedalus.research.sources import WebProvider
     from daedalus.tools import websearch
 
-    outcome = websearch.SearchOutcome(hits=[], backend="", attempts=[
-        websearch.Attempt(backend="searxng", error="timeout"), websearch.Attempt(backend="other")])
-    monkeypatch.setattr("daedalus.research.sources.websearch.search", AsyncMock(return_value=outcome))
+    failed = websearch.SearchOutcome(hits=[], backend="", attempts=[
+        websearch.Attempt(backend="duckduckgo", error="timeout"), websearch.Attempt(backend="searxng", error="refused")])
+    monkeypatch.setattr("daedalus.research.sources.websearch.search", AsyncMock(return_value=failed))
     provider = WebProvider(SimpleNamespace(), ())
     with pytest.raises(OSError):
         await provider.search("query")
+    # A backend that answered with nothing is an answer, even when a fallback that is not installed failed.
+    empty = websearch.SearchOutcome(hits=[], backend="", attempts=[
+        websearch.Attempt(backend="duckduckgo"), websearch.Attempt(backend="searxng", error="refused")])
+    monkeypatch.setattr("daedalus.research.sources.websearch.search", AsyncMock(return_value=empty))
+    assert await provider.search("query") == []
+
+
+def test_a_retried_research_leader_turn_shows_no_empty_bubble():
+    from protocore.contracts.types import OPERATOR_WORDS_METADATA_KEY, Message, MessageRole, TextBlock
+
+    from daedalus.host.transcript_view import message_view
+
+    note = Message(role=MessageRole.user, content_blocks=[TextBlock(text="[The previous turn stopped]")],
+                   metadata={"daedalus.origin": "research:abc"})
+    asked = Message(role=MessageRole.user, content_blocks=[TextBlock(text="evidence")],
+                    metadata={"daedalus.origin": "research:abc", OPERATOR_WORDS_METADATA_KEY: ["Question?"]})
+    assert message_view(note)["internal"] and not message_view(asked)["internal"]
+
+
+async def test_a_spend_ledger_that_stays_unreadable_stops_a_limited_researcher(tmp_path, monkeypatch):
+    from daedalus.research.workspace import SPEND_MISSES, investigate
+
+    run = ResearchRun(session="leader", topic="Topic", preset=DEFAULT_PRESET, limits=Limits(usd=1))
+    run.add("Question", [])
+    task = run.tasks[0]
+    task.child, task.attempt = "child", 1
+    state = SimpleNamespace(metadata={"subagent_of": "leader", "research_run": run.id}, workspace=tmp_path, services=None,
+                            running=True, pending=False, task=None, run_id="turn", last_error_kind="")
+    manager = SimpleNamespace(get_state=AsyncMock(return_value=state), queued_input=AsyncMock(return_value=False),
+                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={}, unfinished_jobs=lambda _: False,
+                              awaiting_outage_retry=lambda _: False, submit=AsyncMock())
+    reads = AsyncMock(side_effect=OSError("database is locked"))
+    agents = SimpleNamespace(allowance=AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True)))
+    app = SimpleNamespace(manager=manager, extensions={"subagents": agents})
+    monkeypatch.setattr("daedalus.research.workspace.children_spend", reads)
+    monkeypatch.setattr("daedalus.research.workspace.SPEND_POLL_SECONDS", 0)
+    monkeypatch.setattr("daedalus.research.workspace.POLL_SECONDS", 0)
+    with pytest.raises(OSError):
+        await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5)
+    assert reads.await_count == SPEND_MISSES
 
 
 async def test_a_page_that_failed_for_now_is_read_again_and_a_refused_one_is_not(research, monkeypatch):

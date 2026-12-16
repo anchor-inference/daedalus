@@ -40,9 +40,11 @@ class WebProvider:
 
     async def search(self, query: str) -> list[str]:
         result = await websearch.search(websearch.SearchQuery(query, limit=6, domains=self.domains), self.config)
-        # No hits while a backend failed is not an empty answer: the failed one may have had
-        # them. Cached as empty, it finished the question without evidence for the whole run.
-        if not result.hits and any(a.error for a in result.attempts):
+        # No hits because every backend failed is not an empty answer. Cached as empty, it finished
+        # the question without evidence for the whole run. One backend that answered with nothing is
+        # an answer, though: a fallback that is not installed always fails, and reading its error as
+        # an outage gave up narrow questions that simply had no hits.
+        if not result.hits and result.attempts and all(a.error for a in result.attempts):
             raise OSError("search unavailable")
         return [hit.url for hit in result.hits]
 

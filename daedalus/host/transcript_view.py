@@ -123,6 +123,9 @@ def message_view(message: Message) -> dict[str, Any]:
         # read it, so it is the one shown. It used to be hidden as a repeat of the queued row — which is
         # hidden too — and an operator's message sent in the last seconds of a turn vanished from the chat.
         origin == "core" or message.metadata.get("daedalus.queued", False) or (origin != "operator" and _looks_like_core_nudge(body))
+        # A research leader's turn driven again after an outage or overflow keeps the research's origin
+        # so its answer counts; the host's note carries no operator words and must not show as an empty bubble.
+        or (isinstance(origin, str) and origin.startswith("research:") and not message.metadata.get(OPERATOR_WORDS_METADATA_KEY))
     )
     reply = message.metadata.get("daedalus.reply_to") if isinstance(message.metadata, dict) else None
     if reply and body.startswith("[In reply to: «"):
