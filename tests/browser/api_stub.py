@@ -2986,6 +2986,8 @@ def answer_shared(method: str, path: str, body: object = None) -> tuple[int, str
         # The Atlas conversation's helpers, drawn under it: one at work on the operator's machine and one done in
         # the container, so every state of the card is read; any other chat's list is empty here.
         return 200, "application/json", json.dumps({"subagents": ATLAS.helpers() if parts[3] in ATLAS.chat_messages else []})
+    if method.upper() == "DELETE" and len(parts) == 6 and parts[2] == "sessions" and parts[4] == "subagents":
+        return 200, "application/json", json.dumps({"session_id": parts[5], "name": parts[5], "was_running": False})
     if method.upper() == "GET" and len(parts) == 5 and parts[2] == "sessions" and parts[4] == "quick-agents":
         # A running QuickAgent call finds its helper here by the call's id; the stub's chats have none running.
         return 200, "application/json", json.dumps({"quick_agents": []})

@@ -374,6 +374,12 @@ async def test_the_subagents_route_answers_with_the_views(app: Any) -> None:
         assert (await client.get(f"/api/sessions/{leader.session.id}/subagents")).status_code in (401, 403)
         detail = (await client.get(f"/api/sessions/{leader.session.id}", headers=headers)).json()
         assert detail["subagents"] == body["subagents"]
+        # The operator's delete from the card: only one of this leader's own helpers, and it is gone after.
+        child = body["subagents"][0]["session_id"]
+        assert (await client.delete(f"/api/sessions/{leader.session.id}/subagents/nope", headers=headers)).status_code == 404
+        gone = (await client.delete(f"/api/sessions/{leader.session.id}/subagents/{child}", headers=headers)).json()
+        assert gone["session_id"] == child and gone["name"] == "analyst"
+        assert (await client.get(f"/api/sessions/{leader.session.id}/subagents", headers=headers)).json()["subagents"] == []
 
 
 async def test_report_to_leader_steers_a_running_leader_and_wakes_an_idle_one(app: Any) -> None:

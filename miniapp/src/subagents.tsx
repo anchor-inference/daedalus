@@ -224,6 +224,15 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
     }, SUBAGENTS_POLL_MS);
     return () => window.clearInterval(timer);
   }, [leaderId, anyRunning, live]);
+  const deleteOne = async (id: string) => {
+    try {
+      await api.delete(`/api/sessions/${leaderId}/subagents/${id}`);
+      setChildren((held) => held?.filter((c) => c.session_id !== id) ?? held);
+      void load();
+    } catch (error) {
+      toast(errorText(error));
+    }
+  };
   const stopOne = async (id: string) => {
     try {
       await api.post(`/api/sessions/${id}/stop`);
@@ -313,7 +322,7 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
   const groups = subagentGroups(children);
   const summary = subagentSummary(children);
   const now = Date.now();
-  const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} asks={asks?.[child.session_id] ?? 0} onAsks={onAsks} place={place} />;
+  const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} onDelete={() => deleteOne(child.session_id)} asks={asks?.[child.session_id] ?? 0} onAsks={onAsks} place={place} />;
   return (
     <div className="subagents">
       <div className="subagents-summary" data-subagents-summary>
@@ -341,8 +350,10 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
 
 /** One helper as a card: who and how it stands, what it does now, its task, what it runs on and has
  *  spent, and how its last run ended. The head opens its conversation in the tab; the task unfolds in place. */
-export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = false, asks = 0, onAsks }: {
+export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, onDelete, place = false, asks = 0, onAsks }: {
   child: SubagentView; now: number; onOpen: () => void; onOpenFull: () => void; onStop: () => void;
+  /** Removes the helper; absent, the card offers no delete. */
+  onDelete?: () => Promise<void>;
   /** Its requests waiting on the operator, and the way to the list where they are answered. */
   asks?: number; onAsks?: () => void;
   /** Mark where its commands run. Atlas's helpers may run on the operator's machine, and that is a different
@@ -351,6 +362,8 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
 }) {
   const [open, setOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   // A helper whose run ended on a request to the operator is not done: it goes on once they answer.
   const ran = subagentPhase(child);
   const phase: SubagentPhase = asks > 0 && !subagentActive(ran) ? "question" : ran;
@@ -436,9 +449,31 @@ export function SubagentCard({ child, now, onOpen, onOpenFull, onStop, place = f
         </div>
       )}
       <div className="subagent-actions">
-        <button type="button" className="btn small ghost" onClick={onOpen}><Icon name="chat" size={14} />{t("subagents.action.transcript")}</button>
-        <button type="button" className="btn small ghost" onClick={onOpenFull}><Icon name="expand" size={14} />{t("subagents.action.full")}</button>
-        {phase === "working" && <button type="button" className="btn small ghost subagent-stop" onClick={onStop}><Icon name="stop" size={14} />{t("subagents.action.stop")}</button>}
+        {/* While it asks, the question has the row to itself: in a narrow panel it wrapped to a line of its own,
+            and the yes was no longer under the pointer that pressed the bin. */}
+        {!confirming && <>
+          <button type="button" className="btn small ghost" onClick={onOpen}><Icon name="chat" size={14} />{t("subagents.action.transcript")}</button>
+          <button type="button" className="btn small ghost" onClick={onOpenFull}><Icon name="expand" size={14} />{t("subagents.action.full")}</button>
+        </>}
+        {phase === "working" && !confirming && <button type="button" className="btn small ghost subagent-stop" onClick={onStop}><Icon name="stop" size={14} />{t("subagents.action.stop")}</button>}
+        {/* The question is asked where the button was pressed, and its yes lands under the same pointer: with
+            a list of twenty finished helpers, a dialog in the middle of the screen made every delete a trip
+            across it and back. */}
+        {onDelete && (confirming ? (
+          <span className="subagent-confirm" role="group" aria-label={t("subagents.delete.ask")}
+            onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setConfirming(false); } }}>
+            <span className="subagent-confirm-ask">{t(active ? "subagents.delete.askRunning" : "subagents.delete.ask")}</span>
+            <button type="button" className="btn small ghost" onClick={() => setConfirming(false)} disabled={deleting}>{t("common.cancel")}</button>
+            <button type="button" className="btn small danger subagent-delete-yes" autoFocus disabled={deleting}
+              onClick={() => { setDeleting(true); void onDelete().finally(() => { setDeleting(false); setConfirming(false); }); }}>
+              <Icon name="trash" size={14} />{t("subagents.delete.yes")}
+            </button>
+          </span>
+        ) : (
+          <button type="button" className={`iconbtn flat subagent-delete ${phase === "working" ? "" : "alone"}`} onClick={() => setConfirming(true)} title={t("subagents.delete")} aria-label={t("subagents.delete")}>
+            <Icon name="trash" size={14} />
+          </button>
+        ))}
       </div>
     </article>
   );

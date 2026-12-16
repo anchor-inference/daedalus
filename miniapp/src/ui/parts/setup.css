@@ -530,6 +530,11 @@ button.subagent-asks:hover { background:var(--hover); }
 .subagent-actions { display:flex; flex-wrap:wrap; gap:2px; margin:2px calc(-1 * var(--space-3)) -10px; padding:4px 6px; border-top:1px solid var(--line); background:var(--inset); }
 .subagent-actions .btn { gap:5px; padding:2px 8px; color:var(--fg-2); font-size:var(--fs-12); }
 .subagent-actions .subagent-stop { margin-left:auto; color:var(--bad); }
+.subagent-actions .subagent-delete { width:26px; height:26px; color:var(--fg-3); }
+.subagent-actions .subagent-delete.alone { margin-left:auto; }
+.subagent-actions .subagent-delete:hover { color:var(--bad); }
+.subagent-confirm { display:flex; align-items:center; gap:4px; margin-left:auto; min-width:0; }
+.subagent-confirm-ask { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg-2); font-size:var(--fs-12); margin-right:4px; }
 /* No helpers: a mark, what the tab will hold, and nothing to press — a helper is started from the chat. */
 .subagents-empty { display:flex; flex-direction:column; align-items:center; gap:6px; max-width:300px; margin:40px auto 0; padding:0 16px; text-align:center; color:var(--fg-2); }
 .subagents-empty-mark { display:grid; place-items:center; width:var(--row-h); height:var(--row-h); margin-bottom:4px; border-radius:var(--radius-sm); background:var(--surface-2); color:var(--fg-3); }

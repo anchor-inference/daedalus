@@ -2934,6 +2934,17 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             return {"subagents": []}
         return {"subagents": await app.extensions["subagents"].views(session_id, describe=subagent_settings)}
 
+    @api.delete("/api/sessions/{session_id}/subagents/{child_id}")
+    async def delete_session_subagent(session_id: str, child_id: str, _: dict[str, Any] = Depends(auth)) -> dict[str, Any]:
+        """The operator's delete of one helper from its card. Through the subagents extension rather than the
+        plain session delete, so the leader is not then told its helper stopped and asked what to do about it."""
+        if "subagents" not in app.extensions:
+            raise HTTPException(404, "no such subagent")
+        try:
+            return await app.extensions["subagents"].delete(leader_id=session_id, name=child_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
     async def link_set(state: Any, who: dict[str, Any] | None, role: str) -> tuple[str, list[str]] | None:
         """The value and the set a live link gives the agent for a helper ``role``, the presets that can run
         now, when ``who`` is that link's visitor and the link sets the role; None for everyone else.
