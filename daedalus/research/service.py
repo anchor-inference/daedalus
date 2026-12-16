@@ -124,7 +124,10 @@ def unverified_links(run: ResearchRun, answer: str) -> list[str]:
             for key in claim.evidence:
                 source = run.sources[run.evidence[key].source]
                 verified.update((link_key(source.url), link_key(source.canonical_url)))
-    return [url for url in answer_links(answer) if link_key(url) not in verified]
+    # A source address taken from Markdown can lose the closing parenthesis it ends with: the
+    # GDC Vault page ".../The-Future-of-Content-(English)" was registered without it, and its
+    # correct citation in the answer was flagged as unverified.
+    return [url for url in answer_links(answer) if not {link_key(url), link_key(url).removesuffix(")")} & verified]
 
 
 def leader_context(run: ResearchRun) -> str:

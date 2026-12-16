@@ -32,7 +32,7 @@ from daedalus.research.models import (
     Stop,
     Usage,
 )
-from daedalus.research.service import Research, answer_spend, leader_context, link_key
+from daedalus.research.service import Research, answer_spend, leader_context, link_key, unverified_links
 from daedalus.research.sources import Reader, canonical, differences, document, listing, public_text
 from daedalus.tools import research as research_tools
 from daedalus.tools.web import DownloadRefused
@@ -1816,6 +1816,16 @@ async def test_capture_answer_flags_unverified_links(research):
     latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
     assert latest["unverified_links"] == saved.unverified_links
     assert await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'") == []
+
+
+async def test_a_source_registered_without_its_closing_parenthesis_still_verifies_the_link(research):
+    _, service, _ = research
+    run = await delivered_run(service)
+    page = "https://gdcvault.com/play/1019981/The-Future-of-Content-(English"
+    for source in run.sources.values():
+        source.url = source.canonical_url = page
+    answer = "The talk is free: https://gdcvault.com/play/1019981/The-Future-of-Content-(English) and https://gdcvault.com/play/2/"
+    assert unverified_links(run, answer) == ["https://gdcvault.com/play/2/"]
 
 
 async def test_leader_context_separates_leads_from_claims(research):
