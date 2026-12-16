@@ -984,3 +984,89 @@ async def test_research_waits_for_host_recovery_before_running(research):
     assert run.id in service.jobs and not corpus.roles
     manager.recovering = False
     assert (await finished(service)).delivered
+
+
+async def test_unexpected_exception_isolated_to_task(research, monkeypatch):
+    client, service, corpus = research
+    started = asyncio.Event()
+
+    async def investigate(app, run, task, save):
+        if task.id == "Q1":
+            await started.wait()
+            raise KeyError("not one of the expected failure types")
+        started.set()
+        await asyncio.sleep(0.05)
+        return URL
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    await command(client, "start", question="Measure?")
+    run = await finished(service)
+    assert run.reason == "researcher_failed"
+    assert [t.status for t in run.tasks] == ["pending", "done"]
+    # The sibling that finished was reviewed instead of the run jumping straight to writing.
+    assert "critic" in corpus.roles
+
+
+async def test_cancellation_still_propagates_from_a_researcher(research, monkeypatch):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(), workspace=True)
+    run.add("Question", [])
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    monkeypatch.setattr("daedalus.research.engine.investigate", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await engine.explore(run.tasks[0])
+
+
+async def test_fourth_run_shows_that_it_is_waiting_for_a_slot(research):
+    client, service, corpus = research
+    service.slots = asyncio.Semaphore(1)
+    corpus.hold.clear()
+    first = ResearchRun(session="example", topic="One", preset=DEFAULT_PRESET, limits=Limits())
+    second = ResearchRun(session="other", topic="Two", preset=DEFAULT_PRESET, limits=Limits())
+    await service.save(first)
+    await service.save(second)
+    service.launch(first)
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    service.launch(second)
+    for _ in range(100):
+        if (await service.app.db.kv_get("research:" + second.id))["stage"] == "queued":
+            break
+        await asyncio.sleep(0.02)
+    listing = (await client.get(PATH.replace("example", "other") + "?selected=latest")).json()["runs"][0]
+    assert listing["stage"] == "queued" and listing["status"] == "running"
+    corpus.hold.set()
+    await asyncio.gather(*service.jobs.values())
+    assert (await service.app.db.kv_get("research:" + second.id))["stage"] == "finished"
+
+
+async def test_failed_delivery_is_retried_without_repeating_the_review(research):
+    client, service, corpus = research
+    state = service.app.manager.get_state.return_value
+    state.metadata = {"tools_off": ["WebSearch"]}
+    run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(), stage="delivering",
+                      synthesis="Measured change [C1].")
+    await service.save(run)
+    service.launch(run)
+    final = await finished(service)
+    assert final.reason == "delivery_failed" and not final.delivered
+    state.metadata = {}
+    await command(client, "resume", run.id)
+    final = await finished(service)
+    assert final.delivered and final.reason == "" and final.stage == "finished"
+    assert corpus.roles == []
+    service.app.manager.submit.assert_awaited_once()
+
+
+async def test_latest_run_follows_creation_not_rewrite_order(research):
+    client, service, _ = research
+    older = ResearchRun(created=1.0, session="example", topic="Old", preset=DEFAULT_PRESET, limits=Limits(),
+                        status="completed", stage="finished")
+    newer = ResearchRun(created=2.0, session="example", topic="New", preset=DEFAULT_PRESET, limits=Limits(),
+                        status="completed", stage="finished")
+    await service.save(newer)
+    await service.save(older)
+    # Rewriting a checkpoint gives it the highest row number.
+    await service.save(older)
+    assert [r.id for r in await service.runs("example")] == [newer.id, older.id]
+    listing = (await client.get(PATH + "?selected=latest")).json()
+    assert listing["runs"][0]["id"] == newer.id

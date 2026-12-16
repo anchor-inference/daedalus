@@ -69,7 +69,7 @@ class Research:
             "(json_extract(value,'$.status') = 'running' OR json_extract(value,'$.stage') = 'delivering')"
         )
         rows = await self.app.db.fetchall(
-            "SELECT value FROM kv WHERE key GLOB 'research:*' AND json_valid(value) AND " + where + " ORDER BY rowid DESC",
+            "SELECT value FROM kv WHERE key GLOB 'research:*' AND json_valid(value) AND " + where + " ORDER BY json_extract(value,'$.created') DESC, rowid DESC",
             (session,) if session else (),
         )
         runs = []
@@ -201,7 +201,13 @@ class Research:
         await self.save(run)
 
     async def drive(self, run: ResearchRun, *, deliver: bool = False):
+        if self.slots.locked():
+            # Without a visible state the fourth run looked like it was working while it waited.
+            run.stage = "queued"
+            await self.save(run)
         async with self.slots:
+            if run.stage == "queued":
+                run.stage = "collecting" if run.tasks else "planning"
             if self.reader is None:
                 self.reader = Reader(self.app.config.tools.web)
 

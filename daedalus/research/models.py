@@ -110,6 +110,9 @@ class ResearchRun(BaseModel):
     workspace: bool = False
     events: list[tuple[int, str, str]] = []
 
+    # The store's row order moves whenever a checkpoint is rewritten, so "latest" needs its own clock.
+    # Runs saved before this field existed read as 0 and keep their stored order among themselves.
+    created: float = 0.0
     id: str = Field(default_factory=lambda: uuid4().hex)
     session: str
     topic: str
