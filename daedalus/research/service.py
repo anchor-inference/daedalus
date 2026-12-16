@@ -5,11 +5,13 @@ import contextlib
 import json
 import logging
 import re
+import time
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from pydantic import ValidationError
 
+from daedalus.host.helper_models import price_of
 from daedalus.security.untrusted import fenced
 from daedalus.stores.database import Database
 
@@ -57,6 +59,8 @@ STOPS = {
     "error": "an internal error interrupted the research",
 }
 OPERATOR_STOPS = {"cancelled", "paused", "finish"}
+# Reasons a finished research was not handed to the leader; resuming one only delivers it again.
+UNDELIVERED = ("delivery_failed", "leader_unknown_price")
 
 # The leader can call ResearchControl(finish) on its own judgement. It was then told the operator
 # had asked, so a finish is an operator stop only when the operator pressed it.
@@ -211,14 +215,14 @@ class Research:
         """Adopt answers parked for runs no job owns. A crash after delivery saved the run finished
         but before its job adopted the answer left it parked for good, because only running or
         delivering runs are relaunched. Adopting is idempotent, so a repeat start is harmless."""
-        for row in await self.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'"):
-            rid = row["key"].removeprefix("answer:")
+        rows = await self.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'")
+        for rid in dict.fromkeys(row["key"].split(":")[1] for row in rows):
             async with self.lock:
                 if rid in self.jobs:
                     continue
                 value = await self.app.db.kv_get("research:" + rid)
                 if not value:
-                    await self.app.db.execute("DELETE FROM kv WHERE key = ?", (row["key"],))
+                    await self.app.db.execute("DELETE FROM kv WHERE key GLOB ?", (f"answer:{rid}:*",))
                     continue
                 try:
                     run = ResearchRun.model_validate(value)
@@ -232,8 +236,8 @@ class Research:
             for run in await self.runs(session):
                 await self.stop(run.id)
                 self.writes.pop(run.id, None)
-                await self.app.db.execute("DELETE FROM kv WHERE key IN (?, ?) OR key GLOB ?",
-                                          ("research:" + run.id, "answer:" + run.id, f"document:{run.id}:*"))
+                await self.app.db.execute("DELETE FROM kv WHERE key = ? OR key GLOB ? OR key GLOB ?",
+                                          ("research:" + run.id, f"answer:{run.id}:*", f"document:{run.id}:*"))
 
     async def close(self):
         for job in list(self.jobs.values()):
@@ -296,31 +300,37 @@ class Research:
             # A run resumed since delivery can only have added claims, so a link counted as
             # verified here is cited by a checked claim even if the leader never saw it.
             reply = dict(answer=answer, unverified_links=unverified_links(run, answer),
-                         leader=leader, turn=run_id)
+                         leader=leader, turn=run_id, parked=time.time())
             job = self.jobs.get(rid)
             if job and not job.done():
                 # The job's next checkpoint would overwrite a direct write with its own copy.
-                await self.app.db.kv_set("answer:" + rid, reply)
+                # Parked under the turn: with one slot per run, a second answer while the job
+                # still owned the run replaced the first, and the first turn's spend was lost.
+                await self.app.db.kv_set(f"answer:{rid}:{run_id}", reply)
                 return
             await self.adopt(run, reply)
 
     async def adopt(self, run: ResearchRun, reply: dict | None = None):
         """Apply a leader's answer to the run and save it. The caller holds ``self.lock``.
 
-        Without ``reply`` this takes the parked one, if any. Repeating it after a crash applies
-        the same answer again, and a newer direct write drops an older parked one.
+        Without ``reply`` this takes every parked one, oldest first, so the latest answer is the
+        one kept and each turn's spend counts. Repeating it after a crash applies the same answers
+        again, and a newer direct write drops the older parked ones.
         """
-        key = "answer:" + run.id
-        reply = reply or await self.app.db.kv_get(key)
-        if reply:
-            run.answer, run.unverified_links = reply["answer"], reply["unverified_links"]
+        rows = await self.app.db.fetchall("SELECT key FROM kv WHERE key GLOB ?", (f"answer:{run.id}:*",))
+        parked = [value for row in rows if (value := await self.app.db.kv_get(row["key"]))]
+        # A direct reply is newer than anything parked, but the parked turns were paid for too.
+        replies = sorted(parked, key=lambda item: (item.get("parked", 0), item.get("turn", ""))) + ([reply] if reply else [])
+        for item in replies:
+            run.answer, run.unverified_links = item["answer"], item["unverified_links"]
             # Keyed by the answering turn: a re-delivered research is answered twice and both
             # turns were paid for, while adopting the same turn again after a crash is one spend.
-            run.used.leader_turns[reply.get("turn", "")] = Spend.model_validate(reply["leader"])
+            run.used.leader_turns[item.get("turn", "")] = Spend.model_validate(item["leader"])
+        if replies:
             run.used.leader = Spend(**{field: sum(getattr(spend, field) for spend in run.used.leader_turns.values())
                                        for field in Spend.model_fields})
             await self.save(run)
-        await self.app.db.execute("DELETE FROM kv WHERE key = ?", (key,))
+        await self.app.db.execute("DELETE FROM kv WHERE key GLOB ?", (f"answer:{run.id}:*",))
 
     async def stop(self, rid: str):
         job = self.jobs.get(rid)
@@ -362,6 +372,16 @@ class Research:
             await self.drive(run, deliver=True)
         if run.stage != "delivering":
             return
+        manager = self.app.manager
+        if run.limits.usd is not None:
+            # The answer turn runs on the chat's model now, not the one the run started with: the
+            # operator can switch models mid-run, and an unpriced leader then spent past the limit.
+            leader = manager.session_preset_id(await manager.live.load(run.session)) or run.preset
+            if price_of(self.app.config, manager.providers, leader)[1] is None:
+                self.undelivered(run, "leader_unknown_price")
+                run.stage = "finished"
+                await self.save(run)
+                return
         try:
             if not await allowed(self.app, run.session):
                 raise PermissionError
@@ -373,13 +393,17 @@ class Research:
             run.delivered = True
         except Exception:
             logger.exception("research delivery failed for %s", run.id)
-            # Kept for the re-delivery: the leader must hear why the research ended, not that
-            # a hand-off once failed, and the run must end in the outcome it really had.
-            if run.reason != "delivery_failed":
-                run.undelivered_status, run.undelivered_reason = run.status, run.reason
-            run.status, run.reason = "partial", "delivery_failed"
+            self.undelivered(run, "delivery_failed")
         run.stage = "finished"
         await self.save(run)
+
+    @staticmethod
+    def undelivered(run: ResearchRun, reason: str):
+        # Kept for the re-delivery: the leader must hear why the research ended, not that
+        # a hand-off once failed, and the run must end in the outcome it really had.
+        if run.reason not in UNDELIVERED:
+            run.undelivered_status, run.undelivered_reason = run.status, run.reason
+        run.status, run.reason = "partial", reason
 
     async def drive(self, run: ResearchRun, *, deliver: bool = False):
         if self.slots.locked():

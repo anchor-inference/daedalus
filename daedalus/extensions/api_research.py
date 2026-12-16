@@ -10,7 +10,7 @@ from daedalus.config import TaskEffort
 from daedalus.extensions import api_research_files
 from daedalus.research.engine import unpriced_models
 from daedalus.research.models import ACCOUNTING, PRESETS, ResearchRun
-from daedalus.research.service import Research, allowed, reset_workers
+from daedalus.research.service import UNDELIVERED, Research, allowed, reset_workers
 from daedalus.research.sources import public_text
 
 
@@ -261,7 +261,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 if action == "resume":
                     # The answer is already written and checked. Only the hand-off failed, so skip
                     # the critic, verification and writer and deliver it again.
-                    redeliver = run.reason == "delivery_failed" and bool(run.synthesis)
+                    redeliver = run.reason in UNDELIVERED and bool(run.synthesis)
                     run.delivered = False
                     if redeliver:
                         # Only drive() sets the outcome, and a re-delivery skips it: setting

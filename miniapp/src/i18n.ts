@@ -6064,6 +6064,7 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "research.diminishing_returns": { en: "No new evidence", ru: "Нет новых доказательств" },
   "research.verification_incomplete": { en: "Incomplete verification", ru: "Проверка неполна" },
   "research.unknown_price": { en: "Unknown model price", ru: "Цена модели неизвестна" },
+  "research.leader_unknown_price": { en: "Findings saved, not passed to the chat: its model has no known price under the spending limit", ru: "Результаты сохранены, но не переданы в чат: цена его модели неизвестна, а расходы ограничены" },
   "research.error": { en: "Research interrupted", ru: "Исследование прервано" },
   "research.invalid_answer": { en: "Could not read the model’s response after three attempts.", ru: "Не удалось разобрать ответ модели за три попытки." },
   "research.planner_failed": { en: "Planning failed", ru: "Ошибка планирования" },

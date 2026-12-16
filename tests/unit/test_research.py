@@ -30,6 +30,7 @@ from daedalus.research.models import (
     Source,
     Spend,
     Stop,
+    Usage,
 )
 from daedalus.research.service import Research, answer_spend, leader_context, link_key
 from daedalus.research.sources import Reader, canonical, differences, document, listing, public_text
@@ -417,6 +418,70 @@ async def test_unpriced_researcher_usage_stops_a_dollar_limited_run(tmp_path, mo
     manager.stop_task.assert_awaited_once_with("child", "server")
 
 
+
+
+def test_unpriced_usage_is_over_a_dollar_limit_only():
+    used = Usage(children=Spend(unpriced=1))
+    assert used.over(Limits(usd=1)) == "unknown_price"
+    assert used.over(Limits(tokens=10**6)) == ""
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_researcher_finishing_between_spend_polls_is_still_checked(tmp_path, monkeypatch, recovered):
+    from daedalus.research.workspace import investigate
+
+    run = ResearchRun(session="leader", topic="Topic", preset=DEFAULT_PRESET, limits=Limits(usd=1))
+    run.add("Question", [])
+    task = run.tasks[0]
+    task.child, task.attempt = "child", int(recovered)
+    busy = SimpleNamespace(metadata={"subagent_of": "leader", "research_run": run.id}, workspace=tmp_path, services=None,
+                           running=not recovered, pending=False, task=None, run_id="turn", last_error_kind="")
+    idle = SimpleNamespace(**(vars(busy) | dict(running=False)))
+    states = iter([busy, busy])
+    manager = SimpleNamespace(get_state=AsyncMock(side_effect=lambda _: next(states, idle)), queued_input=AsyncMock(return_value=False),
+                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={}, unfinished_jobs=lambda _: False,
+                              ended_asking=lambda *_: False, runs=SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status="completed"))),
+                              submit=AsyncMock())
+    agents = SimpleNamespace(allowance=AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True)),
+                             answer=AsyncMock(return_value="Report"))
+    app = SimpleNamespace(manager=manager, extensions={"subagents": agents})
+    polls = []
+
+    async def spend(app, run):
+        # The researcher's unpriced calls reach the ledger only after the last regular poll.
+        polls.append(1)
+        run.used.children.unpriced = int(len(polls) > 1 or recovered)
+
+    monkeypatch.setattr("daedalus.research.workspace.children_spend", spend)
+    monkeypatch.setattr("daedalus.research.workspace.SPEND_POLL_SECONDS", 3600)
+    with pytest.raises(Stop, match="unknown_price"):
+        await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5)
+    # A recovered turn that already answered is not run again just to be checked.
+    manager.submit.assert_not_awaited()
+
+
+async def test_unpriced_leader_never_receives_a_dollar_limited_result(research, monkeypatch):
+    client, service, corpus = research
+    monkeypatch.setattr("daedalus.research.engine.price_of", lambda *_: ("metered", 1.0, ""))
+    monkeypatch.setattr("daedalus.research.service.price_of",
+                        lambda config, providers, preset: ("metered", None if preset == "switched" else 1.0, ""))
+    manager = service.app.manager
+    # The operator switched the chat to an unpriced model after the research started.
+    monkeypatch.setattr(manager, "session_preset_id", lambda _: "switched")
+    run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(usd=1), stage="delivering",
+                      status="completed", synthesis="Measured change [C1].")
+    await service.save(run)
+    service.launch(run)
+    final = await finished(service)
+    manager.submit.assert_not_awaited()
+    assert (final.status, final.reason, final.stage, final.delivered) == ("partial", "leader_unknown_price", "finished", False)
+    assert final.synthesis == "Measured change [C1]."
+    # Back on a priced model, resuming only hands the saved result over, with its real outcome.
+    monkeypatch.setattr(manager, "session_preset_id", lambda _: DEFAULT_PRESET)
+    await command(client, "resume", run.id)
+    final = await finished(service)
+    manager.submit.assert_awaited_once()
+    assert final.delivered and (final.status, final.reason) == ("completed", "") and corpus.roles == []
 async def test_rejected_draft_cannot_be_published_as_complete(research, monkeypatch):
     client, service, corpus = research
     original = corpus.call
@@ -1704,16 +1769,23 @@ async def test_capture_answer_does_not_block_control_after_resume(research):
     async with asyncio.timeout(1):
         await service.capture_answer("example", "turn", "completed")
         assert not job.done() and not service.lock.locked() and seen == [False]
-        assert (await service.app.db.kv_get("answer:" + run.id))["answer"].startswith("Twelve")
+        assert (await service.app.db.kv_get(f"answer:{run.id}:turn"))["answer"].startswith("Twelve")
+        # A second answering turn while the job still owns the run is parked beside the first,
+        # not over it: both turns were paid for.
+        await ledger(service.app.db, "example", 100, 10, run_id="turn")
+        await ledger(service.app.db, "example", 200, 20, run_id="later")
+        await service.capture_answer("example", "turn", "completed")
+        await service.capture_answer("example", "later", "completed")
         assert (await client.post(PATH, json=dict(action="pause", id=run.id))).status_code == 200
     paused = (await service.runs("example"))[0]
     assert paused.status == "paused" and paused.answer.startswith("Twelve") and paused.unverified_links == []
-    assert await service.app.db.kv_get("answer:" + run.id) is None
+    assert set(paused.used.leader_turns) == {"turn", "later"} and paused.used.leader.tokens == 330
+    assert await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'") == []
     corpus.hold.set()
     await command(client, "resume", run.id)
     final = await finished(service)
     # The parked answer was taken once; the resumed run's own delivery replaces it later.
-    assert final.answer.startswith("Twelve") and await service.app.db.kv_get("answer:" + run.id) is None
+    assert final.answer.startswith("Twelve") and await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'") == []
 
 
 async def test_parked_answer_is_adopted_when_the_resumed_job_ends(research):
@@ -1727,7 +1799,7 @@ async def test_parked_answer_is_adopted_when_the_resumed_job_ends(research):
     corpus.hold.set()
     final = await finished(service)
     assert final.answer == "Parked" and final.delivered
-    assert await service.app.db.kv_get("answer:" + run.id) is None
+    assert await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'") == []
 
 
 async def test_capture_answer_flags_unverified_links(research):
@@ -1743,7 +1815,7 @@ async def test_capture_answer_flags_unverified_links(research):
     assert saved.unverified_links == ["https://lead.example/post", "https://other.example/a_(b)"]
     latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
     assert latest["unverified_links"] == saved.unverified_links
-    assert await service.app.db.kv_get("answer:" + run.id) is None
+    assert await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'") == []
 
 
 async def test_leader_context_separates_leads_from_claims(research):
@@ -1870,7 +1942,7 @@ async def test_pause_that_meets_a_finished_research_completes_its_delivery(resea
     run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(), stage="collecting",
                       synthesis="Measured change [C1].")
     await service.save(run)
-    await service.app.db.kv_set("answer:" + run.id, dict(answer="Parked", unverified_links=[], leader=Spend().model_dump(), turn="t"))
+    await service.app.db.kv_set(f"answer:{run.id}:t", dict(answer="Parked", unverified_links=[], leader=Spend().model_dump(), turn="t"))
     entered = asyncio.Event()
 
     async def researching():
@@ -1889,15 +1961,15 @@ async def test_pause_that_meets_a_finished_research_completes_its_delivery(resea
     assert response.status_code == 409 and "already finished" in response.text
     final = await finished(service)
     assert final.delivered and final.stage == "finished" and final.status == "completed"
-    assert final.answer == "Parked" and await service.app.db.kv_get("answer:" + run.id) is None
+    assert final.answer == "Parked" and await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'") == []
 
 
 async def test_start_adopts_an_answer_parked_before_a_crash(research):
     client, service, corpus = research
     run = await delivered_run(service)
     reply = dict(answer="Kept", unverified_links=[], leader=Spend(calls=1, tokens=10).model_dump(), turn="t")
-    await service.app.db.kv_set("answer:" + run.id, reply)
-    await service.app.db.kv_set("answer:" + "0" * 32, reply)
+    await service.app.db.kv_set(f"answer:{run.id}:t", reply)
+    await service.app.db.kv_set("answer:" + "0" * 32 + ":t", reply)
     await service.close()
     await service.start()
     saved = (await service.runs("example"))[0]
@@ -1941,10 +2013,30 @@ async def test_finish_withholds_a_follow_up_that_has_not_started(research):
     assert any(action == "retired" and key == "Q2" for _, action, key in run.events)
 
 
+async def test_resumed_finish_keeps_a_saved_unstarted_follow_up_as_a_gap(research, monkeypatch):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, workspace=True, limits=Limits(), finishing=True)
+    for question in ("Original", "Queued follow-up"):
+        run.add(question, [])
+    run.tasks[0].status, run.tasks[0].report = "done", "Report"
+    queued = run.tasks[1]
+    queued.depends, queued.gap = ["Q1"], "Missing benchmark"
+    run.events = [(0, "started", "Q1"), (10, "reviewing", "")]
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    pipeline = AsyncMock(return_value="")
+    monkeypatch.setattr(engine, "pipeline", pipeline)
+    await engine.collect()
+    # Resuming a paused wrap-up used to pop it, and its question vanished from the answer's gaps.
+    assert run.tasks[-1] is queued and queued.status == "retired"
+    assert "Queued follow-up" in run.unanswered()
+    pipeline.assert_not_awaited()
+
+
 @pytest.mark.parametrize("url", [
     "https://openalex.org/keywords/godot-engine", "https://scholar.google.com/scholar?q=godot",
     "https://pubmed.ncbi.nlm.nih.gov/?term=godot", "https://github.com/search?q=godot", "https://github.com/topics/godot",
     "https://arxiv.org/list/cs.AI/recent", "https://arxiv.org/a/someone_1", "https://example.org/search?q=godot",
+    "https://example.org/docs/search?query=godot&page=2",
 ])
 def test_listing_refuses_catalogue_and_search_routes(url):
     assert listing(url)
@@ -1954,6 +2046,7 @@ def test_listing_refuses_catalogue_and_search_routes(url):
     "https://developers.google.com/search/docs/crawling", "https://developer.mozilla.org/en-US/docs/Web/API/URL/search",
     "https://github.com/owner/search", "https://learn.microsoft.com/en-us/azure/search/search-what-is-azure-search",
     "https://openalex.org/W2741809807", "https://example.org/search",
+    "https://github.com/owner/search?tab=readme-ov-file",
 ])
 def test_listing_accepts_documents_under_search_paths(url):
     assert not listing(url)

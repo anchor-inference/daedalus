@@ -76,6 +76,11 @@ class Usage(BaseModel):
 
     def over(self, limits: "Limits", usd: float = 0, tokens: int = 0) -> str:
         """The limit that ``usd`` and ``tokens`` more would cross, as the run's stop reason; "" when none."""
+        # An unpriced call adds nothing to the dollars compared, so under a dollar limit it is over
+        # by itself. Callers each checked it apart, and a researcher that finished between two of
+        # their checks spent without bound.
+        if limits.usd is not None and self.total_unpriced:
+            return "unknown_price"
         if limits.usd is not None and self.total_usd + usd > limits.usd:
             return "usd"
         if limits.tokens is not None and self.total_tokens + tokens > limits.tokens:

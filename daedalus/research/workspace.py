@@ -136,6 +136,11 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
     if not state or state.metadata.get("subagent_of") != run.session or state.metadata.get("research_run") != run.id:
         raise ValueError("Research session unavailable")
 
+    async def within_limits():
+        await children_spend(app, run)
+        if over := run.used.over(run.limits):
+            raise Stop(over)
+
     async def collect():
         urls = await asyncio.to_thread(source_urls, leader.workspace, run.id, task.id)
         if state.services:
@@ -156,6 +161,7 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                 if previous.status in ("completed", "partial") and not manager.ended_asking(cid, state.run_id):
                     reply = await agents.answer(cid)
                     if reply:
+                        await within_limits()
                         return reply
             task.attempt += 1
             run.record("started", task.id)
@@ -181,13 +187,7 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         while True:
             if loop.time() >= next_spend:
                 next_spend = loop.time() + SPEND_POLL_SECONDS
-                await children_spend(app, run)
-                if over := run.used.over(run.limits):
-                    raise Stop(over)
-                # Unpriced calls add nothing to the dollars the limit compares, so a researcher whose
-                # calls the ledger cannot price would spend without bound under a dollar limit.
-                if run.limits.usd is not None and run.used.children.unpriced:
-                    raise Stop("unknown_price")
+                await within_limits()
             state = await manager.get_state(cid)
             if not state:
                 raise ValueError("Missing researcher")
@@ -197,6 +197,9 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                 if not state.run_id or (await manager.runs.get(state.run_id, TENANT)).status not in ("completed", "partial"):
                     raise RuntimeError("Researcher interrupted")
                 await collect()
+                # The spend is polled every few seconds, and a researcher can cross a limit and
+                # finish between two polls: its answer was accepted without a look at what it cost.
+                await within_limits()
                 return await agents.answer(cid) or ""
             if state.running and target != run.limits.seconds:
                 previous_target = target

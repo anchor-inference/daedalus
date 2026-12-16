@@ -744,13 +744,22 @@ class Engine:
         # A saved review can contain a queued expansion. Never discard a started
         # child, a returned report or an initial assignment on recovery.
         if any(action == "reviewing" for _, action, _ in r.events):
-            while r.tasks:
-                last = r.tasks[-1]
-                if last.status != "pending" or last.child or last.attempt or last.report or last.rounds:
+            for last in reversed(list(r.tasks)):
+                if last.status not in ("pending", "retired") or last.child or last.attempt or last.report or last.rounds:
                     break
-                if last.gap and not r.finishing and self.timing(0)["can_expand"]:
+                if last.status == "retired":
+                    continue
+                if last.gap:
+                    if not r.finishing and self.timing(0)["can_expand"]:
+                        break
+                    # Retired, not removed: dropping it took the critic's question out of the
+                    # unanswered ones, so the answer never named it as an open gap.
+                    last.status = "retired"
+                    self.record("retired", last.id)
+                elif last is r.tasks[-1]:
+                    r.tasks.pop()
+                else:
                     break
-                r.tasks.pop()
             await self.retire()
         while True:
             reason = ""

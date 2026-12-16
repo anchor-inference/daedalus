@@ -68,6 +68,10 @@ def canonical(url: str) -> str:
 OPENALEX_WORK = re.compile(r"https?://(?:www\.|api\.)?openalex\.org/(?:works/)?(W\d+)/?", re.I)
 
 
+# Query parameters that carry the words of a search, not a page's tab or view.
+SEARCH_TERMS = {"q", "query", "search", "search_query", "keyword", "keywords", "term", "terms", "text", "s", "k", "kw"}
+
+
 def listing(url: str) -> bool:
     """Whether an address is a catalogue listing or search page rather than one document.
 
@@ -87,10 +91,12 @@ def listing(url: str) -> bool:
         return True
     if host == "arxiv.org" and segments[:1] in (["list"], ["a"], ["search"]):
         return True
-    # Elsewhere only a search route carrying its query is a listing. Refusing any path with a
+    # Elsewhere only a search route carrying a search term is a listing. Refusing any path with a
     # "search" segment rejected real documents: Google's Search Central guides under /search/docs,
     # MDN's page on URL.search, a repository named "search" and Azure AI Search's documentation.
-    return bool(segments) and segments[-1] in ("search", "keywords") and bool(u.query)
+    # Any query string was not enough either: a repository's /search?tab=readme-ov-file is its page.
+    terms = {name.lower() for name, _ in parse_qsl(u.query, keep_blank_values=True)}
+    return bool(segments) and segments[-1] in ("search", "keywords") and bool(terms & SEARCH_TERMS)
 
 
 def openalex_record(endpoint: str, record: dict) -> tuple[Source, str]:
