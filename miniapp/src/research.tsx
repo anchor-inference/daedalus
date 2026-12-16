@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { api, ApiError } from "./api";
 import { useEvent } from "./events";
 import { Icon } from "./icons";
@@ -171,7 +171,9 @@ export function useResearch(session: string, selected?: string) {
     reload: () => setRefresh(n => n + 1) };
 }
 
-export function Research({ state, onOpen }: { state: ReturnType<typeof useResearch>; onOpen: () => void }) {
+/** `topic` draws the question as the chat draws an operator's message; the card alone would show
+ *  pasted markdown as plain text and a long question at full height. */
+export function Research({ state, onOpen, topic }: { state: ReturnType<typeof useResearch>; onOpen: () => void; topic?: (text: string) => ReactNode }) {
   const { run, loadError, path, reload } = state;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -202,7 +204,7 @@ export function Research({ state, onOpen }: { state: ReturnType<typeof useResear
     {error && <p>{error}</p>}
   </div>;
   if (!run) return null;
-  const question = <div className="msg-wrap"><div className="msg user"><div className="msg-text">{run.topic}</div></div></div>;
+  const question = <div className="msg-wrap">{topic ? topic(run.topic) : <div className="msg user"><div className="msg-text">{run.topic}</div></div>}</div>;
   const unverified = !!run.unverified_links?.length && <Unverified links={run.unverified_links ?? []} />;
   if (run.delivered) return <>{question}{failure}{unverified}</>;
   const done = run.tasks.filter((item) => item.status === "done").length;

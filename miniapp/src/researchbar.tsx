@@ -17,6 +17,12 @@ const word = (key: string) => t(`research.${key}`);
 // The server's limit on the question; the planner turns it into short searches, so a dictated question fits.
 export const QUESTION_LIMIT = 8000;
 
+/** The chat's name for a first message: its first non-empty line, without heading or emphasis marks. */
+export function chatTitle(text: string) {
+  const line = text.split("\n").map((row) => row.replace(/^\s*(#{1,6}\s+|[-*>]\s+)/, "").replace(/[*_`]+/g, "").trim()).find(Boolean) ?? "";
+  return line.length <= 120 ? line : line.slice(0, 119).trimEnd() + "…";
+}
+
 export async function researchFiles(session: string, files: File[], progress: (n: number) => void) {
   if (files.length > 6 || files.reduce((total, file) => total + file.size, 0) > 24 * 1024 * 1024) {
     throw new Error(word("fileLimit"));

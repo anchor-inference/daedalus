@@ -2408,7 +2408,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                   handle={windowHandle}
                   render={(row) => {
                     if (row === cardIndex) return <Safe>
-                      <Research state={researchState} onOpen={() => panel.open("research")} />
+                      <Research state={researchState} onOpen={() => panel.open("research")}
+                        topic={(text) => <UserBubble><Md className="msg-text" text={text} cacheKey={`research:${researchState.run?.id}`} /></UserBubble>} />
                     </Safe>;
                     const i = cardIndex >= 0 && row > cardIndex ? row - 1 : row;
                     return <Safe>

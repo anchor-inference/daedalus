@@ -7,6 +7,7 @@ import { createRoot, Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang, t } from "./i18n";
 import { Research, ResearchPanel, type Run } from "./research";
+import { chatTitle } from "./researchbar";
 
 const calls = vi.hoisted(() => ({ monitor: undefined as unknown, fail: false }));
 vi.mock("./api", async (original) => {
@@ -57,6 +58,16 @@ describe("research views", () => {
     expect(host.querySelector("button[aria-expanded]")).toBeNull();
     // Wrapping up a waiting run is still offered: the host marks it and the engine honours the mark on start.
     expect(host.querySelector(`button[aria-label="${t("research.finish")}"]`)).not.toBeNull();
+  });
+
+  it("draws the question through the chat's own message renderer when it is given one", () => {
+    act(() => root.render(<Research state={card(run({ topic: "# Title\n\n**bold**" }))} onOpen={() => {}} topic={(text) => <b data-topic="">{text.length}</b>} />));
+    expect(host.querySelector("[data-topic]")?.textContent).toBe("17");
+  });
+
+  it("names the chat after the question's first line without its marks", () => {
+    expect(chatTitle("\n# Morphara · study A\n\n## Context\nlong")).toBe("Morphara · study A");
+    expect(chatTitle("**" + "x".repeat(200) + "**")).toHaveLength(120);
   });
 
   it("drops the refused draft once the stopped run works again, even when the next read fails", async () => {
