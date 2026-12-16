@@ -32,7 +32,7 @@ import { effortWord } from "./effortselect";
 import { SubscriptionAccount, accountName, statusOf, useSubscriptionAccounts } from "./accounts";
 import { navigate, pathFor } from "./router";
 import { allowedEfforts, inShare, roleLocked, visitPick } from "./visit";
-import { DIRECT_PROVIDERS, type NativeStatus, nativeLabel, nativePresets, nativeProviders, nativeVendorOf, nativeWarning, routeMark, useNativeStatus } from "./native";
+import { DIRECT_PROVIDERS, type NativeStatus, nativeEfforts, nativeLabel, nativePresets, nativeProviders, nativeVendorOf, nativeWarning, routeMark, useNativeStatus } from "./native";
 
 export type ModelChoice = { clear: true } | { preset: string } | { model: string };
 
@@ -484,7 +484,8 @@ function ModelPicker({ cat, failed, model, fallback, onPick, onStar, onClose, ef
   const visitPreset = inShare() ? visitPick()?.preset || currentEntry?.[0] : undefined;
   const visitEfforts = visitPreset ? allowedEfforts("main", visitPreset)?.map((id) => (id === "none" ? "off" : id)) ?? null : null;
   const plan = currentEntry ? cat?.efforts[currentEntry[0]] : undefined;
-  const efforts = onChooseEffort ? <EffortRow presetThinks={currentEntry ? currentEntry[1].thinking !== false : true} effort={effort} thinking={thinking} onChoose={onChooseEffort} account={account} only={visitEfforts} plan={plan} /> : null;
+  const ownEfforts = currentEntry ? nativeEfforts(currentEntry[0], cat?.native ?? null) : null;
+  const efforts = onChooseEffort ? <EffortRow presetThinks={currentEntry ? currentEntry[1].thinking !== false && ownEfforts?.length !== 0 : true} effort={effort} thinking={thinking} onChoose={onChooseEffort} account={account} only={visitEfforts ?? ownEfforts} plan={plan} /> : null;
   const settingsKey = MAC ? "⌘ ," : "Ctrl ,";
   return (
     <div ref={box} className="model-picker-body" onKeyDown={onKeyDown}>

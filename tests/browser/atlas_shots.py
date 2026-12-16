@@ -267,7 +267,7 @@ def stub_states() -> list[State]:
         ATLAS.helper_waiting = False
 
     def to_end(page: Page) -> None:
-        page.locator("[data-atlas-helpers]").wait_for(timeout=10000)
+        page.locator(".atlas-today .subagents-trigger").wait_for(timeout=10000)
         page.locator("[data-removal]").first.scroll_into_view_if_needed()
     empty_on, empty_off = flag("empty")
     arch_on, arch_off = mark(archived, archived=True)

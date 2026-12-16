@@ -18,7 +18,16 @@ from typing import Any
 
 import pytest
 
-from daedalus.native.acp import LOGIN_HINT, AcpAdapter, AcpError, choose_option, describe_tool, own_tool
+from daedalus.native.acp import (
+    LOGIN_HINT,
+    AcpAdapter,
+    AcpError,
+    choose_option,
+    describe_tool,
+    nearest_effort,
+    offered_models,
+    own_tool,
+)
 from daedalus.native.contract import (
     ApprovalAnswer,
     BlockStop,
@@ -481,3 +490,24 @@ def test_choose_option_maps_decisions_onto_the_agents_option_kinds() -> None:
     assert choose_option(options, "deny") == "r"
     assert choose_option(options, "cancel") is None
     assert choose_option([{"optionId": "a", "kind": "allow_once"}], "deny") is None
+
+
+def test_offered_models_are_the_bare_ids_with_the_levels_found_after_them() -> None:
+    # The shape agy 1.5 answers `session/new` with: levels baked into the flat list, bare ids in the option.
+    models = {"availableModels": [{"modelId": f"{base}-{level}"} for base, levels in (("gemini-4-neon", ("high", "xhigh", "medium", "low")), ("claude-opus-5-5", ("low", "medium", "high"))) for level in levels]
+              + [{"modelId": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"}]}
+    options = [{"id": "model", "category": "model", "type": "select", "options": [
+        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"}, {"value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+        {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"}]}]
+    assert offered_models(models, options) == [
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
+        {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)", "efforts": []},
+        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "efforts": ["low", "medium", "high"]},
+    ]
+
+
+def test_an_effort_agy_lacks_falls_to_the_closest_below() -> None:
+    assert nearest_effort("max", ["low", "medium", "high"]) == "high"
+    assert nearest_effort("xhigh", ["low", "medium", "high", "xhigh"]) == "xhigh"
+    assert nearest_effort("none", ["low", "medium", "high"]) == "low"
+    assert nearest_effort("high", []) is None

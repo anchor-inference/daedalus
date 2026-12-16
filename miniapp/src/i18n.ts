@@ -9818,7 +9818,6 @@ Object.assign(DICT, {
   "atlas.state.noCap": { en: "{spent}, no daily limit", ru: "{spent}, без дневного предела" },
   "atlas.state.next": { en: "Next run", ru: "Следующий проход" },
   "atlas.state.helpers": { en: "Helpers, 24 h", ru: "Помощники, 24 ч" },
-  "atlas.helpers.title": { en: "Helpers", ru: "Помощники" },
   "atlas.nudge.do": { en: "Do it", ru: "Сделать" },
   "atlas.nudge.later": { en: "Later", ru: "Позже" },
   "atlas.nudge.never": { en: "Never about this", ru: "Больше не про это" },

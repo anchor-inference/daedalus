@@ -607,6 +607,10 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 /* From 1280 the day takes 360 and the conversation keeps the rest; it is not held to a minimum that would push
    the day past the window's edge on a laptop with the sidebar open. */
 .screen.atlas-today.with-day { grid-template-columns: minmax(0, 1fr) 360px; }
+/* The chat's right panel (its helpers, details) and the day are both side columns; with both open the
+   conversation was squeezed to a third of the window. The panel was asked for, so the day steps aside. */
+.screen.atlas-today.with-day:has(.chat.with-panel) { grid-template-columns: minmax(0, 1fr); }
+.screen.atlas-today:has(.chat.with-panel) .atlas-today-day { display: none; }
 .atlas-today-talk { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .atlas-today-talk > .chat, .atlas-today-talk > div:last-child { flex: 1; min-height: 0; }
 .atlas-today-day { display: flex; flex-direction: column; gap: var(--space-5); min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-5) var(--space-8); border-left: 1px solid var(--line); background: var(--bg); }
@@ -862,20 +866,9 @@ a.atlas-compile-row:hover { background: var(--hover); color: var(--fg); }
 .atlas-srclist-pages { min-width: 0; color: var(--fg-2); font-size: var(--fs-12); }
 .atlas-srclist-state { flex: none; font-size: var(--fs-12); color: var(--fg-2); }
 .atlas-srclist-state.unread { color: var(--state-waiting); }
-/* The assistant's helpers under its conversation: ordinary subagent cards, with where each one works marked
-   plainly, since one on the operator's machine is a different thing to trust and to stop. */
-.atlas-helpers { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0; min-width: 0; }
+/* Where a helper works, marked plainly on its subagent card: one on the operator's machine is a different thing
+   to trust and to stop. */
 .subagent-place { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 2px 7px 2px 6px; border-radius: var(--radius-xs); font-size: var(--fs-12); font-weight: 500; white-space: nowrap; color: var(--fg-2); background: color-mix(in srgb, var(--fg-2) 12%, transparent); }
 .subagent-place[data-where="host"] { --tone: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
-/* The chips' tones were read on a light page at 4.3:1; here they lean towards the text colour until they read. */
-.atlas-helpers .subagent-chip, .atlas-helpers .subagent-place[data-where="host"] { color: color-mix(in srgb, var(--tone) 70%, var(--fg)); }
-/* The task's two lines unfold on a press, so on a phone they are a control and take a finger's height. */
-.atlas-helpers .subagent-brief { min-height: var(--row-h-touch); }
-/* On a phone the mark keeps only its icon: with the word too, the helper's name was cut to four letters. */
-@media (max-width: 480px) { .atlas-helpers .subagent-place-word { display: none; } .atlas-helpers .subagent-place { gap: 0; padding: 3px 5px; } }
-/* On a phone the head of a helper's card had room for "Папка Downlo…" beside its place, its state and its time: the
-   name takes the first line whole and the marks follow on the second, which costs a line and says what it is. */
-@media (max-width: 480px) {
-  .atlas-helpers .subagent-card-head { flex-wrap: wrap; row-gap: 2px; padding-block: var(--space-2); }
-  .atlas-helpers .subagent-card-head > .subagent-name { flex: 1 1 100%; }
-}
+/* The page's header holds the chat's helpers button; the slot itself takes no room when there is none. */
+.atlas-head-slot { display: contents; }

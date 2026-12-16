@@ -5,10 +5,14 @@
 
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { AsrStatus } from "./api";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { addQuoteReply, cleanQuote, type QuoteReply, removeQuoteReply, type SentReply, updateQuoteReply } from "./quotereply";
+import { useQuery } from "./store";
 import { Popover, Sheet, useLayer } from "./ui/dialogs";
+import { MicButton, VoiceBar, VoiceNoteFailed, useVoiceNote } from "./voicebar";
+import { landWords } from "./voicenote";
 import type { VirtualAnchor } from "./ui/primitives/responsive";
 
 /** The attribute an element carries when a selection inside it may be answered: the seq of the agent
@@ -127,7 +131,7 @@ export function pillPlace(range: Range, bounds: DOMRect, width: number, touch: b
  * The pill over a selection in an agent's answer, and the reply it opens. Mounted once per conversation;
  * it draws nothing until the operator selects words in an answer of that conversation.
  */
-export function SelectionReply({ sessionId, scroller, phone, onAskAside }: { sessionId: string; scroller: RefObject<HTMLElement | null>; phone: boolean; onAskAside?: (quote: string) => void }) {
+export function SelectionReply({ sessionId, scroller, phone, onAskAside, toast }: { sessionId: string; scroller: RefObject<HTMLElement | null>; phone: boolean; onAskAside?: (quote: string) => void; toast: (text: string) => void }) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [writing, setWriting] = useState(false);
   const [place, setPlace] = useState<Place | null>(null);
@@ -225,8 +229,8 @@ export function SelectionReply({ sessionId, scroller, phone, onAskAside }: { ses
 
   if (writing) {
     return phone
-      ? <ReplySheet quote={picked.quote} onAdd={add} onClose={close} />
-      : <ReplyPopover quote={picked.quote} range={picked.range} scroller={scroller} onAdd={add} onClose={close} />;
+      ? <ReplySheet quote={picked.quote} onAdd={add} onClose={close} sessionId={sessionId} toast={toast} />
+      : <ReplyPopover quote={picked.quote} range={picked.range} scroller={scroller} onAdd={add} onClose={close} sessionId={sessionId} toast={toast} />;
   }
   return createPortal(
     <div ref={pill} className="reply-pill" role="toolbar" aria-label={t("quote.toolbar")} data-below={place?.below ? "" : undefined}
@@ -248,7 +252,9 @@ function QuoteBar({ quote, lines }: { quote: string; lines?: 2 | 3 }) {
   return <div className={`reply-quote ${lines ? `clamp-${lines}` : ""}`}>{quote}</div>;
 }
 
-function ReplyField({ onAdd, onCancel }: { onAdd: (text: string) => void; onCancel: () => void }) {
+type Speech = { sessionId: string; toast: (text: string) => void };
+
+function ReplyField({ onAdd, onCancel, sessionId, toast }: { onAdd: (text: string) => void; onCancel: () => void } & Speech) {
   const [text, setText] = useState("");
   const ready = text.trim() !== "";
   const input = useRef<HTMLInputElement>(null);
@@ -258,13 +264,36 @@ function ReplyField({ onAdd, onCancel }: { onAdd: (text: string) => void; onCanc
     const frame = requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, []);
+  // The reply spoken, as the composer's note is: the words land after what is typed, and when the
+  // recogniser is set to send at once, or ↑ ended the recording, the reply is added with them.
+  const { data: asr } = useQuery<AsrStatus>("/api/asr", { staleMs: 60000 });
+  const note = useVoiceNote({
+    sessionId,
+    // Kept apart from the composer's note of the same session, so a failed one turns up only here.
+    keep: `reply:${sessionId}`,
+    asr,
+    onWords: (words, goesOut) => {
+      const landed = landWords(text, words, goesOut).text;
+      if (goesOut && landed.trim()) { onAdd(landed); return; }
+      setText(landed);
+      window.setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
+    },
+    toast,
+  });
+  const voicing = note.state.phase === "recording" || note.state.phase === "transcribing";
   return (
-    <form className="reply-form" onSubmit={(event) => { event.preventDefault(); if (ready) onAdd(text); }}>
-      <input ref={input} className="reply-input" value={text} placeholder={t("quote.placeholder")} aria-label={t("quote.placeholder")} maxLength={4000}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); } }} />
-      <button type="submit" className="roundbtn primary reply-add" disabled={!ready} aria-label={t("quote.add")} title={t("quote.add")}><Icon name="up" size={16} /></button>
-    </form>
+    <>
+      <VoiceNoteFailed note={note} />
+      {voicing ? <VoiceBar note={note} /> : (
+        <form className="reply-form" onSubmit={(event) => { event.preventDefault(); if (ready) onAdd(text); }}>
+          <input ref={input} className="reply-input" value={text} placeholder={t("quote.placeholder")} aria-label={t("quote.placeholder")} maxLength={4000}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); } }} />
+          {asr?.configured && <MicButton note={note} />}
+          <button type="submit" className="roundbtn primary reply-add" disabled={!ready} aria-label={t("quote.add")} title={t("quote.add")}><Icon name="up" size={16} /></button>
+        </form>
+      )}
+    </>
   );
 }
 
@@ -277,22 +306,22 @@ const REPLY_W = 360;
  * the conversation scrolls, and closes it on a press elsewhere or Escape; this box once measured the
  * selection itself on every scroll and listened for presses outside on its own.
  */
-function ReplyPopover({ quote, range, scroller, onAdd, onClose }: { quote: string; range: Range; scroller: RefObject<HTMLElement | null>; onAdd: (text: string) => void; onClose: () => void }) {
+function ReplyPopover({ quote, range, scroller, onAdd, onClose, ...speech }: { quote: string; range: Range; scroller: RefObject<HTMLElement | null>; onAdd: (text: string) => void; onClose: () => void } & Speech) {
   const anchor = useMemo<VirtualAnchor>(() => ({ getBoundingClientRect: () => range.getBoundingClientRect(), contextElement: scroller.current ?? undefined }), [range, scroller]);
   return (
     <Popover anchor={anchor} onClose={onClose} label={t("quote.sheet")} side="top" align="center" width={REPLY_W} className="reply-popover">
       <QuoteBar quote={quote} lines={2} />
-      <ReplyField onAdd={onAdd} onCancel={onClose} />
+      <ReplyField onAdd={onAdd} onCancel={onClose} {...speech} />
     </Popover>
   );
 }
 
 /** The phone's reply: the same quote and field, in a sheet from the bottom, over the keyboard. */
-function ReplySheet({ quote, onAdd, onClose }: { quote: string; onAdd: (text: string) => void; onClose: () => void }) {
+function ReplySheet({ quote, onAdd, onClose, ...speech }: { quote: string; onAdd: (text: string) => void; onClose: () => void } & Speech) {
   return (
     <Sheet title={t("quote.sheet")} onClose={onClose} className="ph-sheet reply-sheet">
       <QuoteBar quote={quote} lines={3} />
-      <ReplyField onAdd={onAdd} onCancel={onClose} />
+      <ReplyField onAdd={onAdd} onCancel={onClose} {...speech} />
     </Sheet>
   );
 }

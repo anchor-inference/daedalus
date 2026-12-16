@@ -22,7 +22,6 @@ import type { SessionDetail, Settings } from "../api";
 import { Icon } from "../icons";
 import { AlphaTag } from "../alphatag";
 import { byId, invalidateAll, postDrop, resolveWikilinks, useAtlasStatus, useLinks } from "./api";
-import { Helpers } from "./Helpers";
 import { Removals } from "./RemovalCard";
 import { PreviewCard, usePreview } from "./WikiView";
 import type { AssistantView, Brief, BriefItem, JournalEntry, Nudge, NudgeResult, Today, WeekReview } from "./types";
@@ -412,6 +411,8 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   const today = dayQuery.data;
   const status = useAtlasStatus().data;
   const [opening, setOpening] = useState<string | null>(null);
+  // The chat puts its helpers' button here, beside the model, and the helpers open in the right panel.
+  const [headSlot, setHeadSlot] = useState<HTMLSpanElement | null>(null);
   const { index } = useLinks();
   const [at, over, out, keys] = usePreview();
   const wide = useMedia("(min-width: 1280px)");
@@ -465,7 +466,7 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
   const day = new Date().toLocaleDateString(lang() === "ru" ? "ru-RU" : "en-GB", { weekday: "long", day: "numeric", month: "long" });
   const header = (
     <PageHeader title={<>{t("atlas.view.chat")} <AlphaTag /></>} subtitle={phone ? undefined : day}
-      actions={<>{!phone && <ModelChip view={view} />}{phone
+      actions={<><span className="atlas-head-slot" ref={setHeadSlot} />{!phone && <ModelChip view={view} />}{phone
         ? <button type="button" className="iconbtn" onClick={() => void fresh()} data-action="chat-new" aria-label={t("atlas.chat.new")} title={t("atlas.chat.new")}><Icon name="compose" /></button>
         : <Button size="sm" icon="plus" onClick={() => void fresh()} data-action="chat-new">{t("atlas.chat.new")}</Button>}</>} />
   );
@@ -493,11 +494,11 @@ export function TodayScreen({ query, toast }: { query: URLSearchParams; toast: (
           {!sessionId ? <div className="empty">{t("common.loading")}</div> : (
             <Suspense fallback={<div className="empty">{t("common.loading")}</div>}>
               {/* Under the conversation, what waits for his press comes first: a removal decides nothing until he
-                  chooses, a helper may be stopped on an approval, and the offers are only suggestions. They were in
-                  the opposite order, and on a busy day the removal card sat below two helpers and the offers. */}
-              <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("chat"))} toast={toast} embedded headless
+                  chooses, and the offers are only suggestions. The helpers are not here: as full cards they took the
+                  screen above the composer, so they live in the right panel's Subagents tab like any chat's. */}
+              <SessionScreen key={sessionId} id={sessionId} onBack={() => navigate(atlasPath("chat"))} toast={toast} embedded headless headSlot={headSlot}
                 banner={showDay && !wide ? <DayCard today={today!} view={view} sessionId={sessionId} toast={toast} /> : !wide ? dayNote : undefined}
-                flow={<><Removals sessionId={sessionId} toast={toast} phone={phone} /><Helpers sessionId={sessionId} toast={toast} /><Offers sessionId={sessionId} toast={toast} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
+                flow={<><Removals sessionId={sessionId} toast={toast} phone={phone} /><Offers sessionId={sessionId} toast={toast} /></>} placeholder={t("atlas.today.composer")} composerSave={save}
                 emptyState={<Starters sessionId={sessionId} first={first} toast={toast} />} />
             </Suspense>
           )}

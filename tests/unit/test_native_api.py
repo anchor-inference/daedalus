@@ -130,10 +130,11 @@ async def test_the_status_is_what_the_clients_say_of_themselves_and_reads_no_log
             # The operator's presets until a client has run and reported its own list, the seed where there are none.
             assert [m["id"] for m in vendors["claude"]["models"]] == ["model-a", "model-b"] and "high" in vendors["claude"]["models"][0]["efforts"]
             # Never the ids ``agy models`` prints: a session is offered other ones, without the level.
-            assert [m["id"] for m in vendors["agy"]["models"]] == ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"] and vendors["agy"]["models"][0]["efforts"] == []
-            manager.native.models["agy"] = [{"id": "model-one", "label": "Model One"}]
+            assert [m["id"] for m in vendors["agy"]["models"]][:3] == ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"] and vendors["agy"]["models"][0]["efforts"] == ["low", "medium", "high"]
+            # A client's own empty list of efforts is kept: the model takes none, not the vendor's guess.
+            manager.native.models["agy"] = [{"id": "model-one", "label": "Model One", "efforts": []}, {"id": "model-two", "label": "Model Two", "efforts": ["low", "high"]}]
             again = (await client.get("/api/native/status", headers=OPERATOR)).json()["vendors"]
-            assert again["agy"]["models"] == [{"id": "model-one", "label": "Model One", "efforts": []}]
+            assert again["agy"]["models"] == [{"id": "model-one", "label": "Model One", "efforts": []}, {"id": "model-two", "label": "Model Two", "efforts": ["low", "high"]}]
             assert vendors["claude"]["mode"] == "native" and vendors["claude"]["direct_allowed"] is True
             assert vendors["agy"]["mode"] == "native" and vendors["agy"]["direct_allowed"] is False
             # The account the client named in its answer goes no further than the one field read from it.

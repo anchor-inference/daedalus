@@ -180,8 +180,10 @@ export function activityLine(activity: SubagentView["activity"]): { what: string
 
 const PHASE_WORD: Record<SubagentPhase, string> = { working: "subagents.phase.working", question: "subagents.phase.question", parked: "subagents.phase.parked", failed: "subagents.phase.failed", stopped: "subagents.phase.stopped", done: "subagents.phase.done", standby: "subagents.waits" };
 
-export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, toast, asks, onAsks }: {
+export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, toast, asks, onAsks, place = false }: {
   leaderId: string;
+  /** Mark on each card where it works: Atlas's helpers, see the card's own prop. */
+  place?: boolean;
   /** How many requests each helper has waiting on the operator, by session; its card says so. */
   asks?: Readonly<Record<string, number>>;
   /** Opens the list of what waits for approval, where the helper's request is answered. */
@@ -311,7 +313,7 @@ export function SubagentsTab({ leaderId, selected, onSelect, onOpenFull, chat, t
   const groups = subagentGroups(children);
   const summary = subagentSummary(children);
   const now = Date.now();
-  const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} asks={asks?.[child.session_id] ?? 0} onAsks={onAsks} />;
+  const card = (child: SubagentView) => <SubagentCard key={child.session_id} child={child} now={now} onOpen={() => onSelect(child.session_id)} onOpenFull={() => onOpenFull(child.session_id)} onStop={() => void stopOne(child.session_id)} asks={asks?.[child.session_id] ?? 0} onAsks={onAsks} place={place} />;
   return (
     <div className="subagents">
       <div className="subagents-summary" data-subagents-summary>

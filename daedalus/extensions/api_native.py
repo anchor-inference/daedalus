@@ -48,8 +48,9 @@ INSTALL_HINTS = {
     "codex": "install the Codex CLI, then: codex login",
     "agy": "install the Antigravity CLI, then run agy once and sign in",
 }
-EFFORTS: dict[str, list[str]] = {"claude": ["low", "medium", "high", "xhigh", "max"], "codex": ["low", "medium", "high", "xhigh"], "agy": []}
-"""The efforts each client takes beside a model. Antigravity has none: its model ids carry the effort."""
+EFFORTS: dict[str, list[str]] = {"claude": ["low", "medium", "high", "xhigh", "max"], "codex": ["low", "medium", "high", "xhigh"], "agy": ["low", "medium", "high"]}
+"""The efforts each client takes beside a model, until a client has run once and said per model. Antigravity's
+are its "Thinking Level" option, low to high on every model it has that thinks (Gemini adds xhigh)."""
 DIRECT_VENDORS = ("claude", "codex")
 """The vendors that have a direct route through the key proxy at all. Antigravity never did."""
 
@@ -154,7 +155,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any], *, probe:
         run, else the presets the operator has for it, else the seed."""
         reported = runs().models.get(vendor) or []
         if reported:
-            return [{"id": m["id"], "label": m["label"], "efforts": m.get("efforts") or EFFORTS[vendor]} for m in reported]
+            # An empty list from the client is its word that the model has no effort (agy's orchestrators),
+            # not a gap to fill with the vendor's guess.
+            return [{"id": m["id"], "label": m["label"], "efforts": list(m["efforts"]) if "efforts" in m else EFFORTS[vendor]} for m in reported]
         provider_id = next(pid for pid, v in NATIVE_PROVIDERS.items() if v == vendor)
         configured = [{"id": p.model, "label": p.label or p.model, "efforts": EFFORTS[vendor]} for p in app.config.presets.values() if p.provider == provider_id and p.model]
         return configured or [{"id": model, "label": label, "efforts": EFFORTS[vendor]} for model, label, _window in NATIVE_MODEL_SEEDS[vendor]]

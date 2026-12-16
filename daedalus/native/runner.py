@@ -729,13 +729,8 @@ class NativeRuns:
         return blocks
 
     def _note_models(self, vendor: str, adapter: NativeAdapter) -> None:
-        """Keep the model list an adapter offers, when it has one to offer (an optional ``models``)."""
-        reported = getattr(adapter, "models", None)
-        listed = reported.get("availableModels") if isinstance(reported, dict) else reported
-        models: list[dict[str, Any]] = []
-        for item in listed or ():
-            if isinstance(item, dict) and (model_id := item.get("id") or item.get("modelId")):
-                models.append({"id": str(model_id), "label": str(item.get("label") or item.get("name") or model_id), "efforts": [str(e) for e in item.get("efforts") or ()]})
+        """Keep the models an adapter offers, with their efforts, when it has a list (an optional ``offered``)."""
+        models = [dict(item) for item in getattr(adapter, "offered", None) or () if isinstance(item, dict) and item.get("id")]
         if models:
             self.models[vendor] = models
 

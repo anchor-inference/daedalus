@@ -111,6 +111,16 @@ export function nativePresets(status: NativeStatus | null): Record<string, Prese
   return out;
 }
 
+/** The efforts a native model takes, as its client reported them, or null for any other preset. The
+ *  picker offered every level on every model, and agy's Claude stops at high while its orchestrators
+ *  take none. */
+export function nativeEfforts(presetId: string, status: NativeStatus | null): string[] | null {
+  const vendor = nativeVendorOf(presetId);
+  if (!vendor) return null;
+  const model = presetId.slice(presetId.indexOf(".") + 1);
+  return status?.vendors[vendor]?.models?.find((m) => m.id === model)?.efforts ?? null;
+}
+
 /** A native preset's own name, for a chat whose model the host reports by its id: the chip read
  *  "native-claude.opus" where every other chat reads a model's name. Anything else comes back as it is. */
 export function nativeLabel(model: string, status: NativeStatus | null): string {

@@ -178,6 +178,49 @@ def _options(option: dict[str, Any]) -> list[dict[str, Any]]:
     return values
 
 
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def offered_models(models: dict[str, Any], config_options: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The models a picker offers, each with the efforts it takes, from what `session/new` answered.
+
+    agy lists `availableModels` with the level baked into the id (`claude-opus-5-5-high`) and, beside
+    it, a `model` config option holding the bare ids a session is switched with. The flat list used to be
+    shown as it was: twenty near-duplicates, none of which `set_config_option` would take, and none with
+    an effort to choose. The bare ids are the models; the suffixes found after them are their efforts."""
+    model_option = next((option for option in config_options if option.get("category") == "model" or option.get("id") == "model"), None)
+    flat = [item for item in models.get("availableModels") or () if isinstance(item, dict) and item.get("modelId")]
+    if model_option is None:
+        return [{"id": str(item["modelId"]), "label": str(item.get("name") or item["modelId"]), "efforts": []} for item in flat]
+    offered: list[dict[str, Any]] = []
+    for value in _options(model_option):
+        base = str(value.get("value") or "")
+        if not base:
+            continue
+        levels = {str(item["modelId"])[len(base) + 1:] for item in flat if str(item["modelId"]).startswith(base + "-")}
+        offered.append({"id": base, "label": str(value.get("name") or base), "efforts": [level for level in EFFORT_ORDER if level in levels]})
+    return offered
+
+
+def nearest_effort(effort: str, values: Sequence[str]) -> str | None:
+    """The level agy takes for `effort`: itself, its alias, else the closest below it, else the lowest.
+
+    Claude through agy stops at `high`; a chat set to `xhigh` was refused outright and ran on whatever
+    agy had last, so the operator's choice silently did nothing."""
+    if not values:
+        return None
+    if effort in values:
+        return effort
+    alias = next((alias for alias in EFFORT_ALIASES.get(effort, ()) if alias in values), None)
+    if alias is not None:
+        return alias
+    if effort not in EFFORT_ORDER:
+        return None
+    ranked = [value for value in values if value in EFFORT_ORDER]
+    below = [value for value in ranked if EFFORT_ORDER.index(value) <= EFFORT_ORDER.index(effort)]
+    return max(below, key=EFFORT_ORDER.index) if below else min(ranked, key=EFFORT_ORDER.index, default=None)
+
+
 def choose_option(options: Sequence[dict[str, Any]], decision: str) -> str | None:
     """The `optionId` that carries the operator's decision, or None to answer `cancelled`.
 
@@ -427,6 +470,11 @@ class AcpAdapter:
         if isinstance(result.get("configOptions"), list):
             self.config_options = [option for option in result["configOptions"] if isinstance(option, dict)]
 
+    @property
+    def offered(self) -> list[dict[str, Any]]:
+        """The models and efforts a picker offers for this client; see `offered_models`."""
+        return offered_models(self.models, self.config_options)
+
     def _option(self, category: str) -> dict[str, Any] | None:
         matches = [option for option in self.config_options if option.get("category") == category]
         if category == "model" and not matches:
@@ -459,7 +507,7 @@ class AcpAdapter:
             if option is None:
                 return  # agy offers no effort for this model; there is nothing to set
             values = [str(item.get("value")) for item in _options(option)]
-            value = effort if effort in values else next((alias for alias in EFFORT_ALIASES.get(effort, ()) if alias in values), None)
+            value = nearest_effort(effort, values)
             if value is None:
                 raise AcpError(f"agy does not offer the effort {effort}; it offers {', '.join(values) or 'none'}")
             if option.get("currentValue") != value:

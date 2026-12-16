@@ -1,6 +1,7 @@
 import { useContextActions } from "../ui/context-menu";
 import { Component, Fragment, Suspense, createContext, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactElement, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { api, ApiError, AsrStatus, ModelFallback, ProviderUsage, type TurnAccount, Schedule, SessionCheckpoints, SlashCommand, SkillEntry, MessageView, RunOutcome, type RunSpeed, SessionDetail, Compacting, type SessionFolder, type SessionGoal, type Question, type SessionTranslation, type MessageTranslation, type TranslatingMessage } from "../api";
 import { Chevron, Dot, Status, copyText, fmtInt, fmtUsd, statusWord, timeAgo } from "../ui/components";
 import { MenuItem, OverflowMenu, Sheet, confirmDialog, toast as actionToast } from "../ui/dialogs";
@@ -230,6 +231,10 @@ export type SessionScreenProps = {
   /** Drawn inside a page that has its own header (Atlas's Today): no chat header, the page's names the place,
    *  while the composer and its tools stay whole. */
   headless?: boolean;
+  /** Where a headless chat puts its helpers' button: the hosting page's own header. Atlas drew every helper as a
+   *  full card under the conversation, three of them filled the screen above the composer; the button opens the
+   *  same Subagents tab of the right panel every other chat has. */
+  headSlot?: HTMLElement | null;
   /** A second action of the composer beside the send (Atlas's Save, which keeps the draft as a drop rather
    *  than asking); absent everywhere else. */
   composerSave?: ComposerSave;
@@ -238,7 +243,7 @@ export type SessionScreenProps = {
   draft?: { text: string; n: number };
 };
 
-export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, composerSave, draft }: SessionScreenProps) {
+export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false, onSplit, focus, banner, flow, placeholder, main = false, leaveForOrchestration = false, embedded = false, bare = false, visit = false, headActions, emptyState, headless = false, headSlot = null, composerSave, draft }: SessionScreenProps) {
   // Each pane says which session it shows, so a split view reports both and the voice screen's
   // embedded session reports itself, without anybody reading the address.
   usePresenceScope({ session: id || undefined });
@@ -2468,7 +2473,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
               then ask for target approval when those initial values arrived. */}
           {/* Words selected in one of the agent's answers can be replied to from a pill over them: the
               reply waits in this composer as a card, and the side question can take the passage instead. */}
-          {detail?.id === id && <SelectionReply sessionId={id} scroller={scroller} phone={phone}
+          {detail?.id === id && <SelectionReply sessionId={id} scroller={scroller} phone={phone} toast={toast}
             onAskAside={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined
               : (quote) => openBtw("", `${quote.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n")}\n\n`)} />}
           {detail?.id === id && <Composer
@@ -2537,6 +2542,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           {!phone && !bare && !noTerminals && <TerminalDock dock={terminalDock} workspace={detail?.workspace} fileOpener={openTerminalFile} />}
         </div>
       </div>
+      {headless && headSlot && detail && (detail.subagents?.length ?? 0) > 0 && createPortal(
+        <SubagentsButton detail={detail} on={panel.state.tab === "subagents"} onToggle={() => (panel.state.tab === "subagents" ? panel.close() : panel.openSubagent(null))} />,
+        headSlot,
+      )}
       {detail && placePanel(split, (
         <Panel
           state={panel.state}
@@ -2593,6 +2602,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             agents: <AgentsTab sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} loaded={talksLoaded} toast={toast} />,
             subagents: <SubagentsTab
               leaderId={id}
+              place={headless}
               selected={panel.state.sub}
               onSelect={panel.openSubagent}
               onOpenFull={(child) => navigate(sessionPath(child))}

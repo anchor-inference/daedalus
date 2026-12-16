@@ -55,7 +55,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     expect(approval).not_to_contain_text("start a helper on your machine")
     shot(page, "helpers-host-card-phone")
     approval.locator("[data-action='allow']").click()
-    card = page.locator(".atlas-helpers [data-subagent]").first
+    page.locator(".atlas-today .subagents-trigger").click()
+    card = page.locator(".subagent-card[data-subagent]").first
     expect(card).to_be_visible(timeout=40000)
     expect(card.locator(".subagent-place[data-where='host']")).to_have_text(word("Your machine", "Ваша машина"))
     expect(card).to_contain_text("MARK-helper")
@@ -97,7 +98,8 @@ def run(host: Host, browser: Browser, word: Callable[[str, str], str]) -> None:
     desk = browser.new_context(**DESKTOP)
     page = desk.new_page()
     open_app(page, host, "/atlas")
-    expect(page.locator(".atlas-helpers [data-subagent]").first).to_be_visible(timeout=20000)
+    page.locator(".atlas-today .subagents-trigger").click()
+    expect(page.locator(".subagent-card[data-subagent]").first).to_be_visible(timeout=20000)
     shot(page, "helpers-desktop")
     open_app(page, host, "/atlas/settings")
     group = page.locator("[data-setting='atlas.helpers']").first

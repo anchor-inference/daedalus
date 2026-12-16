@@ -3259,7 +3259,8 @@ NATIVE_MODEL_SEEDS: dict[str, tuple[tuple[str, str, int], ...]] = {
     # The ids the client offers a session, which are not the ones its ``models`` command prints: those
     # carry a level after the name, and a session asked for one of them keeps its own model instead.
     "agy": (("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000), ("gemini-4-carbon", "Gemini 4 Carbon", 1_000_000),
-            ("gemini-4-neon", "Gemini 4 Neon", 1_000_000)),
+            ("gemini-4-neon", "Gemini 4 Neon", 1_000_000), ("claude-opus-5-5", "Claude Opus 5.5", 1_000_000),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000)),
 }
 """``(model id, label, context window)`` per vendor: what the pickers offer before a client has been
 run once and reported its own list, which then replaces this in the status page. A guess a client
