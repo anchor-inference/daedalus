@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from protocore.contracts.llm import LLMResponseUsage
+from protocore.contracts.tools import ToolContext
 
 from daedalus.extensions.api_research import register
 from daedalus.extensions.subagents import Subagents
@@ -19,6 +20,7 @@ from daedalus.research.engine import Engine
 from daedalus.research.models import PRESETS, Claim, Evidence, Finding, Limits, ResearchRun, Source
 from daedalus.research.service import Research, leader_context
 from daedalus.research.sources import Reader, canonical, document, public_text
+from daedalus.tools import research as research_tools
 from daedalus.tools.web import DownloadRefused
 from tests.support.models import DEFAULT_PRESET, model_config
 
@@ -87,7 +89,8 @@ async def research(db, monkeypatch, tmp_path):
                               is_private=lambda _: False, live=SimpleNamespace(load=AsyncMock(return_value={})),
                               get_state=AsyncMock(return_value=SimpleNamespace(metadata={}, workspace=tmp_path)),
                               session_preset_id=lambda _: DEFAULT_PRESET,
-                              subagent_allowance=lambda *a, **kw: Allowance("all", (DEFAULT_PRESET,), True))
+                              subagent_allowance=lambda *a, **kw: Allowance("all", (DEFAULT_PRESET,), True),
+                              service_hooks={}, turn_line_hooks=[], loaded_groups_for=lambda state: (), _queue_group_load=AsyncMock())
     await manager.bus.start()
     app = SimpleNamespace(db=db, manager=manager, config=model_config())
     agents = Subagents(app)
@@ -1137,3 +1140,36 @@ async def test_finish_action_skips_followups_and_delivers(research):
 async def finished_all(service):
     await asyncio.gather(*service.jobs.values())
     return await service.runs("example")
+
+
+async def test_leader_wraps_up_its_own_research_and_no_other(research, monkeypatch):
+    client, service, corpus = research
+    manager = service.app.manager
+    corpus.hold.clear()
+    rid = await command(client, "start", question="How large?")
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    line = manager.turn_line_hooks[0]
+    told = await line(SimpleNamespace(session=SimpleNamespace(id="example")))
+    assert "ResearchControl(action='finish')" in told and "закругляйся" in told
+    manager._queue_group_load.assert_awaited_once()
+    assert await line(SimpleNamespace(session=SimpleNamespace(id="other"))) == ""
+
+    services = SimpleNamespace(max_tool_output_chars=60_000, extra={"manager": manager})
+    monkeypatch.setattr(research_tools, "services_for", lambda _: services)
+
+    async def call(session: str, action: str):
+        context = ToolContext(tenant_id="operator", run_id="run", session_id=session, metadata={"tool_call_id": "call-1"})
+        return await research_tools.research_control().invoke(context, {"action": action})
+
+    # Another chat cannot reach this research: the tool takes no id, and that chat has none of its own.
+    refused = await call("other", "finish")
+    assert refused.is_error and "no deep research in this chat" in refused.content
+    assert not service.live[rid].finishing
+    assert (await call("example", "stop")).is_error
+    done = await call("example", "finish")
+    assert not done.is_error and "Wrapping up" in done.content and service.live[rid].finishing
+    assert "wrapping up" in await line(SimpleNamespace(session=SimpleNamespace(id="example")))
+    corpus.hold.set()
+    run = await finished(service)
+    assert run.reason == "finish" and run.delivered and "critic" not in corpus.roles
+    assert (await call("example", "finish")).is_error

@@ -117,6 +117,46 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
     async def control(session_id: str, body: Command, _: None = Depends(owner)):
         return await apply(session_id, body)
 
+    async def steer(session_id: str, action: str) -> str:
+        """The leader's ``ResearchControl``: only the research of its own chat, never one named by id.
+
+        Raises ``ValueError`` with the words the leader shows the operator.
+        """
+        if action not in ("finish", "pause", "resume"):
+            raise ValueError("action is finish, pause or resume")
+        wanted = ("paused",) if action == "resume" else ("running", "paused") if action == "finish" else ("running",)
+        run = next((r for r in await service.runs(session_id) if r.status in wanted), None)
+        if run is None:
+            raise ValueError(f"no deep research in this chat can {action} now")
+        try:
+            await apply(session_id, Command(action=action, id=run.id))
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from None
+        return {
+            "finish": f"Wrapping up the research «{run.topic}»: the questions in progress complete, nothing new starts, then the "
+                      "findings are verified and written up. The result arrives in this chat on its own; do not wait for it.",
+            "pause": f"Paused the research «{run.topic}».",
+            "resume": f"Resumed the research «{run.topic}».",
+        }[action]
+
+    async def turn_line(state: Any) -> str:
+        """Said while the chat's own research runs: the leader once passed the operator's "wrap up" on to the
+        researchers instead, which stopped nothing. Read from the running jobs, so an idle chat costs no query."""
+        run = next((r for r in service.live.values() if r.session == state.session.id and r.status == "running"), None)
+        if run is None:
+            return ""
+        if run.finishing:
+            return f"- Deep research «{run.topic}» in this chat is wrapping up; its result arrives here on its own."
+        if "research" not in app.manager.loaded_groups_for(state):
+            await app.manager._queue_group_load(state, "research")
+        return (f"- Deep research «{run.topic}» is running in this chat. When the operator asks to wrap up, finish, stop "
+                "researching or «закругляйся», call ResearchControl(action='finish'): messages to the researchers do not stop it.")
+
+    # A stand-in manager without the hooks serves the API alone, as it did before the leader could steer.
+    if hasattr(app.manager, "service_hooks"):
+        app.manager.service_hooks["research"] = steer
+        app.manager.turn_line_hooks.append(turn_line)
+
     @api.post(path + "/upload")
     async def upload(session_id: str, command: str = Form(...), files: list[UploadFile] = File(...), _: None = Depends(owner)):
         try:

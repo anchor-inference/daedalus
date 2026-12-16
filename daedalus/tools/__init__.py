@@ -208,6 +208,11 @@ TOOL_GROUPS: dict[str, ToolGroupSpec] = {
         "Sign in to an MCP server that needs OAuth: start the sign-in, finish it with the code, check or drop the link",
         "lazy",
     ),
+    "research": ToolGroupSpec(
+        "The deep research running in this chat, whenever the operator says 'wrap up', 'enough' or 'закругляйся' during one: "
+        "finish it with what was found, pause or resume it (ResearchControl). Not a message to the researchers",
+        "lazy",
+    ),
     "scheduling": ToolGroupSpec(
         "Anything that must happen later, on a timer, or when something arrives ('remind me', 'every Monday', "
         "'when a webhook comes in'): one-shot and recurring schedules (ScheduleCreate), standing intents that fire "
