@@ -7226,7 +7226,12 @@ class SessionManager:
                 await self._drain_leftover_follow_ups(state)
             except Exception:  # noqa: BLE001
                 logger.exception("draining the queue of session %s failed", session_id)
-        if status in ("completed", "failed", "cancelled"):
+        # A cancelled child is run again by whoever cancelled it (a research restart cancels and resumes
+        # its researchers), and the way into that run compacts what truly no longer fits. Summarising
+        # here as well paid for a long history again after every cancelled attempt, and the cancelled
+        # one was often cut short with nothing kept: one research run spent 35 summary calls on 4 children.
+        stranded = status == "cancelled" and bool(state.metadata.get("subagent_of"))
+        if status in ("completed", "failed", "cancelled") and not stranded:
             # On a task of its own, and not awaited here: a summariser call is a minute or two,
             # and while this task is unfinished the session reads as running — which blocks the
             # next message in submit() and tells the app a run is in progress that is not one.

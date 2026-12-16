@@ -1,5 +1,6 @@
 """Operator-only research attached to a chat. The transcript is never part of a search."""
 
+import time
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
@@ -56,7 +57,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
             rows = await app.db.fetchall(
                 "SELECT json_extract(value,'$.id') AS id, json_extract(value,'$.topic') AS topic,"
                 " json_extract(value,'$.status') AS status FROM kv WHERE key GLOB 'research:*' AND json_valid(value)"
-                " AND json_extract(value,'$.session') = ? ORDER BY rowid DESC", (session_id,),
+                " AND json_extract(value,'$.session') = ? ORDER BY json_extract(value,'$.created') DESC, rowid DESC", (session_id,),
             )
             if selected == "latest":
                 if not rows:
@@ -149,7 +150,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 limits = PRESETS[body.profile].model_copy()
                 limits.parallel = min(body.parallel or limits.parallel, app.config.subagents.max_active)
                 limits.verifiers = min(body.verifiers or limits.verifiers, app.config.subagents.max_active)
-                run = ResearchRun(workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
+                run = ResearchRun(created=time.time(), workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
                                   leader_effort=body.leader_effort, worker_effort=body.worker_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
                                   limits=limits)
@@ -181,9 +182,14 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 if run.status not in valid[action] or run.stage == "delivering":
                     raise HTTPException(409)
                 if action == "resume":
+                    # The answer is already written and checked. Only the hand-off failed, so skip
+                    # the critic, verification and writer and deliver it again.
+                    redeliver = run.reason == "delivery_failed" and bool(run.synthesis)
                     run.status = "running"
                     run.reason = ""
                     run.delivered = False
+                    if redeliver:
+                        run.stage = "delivering"
                 else:
                     await service.stop(run.id)
                     run = await find(session_id, run.id)

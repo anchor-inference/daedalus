@@ -671,3 +671,25 @@ async def test_a_summary_written_ahead_is_dropped_when_its_prefix_changed_withou
     dropped = [r for r in caplog.records if "dropped the summary written ahead" in r.getMessage()]
     assert dropped and dropped[0].levelname == "WARNING" and "message 1 of the" in dropped[0].getMessage()
     await manager.close()
+
+
+async def test_cancelled_child_run_is_not_compacted_after_it_settles(settings: Settings, db: Database) -> None:
+    manager = SessionManager(settings, model_config(), db=db)
+    await manager.start()
+    child = await manager.create_session("child")
+    child.metadata["subagent_of"] = "parent"
+    chat = await manager.create_session("chat")
+    asked: list[str] = []
+
+    async def spy(state: Any, **_: Any) -> None:
+        asked.append(state.session.id)
+
+    manager._maybe_auto_compact = spy  # type: ignore[method-assign]
+    for state, status in ((child, "cancelled"), (child, "completed"), (chat, "cancelled")):
+        await manager._settle_run(state, "run", status)
+        if state.auto_compaction is not None:
+            await state.auto_compaction
+            state.auto_compaction = None
+    # A child cancelled mid-run is run again by its owner, whose entry check compacts what no longer fits;
+    # every other settled run is still compacted once.
+    assert asked == [child.session.id, chat.session.id]

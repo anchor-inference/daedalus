@@ -70,6 +70,9 @@ Use only the supplied access metadata when describing availability. Do not inven
 }
 
 
+FAILED_TASK = ("invalid_answer", "researcher_failed", "worker_failed")
+
+
 class Stop(Exception):
     pass
 
@@ -279,10 +282,14 @@ class Engine:
         try:
             task.report = redact(await investigate(self.app, self.run, task, self.save))
             self.clock()
-        except PermissionError:
+        except (PermissionError, Stop):
             raise
-        except (RuntimeError, ValueError, OSError) as exc:
-            logger.warning("Researcher %s failed (%s)", task.id, type(exc).__name__)
+        except Exception as exc:
+            # Any failure of one researcher is that task's failure. Letting an unexpected type escape
+            # reached all_or_nothing in pipeline and cancelled every sibling still working.
+            # Cancellation is a BaseException and still propagates.
+            logger.warning("Researcher %s failed (%s)", task.id, type(exc).__name__,
+                           exc_info=not isinstance(exc, (RuntimeError, ValueError, OSError)))
             raise Stop("researcher_failed") from exc
         if not task.report:
             raise Stop("researcher_failed")
@@ -386,7 +393,7 @@ class Engine:
                 task.status = "pending"
                 # A broken child or malformed reply blocks only its descendants.
                 # Authorization and shared resource failures still stop the run.
-                if str(exc) not in ("invalid_answer", "researcher_failed", "worker_failed"):
+                if str(exc) not in FAILED_TASK:
                     raise
                 failed[task.id] = str(exc)
             finally:
@@ -498,10 +505,14 @@ class Engine:
                     break
                 r.tasks.pop()
         while True:
+            reason = ""
             if any(t.status == "pending" for t in r.tasks):
                 r.stage = "collecting"
                 before = len(r.evidence)
-                if reason := await self.pipeline():
+                reason = await self.pipeline()
+                # One broken researcher or answer is not a reason to skip the review: the critic
+                # still has to see what the others returned. The failure is reported after it.
+                if reason and not (reason in FAILED_TASK and any(t.status == "done" for t in r.tasks)):
                     return reason
                 r.stale = r.stale + 1 if len(r.evidence) == before else 0
             # A superficially complete outline can collapse when its citations are checked.
@@ -519,6 +530,8 @@ class Engine:
                                     examples=[c.text[:180] for c in claims if c.verdict == "supported"][:2]))
             result = await self.ask("critic", questions=history, timing=self.timing())
             r.gaps = [clean(g) for g in items(result, "gaps") if clean(g)][:30]
+            if reason in FAILED_TASK:
+                return reason
             if result.get("covered") is True and not r.unanswered() and not items(result, "tasks"):
                 r.covered = True
                 return "coverage"
