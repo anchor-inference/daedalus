@@ -6,6 +6,7 @@ import os
 import stat
 from pathlib import Path
 
+from daedalus.extensions.subagents import AtCapacity
 from daedalus.host.engine_factory import TENANT
 from daedalus.host.filesystem import open_file
 from daedalus.host.task_effort import settings_effort
@@ -81,6 +82,10 @@ SPEND_POLL_SECONDS = 5
 would queue on the database lock behind every other chat for a figure that moves by cents."""
 
 
+# Waits for a free subagent slot before a question gives up, about ten minutes in all.
+CAPACITY_WAITS = (5, 10, 15, 30, 60, 120, 120, 240, None)
+
+
 async def children_spend(app, run: ResearchRun) -> None:
     """Sum every researcher session of the run into ``run.used.children``.
 
@@ -124,11 +129,20 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
     (await agents.allowance(run.session)).check(preset)
     if not task.child:
         # Persist the session before submitting so a restart reuses its transcript and files.
-        child = await agents.spawn(
-            leader_id=run.session, name=f"Research {run.id[:6]} · {task.id}", task="", keep=True,
-            model=preset, effort=settings_effort(effort),
-            metadata={"research_run": run.id, "subagent_idle": False, "subagent_task": task.question, "brief": BRIEF},
-        )
+        for wait in CAPACITY_WAITS:
+            try:
+                child = await agents.spawn(
+                    leader_id=run.session, name=f"Research {run.id[:6]} · {task.id}", task="", keep=True,
+                    model=preset, effort=settings_effort(effort),
+                    metadata={"research_run": run.id, "subagent_idle": False, "subagent_task": task.question, "brief": BRIEF},
+                )
+                break
+            except AtCapacity:
+                # Children still settling after a stop, or the operator's own helpers, fill the slots
+                # for a while; a full house used to fail the question outright.
+                if wait is None:
+                    raise
+                await asyncio.sleep(wait)
         task.child = child["session_id"]
         await save()
     cid = task.child
@@ -137,7 +151,12 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         raise ValueError("Research session unavailable")
 
     async def within_limits():
-        await children_spend(app, run)
+        try:
+            await children_spend(app, run)
+        except Exception:  # noqa: BLE001 — a busy ledger is read again at the next poll
+            # A failed read of the spend ledger stopped a healthy researcher. The limits are checked
+            # against the last figures until the next read succeeds.
+            logger.warning("Could not read the research spend; checking the last figures", exc_info=True)
         if over := run.used.over(run.limits):
             raise Stop(over)
 
@@ -191,12 +210,11 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             state = await manager.get_state(cid)
             if not state:
                 raise ValueError("Missing researcher")
-            if not state.running and not state.pending and not manager.unfinished_jobs(cid) and not await manager.queued_input(cid):
-                if manager.awaiting_outage_retry(cid):
-                    # The provider is down and the host drives the turn again after a wait. The
-                    # researcher's failure is decided when the host gives up, not at the first 503.
-                    await asyncio.sleep(1)
-                    continue
+            # The provider is down or the history overflowed, and the host drives the turn again
+            # after a wait or a compaction. The researcher's failure is decided when the host gives
+            # up, not at the first 503; meanwhile its sources are still collected and saved.
+            if (not state.running and not state.pending and not manager.unfinished_jobs(cid)
+                    and not manager.awaiting_outage_retry(cid) and not await manager.queued_input(cid)):
                 if state.last_error_kind or manager.ended_asking(cid, state.run_id or ""):
                     raise RuntimeError("Researcher stopped")
                 if not state.run_id or (await manager.runs.get(state.run_id, TENANT)).status not in ("completed", "partial"):
@@ -225,7 +243,11 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             # Persist elapsed time while the child runs without host-side evidence calls.
             if loop.time() >= next_save:
                 next_save = loop.time() + 10
-                await save()
+                try:
+                    await save()
+                except Exception:  # noqa: BLE001 — the run's state is saved again in ten seconds
+                    # A busy database failed a periodic save and with it a researcher that was working.
+                    logger.warning("Could not save the research run's progress", exc_info=True)
     except (Exception, asyncio.CancelledError) as exc:
         # API shutdown precedes the manager's snapshot-preserving drain. Only an operator
         # pause or a real research failure should stop the underlying turn and its jobs.

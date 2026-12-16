@@ -167,6 +167,10 @@ def leader_context(run: ResearchRun) -> str:
     )
 
 
+
+# Waits between attempts to hand a finished research to its chat, about seven minutes in all.
+DELIVERY_WAITS = (5, 15, 30, 60, 120, 180, None)
+
 class Research:
     def __init__(self, app: Any):
         self.app = app
@@ -385,18 +389,31 @@ class Research:
                 run.stage = "finished"
                 await self.save(run)
                 return
-        try:
-            if not await allowed(self.app, run.session):
-                raise PermissionError
-            await self.app.manager.submit(
-                run.session, run.topic, origin=f"research:{run.id}", operator_words=[run.topic],
-                as_answer=False, follow_up=True, view_context=leader_context(run),
-                client_message_id=f"research:{run.id}:{run.used.calls}",
-            )
-            run.delivered = True
-        except Exception:
-            logger.exception("research delivery failed for %s", run.id)
-            self.undelivered(run, "delivery_failed")
+        for wait in DELIVERY_WAITS:
+            try:
+                if not await allowed(self.app, run.session):
+                    raise PermissionError
+                # The same client message id on every attempt: a hand-off that went through before
+                # its acknowledgement was lost is not queued twice.
+                await self.app.manager.submit(
+                    run.session, run.topic, origin=f"research:{run.id}", operator_words=[run.topic],
+                    as_answer=False, follow_up=True, view_context=leader_context(run),
+                    client_message_id=f"research:{run.id}:{run.used.calls}",
+                )
+                run.delivered = True
+                break
+            except PermissionError:
+                self.undelivered(run, "delivery_failed")
+                break
+            except Exception:
+                # One refused hand-off (a busy database, a chat being restored) left four hours of
+                # research undelivered until the operator noticed and pressed resume.
+                if wait is None:
+                    logger.exception("research delivery failed for %s", run.id)
+                    self.undelivered(run, "delivery_failed")
+                    break
+                logger.warning("research delivery for %s failed; trying again in %d s", run.id, wait, exc_info=True)
+                await asyncio.sleep(wait)
         run.stage = "finished"
         await self.save(run)
 

@@ -581,6 +581,8 @@ class SessionState:
     """Consecutive runs the model provider failed; each one waits longer before the work is driven again."""
     outage_task: asyncio.Task[None] | None = None
     """The wait before the next attempt after a provider failure, so a session sleeps at most once."""
+    recovery_stopped: str | None = None
+    """The run whose failure the operator or an owner stopped: it is not driven again, whenever the retry was due."""
     outage_settled: str | None = None
     """The failed run whose retry has been decided (scheduled, given up or stopped). Until then a run the
     provider dropped is still owed another attempt, though the hook that schedules it has not run yet."""
@@ -5758,29 +5760,33 @@ class SessionManager:
         return None
 
     def awaiting_outage_retry(self, session_id: str) -> bool:
-        """Whether the provider dropped the session's last run and the host will drive it again.
+        """Whether the session's last run failed in a way the host recovers from by itself and the
+        recovery is still due: a provider outage driven again after a wait, or a context overflow
+        compacted and driven again.
 
         True from the moment the run fails until the retry starts or is given up, including the
-        moment between the run's end and the hook that schedules the retry. A caller that waits on
-        the session (a research run waits on its researchers) reads the failed run as final otherwise,
+        moment between the run's end and the hook that decides it. A caller that waits on the
+        session (a research run waits on its researchers) reads the failed run as final otherwise,
         though the host is about to resume it: one 503 outage of a few minutes ended a whole research
         run while its twelve researchers went on working for nobody."""
         state = self._states.get(session_id)
-        if state is None or state.running:
+        if state is None or state.running or state.run_id is None or state.recovery_stopped == state.run_id:
             return False
         if state.outage_task is not None and not state.outage_task.done():
             return True
-        return (state.last_error_kind in PROVIDER_OUTAGE_KINDS and not state.last_error_permanent
-                and state.run_id is not None and state.outage_settled != state.run_id)
+        recoverable = (state.last_error_kind == "llm_context_window_exceeded"
+                       or (state.last_error_kind in PROVIDER_OUTAGE_KINDS and not state.last_error_permanent))
+        return recoverable and state.outage_settled != state.run_id
 
     async def stop(self, session_id: str) -> bool:
         state = self._states.get(session_id)
-        if state is not None and state.outage_task is not None and not state.outage_task.done():
+        if state is not None and state.run_id is not None and not state.running:
             # A stopped session must not wake up later: the scheduled retry outlived its stopped
-            # owner and drove the turn of a research run that had already finished.
-            state.outage_task.cancel()
-            state.outage_settled = state.run_id
-            if not state.running:
+            # owner and drove the turn of a research run that had already finished. The mark also
+            # covers a stop that lands before the retry is scheduled.
+            state.recovery_stopped = state.run_id
+            if state.outage_task is not None and not state.outage_task.done():
+                state.outage_task.cancel()
                 return True
         if state is not None and not state.running and state.pending is not None and state.pending.kind == EXTERNAL_CALL:
             return await self.cancel_remote_wait(session_id)
@@ -7262,23 +7268,31 @@ class SessionManager:
             # and while this task is unfinished the session reads as running — which blocks the
             # next message in submit() and tells the app a run is in progress that is not one.
             state.auto_compaction = self._spawn_background(self._maybe_auto_compact(state), f"auto-compact:{session_id}")
-        state.outage_settled = run_id
-        if status == "completed":
-            state.overflow_streak = 0
-            state.outage_streak = 0
-        elif state.guest_turn is not None:
-            # Driving a failed turn again is a run with the operator's origin over the guest's words.
-            # The guest has been told it failed, and can send them again.
-            pass
-        elif status == "failed" and state.last_error_kind == "llm_context_window_exceeded" and not state.running:
-            await self._recover_from_overflow(state)
-        elif status == "failed" and state.last_error_kind in PROVIDER_OUTAGE_KINDS and state.last_error_permanent:
-            # A refusal is not an outage: the provider said what is wrong with the request, key or model, and
-            # driving the turn again after a wait sends it the same request to refuse the same way. The failed
-            # run with the provider's words is the answer until someone changes what it refused.
-            logger.warning("session %s: the provider refused the run for good; not driving it again", state.session.id)
-        elif status == "failed" and state.last_error_kind in PROVIDER_OUTAGE_KINDS and not state.running:
-            self._schedule_outage_recovery(state)
+        # A research run's leader must keep its origin when the turn is driven again, or the answer of
+        # the retried turn is never recognised as the research's answer.
+        origin = state.run_origin if state.run_origin.startswith("research:") else "core"
+        stopped = state.recovery_stopped == run_id
+        try:
+            if status == "completed":
+                state.overflow_streak = 0
+                state.outage_streak = 0
+            elif state.guest_turn is not None or stopped:
+                # Driving a failed turn again is a run with the operator's origin over the guest's words.
+                # The guest has been told it failed, and can send them again. A stopped session stays stopped.
+                pass
+            elif status == "failed" and state.last_error_kind == "llm_context_window_exceeded" and not state.running:
+                await self._recover_from_overflow(state, origin)
+            elif status == "failed" and state.last_error_kind in PROVIDER_OUTAGE_KINDS and state.last_error_permanent:
+                # A refusal is not an outage: the provider said what is wrong with the request, key or model, and
+                # driving the turn again after a wait sends it the same request to refuse the same way. The failed
+                # run with the provider's words is the answer until someone changes what it refused.
+                logger.warning("session %s: the provider refused the run for good; not driving it again", state.session.id)
+            elif status == "failed" and state.last_error_kind in PROVIDER_OUTAGE_KINDS and not state.running:
+                self._schedule_outage_recovery(state, origin)
+        finally:
+            # Settled only now: an overflow is compacted and driven again inside this call, and a caller
+            # waiting on the session must not read the failed run as final while that is under way.
+            state.outage_settled = run_id
 
     async def _close_without_answer(self, state: SessionState, run_id: str, status: str) -> None:
         """A run that produced no answer says so, as the closing line of its turn in the transcript.
@@ -7318,7 +7332,7 @@ class SessionManager:
         "Nothing was lost; continue the work from where it stopped.]"
     )
 
-    def _schedule_outage_recovery(self, state: SessionState) -> None:
+    def _schedule_outage_recovery(self, state: SessionState, origin: str = "core") -> None:
         """A run the provider dropped is not the end of the task either: wait, then drive the turn again.
 
         The core already retried in place and wound the run down; that covers a blip of seconds. An outage
@@ -7337,12 +7351,12 @@ class SessionManager:
         logger.warning("session %s: provider failure %d; driving the turn again in %.0f s", state.session.id, state.outage_streak, delay)
         if state.outage_task is not None and not state.outage_task.done():
             state.outage_task.cancel()
-        state.outage_task = asyncio.create_task(self._recover_from_outage(state, state.run_id, delay), name=f"outage:{state.session.id}")
+        state.outage_task = asyncio.create_task(self._recover_from_outage(state, state.run_id, delay, origin), name=f"outage:{state.session.id}")
         state.outage_task.add_done_callback(_log_task_failure)
 
-    async def _recover_from_outage(self, state: SessionState, failed_run_id: str | None, delay: float) -> None:
+    async def _recover_from_outage(self, state: SessionState, failed_run_id: str | None, delay: float, origin: str = "core") -> None:
         await asyncio.sleep(delay)
-        if self.shutting_down or self._states.get(state.session.id) is not state:
+        if self.shutting_down or self._states.get(state.session.id) is not state or state.recovery_stopped == failed_run_id:
             return
         if state.running or state.pending is not None or state.run_id != failed_run_id:
             return  # something else moved the session on meanwhile (an operator message, a scheduled turn)
@@ -7351,7 +7365,7 @@ class SessionManager:
                 if await recovery_candidate_in(conn, state.session.id, failed_run_id):
                     return
         try:
-            await self.submit(state.session.id, self.OUTAGE_NOTE, as_answer=False, origin="core")
+            await self.submit(state.session.id, self.OUTAGE_NOTE, as_answer=False, origin=origin)
         except RuntimeError as exc:
             logger.warning("session %s: outage recovery did not start: %s", state.session.id, exc)
 
@@ -7360,7 +7374,7 @@ class SessionManager:
         "The history has been compacted into the summary above; continue the work from where it stopped.]"
     )
 
-    async def _recover_from_overflow(self, state: SessionState) -> None:
+    async def _recover_from_overflow(self, state: SessionState, origin: str = "core") -> None:
         """A run the provider refused for size is not the end of the task: shrink the history and drive the turn again."""
         if self.shutting_down:
             return  # the interrupted run resumes after the restart; recovery would start a run into a closing process
@@ -7379,7 +7393,7 @@ class SessionManager:
                     return
         logger.warning("session %s: context overflow; history compacted, driving the turn again", state.session.id)
         try:
-            await self.submit(state.session.id, self.OVERFLOW_NOTE, as_answer=False, origin="core")
+            await self.submit(state.session.id, self.OVERFLOW_NOTE, as_answer=False, origin=origin)
         except RuntimeError as exc:
             logger.warning("session %s: overflow recovery did not start: %s", state.session.id, exc)
 

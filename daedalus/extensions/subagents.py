@@ -318,6 +318,10 @@ def run_started_at(state: Any) -> str | None:
     return datetime.fromtimestamp(began, UTC).isoformat()
 
 
+
+class AtCapacity(RuntimeError):
+    """The leader already runs as many subagents as it may: a wait, not a fault, for a caller that can wait."""
+
 class Subagents:
     def __init__(self, app: Application) -> None:
         self.app = app
@@ -420,7 +424,7 @@ class Subagents:
         if len(active) + self._isolated.get(leader_id, 0) >= self.app.config.subagents.max_active:
             # Where the limit lives, so the agent can tell the operator what to change instead of
             # guessing: the operator once looked for it in Settings and could not find it.
-            raise RuntimeError(
+            raise AtCapacity(
                 f"{len(active)} subagents are already running for this session (limit {self.app.config.subagents.max_active}, "
                 "set in Settings → Limits → Subagents at once, config subagents.max_active); wait for their reports"
             )
