@@ -105,3 +105,18 @@
 .dr-filters { flex-wrap:wrap; margin:8px 0; color:var(--fg-2); font-size:var(--fs-12); }
 .dr-filters button { padding:6px 8px; border-radius:var(--radius-md); }
 .dr-filters [aria-pressed=true] { background:var(--surface-3); color:var(--accent); }
+.research-unverified { display:grid; gap:4px; margin:10px 0; padding:10px 12px; border-left:3px solid var(--warn, var(--accent)); background:var(--surface-2); border-radius:var(--radius-xs); font-size:var(--fs-13); }
+.research-unverified strong { display:flex; align-items:center; gap:var(--space-2); font-weight:550; }
+.research-unverified small { color:var(--fg-2); }
+.research-unverified ul { margin:0; padding-left:18px; max-height:160px; overflow:auto; }
+.research-unverified li { overflow-wrap:anywhere; }
+.dr-spend { display:grid; gap:4px; padding-bottom:8px; font-size:var(--fs-13); }
+.dr-spend ul, .dr-diagnostics details { margin:0; padding:0; list-style:none; }
+.dr-spend li { display:flex; justify-content:space-between; gap:var(--space-2); color:var(--fg-2); }
+.dr-spend small, .dr-diagnostics small { color:var(--fg-2); }
+.dr-spend .dr-caption { padding:4px 0; }
+.dr-diagnostics { display:grid; gap:6px; margin-top:14px; font-size:var(--fs-13); }
+.dr-diagnostics summary { cursor:pointer; color:var(--fg-2); }
+.dr-diagnostics pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; margin:6px 0 0; font:inherit; font-size:var(--fs-12); }
+.dr-refusal p { margin:2px 0; }
+.dr-spend small, .dr-diagnostics small { white-space:normal; text-overflow:clip; overflow:visible; }

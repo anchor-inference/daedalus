@@ -184,7 +184,7 @@ function mergeMedia(held: MediaPresentation[] | undefined, added: MediaPresentat
  */
 export function buildTurns(messages: MessageView[], previous: readonly Turn[] = []): Turn[] {
   const results = new Map<string, { content: string; is_error: boolean; length?: number | null; clipped?: boolean; sources?: WebSource[]; images?: ToolImage[]; attachments?: MessageAttachment[]; at: number }>();
-  for (const m of messages) for (const r of m.tool_results) results.set(r.id, { ...r, at: Date.parse(m.created_at) || 0 });
+  for (const m of messages) for (const r of m.tool_results) results.set(r.id, { ...r, at: instant(m.created_at) || 0 });
   const turns: Turn[] = [];
   const sigs: string[][] = [];
   let current: Turn | null = null;
@@ -196,7 +196,7 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
   };
   const mark = (part: string) => sigs[sigs.length - 1].push(part);
   messages.forEach((m, i) => {
-    const at = Date.parse(m.created_at) || 0;
+    const at = instant(m.created_at) || 0;
     if (m.outcome) {
       // The closing line of a run that produced no answer belongs to that run's turn, and to the end
       // of it — never after the host's "Context summary" that may follow, where it would be missed.
@@ -331,6 +331,27 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
     const old = before.get(t.key);
     return old && old.sig === t.sig ? old : t;
   });
+}
+
+/** The instant of a server timestamp. One without a zone is UTC: `Date.parse` would read it as local time. */
+export function instant(value: string | null | undefined): number {
+  if (!value) return NaN;
+  const time = value.trim().replace(" ", "T");
+  const zoned = !time.includes("T") || /(Z|[+-]\d\d(:?\d\d)?)$/i.test(time.slice(time.indexOf("T")));
+  return Date.parse(zoned ? time : time + "Z");
+}
+
+/** Keep the original question at launch while the leader's eventual answer stays
+ * at delivery. The server writes the question to the transcript only on handoff,
+ * and a run that was resumed or restarted can leave more than one receipt, so every one is hidden. */
+export function researchRows(turns: Turn[], id: string, startedAt: number) {
+  const next = turns.findIndex(turn => turn.startedAt > startedAt);
+  const index = next < 0 ? turns.length : next;
+  const origin = "research:" + id;
+  const first = turns.findIndex(turn => turn.user?.origin === origin);
+  if (first < 0) return { turns, index };
+  const rows = turns.map(turn => turn.user?.origin === origin ? { ...turn, user: undefined } : turn);
+  return { turns: rows, index: Math.min(index, first) };
 }
 
 /** The settled turn the streaming one continues, if there is one: a compaction block never is. */
