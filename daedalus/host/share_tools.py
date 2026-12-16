@@ -86,7 +86,9 @@ GOES: dict[str, str] = {
     "Remember": "memory", "Recall": "memory", "Forget": "memory",
     # Other agents.
     **dict.fromkeys(("SpawnAgent", "Delegate", "Agents", "AgentResult", "StopAgent", "AskPeer", "PeerList", "SendMessageToThread", "AgentTalk",
-                     "ListAgents", "ReadAgent", "SendToAgent", "Explore"), "agents"),
+                     "ListAgents", "ReadAgent", "SendToAgent", "Explore",
+                     # Deep research runs its own fleet of researchers and the API refuses a shared caller.
+                     "ResearchControl"), "agents"),
     # Projects and their teams: the orchestrator's and staff's tools, and the project-wide records.
     **dict.fromkeys(("Team", "Tell", "Hire", "Dismiss", "Assign", "Interrupt", "Pause", "Release", "StaffEdit", "StaffSessions",
                      "ReadStaff", "Harnesses", "Answer", "AskOrchestrator", "Report", "AskOperator", "Watch", "WakeMe", "Unwatch",

@@ -234,6 +234,14 @@ class ResearchRun(BaseModel):
     stale: int = 0
     covered: bool = False
     delivered: bool = False
+    # The operator asked to wrap up: the wave in progress completes, no follow-up is
+    # proposed, and the run goes straight to verification, the writer and delivery.
+    finishing: bool = False
+    # Why the critic's proposals were turned away, so a stop can be explained by cause.
+    rejected_follow_ups: dict[str, int] = {}
+    # Links in the leader's answer that no verified claim cites. The answer itself is
+    # left as written; the list lets the reader tell checked support from leads.
+    unverified_links: list[str] = []
 
     def record(self, action: str, target: str = ""):
         self.events.append((int(self.used.seconds), action, target))

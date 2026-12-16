@@ -10,15 +10,29 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from protocore.contracts.llm import LLMResponseUsage
+from protocore.contracts.tools import ToolContext
 
 from daedalus.extensions.api_research import register
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
 from daedalus.research.engine import Engine, proportional
-from daedalus.research.models import ACCOUNTING, PRESETS, Claim, Evidence, Finding, Limits, ResearchRun, Stop
-from daedalus.research.service import Research, answer_spend
+from daedalus.research.models import (
+    ACCOUNTING,
+    PRESETS,
+    AuditIssue,
+    Claim,
+    Evidence,
+    Finding,
+    Limits,
+    Rejection,
+    ResearchRun,
+    Source,
+    Stop,
+)
+from daedalus.research.service import Research, answer_spend, leader_context
 from daedalus.research.sources import Reader, canonical, differences, document, listing, public_text
+from daedalus.tools import research as research_tools
 from daedalus.tools.web import DownloadRefused
 from tests.support.models import DEFAULT_PRESET, model_config
 
@@ -87,7 +101,8 @@ async def research(db, monkeypatch, tmp_path):
                               is_private=lambda _: False, live=SimpleNamespace(load=AsyncMock(return_value={})),
                               get_state=AsyncMock(return_value=SimpleNamespace(metadata={}, workspace=tmp_path)),
                               session_preset_id=lambda _: DEFAULT_PRESET,
-                              subagent_allowance=lambda *a, **kw: Allowance("all", (DEFAULT_PRESET,), True))
+                              subagent_allowance=lambda *a, **kw: Allowance("all", (DEFAULT_PRESET,), True),
+                              service_hooks={}, turn_line_hooks=[], loaded_groups_for=lambda state: (), _queue_group_load=AsyncMock())
     await manager.bus.start()
     app = SimpleNamespace(db=db, manager=manager, config=model_config())
     agents = Subagents(app)
@@ -1583,3 +1598,203 @@ async def test_answer_turn_is_counted_with_the_run(research, tmp_path):
     await service.capture_answer("example", "answer-turn", "completed")
     saved = (await service.runs("example"))[0]
     assert saved.answer == "The answer." and (saved.used.leader.tokens, saved.used.leader.usd) == (7030, 0.125)
+
+
+def evidence_of(context: str) -> dict:
+    return json.JSONDecoder().raw_decode(context[context.index('{"status"'):])[0]
+
+
+async def delivered_run(service) -> ResearchRun:
+    run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(),
+                      status="partial", stage="finished", reason="exhausted", delivered=True)
+    run.add("Size?", [])
+    run.tasks[0].status, run.tasks[0].report = "done", "A forum post claims 30 percent\nhttps://lead.example/post"
+    run.sources["S1"] = Source(id="S1", url=URL, canonical_url=URL, title="Results", retrieved="2026-01-01",
+                               kind="html", full_text="full", digest="0")
+    run.evidence["E1"] = Evidence(id="E1", source="S1", start=0, end=len(QUOTE), quote=QUOTE)
+    run.findings.append(Finding(task="Q1", summary="Measured", claims=[Claim(id="C1", text=QUOTE, evidence=["E1"], verdict="supported")]))
+    await service.save(run)
+    await service.app.db.kv_set(f"document:{run.id}:S1", QUOTE)
+    return run
+
+
+def leader_reply(service, run_id: str, answer: str):
+    manager = service.app.manager
+    manager.get_state.return_value.run_origin = f"research:{run_id}"
+    seen = []
+
+    async def guest_answer(session, turn):
+        # Reading the transcript can be slow; no research command may wait behind it.
+        seen.append(service.lock.locked())
+        return answer
+
+    manager.guest_answer = guest_answer
+    return seen
+
+
+async def test_capture_answer_does_not_block_control_after_resume(research):
+    client, service, corpus = research
+    run = await delivered_run(service)
+    seen = leader_reply(service, run.id, "Twelve percent, see " + URL)
+    corpus.hold.clear()
+    # The operator resumes while the leader is still writing about the previous result.
+    await command(client, "resume", run.id)
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    job = service.jobs[run.id]
+    async with asyncio.timeout(1):
+        await service.capture_answer("example", "turn", "completed")
+        assert not job.done() and not service.lock.locked() and seen == [False]
+        assert (await service.app.db.kv_get("answer:" + run.id))["answer"].startswith("Twelve")
+        assert (await client.post(PATH, json=dict(action="pause", id=run.id))).status_code == 200
+    paused = (await service.runs("example"))[0]
+    assert paused.status == "paused" and paused.answer.startswith("Twelve") and paused.unverified_links == []
+    assert await service.app.db.kv_get("answer:" + run.id) is None
+    corpus.hold.set()
+    await command(client, "resume", run.id)
+    final = await finished(service)
+    # The parked answer was taken once; the resumed run's own delivery replaces it later.
+    assert final.answer.startswith("Twelve") and await service.app.db.kv_get("answer:" + run.id) is None
+
+
+async def test_parked_answer_is_adopted_when_the_resumed_job_ends(research):
+    client, service, corpus = research
+    run = await delivered_run(service)
+    leader_reply(service, run.id, "Parked")
+    corpus.hold.clear()
+    await command(client, "resume", run.id)
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    await service.capture_answer("example", "turn", "completed")
+    corpus.hold.set()
+    final = await finished(service)
+    assert final.answer == "Parked" and final.delivered
+    assert await service.app.db.kv_get("answer:" + run.id) is None
+
+
+async def test_capture_answer_flags_unverified_links(research):
+    client, service, _ = research
+    run = await delivered_run(service)
+    answer = ("Twelve percent [source](http://www.example.org/result/#method). "
+              "Same page again: https://example.org/result?utm_source=feed. "
+              "A forum claims thirty (https://lead.example/post), see also <https://other.example/a_(b)>.")
+    leader_reply(service, run.id, answer)
+    await service.capture_answer("example", "turn", "completed")
+    saved = (await service.runs("example"))[0]
+    assert saved.answer == answer
+    assert saved.unverified_links == ["https://lead.example/post", "https://other.example/a_(b)"]
+    latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert latest["unverified_links"] == saved.unverified_links
+    assert await service.app.db.kv_get("answer:" + run.id) is None
+
+
+async def test_leader_context_separates_leads_from_claims(research):
+    _, service, _ = research
+    run = await delivered_run(service)
+    context = leader_context(run)
+    evidence = evidence_of(context)
+    assert evidence["verified_claims"] == {"C1": {"text": QUOTE, "links": [URL]}}
+    assert "lead.example" in evidence["unverified_leads"][f"research/{run.id}/Q1/"]
+    assert "lead.example" not in json.dumps(evidence["verified_claims"])
+    assert "workspace_notes" not in evidence
+    assert "only in a separate final list headed as unverified leads" in context
+    assert "never present them as findings" in context
+
+
+async def test_leader_context_carries_the_refused_draft_and_its_objections(research):
+    _, service, _ = research
+    run = await delivered_run(service)
+    run.unaudited_draft = "Draft that cites [C1]."
+    run.rejections = [Rejection(by="audit", revision="Overstated.", issues=[AuditIssue(kind="overstatement", quote="cites", detail="too strong")])]
+    context = leader_context(run)
+    refused = evidence_of(context)["refused_draft"]
+    assert refused["text"] == "Draft that cites [C1]."
+    assert refused["objections"][0]["issues"][0]["kind"] == "overstatement"
+    assert "the full synthesis was not accepted" in context
+    run.unaudited_draft, run.rejections = "", []
+    assert evidence_of(leader_context(run))["refused_draft"] is None
+
+
+async def test_reason_time_target_when_expansion_blocked(research, monkeypatch):
+    client, service, corpus = research
+    # The run is already past its target when the reviewer proposes the follow-up.
+    monkeypatch.setitem(PRESETS, "standard", Limits(seconds=5))
+    real = Engine.timing
+    monkeypatch.setattr(Engine, "timing", lambda self, new=1: dict(real(self, new), can_expand=False))
+    await command(client, "start", question="How large?")
+    run = await finished(service)
+    assert run.reason == "time_target" and run.status == "partial"
+    assert [t.question for t in run.tasks] == ["Size?", "Method?"] and "Bias" not in corpus.searches
+    assert "Check sampling bias" in run.gaps
+    assert run.rejected_follow_ups == {"time_target": 1}
+    context = service.app.manager.submit.await_args.kwargs["view_context"]
+    assert "the time target left no room" in context
+    assert "never attribute the stop to the operator" in context
+    latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert latest["reason"] == "time_target" and latest["rejected_follow_ups"] == {"time_target": 1}
+
+
+async def test_finish_action_skips_followups_and_delivers(research):
+    client, service, corpus = research
+    corpus.hold.clear()
+    rid = await command(client, "start", question="How large?")
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    await command(client, "finish", rid)
+    assert (await client.get(PATH + "?selected=latest")).json()["runs"][0]["finishing"]
+    corpus.hold.set()
+    run = await finished(service)
+    # The wave in progress completed and was checked, but the reviewer was never asked for more.
+    assert run.reason == "finish" and run.status == "partial" and run.delivered
+    assert "critic" not in corpus.roles and {"verifier", "writer", "audit"} <= set(corpus.roles)
+    assert all(t.status == "done" for t in run.tasks) and len(run.tasks) == 2
+    assert run.synthesis
+    context = service.app.manager.submit.await_args.kwargs["view_context"]
+    assert "the operator asked to wrap up" in context and "never attribute" not in context
+    response = await client.post(PATH, json=dict(action="finish", id=rid))
+    assert response.status_code == 409 and "running or paused" in response.text
+
+    # A paused run resumes straight into the wrap-up.
+    paused = ResearchRun(session="example", preset=DEFAULT_PRESET, topic="Depth?", limits=Limits(), status="paused")
+    await service.save(paused)
+    await command(client, "finish", paused.id)
+    final = next(r for r in await finished_all(service) if r.id == paused.id)
+    assert final.reason == "finish" and final.delivered and final.finishing
+    cancelled = ResearchRun(session="example", preset=DEFAULT_PRESET, topic="Width?", limits=Limits(), status="cancelled")
+    await service.save(cancelled)
+    assert (await client.post(PATH, json=dict(action="finish", id=cancelled.id))).status_code == 409
+
+
+async def finished_all(service):
+    await asyncio.gather(*service.jobs.values())
+    return await service.runs("example")
+
+
+async def test_leader_wraps_up_its_own_research_and_no_other(research, monkeypatch):
+    client, service, corpus = research
+    manager = service.app.manager
+    corpus.hold.clear()
+    rid = await command(client, "start", question="How large?")
+    await asyncio.wait_for(corpus.entered.wait(), 5)
+    line = manager.turn_line_hooks[0]
+    told = await line(SimpleNamespace(session=SimpleNamespace(id="example")))
+    assert "ResearchControl(action='finish')" in told and "закругляйся" in told
+    manager._queue_group_load.assert_awaited_once()
+    assert await line(SimpleNamespace(session=SimpleNamespace(id="other"))) == ""
+
+    services = SimpleNamespace(max_tool_output_chars=60_000, extra={"manager": manager})
+    monkeypatch.setattr(research_tools, "services_for", lambda _: services)
+
+    async def call(session: str, action: str):
+        context = ToolContext(tenant_id="operator", run_id="run", session_id=session, metadata={"tool_call_id": "call-1"})
+        return await research_tools.research_control().invoke(context, {"action": action})
+
+    # Another chat cannot reach this research: the tool takes no id, and that chat has none of its own.
+    refused = await call("other", "finish")
+    assert refused.is_error and "no deep research in this chat" in refused.content
+    assert not service.live[rid].finishing
+    assert (await call("example", "stop")).is_error
+    done = await call("example", "finish")
+    assert not done.is_error and "Wrapping up" in done.content and service.live[rid].finishing
+    assert "wrapping up" in await line(SimpleNamespace(session=SimpleNamespace(id="example")))
+    corpus.hold.set()
+    run = await finished(service)
+    assert run.reason == "finish" and run.delivered and "critic" not in corpus.roles
+    assert (await call("example", "finish")).is_error

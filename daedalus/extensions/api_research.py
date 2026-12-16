@@ -16,7 +16,7 @@ from daedalus.research.sources import public_text
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["start", "pause", "resume", "cancel", "save", "extend"]
+    action: Literal["start", "pause", "resume", "cancel", "save", "extend", "finish"]
     target_minutes: int | None = Field(None, ge=1, le=1440, strict=True)
     id: str = Field("", max_length=32)
     question: str = Field("", max_length=600)
@@ -70,7 +70,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 # Progress refreshes must not retransmit every quote, page title and old report.
                 progress = latest.model_dump(include={
                     "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True, "archive_failed": True,
-                    "accounting": True, "limits": {"seconds", "usd", "tokens"},
+                    "accounting": True, "finishing": True, "rejected_follow_ups": True, "unverified_links": True,
+                    "limits": {"seconds", "usd", "tokens"},
                     "used": {"seconds", "total_usd", "total_tokens", "total_unpriced"}, "tasks": {"__all__": {"question", "status"}},
                 })
                 for row, task in zip(progress["tasks"], latest.tasks, strict=True):
@@ -120,6 +121,46 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
     @api.post(path)
     async def control(session_id: str, body: Command, _: None = Depends(owner)):
         return await apply(session_id, body)
+
+    async def steer(session_id: str, action: str) -> str:
+        """The leader's ``ResearchControl``: only the research of its own chat, never one named by id.
+
+        Raises ``ValueError`` with the words the leader shows the operator.
+        """
+        if action not in ("finish", "pause", "resume"):
+            raise ValueError("action is finish, pause or resume")
+        wanted = ("paused",) if action == "resume" else ("running", "paused") if action == "finish" else ("running",)
+        run = next((r for r in await service.runs(session_id) if r.status in wanted), None)
+        if run is None:
+            raise ValueError(f"no deep research in this chat can {action} now")
+        try:
+            await apply(session_id, Command(action=action, id=run.id))
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from None
+        return {
+            "finish": f"Wrapping up the research «{run.topic}»: the questions in progress complete, nothing new starts, then the "
+                      "findings are verified and written up. The result arrives in this chat on its own; do not wait for it.",
+            "pause": f"Paused the research «{run.topic}».",
+            "resume": f"Resumed the research «{run.topic}».",
+        }[action]
+
+    async def turn_line(state: Any) -> str:
+        """Said while the chat's own research runs: the leader once passed the operator's "wrap up" on to the
+        researchers instead, which stopped nothing. Read from the running jobs, so an idle chat costs no query."""
+        run = next((r for r in service.live.values() if r.session == state.session.id and r.status == "running"), None)
+        if run is None:
+            return ""
+        if run.finishing:
+            return f"- Deep research «{run.topic}» in this chat is wrapping up; its result arrives here on its own."
+        if "research" not in app.manager.loaded_groups_for(state):
+            await app.manager._queue_group_load(state, "research")
+        return (f"- Deep research «{run.topic}» is running in this chat. When the operator asks to wrap up, finish, stop "
+                "researching or «закругляйся», call ResearchControl(action='finish'): messages to the researchers do not stop it.")
+
+    # A stand-in manager without the hooks serves the API alone, as it did before the leader could steer.
+    if hasattr(app.manager, "service_hooks"):
+        app.manager.service_hooks["research"] = steer
+        app.manager.turn_line_hooks.append(turn_line)
 
     @api.post(path + "/upload")
     async def upload(session_id: str, command: str = Form(...), files: list[UploadFile] = File(...), _: None = Depends(owner)):
@@ -182,6 +223,22 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     engine.record("extended", str(body.target_minutes))
                     await engine.save()
                     return {"id": run.id}
+                if action == "finish":
+                    # Wrap up: the wave in progress completes, then the run goes straight to
+                    # verification, the writer and delivery. A paused run resumes to do that.
+                    live = service.live.get(run.id)
+                    if live and live.status == "running":
+                        live.finishing = True
+                        await service.save(live)
+                        return {"id": run.id}
+                    if run.status != "paused" or live:
+                        raise HTTPException(409, "Only running or paused research can be wrapped up")
+                    if any(r.status == "running" or r.stage == "delivering" for r in await service.runs(session_id)):
+                        raise HTTPException(409, "Research already running")
+                    run.status, run.reason, run.delivered, run.finishing = "running", "", False, True
+                    await service.save(run)
+                    service.launch(run)
+                    return {"id": run.id}
                 if action == "save":
                     if run.id in service.jobs:
                         raise HTTPException(409)
@@ -194,6 +251,9 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     # The answer is already written and checked. Only the hand-off failed, so skip
                     # the critic, verification and writer and deliver it again.
                     redeliver = run.reason == "delivery_failed" and bool(run.synthesis)
+                    # Resuming a delivered result asks for more research; a paused wrap-up stays one.
+                    if run.status != "paused":
+                        run.finishing = False
                     run.status = "running"
                     run.reason = ""
                     run.delivered = False
@@ -205,6 +265,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     if run.status not in valid[action] or run.stage == "delivering":
                         raise HTTPException(409)
                     reset_workers(run)
+                    # The stopped job never reached the point where it takes a parked answer.
+                    await service.adopt(run)
                     run.status = "paused" if action == "pause" else "cancelled"
                     if action == "cancel":
                         run.reason = run.status
