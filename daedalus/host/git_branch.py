@@ -90,4 +90,37 @@ def branch_of(directory: Path, *, stop: Path | None = None) -> str | None:
     return head_of(directory, stop=stop).branch
 
 
-__all__ = ["UNKNOWN", "Head", "branch_of", "head_of"]
+_COMMIT = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def commit_of(directory: Path) -> str | None:
+    """The commit checked out in the repository ``directory`` is in, as a full hash; ``None`` when it
+    cannot be read. A linked worktree keeps its branch refs in the main repository (``commondir``),
+    and a ref git has packed lives only in ``packed-refs``."""
+    git_dir = _git_dir(directory, None)
+    if not isinstance(git_dir, Path):
+        return None
+    try:
+        text = (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace")[:HEAD_READ_BYTES].strip()
+        if not text.startswith("ref:"):
+            return text if _COMMIT.match(text) else None
+        ref = text.removeprefix("ref:").strip()
+        common = git_dir
+        if (git_dir / "commondir").is_file():
+            common = git_dir / (git_dir / "commondir").read_text(encoding="utf-8").strip()
+        for base in dict.fromkeys((git_dir, common)):
+            if (base / ref).is_file():
+                found = (base / ref).read_text(encoding="utf-8", errors="replace")[:HEAD_READ_BYTES].strip()
+                return found if _COMMIT.match(found) else None
+        packed = common / "packed-refs"
+        if packed.is_file():
+            for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                commit, _, name = line.partition(" ")
+                if name == ref and _COMMIT.match(commit):
+                    return commit
+    except OSError:
+        return None
+    return None
+
+
+__all__ = ["UNKNOWN", "Head", "branch_of", "commit_of", "head_of"]

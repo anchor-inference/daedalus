@@ -595,6 +595,7 @@ class NativeRuns:
                 normalized=normalized,
                 # Zero and not unknown: the plan is paid for, and an unknown price would read as unmetered spend.
                 cost_usd=0.0, duration_ms=0, run_id=run_id, session_id=state.session.id,
+                effort=client.target.effort or "",
             ))
         except Exception:  # noqa: BLE001 — the turn goes on; a count that was not kept is a line missing from a table
             logger.warning("could not record usage of native run %s", run_id, exc_info=True)

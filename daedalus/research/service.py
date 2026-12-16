@@ -1,6 +1,7 @@
 """Single owner per run. Shutdown checkpoints running work, operator pauses stay paused."""
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import Any
@@ -11,9 +12,10 @@ from daedalus.security.untrusted import fenced
 from daedalus.stores.database import Database
 
 from .archive import archive
-from .engine import Engine, Stop
-from .models import ResearchRun
+from .engine import Engine
+from .models import ResearchRun, Spend, Stop
 from .sources import Reader
+from .workspace import children_spend
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,16 @@ async def allowed(app: Any, session: str) -> bool:
     state = await app.manager.get_state(session)
     return bool(state and not state.metadata.get("subagent_of") and not app.manager.is_private(session)
                 and not {"SubAgent", "WebSearch", "WebFetch"}.intersection(state.metadata.get("tools_off") or ()))
+
+
+async def answer_spend(db: Database, run_id: str) -> Spend:
+    """What the chat turn that wrote the answer cost, from the usage ledger. The turn belongs to the run:
+    left out, the answer over a long run's evidence was a spend nobody saw."""
+    row = await db.fetchone(
+        "SELECT count(*) calls, sum(input_tokens + output_tokens) tokens, sum(cache_read_tokens) cache_read,"
+        " sum(cost_usd) usd, sum(cost_usd IS NULL) unpriced FROM usage_events WHERE run_id = ?", (run_id,))
+    return Spend(calls=int(row["calls"] or 0), tokens=int(row["tokens"] or 0), cache_read=int(row["cache_read"] or 0),
+                 usd=float(row["usd"] or 0), unpriced=int(row["unpriced"] or 0)) if row else Spend()
 
 
 def leader_context(run: ResearchRun) -> str:
@@ -156,6 +168,7 @@ class Research:
             if answer:
                 run = ResearchRun.model_validate(value)
                 run.answer = answer
+                run.used.leader = await answer_spend(self.app.db, run_id)
                 await self.save(run)
 
     async def stop(self, rid: str):
@@ -231,6 +244,8 @@ class Research:
             finally:
                 self.engines.pop(run.id, None)
                 engine.clock()
+                with contextlib.suppress(Exception):
+                    await children_spend(self.app, run)
                 reset_workers(run)
                 if run.status in ("completed", "partial"):
                     run.stage = "delivering" if deliver else "finished"

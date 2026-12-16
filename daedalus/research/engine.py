@@ -20,9 +20,9 @@ from daedalus.security.redact import redact
 from daedalus.security.untrusted import fenced
 from daedalus.tools.web import DownloadRefused
 
-from .models import AuditIssue, Claim, Evidence, Finding, Rejection, ResearchRun, ResearchTask, Snapshot, Source
+from .models import AuditIssue, Claim, Evidence, Finding, Rejection, ResearchRun, ResearchTask, Snapshot, Source, Stop
 from .sources import DOMAINS, Reader, WebProvider, canonical, differences, public_text
-from .workspace import investigate
+from .workspace import children_spend, investigate
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +81,6 @@ WRITER_CYCLE_SECONDS = 360
 CLAIM_SECONDS = 2.0
 CRITIC_SECONDS = 90
 REPORT_LIMIT = 12000
-
-
-class Stop(Exception):
-    pass
 
 
 def items(data: dict, key: str) -> list:
@@ -180,37 +176,55 @@ class Engine:
         _, rate, _ = price_of(self.app.config, self.app.manager.providers, preset)
         if rate is None and limits.usd is not None:
             raise Stop("unknown_price")
+        await children_spend(self.app, r)
         for attempt in range(3):
             if ceiling:
                 output = min(output, ceiling)
             bound = overhead + helper_tokens(output, effort, ceiling)
             cost = bound * (rate or 0) / 1e6
-            if limits.usd is not None and used.usd + cost + reserve * 6000 * (rate or 0) / 1e6 > limits.usd:
-                raise Stop("usd")
+            if over := used.over(limits, cost + reserve * 6000 * (rate or 0) / 1e6, bound):
+                raise Stop(over)
             used.calls += 1
             used.tokens += bound
             used.usd += cost
             await self.save()
+            settled: list[bool] = []
 
-            def settle(usage, cost=cost, bound=bound):
-                actual = usage.input_tokens + usage.output_tokens + usage.cache_read_tokens + (usage.cache_creation_input_tokens or 0)
+            def settle(usage, cost=cost, bound=bound, settled=settled):
+                settled.append(True)
+                # The provider's input already holds the cached part; adding cache read again
+                # counted a well-cached call nearly twice.
+                actual = usage.input_tokens + usage.output_tokens
                 if actual:
                     used.tokens += actual - bound
                 else:
                     used.estimated = True
-                if usage.response_cost_usd is not None and rate != 0:
+                # A price of zero is the preset's guess; the provider's own figure wins over it.
+                if usage.response_cost_usd is not None:
                     used.usd += float(usage.response_cost_usd) - cost
                 else:
                     used.usd += (actual or bound) * (rate or 0) / 1e6 - cost
                     used.estimated |= rate != 0
                     used.unpriced |= rate is None
 
+            def release(cost=cost, bound=bound, settled=settled):
+                # A call that never reported usage is not in the ledger either. Keeping its
+                # reservation left tokens no provider was paid for, and a checkpoint written on
+                # cancellation carried them into every later restart.
+                if not settled:
+                    used.tokens -= bound
+                    used.usd -= cost
+                    used.estimated = True
+
             try:
                 answer = await self.app.extensions["subagents"].isolated(
                     r.session, preset, role, instruction, prompt, output, settle, images, effort=effort,
                 )
+            except asyncio.CancelledError:
+                release()
+                raise
             except Exception:
-                used.estimated = True
+                release()
                 if attempt == 2:
                     raise Stop(f"{role}_failed") from None
                 await asyncio.sleep(2**attempt)

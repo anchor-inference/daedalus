@@ -4,7 +4,7 @@ import hashlib
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from daedalus.config import TaskEffort
 
@@ -20,6 +20,7 @@ class Limits(BaseModel):
     # Share of the time target a follow-up may still run past it. A hard stop at the
     # target would forbid the late follow-ups that can carry a third of the evidence.
     overrun: float = Field(0.2, ge=0, le=2)
+    tokens: int | None = Field(None, gt=0)
 
 
 PRESETS = {
@@ -29,7 +30,21 @@ PRESETS = {
 }
 
 
+class Spend(BaseModel):
+    """Calls a run caused outside its own engine, summed from the usage ledger. ``tokens`` is input
+    plus output: the ledger's input already holds the cached part, which ``cache_read`` only breaks out."""
+    calls: int = 0
+    tokens: int = 0
+    cache_read: int = 0
+    usd: float = 0
+    unpriced: int = 0
+    """Calls the ledger holds no price for: their money is missing from ``usd``, not zero."""
+
+
 class Usage(BaseModel):
+    """The engine's own calls in the top-level fields, the researcher sessions in ``children`` and the
+    chat turn that delivered the answer in ``leader``. Limits apply to the totals, because a budget
+    that ignored the researchers once let a run spend nearly two hundred times what it reported."""
     seconds: float = 0
     tokens: int = 0
     searches: int = 0
@@ -38,6 +53,43 @@ class Usage(BaseModel):
     estimated: bool = False
     unpriced: bool = False
     duplicates_avoided: int = 0
+    children: Spend = Spend()
+    leader: Spend = Spend()
+
+    @computed_field
+    @property
+    def total_usd(self) -> float:
+        return self.usd + self.children.usd + self.leader.usd
+
+    @computed_field
+    @property
+    def total_tokens(self) -> int:
+        return self.tokens + self.children.tokens + self.leader.tokens
+
+    @computed_field
+    @property
+    def total_unpriced(self) -> bool:
+        return self.unpriced or bool(self.children.unpriced or self.leader.unpriced)
+
+    def over(self, limits: "Limits", usd: float = 0, tokens: int = 0) -> str:
+        """The limit that ``usd`` and ``tokens`` more would cross, as the run's stop reason; "" when none."""
+        if limits.usd is not None and self.total_usd + usd > limits.usd:
+            return "usd"
+        if limits.tokens is not None and self.total_tokens + tokens > limits.tokens:
+            return "tokens"
+        return ""
+
+
+class Stop(Exception):
+    """Ends the research pass with its message as the run's reason. It lives with the run's state
+    rather than in the engine so the researcher wait loop can raise a budget stop without importing
+    the engine that imports it."""
+
+
+ACCOUNTING = 1
+"""What ``ResearchRun.accounting`` says for a run counted with its researchers, its answer turn and
+cache read once. A checkpoint without the field was counted before that, and its spend shows only
+the engine's calls."""
 
 
 class ResearchTask(BaseModel):
@@ -161,6 +213,7 @@ class ResearchRun(BaseModel):
     reviewer_preset: str = ""
     limits: Limits
     used: Usage = Usage()
+    accounting: int = 0
     status: Literal["running", "paused", "cancelled", "partial", "completed"] = "running"
     stage: str = "planning"
     reason: str = ""
