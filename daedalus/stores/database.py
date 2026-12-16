@@ -5427,6 +5427,18 @@ CREATE TABLE IF NOT EXISTS remote_sessions (
 CREATE INDEX IF NOT EXISTS remote_sessions_live ON remote_sessions(expires_at) WHERE ended_at IS NULL;
 """)
 
+# Which effort and which code made each call. Spend moved with both while nothing recorded either, so
+# two runs could not be compared. Empty on every call made before. Added only where missing, for the
+# reason ``_usage_speed`` gives.
+async def _usage_effort_and_version(conn: aiosqlite.Connection) -> None:
+    present = {row[1] for row in await (await conn.execute("PRAGMA table_info(usage_events)")).fetchall()}
+    for name in ("effort", "code_version"):
+        if name not in present:
+            await conn.execute(f"ALTER TABLE usage_events ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+
+
+MIGRATIONS.append(DataMigration("SELECT 1;", _usage_effort_and_version))
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

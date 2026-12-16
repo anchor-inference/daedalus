@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from daedalus.config import TaskEffort
 from daedalus.extensions import api_research_files
-from daedalus.research.models import PRESETS, ResearchRun
+from daedalus.research.models import ACCOUNTING, PRESETS, ResearchRun
 from daedalus.research.service import Research, allowed, reset_workers
 from daedalus.research.sources import public_text
 
@@ -28,6 +28,8 @@ class Command(BaseModel):
     reviewer_preset: str = Field("", max_length=256)
     consent: bool = False
     profile: Literal["standard", "deep", "exhaustive"] = "standard"
+    usd: float | None = Field(None, gt=0, le=10000, allow_inf_nan=False)
+    tokens: int | None = Field(None, gt=0, strict=True)
 
 
 def register(api: FastAPI, app: Any, auth: Any, service: Research):
@@ -66,7 +68,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 # Progress refreshes must not retransmit every quote, page title and old report.
                 progress = latest.model_dump(include={
                     "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True, "archive_failed": True,
-                    "limits": {"seconds"}, "used": {"seconds"}, "tasks": {"__all__": {"question", "status"}},
+                    "accounting": True, "limits": {"seconds", "usd", "tokens"},
+                    "used": {"seconds", "total_usd", "total_tokens", "total_unpriced"}, "tasks": {"__all__": {"question", "status"}},
                 })
                 for row, task in zip(progress["tasks"], latest.tasks, strict=True):
                     row["returned"] = bool(task.report)
@@ -149,10 +152,12 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 limits = PRESETS[body.profile].model_copy()
                 limits.parallel = min(body.parallel or limits.parallel, app.config.subagents.max_active)
                 limits.verifiers = min(body.verifiers or limits.verifiers, app.config.subagents.max_active)
+                limits.usd = body.usd or limits.usd
+                limits.tokens = body.tokens or limits.tokens
                 run = ResearchRun(workspace=True, vision_preset=vision, session=session_id, topic=body.question.strip(), preset=preset,
                                   leader_effort=body.leader_effort, worker_effort=body.worker_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
-                                  limits=limits)
+                                  limits=limits, accounting=ACCOUNTING)
                 if texts or images:
                     refs = await api_research_files.store(app.manager, images or [])
                     await app.db.kv_set(f"document:{run.id}:inputs", {"texts": texts, "images": refs})

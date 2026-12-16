@@ -16,8 +16,8 @@ from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
 from daedalus.research.engine import Engine
-from daedalus.research.models import PRESETS, Limits, ResearchRun
-from daedalus.research.service import Research
+from daedalus.research.models import ACCOUNTING, PRESETS, Limits, ResearchRun, Stop
+from daedalus.research.service import Research, answer_spend
 from daedalus.research.sources import Reader, canonical, document, public_text
 from daedalus.tools.web import DownloadRefused
 from tests.support.models import DEFAULT_PRESET, model_config
@@ -389,7 +389,8 @@ async def test_usage_counts_do_not_stop_collection(research):
     service.launch(run)
     result = await finished(service)
     assert result.status == "completed" and result.used.searches > 1000 and result.used.tokens > 9000000
-    assert {"tokens", "searches"}.isdisjoint(result.limits.model_dump())
+    # A token limit exists only when the operator sets one; no default ever stops a run on usage.
+    assert result.limits.tokens is None and "searches" not in result.limits.model_dump()
     assert (await client.post(PATH, json=dict(action="start", limits={"tokens": 1000}))).status_code == 422
 
 
@@ -667,7 +668,7 @@ async def test_workspace_researcher_keeps_tools_and_chat(settings, db, effort):
     ])
     manager = await _manager(settings, db, provider)
     try:
-        app = SimpleNamespace(manager=manager, config=manager.config)
+        app = SimpleNamespace(manager=manager, config=manager.config, db=db)
         agents = Subagents(app)
         app.extensions = {"subagents": agents}
         manager.on_finished(agents.on_run_finished)
@@ -712,7 +713,7 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
                                  {"text": "continued"}])
     manager = await _manager(settings, db, provider)
     try:
-        app = SimpleNamespace(manager=manager, config=manager.config)
+        app = SimpleNamespace(manager=manager, config=manager.config, db=db)
         agents = Subagents(app)
         app.extensions = {"subagents": agents}
         manager.on_finished(agents.on_run_finished)
@@ -984,3 +985,136 @@ async def test_research_waits_for_host_recovery_before_running(research):
     assert run.id in service.jobs and not corpus.roles
     manager.recovering = False
     assert (await finished(service)).delivered
+
+
+async def ledger(db, session_id, input_tokens, output_tokens, cache_read=0, usd=0.0, run_id=None):
+    await db.execute(
+        "INSERT INTO usage_events(at, provider_id, model, purpose, run_id, session_id, input_tokens, output_tokens,"
+        " cache_read_tokens, cost_usd, raw) VALUES ('2026-12-16', 'p', 'm', 'stream', ?, ?, ?, ?, ?, ?, '{}')",
+        (run_id, session_id, input_tokens, output_tokens, cache_read, usd))
+
+
+def answering(manager, usage, monkeypatch):
+    async def call(data, preset, *, on_usage, **options):
+        on_usage(usage)
+        return json.dumps({"tasks": []})
+
+    monkeypatch.setattr(manager, "small_model", call)
+
+
+async def test_settle_counts_cache_once(research, monkeypatch):
+    client, service, corpus = research
+    answering(service.app.manager, LLMResponseUsage(input_tokens=1000, cache_read_tokens=900, output_tokens=10), monkeypatch)
+    run = ResearchRun(session="example", topic="How large?", preset=DEFAULT_PRESET, limits=Limits())
+    await Engine(service.app, run, corpus, AsyncMock()).ask("planner")
+    # The provider's input already holds the 900 cached tokens.
+    assert run.used.tokens == 1010 and run.used.calls == 1
+
+
+async def test_zero_rate_keeps_provider_cost(research, monkeypatch):
+    client, service, corpus = research
+    monkeypatch.setattr("daedalus.research.engine.price_of", lambda *_: ("subscription", 0.0, ""))
+    answering(service.app.manager, LLMResponseUsage(input_tokens=100, output_tokens=10, response_cost_usd=0.25), monkeypatch)
+    run = ResearchRun(session="example", topic="How large?", preset=DEFAULT_PRESET, limits=Limits())
+    await Engine(service.app, run, corpus, AsyncMock()).ask("planner")
+    assert run.used.usd == pytest.approx(0.25) and not run.used.estimated and not run.used.unpriced
+
+
+async def test_cancelled_call_releases_its_reservation(research, monkeypatch):
+    client, service, corpus = research
+    entered = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service.app.manager, "small_model", hang)
+    monkeypatch.setattr("daedalus.research.engine.price_of", lambda *_: ("metered", 2.0, ""))
+    run = ResearchRun(session="example", topic="How large?", preset=DEFAULT_PRESET, limits=Limits())
+    saved = []
+    job = asyncio.create_task(Engine(service.app, run, corpus, AsyncMock(side_effect=lambda: saved.append(run.used.tokens))).ask("planner"))
+    await asyncio.wait_for(entered.wait(), 5)
+    assert saved[-1] > 0, "the reservation is checkpointed before the call"
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert run.used.tokens == 0 and run.used.usd == 0 and run.used.estimated and run.used.calls == 1
+
+
+async def test_run_used_includes_researcher_usage(research, monkeypatch):
+    client, service, corpus = research
+    db = service.app.db
+    await ledger(db, "child-1", 5000, 200, cache_read=4500, usd=0.5)
+    await ledger(db, "child-1", 3000, 100, cache_read=2000)
+    await ledger(db, "child-2", 1000, 50, usd=0.25)
+    await ledger(db, "example", 7000, 30, cache_read=6000, usd=0.125, run_id="answer-turn")
+
+    async def investigate(app, run, task, save):
+        task.child = f"child-{len([t for t in run.tasks if t.child])}"
+        return "Measured results"
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    rid = await command(client, "start", question="Size?", parallel=1, verifiers=1)
+    run = await finished(service)
+    assert run.id == rid and run.accounting == ACCOUNTING
+    children = run.used.children
+    assert (children.calls, children.tokens, children.cache_read) == (3, 9350, 6500)
+    assert children.usd == pytest.approx(0.75)
+    listed = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert listed["accounting"] == ACCOUNTING and listed["used"]["total_tokens"] == run.used.tokens + 9350
+    run.used.leader = await answer_spend(db, "answer-turn")
+    assert (run.used.leader.calls, run.used.leader.tokens, run.used.leader.cache_read) == (1, 7030, 6000)
+    assert run.used.total_tokens == run.used.tokens + 9350 + 7030
+    assert run.used.total_usd == pytest.approx(run.used.usd + 0.875)
+
+
+async def test_checkpoint_before_full_accounting_is_marked():
+    old = ResearchRun.model_validate({"session": "example", "topic": "Old", "preset": DEFAULT_PRESET,
+                                      "limits": {"seconds": 900}, "used": {"tokens": 10, "usd": 0.5}})
+    assert old.accounting == 0 and old.used.total_tokens == 10 and old.used.children.calls == 0
+
+
+async def test_usd_limit_stops_on_child_spend(db, tmp_path):
+    from daedalus.research.workspace import investigate
+
+    run = ResearchRun(session="leader", topic="Example", preset=DEFAULT_PRESET, limits=Limits(usd=1))
+    run.add("Collect material", [])
+    task = run.tasks[0]
+    task.child = "child"
+    states = {"leader": SimpleNamespace(workspace=tmp_path),
+              "child": SimpleNamespace(metadata={"subagent_of": "leader", "research_run": run.id}, running=True, pending=False,
+                                       services=None, task=None)}
+    manager = SimpleNamespace(get_state=AsyncMock(side_effect=states.get), queued_input=AsyncMock(return_value=False),
+                              stop=AsyncMock(), jobs={})
+    app = SimpleNamespace(db=db, manager=manager, config=model_config())
+    agents = Subagents(app)
+    agents.allowance = AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True))
+    app.extensions = {"subagents": agents}
+    run.used.usd = 0.5
+    await ledger(db, "child", 1000, 10, usd=0.75)
+    with pytest.raises(Stop, match="usd"):
+        await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5)
+    manager.stop.assert_awaited_once_with("child")
+    assert run.used.children.usd == pytest.approx(0.75) and run.used.total_usd == pytest.approx(1.25)
+
+
+async def test_token_limit_from_the_command_reaches_the_run(research):
+    client, service, corpus = research
+    assert (await client.post(PATH, json=dict(action="start", question="Size?", consent=True, tokens=0))).status_code == 422
+    await command(client, "start", question="Size?", tokens=50, usd=2.5)
+    run = await finished(service)
+    assert (run.limits.tokens, run.limits.usd) == (50, 2.5)
+    assert run.status == "partial" and run.reason == "tokens"
+
+
+async def test_answer_turn_is_counted_with_the_run(research, tmp_path):
+    client, service, corpus = research
+    run = ResearchRun(session="example", topic="How large?", preset=DEFAULT_PRESET, limits=Limits(), accounting=ACCOUNTING)
+    await service.save(run)
+    await ledger(service.app.db, "example", 7000, 30, cache_read=6000, usd=0.125, run_id="answer-turn")
+    manager = service.app.manager
+    manager.get_state = AsyncMock(return_value=SimpleNamespace(run_origin="research:" + run.id, metadata={}, workspace=tmp_path))
+    manager.guest_answer = AsyncMock(return_value="The answer.")
+    await service.capture_answer("example", "answer-turn", "completed")
+    saved = (await service.runs("example"))[0]
+    assert saved.answer == "The answer." and (saved.used.leader.tokens, saved.used.leader.usd) == (7030, 0.125)

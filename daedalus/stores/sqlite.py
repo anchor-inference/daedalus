@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Protocol
 
 import aiosqlite
@@ -27,6 +28,8 @@ from protocore.contracts.types import (
     ToolUseBlock,
 )
 
+import daedalus
+from daedalus.host.git_branch import commit_of
 from daedalus.providers.openai_compat import UsageRecord, UsageSink
 from daedalus.stores.database import Database
 from daedalus.stores.inference_budget import InferenceBudget
@@ -1242,9 +1245,21 @@ def _row_to_event(row: Any) -> Event:
     )
 
 
+def code_version() -> str:
+    """The commit this process was started from, or the package version outside a checkout. Read once:
+    the agent rewrites its own checkout while it runs, and what ran is what was loaded."""
+    package = Path(daedalus.__file__).resolve().parent
+    commit = commit_of(package.parent)
+    return commit[:12] if commit else daedalus.__version__
+
+
 class SqliteUsageSink(UsageSink):
+    """Books each call with the code version that made it, so a change in spend between two runs can be
+    put down to a release rather than guessed at."""
+
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._version = code_version()
 
     async def record(self, record: UsageRecord) -> None:
         n = record.normalized
@@ -1252,13 +1267,14 @@ class SqliteUsageSink(UsageSink):
             cursor = await conn.execute(
                 "INSERT INTO usage_events(at,provider_id,model,purpose,run_id,session_id,input_tokens,"
                 " output_tokens,cache_read_tokens,reasoning_tokens,cost_usd,duration_ms,raw,inference_reservation_id,"
-                " first_byte_ms,first_token_ms,output_tokens_per_second,account)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " first_byte_ms,first_token_ms,output_tokens_per_second,account,effort,code_version)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (_now(), record.provider_id, record.model, record.purpose, record.run_id, record.session_id,
                  int(n.get("input_tokens", 0)), int(n.get("output_tokens", 0)),
                  int(n.get("cache_read_tokens", 0)), int(n.get("reasoning_tokens", 0)),
                  record.cost_usd, record.duration_ms, json.dumps(record.raw), record.inference_reservation_id,
-                 record.first_byte_ms, record.first_token_ms, record.output_tokens_per_second, record.account),
+                 record.first_byte_ms, record.first_token_ms, record.output_tokens_per_second, record.account,
+                 record.effort, self._version),
             )
             seq = cursor.lastrowid
             await cursor.close()

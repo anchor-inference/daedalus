@@ -12,7 +12,7 @@ from daedalus.bench.manifest import Task
 from daedalus.bench.runner import BenchRunner
 from daedalus.extensions.subagents import Subagents
 from daedalus.research.artifacts import report
-from daedalus.research.models import Limits, ResearchRun
+from daedalus.research.models import ACCOUNTING, Limits, ResearchRun
 from daedalus.research.service import Research
 from daedalus.security.untrusted import fenced
 
@@ -83,14 +83,14 @@ async def compare(runner: BenchRunner, path: Path, only: list[str] | None):
         answer = next((s["text"] for s in reversed(steps) if s["role"] == "assistant" and s["text"]), "")
         excerpts = [result["content"][:1500] for step in steps for result in step["tool_results"]]
         state = await manager.create_session("[bench] " + name, metadata={"bench": True})
-        run = ResearchRun(session=state.session.id, topic=question, preset=preset, limits=Limits())
+        run = ResearchRun(session=state.session.id, topic=question, preset=preset, limits=Limits(), accounting=ACCOUNTING)
         try:
             await manager.set_model(run.session, preset=preset)
             await service.drive(run)
             trials = [
                 ("web", answer, excerpts[:10], baseline.wall_seconds, baseline.cost_usd, len(calls) - len(set(calls)), baseline.status),
                 ("research", run.synthesis or "\n".join(f"[{c.id}] {c.text}" for c in run.claims()
-                                                       if c.verdict == "supported"), report(run), run.used.seconds, None if run.used.unpriced else run.used.usd, run.used.searches - len(run.queries), run.status),
+                                                       if c.verdict == "supported"), report(run), run.used.seconds, None if run.used.total_unpriced else run.used.total_usd, run.used.searches - len(run.queries), run.status),
             ]
             for mode, text, evidence, seconds, usd, duplicates, status in trials:
                 payload = json.dumps(dict(question=question, reference=reference, answer=text[:12000], evidence=str(evidence)[:16000]))

@@ -11,7 +11,7 @@ from daedalus.host.task_effort import settings_effort
 from daedalus.security.untrusted import fenced
 
 from .archive import directory
-from .models import ResearchRun, ResearchTask
+from .models import ResearchRun, ResearchTask, Spend, Stop
 from .sources import canonical
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,28 @@ def source_urls(root: Path, rid: str, qid: str) -> list[str]:
                 return []
             data = stream.read(2**20)
     return list(dict.fromkeys(url for line in data.splitlines() if (url := canonical(line.decode("utf-8", "replace").strip()))))
+
+
+SPEND_POLL_SECONDS = 5
+"""How often a waiting researcher re-reads the ledger: a budget check per second per researcher
+would queue on the database lock behind every other chat for a figure that moves by cents."""
+
+
+async def children_spend(app, run: ResearchRun) -> None:
+    """Sum every researcher session of the run into ``run.used.children``.
+
+    The researchers run as ordinary chat turns that the engine never sees, so their spend exists only
+    in the usage ledger; a run that reported its own calls alone showed a fraction of a percent of
+    what it cost."""
+    ids = list(dict.fromkeys(task.child for task in run.tasks if task.child))
+    if not ids:
+        return
+    rows = (await app.extensions["subagents"].spend(ids)).values()
+    run.used.children = Spend(
+        calls=sum(row["calls"] for row in rows), tokens=sum(row["input"] + row["output"] for row in rows),
+        cache_read=sum(row["cache_read"] for row in rows), usd=sum(row["usd"] for row in rows),
+        unpriced=sum(row["unpriced"] for row in rows),
+    )
 
 
 async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
@@ -139,7 +161,13 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                                  client_message_id=f"research:{run.id}:{task.id}:{task.attempt}")
         loop = asyncio.get_running_loop()
         next_save = loop.time() + 10
+        next_spend = loop.time()
         while True:
+            if loop.time() >= next_spend:
+                next_spend = loop.time() + SPEND_POLL_SECONDS
+                await children_spend(app, run)
+                if over := run.used.over(run.limits):
+                    raise Stop(over)
             state = await manager.get_state(cid)
             if not state:
                 raise ValueError("Missing researcher")

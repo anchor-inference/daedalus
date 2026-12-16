@@ -890,7 +890,7 @@ class Subagents:
         assert manager is not None
         rows = await self._child_rows(leader_id)
         ids = [row["id"] for row in rows]
-        spend = await self._spend(ids)
+        spend = await self.spend(ids)
         out = []
         for row in rows:
             meta = row["metadata"]
@@ -933,7 +933,7 @@ class Subagents:
         out.sort(key=lambda view: view["status"] not in ("running", "waiting", "parked"))
         return out
 
-    async def _spend(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+    async def spend(self, ids: list[str]) -> dict[str, dict[str, Any]]:
         """What each helper has cost so far, every call of every run: tokens in, out and from the cache, and dollars.
 
         ``unpriced`` counts the calls with no known price, so a total over them is said to be partial

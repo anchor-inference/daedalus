@@ -477,6 +477,17 @@ class UsageRecord:
     """The output rate over the generation alone, from the first token to the last."""
     account: str = ""
     """The subscription account that answered; "" for an endpoint with only its default login or key."""
+    effort: str = ""
+    """The reasoning effort the call asked for, "off" when it asked for no thinking, "" when it named none.
+    A run's cost changes with it as much as with the model, and a ledger without it could not tell a
+    dearer run from a deeper one."""
+
+
+def requested_effort(extra: dict[str, Any]) -> str:
+    """The effort a request asked for, read the way the body is built: an explicit no-thinking wins."""
+    if extra.get("thinking_off") or extra.get("enable_thinking") is False:
+        return "off"
+    return str(extra.get("reasoning_effort") or "")
 
 
 MIN_RATE_TOKENS = 16
@@ -1470,6 +1481,7 @@ class OpenAICompatibleProvider(ILLMProvider):
                     first_token_ms=first_token_ms,
                     output_tokens_per_second=rate,
                     account=account,
+                    effort=requested_effort(request.extra or {}),
                 )
             )
         if account and self._accounts is not None:
