@@ -228,7 +228,7 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
     if (activity) return [activity.tool || t("subagents.now.thinking"),
       activity.steps ? t("subagents.now.steps", { n: activity.steps }) : ""].filter(Boolean).join(" · ");
     if (q.returned && q.status !== "done") return word(q.status === "running" ? "processing" : "queued");
-    return word(q.status === "done" ? "covered" : q.status === "running" ? "running" : "waiting");
+    return word(q.status === "done" ? "covered" : q.status === "retired" ? "retired" : q.status === "running" ? "running" : "waiting");
   };
   const log = (tab === "overview" ? events.slice(0, 4) : events).map(([time, action, id], i) => {
     const source = sources.find((s) => s.id === id);
@@ -236,7 +236,7 @@ export function ResearchPanel({ session, run, open, files }: { session: string; 
     return <button className="dr-event" key={events.length - i} disabled={!target}
       onClick={() => go(source ? "sources" : "questions", id)}>
       <time>{clock(time)}</time><Icon name={source ? "globe" : "activity"} size={15} />
-      <span>{word(action)}{action === "checked" && " · " + id}{target && <small>{target}</small>}</span>
+      <span>{word(action)}{(action === "checked" || action === "extended") && " · " + id}{target && <small>{target}</small>}</span>
     </button>;
   });
   const visible = sources.filter((s) => filter === "all" || (filter === "cited") === s.supported).reverse();

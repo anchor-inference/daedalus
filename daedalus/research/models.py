@@ -17,6 +17,9 @@ class Limits(BaseModel):
     verifiers: int = Field(8, ge=1, le=12)
     depth: int = Field(3, ge=1, le=10)
     usd: float | None = Field(None, gt=0, le=10000)
+    # Share of the time target a follow-up may still run past it. A hard stop at the
+    # target would forbid the late follow-ups that can carry a third of the evidence.
+    overrun: float = Field(0.2, ge=0, le=2)
 
 
 PRESETS = {
@@ -121,6 +124,20 @@ class Finding(BaseModel):
     claims: list[Claim]
 
 
+class AuditIssue(BaseModel):
+    kind: str = "other"
+    quote: str = ""
+    detail: str = ""
+
+
+class Rejection(BaseModel):
+    """Why one writer draft was refused: by the host's own checks or by the independent audit."""
+    by: Literal["host", "audit"]
+    revision: str = ""
+    issues: list[AuditIssue] = []
+    length: int = 0
+
+
 class ResearchRun(BaseModel):
     answer: str = ""
     archive_failed: bool = False
@@ -157,6 +174,10 @@ class ResearchRun(BaseModel):
     claims_dropped: dict[str, int] = {}
     """Claims the extraction model returned that were discarded, by reason."""
     synthesis: str = ""
+    # The last draft that was refused, kept so the work is not lost. It never passed the
+    # audit, so it must never stand in for the synthesis or make a run complete.
+    unaudited_draft: str = ""
+    rejections: list[Rejection] = []
     stale: int = 0
     covered: bool = False
     delivered: bool = False

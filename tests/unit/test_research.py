@@ -15,7 +15,7 @@ from daedalus.extensions.api_research import register
 from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
-from daedalus.research.engine import Engine
+from daedalus.research.engine import Engine, proportional
 from daedalus.research.models import PRESETS, Claim, Evidence, Finding, Limits, ResearchRun
 from daedalus.research.service import Research
 from daedalus.research.sources import Reader, canonical, differences, document, listing, public_text
@@ -184,6 +184,7 @@ async def test_extend_active_research(research):
         assert response.status_code == 422
     await command(client, "extend", rid, target_minutes=300)
     assert engine is service.engines[rid] and engine.run.limits.seconds == 18000
+    assert [e[2] for e in engine.run.events if e[1] == "extended"] == ["300"]
     latest = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
     assert latest["limits"]["seconds"] == 18000
     for minutes in (240, 300):
@@ -940,14 +941,16 @@ async def test_follow_up_requires_a_new_gap_and_time_for_evidence_review(researc
     run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(seconds=900))
     run.add("How does ocean lighting work?", [])
     run.tasks[0].status = "done"
-    run.events = [(10, "started", "Q1"), (100, "started", "Q1"), (210, "returned", "Q1"),
+    # The first attempt ended with the restart at 60; the wait until the retry at 100 is not work.
+    run.events = [(10, "started", "Q1"), (60, "resumed", ""), (100, "started", "Q1"), (210, "returned", "Q1"),
                   (310, "answered", "Q1"), (310, "verifying", ""), (350, "reviewing", "")]
     run.used.seconds = 550
     engine = Engine(service.app, run, service.reader, AsyncMock())
     timing = engine.timing()
-    assert timing["researcher_seconds"] == {"Q1": 200}
+    assert timing["researcher_seconds"] == {"Q1": 160} and timing["question_seconds"] == {"Q1": 260}
     assert timing["verification_seconds"] == [40]
-    assert timing["required_seconds"] == 380 and not timing["can_expand"]
+    # One question, two writer and audit cycles before anything is measured, and the critic.
+    assert timing["required_seconds"] == 260 + 2 * 360 + 90 and not timing["can_expand"]
     proposal = dict(question="Measure surface caustics", depends=["Q1"], gap="Missing benchmark", query="Caustics")
     engine.follow_up(dict(tasks=[proposal] * 12))
     assert len(run.tasks) == 1 and run.gaps == ["Missing benchmark"]
@@ -959,6 +962,142 @@ async def test_follow_up_requires_a_new_gap_and_time_for_evidence_review(researc
     assert len(run.tasks) == 2 and run.tasks[-1].gap == "Missing benchmark"
     engine.follow_up(dict(tasks=[dict(proposal, question="Different test", gap="Another test", query="Wave cost")]))
     assert len(run.tasks) == 2
+
+
+async def test_timing_reserves_writer_and_audit(research):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(seconds=3000, overrun=0))
+    run.add("How does ocean lighting work?", [])
+    run.tasks[0].status = "done"
+    run.findings = [Finding(task="Q1", summary="", claims=[Claim(id=f"C{i}", text="Fact", evidence=["E"], verdict="supported")
+                                                           for i in range(1, 11)])]
+    run.events = [(0, "started", "Q1"), (400, "returned", "Q1"), (500, "answered", "Q1"),
+                  (500, "verifying", ""), (504, "checked", "4"), (520, "checked", "10"), (520, "reviewing", ""),
+                  (580, "writing", "")]
+    run.used.seconds = 600
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    timing = engine.timing()
+    # Ten claims took 20 s, so the new question's ten more need about as long.
+    assert timing["reserve_seconds"] == 2 * 360 + 20 + 60
+    assert timing["required_seconds"] == 500 + 800 and timing["can_expand"]
+    await engine.measured([1000.0, 1400.0])
+    later = Engine(service.app, run, service.reader, AsyncMock())
+    await later.measurements()
+    assert later.cycles == [1000.0, 1400.0]
+    # Measured writer and audit cycles replace the stand-in, and now leave no room.
+    assert later.timing()["reserve_seconds"] == 2 * 1200 + 20 + 60
+    assert not later.timing()["can_expand"]
+    run.limits.overrun = 0.5
+    assert later.timing()["can_expand"]
+
+
+async def test_timing_uses_tail(research):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, limits=Limits(seconds=80000, parallel=2))
+    for index, seconds in enumerate((100, 100, 100, 100, 900), 1):
+        run.add(f"Question {index}", [])
+        run.tasks[-1].status = "done"
+        run.events += [(0, "started", f"Q{index}"), (seconds, "returned", f"Q{index}"), (seconds, "answered", f"Q{index}")]
+    run.used.seconds = 1000
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    # A wave ends with its slowest question, not its typical one.
+    assert engine.timing()["wave_seconds"] == 900
+    # Five more questions on two slots take three waves: two typical ones and the slowest.
+    assert engine.timing(5)["wave_seconds"] == 2 * 100 + 900
+
+
+async def test_recovery_retires_started_overtarget_expansion(research, monkeypatch):
+    _, service, _ = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, workspace=True,
+                      limits=Limits(seconds=3000, overrun=0.2))
+    for question in ("Original", "Late follow-up"):
+        run.add(question, [])
+    run.tasks[0].status = "done"
+    late = run.tasks[1]
+    late.depends, late.gap, late.child, late.attempt = ["Q1"], "Missing benchmark", "existing", 1
+    run.events = [(0, "started", "Q1"), (1500, "returned", "Q1"), (2000, "answered", "Q1"),
+                  (2000, "reviewing", ""), (2100, "started", "Q2")]
+    run.used.seconds = 2400
+    stopped = AsyncMock()
+    monkeypatch.setattr(service.app.manager, "stop", stopped, raising=False)
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    monkeypatch.setattr(engine, "pipeline", AsyncMock(return_value=""))
+    await engine.collect()
+    # It has worked 300 s of the 2000 s its predecessor needed; 380 s remain once the writing is reserved.
+    assert late.status == "retired" and "Late follow-up" in run.unanswered()
+    assert any(action == "retired" and key == "Q2" for _, action, key in run.events)
+    stopped.assert_awaited_once_with("existing")
+    run.limits.overrun, late.status = 1.0, "pending"
+    await Engine(service.app, run, service.reader, AsyncMock()).retire()
+    assert late.status == "pending"
+
+
+async def test_writer_selection_covers_all_tasks():
+    supported = {f"C{i}": {} for i in range(1, 101)}
+    findings = [Finding(task="Q1", summary="", claims=[Claim(id=f"C{i}", text="x", evidence=["E"]) for i in range(1, 81)]),
+                *(Finding(task=f"Q{n}", summary="", claims=[Claim(id=f"C{i}", text="x", evidence=["E"])
+                                                             for i in range(81 + 5 * (n - 2), 86 + 5 * (n - 2))])
+                  for n in range(2, 6))]
+    selected = proportional(findings, supported, 60)
+    assert len(selected) == 60 == len(set(selected))
+    owner = {c.id: f.task for f in findings for c in f.claims}
+    counts = {task: sum(owner[key] == task for key in selected) for task in ("Q1", "Q2", "Q3", "Q4", "Q5")}
+    # Eighty claims against twenty: the large question gets most, every question gets a share.
+    assert counts["Q1"] == 48 and all(counts[f"Q{n}"] == 3 for n in range(2, 6))
+    assert proportional(findings[1:], supported, 60) == [f"C{i}" for i in range(81, 101)]
+
+
+async def test_rejected_draft_is_kept_as_unaudited(research, monkeypatch, tmp_path):
+    client, service, corpus = research
+    original = corpus.call
+    verdict = {"accepted": False, "revision": "Soften the conclusion",
+               "issues": [{"kind": "overstatement", "quote": "Measured change", "detail": "Says more than the source"}]}
+
+    async def reject(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        return json.dumps(verdict) if kwargs["purpose"] == "research.audit" else result
+
+    monkeypatch.setattr(service.app.manager, "small_model", reject)
+    rid = await command(client, "start", question="Topic")
+    run = await finished(service)
+    assert run.status == "partial" and not run.synthesis and run.reason == "verification_incomplete"
+    assert run.unaudited_draft == "Measured change [C1]."
+    assert [x.by for x in run.rejections] == ["audit", "audit"]
+    assert run.rejections[0].revision == "Soften the conclusion" and run.rejections[0].length == len(run.unaudited_draft)
+    assert run.rejections[0].issues[0].model_dump() == verdict["issues"][0]
+    draft = (tmp_path / "research" / rid / "draft.txt").read_text()
+    assert draft.startswith("UNAUDITED DRAFT") and "overstatement: Says more than the source" in draft
+    assert draft.endswith("Measured change [C1].")
+    verdict.pop("revision")
+    verdict.pop("issues")
+    await command(client, "resume", rid)
+    run = await finished(service)
+    # A refusal with no reason still says so instead of leaving the record empty.
+    assert run.rejections and run.rejections[-1].revision == "The audit refused the draft without a reason."
+
+
+async def test_over_length_draft_is_shortened_not_cut(research, monkeypatch):
+    client, service, corpus = research
+    original = corpus.call
+    reports = ["Measured change [C1]. " + "Detail. " * 2000, "Measured change [C1]."]
+    audited = []
+
+    async def write(*args, **kwargs):
+        if kwargs["purpose"] == "research.writer":
+            corpus.roles.append("writer")
+            if "Shorten it" in args[0]:
+                return json.dumps({"report": reports[1]})
+            return json.dumps({"report": reports[0]})
+        if kwargs["purpose"] == "research.audit":
+            audited.append(args[0])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(service.app.manager, "small_model", write)
+    await command(client, "start", question="Topic")
+    run = await finished(service)
+    assert run.synthesis == "Measured change [C1]."
+    assert len(audited) == 1 and "Detail." not in audited[0]
+    assert corpus.roles.count("writer") == 2
 
 
 async def test_resume_discards_only_unstarted_unjustified_expansion(research, monkeypatch):

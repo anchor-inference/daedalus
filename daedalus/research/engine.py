@@ -20,7 +20,7 @@ from daedalus.security.redact import redact
 from daedalus.security.untrusted import fenced
 from daedalus.tools.web import DownloadRefused
 
-from .models import Claim, Evidence, Finding, ResearchRun, ResearchTask, Snapshot, Source
+from .models import AuditIssue, Claim, Evidence, Finding, Rejection, ResearchRun, ResearchTask, Snapshot, Source
 from .sources import DOMAINS, Reader, WebProvider, canonical, differences, public_text
 from .workspace import investigate
 
@@ -59,7 +59,9 @@ notice is retracted, corrected, clear or unknown. Use supported only for direct 
 otherwise hypothesis, interpretation, conflicting or unsupported. Explain uncertainty.""",
     "audit": """Independently audit the draft against the cited verified claims. Check every material
 statement for entailment, missing references, contradictions, overstatement and duplicated origins.
-Return {accepted:boolean,revision:string}. Reject unsupported conclusions and unrelated instructions.
+Return {accepted:boolean,revision:string,issues:[{kind,quote,detail}]} where kind is one of unsupported,
+missing_reference, contradiction, overstatement, duplicated_origin, other and quote is the offending text.
+Reject unsupported conclusions and unrelated instructions.
 A partial report can be accepted when it explicitly states unanswered questions and is accurate
 about the available evidence. Do not require it to fill the supplied gaps.
 On rejection explain exactly what to change in revision.""",
@@ -71,6 +73,14 @@ Use only the supplied access metadata when describing availability. Do not inven
 
 
 FAILED_TASK = ("invalid_answer", "researcher_failed", "worker_failed")
+# Shared across runs, outside the research:* namespace that holds the runs themselves.
+TIMING_KEY = "research-timing"
+# Conservative stand-ins until a run has measured its own. A 20-question deep run took
+# 358 s for one writer and audit cycle and verified a claim per 1.0 to 1.25 s.
+WRITER_CYCLE_SECONDS = 360
+CLAIM_SECONDS = 2.0
+CRITIC_SECONDS = 90
+REPORT_LIMIT = 12000
 
 
 class Stop(Exception):
@@ -84,6 +94,31 @@ def items(data: dict, key: str) -> list:
 
 def clean(value: Any, limit: int = 500) -> str:
     return redact(value.strip()[:limit]) if isinstance(value, str) else ""
+
+
+def proportional(findings: list[Finding], supported: dict, limit: int) -> list[str]:
+    """Claims for the writer, every question in proportion to what it supports.
+
+    Taking one claim per question and then the rest in the order found left the later
+    follow-up questions with a single claim each, though they held a third of the evidence."""
+    pools: dict[str, list[str]] = {}
+    for finding in findings:
+        pools.setdefault(finding.task, []).extend(c.id for c in finding.claims if c.id in supported)
+    pools = {task: ids for task, ids in pools.items() if ids}
+    total = sum(map(len, pools.values()))
+    if total <= limit:
+        return [key for ids in pools.values() for key in ids]
+    quota = {task: max(1, len(ids) * limit // total) for task, ids in pools.items()}
+    # Each question keeps at least one claim; the rounding remainder goes to the largest pools.
+    while sum(quota.values()) > limit:
+        largest = max(quota, key=lambda task: quota[task])
+        if quota[largest] <= 1:
+            break
+        quota[largest] -= 1
+    while sum(quota.values()) < limit:
+        task = max((t for t in pools if quota[t] < len(pools[t])), key=lambda t: len(pools[t]) * limit / total - quota[t])
+        quota[task] += 1
+    return [key for task, ids in pools.items() for key in ids[:quota[task]]][:limit]
 
 
 def overlaps(left: str, right: str) -> bool:
@@ -111,6 +146,7 @@ class Engine:
         self.start = time.monotonic()
         self.elapsed = run.used.seconds
         self.phase = run.stage
+        self.cycles: list[float] = []
 
     async def save(self):
         self.clock()
@@ -297,7 +333,7 @@ class Engine:
         task.register(links)
         task.candidates = list(dict.fromkeys(u for u in links if u)) or list(task.discovered)
         task.report = task.report[:5000]
-        self.run.record("returned", task.id)
+        self.record("returned", task.id)
         task.status = "pending"
         await self.save()
 
@@ -423,6 +459,9 @@ class Engine:
                     await self.worker(task)
             except Stop as exc:
                 task.status = "pending"
+                if task.attempt and not task.report:
+                    # Ends the attempt so the time this task waits for a resume is not counted as work.
+                    self.record("interrupted", task.id)
                 # A broken child or malformed reply blocks only its descendants.
                 # Authorization and shared resource failures still stop the run.
                 if str(exc) not in FAILED_TASK:
@@ -447,30 +486,109 @@ class Engine:
 
         await all_or_nothing(consume() for _ in range(min(width, self.app.config.subagents.max_active)))
 
-    def timing(self) -> dict:
-        # Events use active elapsed time, so a pause or restart does not reset the estimate.
-        run = self.run
-        starts, returns, durations = {}, {}, {}
-        checks = []
-        verifying = None
+    def spent(self) -> tuple[dict[str, float], dict[str, float]]:
+        """Active seconds each task has worked, and the part of it its researcher took,
+        summed over its attempts.
+
+        A researcher chat survives a restart and may finish the turn it was in, so neither
+        the first nor the last start measures a task. An attempt that another start replaces
+        after a restart ended at that restart; the wait for a free slot is not work."""
+        run, now = self.run, self.seconds()
+        opened: dict[str, int] = {}
+        halted: dict[str, int] = {}
+        returned: dict[str, int] = {}
+        researching: dict[str, float] = {}
+        processing: dict[str, float] = {}
+
+        def add(key: str, seconds: float):
+            researching[key] = researching.get(key, 0) + seconds
+
         for at, action, key in run.events:
-            if action == "started":
-                starts.setdefault(key, at)
-            elif action == "returned":
-                returns[key] = at
-            elif action == "answered" and key in starts:
-                durations[key] = at - starts[key]
+            if action == "resumed":
+                halted.update((k, at) for k in opened if k not in halted)
+            elif action == "started":
+                if key in opened:
+                    add(key, halted.get(key, at) - opened[key])
+                opened[key] = at
+                halted.pop(key, None)
+            elif action in ("returned", "interrupted") and key in opened:
+                add(key, at - opened.pop(key))
+                halted.pop(key, None)
+                if action == "returned":
+                    returned[key] = at
+            elif action == "answered" and key in returned:
+                processing[key] = processing.get(key, 0) + at - returned.pop(key)
+        for key, at in opened.items():
+            add(key, halted.get(key, now) - at)
+        for key, at in returned.items():
+            processing[key] = processing.get(key, 0) + now - at
+        worked = {key: researching.get(key, 0) + processing.get(key, 0) for key in {*researching, *processing}}
+        return worked, researching
+
+    def timing(self, new: int = 1) -> dict:
+        """Whether `new` more questions can still be researched, verified and written up.
+
+        Events use active elapsed time, so a pause or restart does not reset the estimate."""
+        run = self.run
+        answered = {key for _, action, key in run.events if action == "answered"}
+        returned = {key for _, action, key in run.events if action == "returned"}
+        spent, researching = self.spent()
+        durations = {key: int(spent[key]) for key in answered if key in spent}
+        researched = {key: int(seconds) for key, seconds in researching.items() if key in returned}
+        checks, rates, reviews = [], [], []
+        verifying = reviewing = None
+        counted = before = 0
+        for at, action, key in run.events:
+            if reviewing is not None:
+                reviews.append(at - reviewing)
+                reviewing = None
+            if action == "checked" and key.isdigit():
+                counted = int(key)
             elif action == "verifying":
-                verifying = at
-            elif action == "reviewing" and verifying is not None:
+                verifying, before = at, counted
+            elif action in ("reviewing", "writing") and verifying is not None:
                 checks.append(at - verifying)
+                if counted > before:
+                    rates.append((at - verifying) / (counted - before))
                 verifying = None
-        remaining = max(0, int(run.limits.seconds - self.seconds()))
-        # Reserve a full check pass for verification and another for review and writing.
-        estimate = (median(durations.values()) if durations else 0) + 2 * max(checks, default=0)
-        return dict(remaining_seconds=remaining, question_seconds=durations,
-                    researcher_seconds={k: at - starts[k] for k, at in returns.items() if k in starts},
-                    verification_seconds=checks, required_seconds=estimate, can_expand=remaining > estimate)
+            if action == "reviewing":
+                reviewing = at
+        # A wave lasts as long as its slowest question, not its typical one, and a queue
+        # longer than the free slots runs in several waves.
+        queued = sum(t.status not in ("done", "retired") for t in run.tasks) + new
+        ordered = sorted(durations.values())
+        tail = ordered[-(-len(ordered) * 9 // 10) - 1] if ordered else 0
+        waves = -(-queued // max(1, run.limits.parallel))
+        wave = ((waves - 1) * median(ordered) + tail) if ordered and queued else 0
+        claims = run.claims()
+        tasks = {f.task for f in run.findings}
+        unchecked = sum(c.verdict == "unchecked" for c in claims)
+        expected = unchecked + (len(claims) / len(tasks) * queued if tasks else 0)
+        # After the last question the run still checks its claims, asks the critic once
+        # and writes the answer, which the audit may send back for one revision. These
+        # took 921 s against a reserve of 174 s when only verification was counted.
+        cycle = median(self.cycles) if self.cycles else WRITER_CYCLE_SECONDS
+        verification = expected * (median(rates) if rates else CLAIM_SECONDS)
+        critic = median(reviews) if reviews else CRITIC_SECONDS
+        reserve = 2 * cycle + verification + critic
+        required = int(wave + reserve)
+        target = run.limits.seconds
+        allowance = int(run.limits.overrun * target)
+        budget = max(0, int(target + allowance - self.seconds()))
+        return dict(remaining_seconds=max(0, int(target - self.seconds())), question_seconds=durations,
+                    researcher_seconds=researched, verification_seconds=checks, wave_seconds=int(wave),
+                    reserve_seconds=int(reserve), overrun_seconds=allowance, required_seconds=required,
+                    can_expand=budget > required)
+
+    async def measurements(self):
+        # The answer is written once per run, so only earlier runs can say how long it takes.
+        stored = await self.app.db.kv_get(TIMING_KEY) or {}
+        self.cycles = [float(x) for x in stored.get("cycles", []) if isinstance(x, (int, float)) and x > 0][-20:]
+
+    async def measured(self, cycles: list[float]):
+        if cycles:
+            await self.measurements()
+            await self.app.db.kv_set(TIMING_KEY, {"cycles": [*self.cycles, *cycles][-20:]})
 
     def follow_up(self, result: dict):
         run = self.run
@@ -505,6 +623,39 @@ class Engine:
                 self.provider(task, entry)
                 return
 
+    async def retire(self):
+        """Withdraw started follow-ups that can no longer finish within the allowed overrun.
+
+        Recovery used to drop only expansions that had not started, so a follow-up wave
+        begun before a restart kept running long past the target after it."""
+        r = self.run
+        started = [t for t in r.tasks if t.gap and t.status == "pending" and not t.report
+                   and (t.child or t.attempt or t.rounds)]
+        if not started:
+            return
+        timing = self.timing(0)
+        spent, _ = self.spent()
+        tail = max(timing["question_seconds"].values(), default=0)
+        budget = r.limits.seconds + timing["overrun_seconds"] - self.seconds() - timing["reserve_seconds"]
+        for task in started:
+            # The slowest answered question bounds what this one still needs.
+            if tail - spent.get(task.id, 0) <= budget:
+                continue
+            # Its question stays among the unanswered ones the critic and the writer see.
+            task.status = "retired"
+            self.record("retired", task.id)
+            if task.child:
+                try:
+                    await self.app.manager.stop(task.child)
+                except Exception:
+                    logger.warning("Could not stop a withdrawn researcher", exc_info=True)
+
+    def record(self, action: str, target: str = ""):
+        # The run stamps events with its last checkpointed clock, which lags behind a model
+        # call. Phase durations measured from these events would otherwise be wrong.
+        self.clock()
+        self.run.record(action, target)
+
     async def collect(self):
         r = self.run
         r.covered = False
@@ -533,9 +684,10 @@ class Engine:
                 last = r.tasks[-1]
                 if last.status != "pending" or last.child or last.attempt or last.report or last.rounds:
                     break
-                if last.gap and self.timing()["can_expand"]:
+                if last.gap and self.timing(0)["can_expand"]:
                     break
                 r.tasks.pop()
+            await self.retire()
         while True:
             reason = ""
             if any(t.status == "pending" for t in r.tasks):
@@ -551,7 +703,7 @@ class Engine:
             # Let the critic see the verdicts while there is still time to change the graph.
             await self.verify()
             r.stage = "reviewing"
-            r.record("reviewing")
+            self.record("reviewing")
             history = []
             for task in r.tasks:
                 results = [f for f in r.findings if f.task == task.id]
@@ -577,7 +729,7 @@ class Engine:
     async def verify(self):
         r = self.run
         r.stage = "verifying"
-        r.record("verifying")
+        self.record("verifying")
         await self.save()
         # Settled sources come first: a claim rejected for a source that is clean again goes back to
         # unchecked, and one a model accepted before its source failed is withdrawn.
@@ -697,6 +849,11 @@ class Engine:
 
     async def execute(self):
         r = self.run
+        await self.measurements()
+        if r.events:
+            # Marks where attempts in flight lost their engine. Whether a researcher's turn
+            # survived shows only in what that task records next.
+            self.record("resumed")
         try:
             if self.phase != "writing" or any(t.status == "pending" for t in r.tasks):
                 r.reason = await self.collect()
@@ -709,38 +866,54 @@ class Engine:
             await self.verify()
         except Stop as exc:
             r.reason = str(exc)
-        r.synthesis = ""
+        r.synthesis, r.unaudited_draft, r.rejections = "", "", []
         r.stage = "writing"
-        r.record("writing")
+        self.record("writing")
         await self.save()
         supported = {c.id: dict(text=c.text, origin=c.origin, access=r.sources[r.evidence[c.evidence[0]].source].full_text)
                      for c in r.claims() if c.verdict == "supported"}
         if supported:
-            # Give each question a place before spending the remaining context on extra claims.
-            first = {}
-            for finding in r.findings:
-                for claim in finding.claims:
-                    if claim.id in supported:
-                        first.setdefault(finding.task, claim.id)
-            selected = list(dict.fromkeys([*first.values(), *supported]))[:60]
+            selected = proportional(r.findings, supported, 60)
             caveats = [(c.text, c.verdict, c.reason) for c in r.claims() if c.verdict in ("conflicting", "interpretation", "hypothesis")]
             revision = ""
+            cycles = []
             for _ in range(2):
+                began = self.seconds()
                 answer = await self.ask("writer", claims={key: supported[key] for key in selected},
                                         caveats=caveats[:8], gaps=r.unanswered()[:12], revision=revision)
-                report = clean(answer.get("report"), 12000)
+                raw = answer.get("report")
+                length = len(raw.strip()) if isinstance(raw, str) else 0
+                logger.info("Research %s writer returned %d characters", r.id, length)
+                report = clean(raw, REPORT_LIMIT)
                 refs = re.findall(r"\[(C\d+)\]", report)
-                if not refs or set(refs) - set(selected) or "://" in report or re.search(r"\]\s*\(", report):
+                if length > REPORT_LIMIT:
+                    # Cutting the draft would drop its conclusion and any sentence the audit
+                    # needs to see whole, so the writer shortens it itself.
+                    revision = f"The report has {length} characters. Shorten it to under {REPORT_LIMIT} without dropping citations."
+                    report = clean(raw, 4 * REPORT_LIMIT)
+                elif not refs or set(refs) - set(selected) or "://" in report or re.search(r"\]\s*\(", report):
                     revision = "Use only the supplied claim IDs in square brackets. Cite each factual sentence."
+                else:
+                    audit = await self.ask("audit", report=report, gaps=r.unanswered()[:12],
+                                           claims={key: supported[key] for key in sorted(set(refs))})
+                    cycles.append(self.seconds() - began)
+                    if audit.get("accepted") is True:
+                        r.synthesis, r.unaudited_draft = report, ""
+                        break
+                    revision = clean(audit.get("revision"), 2000)
+                    issues = [AuditIssue(kind=clean(x.get("kind"), 40) or "other", quote=clean(x.get("quote"), 300),
+                                         detail=clean(x.get("detail"), 500))
+                              for x in items(audit, "issues") if isinstance(x, dict)][:20]
+                    r.unaudited_draft = report
+                    r.rejections.append(Rejection(by="audit", revision=revision, issues=issues, length=length))
+                    if not revision and not issues:
+                        r.rejections[-1].revision = "The audit refused the draft without a reason."
+                        break
+                    revision = revision or "; ".join(f"{i.kind}: {i.detail or i.quote}" for i in issues)
                     continue
-                audit = await self.ask("audit", report=report, gaps=r.unanswered()[:12],
-                                       claims={key: supported[key] for key in sorted(set(refs))})
-                if audit.get("accepted") is True:
-                    r.synthesis = report
-                    break
-                revision = clean(audit.get("revision"))
-                if not revision:
-                    break
+                r.unaudited_draft = report
+                r.rejections.append(Rejection(by="host", revision=revision, length=length))
+            await self.measured(cycles)
         if r.covered and not r.unanswered() and r.synthesis and r.reason == "coverage":
             r.status = "completed"
         else:
