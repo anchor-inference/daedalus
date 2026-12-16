@@ -179,6 +179,95 @@ def overflow(page: Page) -> list[str]:
     )
 
 
+HEARD = "spoken into the reply"
+ROW_OF = """([root, parts]) => {
+    const out = {};
+    for (const [name, sel] of Object.entries(parts)) {
+        const el = document.querySelector(`${root} ${sel}`);
+        if (el) { const r = el.getBoundingClientRect(); out[name] = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }
+    }
+    const box = document.querySelector(root).getBoundingClientRect();
+    out.root = { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width };
+    return out;
+}"""
+
+
+def speak(page: Page, phone: bool, root: str, say) -> bool:  # type: ignore[no-untyped-def]
+    """Dictate into the reply with Chromium's fake microphone, through every state the voice note has: the
+    recording bar, the words landing in the field, and a failed transcription with its retry. The reply
+    lives in a `.menu` popover, whose row rule once stretched each of these buttons over the whole width;
+    the check read only the typed path and the mic it never drew, and both shipped broken."""
+    press = (lambda loc: loc.tap()) if phone else (lambda loc: loc.click())  # noqa: E731
+    small = 56 if phone else 48
+    page.locator(f"{root} .reply-input").fill("typed")
+    press(page.locator(f"{root} .reply-form .mic"))
+    try:
+        page.wait_for_selector(f"{root} .voicebar[data-phase='recording']", timeout=5000)
+    except Exception:  # noqa: BLE001 - reported
+        say("the reply's mic did not start a recording")
+        return False
+    page.wait_for_timeout(600)
+    bar = page.evaluate(ROW_OF, [root, {"bar": ".voicebar", "cancel": ".voicebar-cancel", "time": ".voicebar-time", "wave": ".voicebar-wave", "stop": ".voicebar-stop", "send": ".voicebar-send"}])
+    missing = [name for name in ("bar", "cancel", "time", "wave", "stop", "send") if name not in bar]
+    if missing:
+        say(f"the recording bar lacks {missing}")
+        return False
+    buttons = [bar[name] for name in ("cancel", "stop", "send")]
+    if any(b["width"] > small or b["height"] > small for b in buttons):
+        say(f"the recording bar's buttons are not buttons: {bar}")
+        return False
+    if not (bar["cancel"]["right"] <= bar["wave"]["left"] and bar["wave"]["right"] <= bar["stop"]["left"] < bar["send"]["left"] and bar["send"]["right"] <= bar["root"]["right"] + 1):
+        say(f"the recording bar is not cancel, wave, stop, send in a row inside the reply: {bar}")
+        return False
+    if max(b["top"] for b in buttons) - min(b["top"] for b in buttons) > 8 or bar["wave"]["width"] < bar["bar"]["width"] * 0.3:
+        say(f"the recording bar is not one row with the wave widest: {bar}")
+        return False
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/reply-{'phone' if phone else 'wide'}-recording.png")
+    press(page.locator(f"{root} .voicebar-stop"))
+    try:
+        page.wait_for_function(f"() => document.querySelector('{root} .reply-input')?.value.includes('{HEARD}')", timeout=6000)
+    except Exception:  # noqa: BLE001 - reported
+        say("the spoken words did not land in the reply's field")
+        return False
+    if page.locator(f"{root} .reply-input").input_value() != f"typed {HEARD}":
+        say(f"the spoken words did not follow what was typed after a space: {page.locator(f'{root} .reply-input').input_value()!r}")
+    # A transcription that fails: its notice and its retry stay inside the reply, at button size.
+    TRANSCRIBE["fail"] = True
+    press(page.locator(f"{root} .reply-form .mic"))
+    page.wait_for_selector(f"{root} .voicebar[data-phase='recording']", timeout=5000)
+    page.wait_for_timeout(400)
+    press(page.locator(f"{root} .voicebar-stop"))
+    try:
+        page.wait_for_selector(f"{root} .voicenote-failed", timeout=6000)
+    except Exception:  # noqa: BLE001 - reported
+        say("a failed transcription said nothing in the reply")
+        return False
+    finally:
+        # Only after the upload: the recorder sends it when it has stopped, a moment after the press.
+        TRANSCRIBE["fail"] = False
+    failed = page.evaluate(ROW_OF, [root, {"notice": ".voicenote-failed", "retry": ".voicenote-failed .btn.primary", "discard": ".voicenote-failed .iconbtn"}])
+    if "retry" not in failed or failed["retry"]["width"] > 160 or failed["discard"]["width"] > small or failed["notice"]["right"] > failed["root"]["right"] + 1:
+        say(f"the failed note's buttons are not buttons inside the reply: {failed}")
+        return False
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/reply-{'phone' if phone else 'wide'}-failed.png")
+    press(page.locator(f"{root} .voicenote-failed .iconbtn"))
+    page.wait_for_timeout(200)
+    if page.locator(f"{root} .voicenote-failed").count():
+        say("discarding the failed note left it shown")
+    return True
+
+
+TRANSCRIBE = {"fail": False}
+
+
+def transcribe(route) -> None:  # type: ignore[no-untyped-def]
+    if TRANSCRIBE["fail"]:
+        return route.fulfill(status=502, content_type="application/json", body=json.dumps({"detail": "the recogniser is down"}))
+    return route.fulfill(status=200, content_type="application/json", body=json.dumps({"transcript": HEARD, "text": HEARD, "autosend": False}))
+
+
 def add_reply(page: Page, phone: bool, text: str, say) -> bool:  # type: ignore[no-untyped-def]
     pill = page.locator(".reply-pill")
     if not pill.count():
@@ -201,6 +290,8 @@ def add_reply(page: Page, phone: bool, text: str, say) -> bool:  # type: ignore[
     form, field, mic, send = row["form"], row["input"], row["mic"], row["send"]
     if field["width"] < form["width"] * 0.6 or mic["width"] > 48 or not (field["right"] <= mic["left"] <= send["left"] and send["right"] <= form["right"] + 1) or abs(mic["top"] - send["top"]) > 8:
         say(f"the reply's field, mic and send are not one row with the field widest: {row}")
+        return False
+    if not speak(page, phone, root, say):
         return False
     page.locator(f"{root} .reply-input").fill(text)
     page.locator(f"{root} .reply-input").press("Enter")
@@ -225,6 +316,7 @@ def run(browser, lang: str, phone: bool, scheme: str, problems: list[str]) -> No
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/api/**", stub)
+    page.route(f"**/api/sessions/{CHAT}/transcribe**", transcribe)
     page.goto(f"{BASE}/agents/{CHAT}?token=t&scheme={scheme}&lang={lang}")
     page.wait_for_selector(".composer .roundbtn.primary", timeout=15000)
     page.wait_for_selector(".answer[data-quote='2']", timeout=8000)
@@ -418,7 +510,8 @@ def main() -> int:
     expect_app(BASE)
     problems: list[str] = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROMIUM if Path(CHROMIUM).exists() else None)
+        # Chromium's own fake microphone, granted without asking: the reply is also dictated.
+        browser = p.chromium.launch(executable_path=CHROMIUM if Path(CHROMIUM).exists() else None, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
         for lang in ("en", "ru"):
             for phone in (False, True):
                 run(browser, lang, phone, "dark", problems)

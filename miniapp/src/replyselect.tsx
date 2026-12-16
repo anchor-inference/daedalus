@@ -12,7 +12,6 @@ import { addQuoteReply, cleanQuote, type QuoteReply, removeQuoteReply, type Sent
 import { useQuery } from "./store";
 import { Popover, Sheet, useLayer } from "./ui/dialogs";
 import { MicButton, VoiceBar, VoiceNoteFailed, useVoiceNote } from "./voicebar";
-import { landWords } from "./voicenote";
 import type { VirtualAnchor } from "./ui/primitives/responsive";
 
 /** The attribute an element carries when a selection inside it may be answered: the seq of the agent
@@ -273,7 +272,10 @@ function ReplyField({ onAdd, onCancel, sessionId, toast }: { onAdd: (text: strin
     keep: `reply:${sessionId}`,
     asr,
     onWords: (words, goesOut) => {
-      const landed = landWords(text, words, goesOut).text;
+      // A space, not the composer's blank line: the reply is a one-line field, which drops line breaks,
+      // and the spoken words were glued to the typed ones ("typedspoken").
+      const said = words.trim();
+      const landed = !said ? text : text.trim() ? `${text.trimEnd()} ${said}` : said;
       if (goesOut && landed.trim()) { onAdd(landed); return; }
       setText(landed);
       window.setTimeout(() => input.current?.focus({ preventScroll: true }), 0);
@@ -309,7 +311,7 @@ const REPLY_W = 360;
 function ReplyPopover({ quote, range, scroller, onAdd, onClose, ...speech }: { quote: string; range: Range; scroller: RefObject<HTMLElement | null>; onAdd: (text: string) => void; onClose: () => void } & Speech) {
   const anchor = useMemo<VirtualAnchor>(() => ({ getBoundingClientRect: () => range.getBoundingClientRect(), contextElement: scroller.current ?? undefined }), [range, scroller]);
   return (
-    <Popover anchor={anchor} onClose={onClose} label={t("quote.sheet")} side="top" align="center" width={REPLY_W} className="reply-popover">
+    <Popover anchor={anchor} onClose={onClose} label={t("quote.sheet")} side="top" align="center" width={REPLY_W} className="reply-popover pop-form">
       <QuoteBar quote={quote} lines={2} />
       <ReplyField onAdd={onAdd} onCancel={onClose} {...speech} />
     </Popover>
@@ -319,7 +321,7 @@ function ReplyPopover({ quote, range, scroller, onAdd, onClose, ...speech }: { q
 /** The phone's reply: the same quote and field, in a sheet from the bottom, over the keyboard. */
 function ReplySheet({ quote, onAdd, onClose, ...speech }: { quote: string; onAdd: (text: string) => void; onClose: () => void } & Speech) {
   return (
-    <Sheet title={t("quote.sheet")} onClose={onClose} className="ph-sheet reply-sheet">
+    <Sheet title={t("quote.sheet")} onClose={onClose} className="ph-sheet reply-sheet pop-form">
       <QuoteBar quote={quote} lines={3} />
       <ReplyField onAdd={onAdd} onCancel={onClose} {...speech} />
     </Sheet>

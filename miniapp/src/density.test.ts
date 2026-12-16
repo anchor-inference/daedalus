@@ -850,6 +850,10 @@ describe("orchestration mode", () => {
   });
 });
 
+// A menu row is every button of a menu except those of a popover holding a form (the reply to a quote),
+// whose field, mic and voice bar keep their own sizes.
+const MENU_ROW = ".menu button:where(:not(.pop-form *))";
+
 describe("rows and controls", () => {
   const decl = (selector: string) => all.filter((r) => r.selector === selector && !r.media).map((r) => r.body).join(" ");
 
@@ -859,7 +863,7 @@ describe("rows and controls", () => {
     expect(decl(".iconbtn")).toContain("height: var(--ctl-h)");
     expect(decl(".iconbtn.small")).toContain("var(--ctl-h-sm)");
     expect(decl(".btn")).toContain("min-height: var(--ctl-h)");
-    expect(decl(".menu button")).toContain("min-height: var(--row-h)");
+    expect(decl(MENU_ROW)).toContain("min-height: var(--row-h)");
     expect(decl(".erow .avatar")).toContain("var(--avatar)");
   });
 
@@ -867,10 +871,10 @@ describe("rows and controls", () => {
     // The row lost its flex layout once, which left the icon inline on the label's baseline: three
     // pixels high, touching the word, and the text of an item with no icon a column further left.
     // check_menu_icons.py measures the same claim on a drawn page.
-    expect(decl(".menu button")).toContain("display: flex");
-    expect(decl(".menu button")).toContain("align-items: center");
-    expect(decl(".menu button")).toContain("gap: var(--space-2)");
-    expect(decl(".menu button > .ic")).toContain("flex: none");
+    expect(decl(MENU_ROW)).toContain("display: flex");
+    expect(decl(MENU_ROW)).toContain("align-items: center");
+    expect(decl(MENU_ROW)).toContain("gap: var(--space-2)");
+    expect(decl(`${MENU_ROW} > .ic`)).toContain("flex: none");
   });
 
   it("give the terminal dock a dense tab row and the conversation's whole column", () => {

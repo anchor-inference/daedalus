@@ -32,18 +32,22 @@
    label, whatever draws the menu (an overflow button, a right click, a popover). The row lost its
    flex layout when the palette was redrawn, leaving the icon inline on the text's baseline: three
    pixels above the label's middle and touching it. `--menu-pad` is named so the rule below can line
-   a row that has no icon up with the ones that do. */
-.menu button { --menu-pad:10px; display:flex; align-items:center; gap:var(--space-2); width:100%; background:none; border:0; color:var(--fg); text-align:left; padding:0 var(--menu-pad); min-height:var(--row-h); border-radius:var(--radius-sm); font:inherit; font-size:var(--fs-14); cursor:pointer; }
-.menu button > .ic { flex:none; }
-.menu button .ic { color: var(--fg-2); }
+   a row that has no icon up with the ones that do.
+   A popover that holds a form rather than rows (`pop-form`: the reply to a quote, with its field, mic
+   and voice bar) keeps its own buttons: every button in it was drawn as a full-width row, the mic and
+   then the recording's stop and send stretched across the popover. The exclusion is in `:where`, so
+   these rules weigh what they always did against the menus' own overrides. */
+.menu button:where(:not(.pop-form *)) { --menu-pad:10px; display:flex; align-items:center; gap:var(--space-2); width:100%; background:none; border:0; color:var(--fg); text-align:left; padding:0 var(--menu-pad); min-height:var(--row-h); border-radius:var(--radius-sm); font:inherit; font-size:var(--fs-14); cursor:pointer; }
+.menu button:where(:not(.pop-form *)) > .ic { flex:none; }
+.menu button:where(:not(.pop-form *)) .ic { color: var(--fg-2); }
 /* A menu in which some rows carry an icon has one text column: a row without its own (Open, Cut, a
    checkbox row) is pushed in by an icon's width and the gap, so its label stands under the others
    and not to the left of them. */
 .menu:has(> button > .ic:first-child) > button:not(:has(> .ic:first-child)) { padding-left:calc(var(--menu-pad) + var(--icon-sm) + var(--space-2)); }
 /* Base UI marks the row the keyboard or the pointer is on with data-highlighted, and moves the focus
    with it: one highlight, whichever moved last. */
-.menu button:hover, .menu button[data-highlighted], .menu button:focus-visible { background: var(--hover); outline: none; }
-.menu button:active { background:var(--selected); }
+.menu button:where(:not(.pop-form *)):hover, .menu button:where(:not(.pop-form *))[data-highlighted], .menu button:where(:not(.pop-form *)):focus-visible { background: var(--hover); outline: none; }
+.menu button:where(:not(.pop-form *)):active { background:var(--selected); }
 .menu button:disabled, .menu button[data-disabled] { opacity:.45; cursor:default; background:none; }
 .menu button.danger, .menu button.danger .ic { color:var(--bad); }
 .menu button.warn, .menu button.warn .ic { color:var(--attention); }
