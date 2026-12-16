@@ -20,8 +20,8 @@ from daedalus.security.redact import redact
 from daedalus.security.untrusted import fenced
 from daedalus.tools.web import DownloadRefused
 
-from .models import Claim, Evidence, Finding, ResearchRun, ResearchTask, Source
-from .sources import DOMAINS, Reader, WebProvider, canonical, public_text
+from .models import Claim, Evidence, Finding, ResearchRun, ResearchTask, Snapshot, Source
+from .sources import DOMAINS, Reader, WebProvider, canonical, differences, public_text
 from .workspace import investigate
 
 logger = logging.getLogger(__name__)
@@ -534,43 +534,77 @@ class Engine:
         r.stage = "verifying"
         r.record("verifying")
         await self.save()
+        # Settled sources come first: a claim rejected for a source that is clean again goes back to
+        # unchecked, and one a model accepted before its source failed is withdrawn.
+        self.invalidate()
         pending = [c for c in r.claims() if c.verdict == "unchecked"]
         batches = [pending[i:i+6] for i in range(0, len(pending), 6)]
         await self.parallel(batches, min(len(batches), r.limits.verifiers), self.verify_batch)
 
-    async def refresh(self, source: Source):
-        # Claims in different batches often cite the same paper. Publish a complete snapshot
-        # only after checking the registry, and keep the lock out of the model call.
+    async def refresh(self, source: Source) -> str | None:
+        """The current text of a source, or None when the source cannot back any claim.
+
+        The first call settles the source for the whole run and checkpoints the result; later
+        batches and a restarted engine reuse it. Claims in different batches often cite the same
+        paper, so the lock serialises them and stays outside the model call."""
+        r = self.run
         async with self.locks.setdefault(source.id, asyncio.Lock()):
             if source.id not in self.refetched:
-                async with self.checks:
-                    fresh = await self.fetch(source.url)
-                    if source.doi:
-                        await self.reader.crossref(source)
+                body = None
+                if source.snapshot is not None and source.verification == "matched":
+                    key = f"document:{r.id}:{source.id}" + ("" if source.snapshot.digest == source.digest else ":check")
+                    body = await self.app.db.kv_get(key)
+                if source.snapshot is None or (source.verification == "matched" and body is None):
+                    body = await self.settle(source)
                 if len(self.refetched) >= 12:
                     self.refetched.pop(next(iter(self.refetched)))
-                self.refetched[source.id] = fresh
+                self.refetched[source.id] = body if source.verification == "matched" else None
             return self.refetched[source.id]
+
+    async def settle(self, source: Source) -> str | None:
+        # A single differing read is not evidence of a substituted page: script-built pages and
+        # catalogue mirrors reorder authors or rewrite a title between visits. Only a difference
+        # that a second read repeats marks the source changed; an unconfirmed one leaves it unread.
+        async with self.checks:
+            first = await self.fetch(source.url)
+            if source.doi:
+                await self.reader.crossref(source)
+            fresh, diff = first, differences(source, first[0]) if first else {}
+            if diff:
+                second = await self.fetch(source.url)
+                fresh, diff = second, differences(source, second[0]) if second else diff
+        if fresh and fresh[0].notice != "unknown" and source.notice != "retracted":
+            source.notice = fresh[0].notice
+        if not fresh:
+            source.verification = "unavailable"
+        elif diff or source.registry == "mismatch":
+            source.verification = "changed"
+            logger.warning("Source %s changed on two reads: %s", source.id,
+                           diff or {"registry": (source.doi, "mismatch")})
+        else:
+            source.verification = "matched"
+        body = fresh[1] if fresh else None
+        snapshot = fresh[0] if fresh else None
+        if body is not None and source.verification == "matched" and snapshot.digest != source.digest:
+            await self.app.db.kv_set(f"document:{self.run.id}:{source.id}:check", body)
+        source.snapshot = Snapshot(
+            digest=snapshot.digest, title=snapshot.title, authors=snapshot.authors, doi=snapshot.doi,
+            canonical_url=snapshot.canonical_url, differs=sorted(diff),
+        ) if snapshot else Snapshot()
+        return body
 
     async def verify_batch(self, batch: list[Claim]):
         r = self.run
         checks = {}
         ids = list(dict.fromkeys(r.evidence[c.evidence[0]].source for c in batch))
-        snapshots = dict(zip(ids, await all_or_nothing(self.refresh(r.sources[sid]) for sid in ids), strict=True))
+        bodies = dict(zip(ids, await all_or_nothing(self.refresh(r.sources[sid]) for sid in ids), strict=True))
         for claim in batch:
             e = r.evidence[claim.evidence[0]]
             s = r.sources[e.source]
-            fresh = snapshots[s.id]
-            if fresh and fresh[0].notice != "unknown" and s.notice != "retracted":
-                s.notice = fresh[0].notice
-            if not fresh or s.registry == "mismatch" or any(
-                getattr(fresh[0], k) != getattr(s, k) for k in ("doi", "authors", "title", "canonical_url")
-            ):
-                s.verification = "changed" if fresh else "unavailable"
-                claim.verdict, claim.reason = "unsupported", s.verification
+            body = bodies[s.id]
+            if body is None or s.notice in ("retracted", "corrected"):
+                # The source decides for every claim citing it; invalidate below records why.
                 continue
-            s.verification = "matched"
-            body = fresh[1]
             pos = body.find(e.quote)
             if pos < 0:
                 claim.verdict, claim.reason = "unsupported", "passage missing from current document"
@@ -603,12 +637,18 @@ class Engine:
         await self.save()
 
     def invalidate(self):
-        # A later batch can discover a notice that also invalidates earlier citations.
+        """Apply each source's standing to every claim that cites it, in both directions.
+
+        A notice or a failed re-read rejects all of a source's claims, including ones a model
+        already accepted. A source that is clean again returns claims rejected for its sake to
+        unchecked, so two claims quoting one passage never end with opposite verdicts."""
         for claim in self.run.claims():
             s = self.run.sources[self.run.evidence[claim.evidence[0]].source]
             if s.notice in ("retracted", "corrected") or s.verification in ("changed", "unavailable"):
                 claim.verdict = "unsupported"
                 claim.reason = s.notice if s.notice != "unknown" else s.verification
+            elif claim.verdict == "unsupported" and claim.reason in ("retracted", "corrected", "changed", "unavailable"):
+                claim.verdict, claim.reason = "unchecked", ""
 
     async def execute(self):
         r = self.run
