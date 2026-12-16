@@ -55,6 +55,9 @@ class Usage(BaseModel):
     duplicates_avoided: int = 0
     children: Spend = Spend()
     leader: Spend = Spend()
+    leader_turns: dict[str, Spend] = {}
+    """Each answer turn's spend by its run id; ``leader`` is their sum. A later delivery used to replace
+    the earlier answer's spend, and re-adopting the same turn after a crash must not count it twice."""
 
     @computed_field
     @property
@@ -237,6 +240,13 @@ class ResearchRun(BaseModel):
     # The operator asked to wrap up: the wave in progress completes, no follow-up is
     # proposed, and the run goes straight to verification, the writer and delivery.
     finishing: bool = False
+    # Who asked to wrap up: "operator" from the panel, "leader" from ResearchControl. The leader
+    # can call it on its own judgement, and was then told the operator had asked.
+    finish_by: Literal["", "operator", "leader"] = ""
+    # The outcome a failed hand-off replaced with "delivery_failed". A re-delivery restores it:
+    # it once left the run "running" for good and told the leader the wrong reason.
+    undelivered_status: str = ""
+    undelivered_reason: str = ""
     # Why the critic's proposals were turned away, so a stop can be explained by cause.
     rejected_follow_ups: dict[str, int] = {}
     # Links in the leader's answer that no verified claim cites. The answer itself is

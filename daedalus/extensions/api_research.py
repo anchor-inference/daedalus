@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from daedalus.config import TaskEffort
 from daedalus.extensions import api_research_files
+from daedalus.research.engine import unpriced_models
 from daedalus.research.models import ACCOUNTING, PRESETS, ResearchRun
 from daedalus.research.service import Research, allowed, reset_workers
 from daedalus.research.sources import public_text
@@ -32,6 +33,12 @@ class Command(BaseModel):
     profile: Literal["standard", "deep", "exhaustive"] = "standard"
     usd: float | None = Field(None, gt=0, le=10000, allow_inf_nan=False)
     tokens: int | None = Field(None, gt=0, strict=True)
+
+
+def finisher(run: ResearchRun, by: str) -> str:
+    # An operator's request outranks the leader's own: once either party asked, the operator's
+    # word is the one the leader must report.
+    return "operator" if "operator" in (by, run.finish_by) else by
 
 
 def register(api: FastAPI, app: Any, auth: Any, service: Research):
@@ -134,7 +141,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         if run is None:
             raise ValueError(f"no deep research in this chat can {action} now")
         try:
-            await apply(session_id, Command(action=action, id=run.id))
+            await apply(session_id, Command(action=action, id=run.id), by="leader")
         except HTTPException as exc:
             raise ValueError(str(exc.detail)) from None
         return {
@@ -173,7 +180,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
         texts, images = await api_research_files.prepare(files)
         return await apply(session_id, body, texts, images)
 
-    async def apply(session_id: str, body: Command, texts: list[str] | None = None, images: list[bytes] | None = None):
+    async def apply(session_id: str, body: Command, texts: list[str] | None = None, images: list[bytes] | None = None,
+                    by: Literal["operator", "leader"] = "operator"):
         action = body.action
         if action == "start" and (not body.consent or not public_text(body.question)):
             raise HTTPException(422, "Public topic and explicit consent required")
@@ -201,6 +209,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                                   leader_effort=body.leader_effort, worker_effort=body.worker_effort, extract_effort=body.extract_effort, reviewer_effort=body.reviewer_effort,
                                   worker_preset=body.worker_preset, reviewer_preset=body.reviewer_preset,
                                   limits=limits, accounting=ACCOUNTING)
+                if unpriced := unpriced_models(app, run):
+                    raise HTTPException(422, f"A spending limit needs models with a known price: {', '.join(unpriced)}")
                 if texts or images:
                     refs = await api_research_files.store(app.manager, images or [])
                     await app.db.kv_set(f"document:{run.id}:inputs", {"texts": texts, "images": refs})
@@ -228,7 +238,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     # verification, the writer and delivery. A paused run resumes to do that.
                     live = service.live.get(run.id)
                     if live and live.status == "running":
-                        live.finishing = True
+                        live.finishing, live.finish_by = True, finisher(live, by)
                         await service.save(live)
                         return {"id": run.id}
                     if run.status != "paused" or live:
@@ -236,6 +246,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     if any(r.status == "running" or r.stage == "delivering" for r in await service.runs(session_id)):
                         raise HTTPException(409, "Research already running")
                     run.status, run.reason, run.delivered, run.finishing = "running", "", False, True
+                    run.finish_by = finisher(run, by)
                     await service.save(run)
                     service.launch(run)
                     return {"id": run.id}
@@ -251,19 +262,33 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     # The answer is already written and checked. Only the hand-off failed, so skip
                     # the critic, verification and writer and deliver it again.
                     redeliver = run.reason == "delivery_failed" and bool(run.synthesis)
-                    # Resuming a delivered result asks for more research; a paused wrap-up stays one.
-                    if run.status != "paused":
-                        run.finishing = False
-                    run.status = "running"
-                    run.reason = ""
                     run.delivered = False
                     if redeliver:
+                        # Only drive() sets the outcome, and a re-delivery skips it: setting
+                        # "running" here left the run running for good, which refused every later
+                        # start and re-ran the whole research after a restart.
+                        run.status = run.undelivered_status or "partial"
+                        run.reason = run.undelivered_reason
+                        run.undelivered_status = run.undelivered_reason = ""
                         run.stage = "delivering"
+                    else:
+                        # Resuming a delivered result asks for more research; a paused wrap-up stays one.
+                        if run.status != "paused":
+                            run.finishing, run.finish_by = False, ""
+                        run.status = "running"
+                        run.reason = ""
                 else:
                     await service.stop(run.id)
                     run = await find(session_id, run.id)
                     if run.status not in valid[action] or run.stage == "delivering":
-                        raise HTTPException(409)
+                        # The job finished researching between the check above and the stop, and
+                        # the stop cancelled it before its hand-off or before it took the leader's
+                        # answer. Refusing then left a run delivering with no job, or an answer
+                        # parked for good: take the answer and let a new job finish the delivery.
+                        await service.adopt(run)
+                        if run.stage == "delivering":
+                            service.launch(run)
+                        raise HTTPException(409, "Research has already finished")
                     reset_workers(run)
                     # The stopped job never reached the point where it takes a parked answer.
                     await service.adopt(run)
@@ -271,6 +296,6 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     if action == "cancel":
                         run.reason = run.status
             await service.save(run)
-            if run.status == "running":
+            if run.status == "running" or run.stage == "delivering":
                 service.launch(run)
             return {"id": run.id}

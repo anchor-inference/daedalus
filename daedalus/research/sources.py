@@ -87,7 +87,10 @@ def listing(url: str) -> bool:
         return True
     if host == "arxiv.org" and segments[:1] in (["list"], ["a"], ["search"]):
         return True
-    return bool({"search", "keywords"} & set(segments))
+    # Elsewhere only a search route carrying its query is a listing. Refusing any path with a
+    # "search" segment rejected real documents: Google's Search Central guides under /search/docs,
+    # MDN's page on URL.search, a repository named "search" and Azure AI Search's documentation.
+    return bool(segments) and segments[-1] in ("search", "keywords") and bool(u.query)
 
 
 def openalex_record(endpoint: str, record: dict) -> tuple[Source, str]:

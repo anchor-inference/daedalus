@@ -22,7 +22,7 @@ from daedalus.tools.web import DownloadRefused
 
 from .models import AuditIssue, Claim, Evidence, Finding, Rejection, ResearchRun, ResearchTask, Snapshot, Source, Stop
 from .sources import DOMAINS, Reader, WebProvider, canonical, differences, public_text
-from .workspace import children_spend, investigate
+from .workspace import children_spend, investigate, stop_child
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +130,20 @@ def passage(body: str, question: str) -> str:
     terms = set(re.findall(r"\w{3,}", question.casefold()))
     chunks = [body[i:i+1600] for i in range(0, len(body), 1500)]
     return "\n…\n".join(sorted(chunks, key=lambda c: len(terms.intersection(re.findall(r"\w{3,}", c.casefold()))), reverse=True)[:2])
+
+
+MODEL_ROLES = ("planner", "researcher", "worker", "critic", "verifier", "audit", "writer", "visual")
+
+
+def unpriced_models(app, run: ResearchRun) -> list[str]:
+    """The run's models without a known price, when a spending limit makes the price matter.
+
+    The engine refused such a model only for its own calls. A researcher on one ran under a
+    dollar limit with its spend recorded as unpriced, so the limit never saw it and never stopped it."""
+    if run.limits.usd is None:
+        return []
+    presets = dict.fromkeys(preset for role in MODEL_ROLES if (preset := run.model_for(role)[0]))
+    return [preset for preset in presets if price_of(app.config, app.manager.providers, preset)[1] is None]
 
 
 class Engine:
@@ -452,6 +466,15 @@ class Engine:
         pending = {t.id: asyncio.Event() for t in r.tasks if t.status == "pending"}
         failed: dict[str, str] = {}
 
+        def withheld(task: ResearchTask) -> bool:
+            """A follow-up that has not started once a wrap-up was asked for. The critic can
+            queue one just before the finish, and it was launched anyway; it stays an open gap."""
+            if not (r.finishing and task.gap and not (task.child or task.attempt or task.rounds or task.report)):
+                return False
+            task.status = "retired"
+            self.record("retired", task.id)
+            return True
+
         async def process(task: ResearchTask):
             try:
                 for parent in task.depends:
@@ -460,14 +483,21 @@ class Engine:
                         if parent in failed:
                             failed[task.id] = failed[parent]
                             return
+                if withheld(task):
+                    return
                 # Acquire each stage before the shared slot. Otherwise a queue of
                 # waiting researchers could starve extraction and vice versa.
                 if r.workspace and not task.report:
                     async with researchers, capacity:
+                        # The finish can arrive while this waits for a slot.
+                        if withheld(task):
+                            return
                         task.status = "running"
                         await self.save()
                         await self.explore(task)
                 async with processors, capacity:
+                    if withheld(task):
+                        return
                     task.status = "running"
                     await self.save()
                     await self.worker(task)
@@ -677,8 +707,10 @@ class Engine:
             task.status = "retired"
             self.record("retired", task.id)
             if task.child:
+                # Stopping only the turn left the researcher's background commands running
+                # after its question was abandoned.
                 try:
-                    await self.app.manager.stop(task.child)
+                    await stop_child(self.app.manager, task.child)
                 except Exception:
                     logger.warning("Could not stop a withdrawn researcher", exc_info=True)
 
@@ -886,6 +918,10 @@ class Engine:
 
     async def execute(self):
         r = self.run
+        # Checked before any researcher starts, and again on every resume: a price can vanish
+        # from the catalogue while a run is paused.
+        if unpriced_models(self.app, r):
+            raise Stop("unknown_price")
         await self.measurements()
         if r.events:
             # Marks where attempts in flight lost their engine. Whether a researcher's turn

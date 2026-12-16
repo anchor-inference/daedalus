@@ -98,6 +98,21 @@ async def children_spend(app, run: ResearchRun) -> None:
     )
 
 
+async def stop_child(manager, cid: str, state=None) -> None:
+    """Stop a researcher's turn and its background jobs, then wait briefly for the turn to settle.
+
+    Stopping the turn alone leaves the commands and servers it started running, and a quick
+    resume could otherwise see its cancelled turn as still live."""
+    if state is None:
+        state = await manager.get_state(cid)
+    child_task = state.task if state else None
+    await manager.stop(cid)
+    for job in list(manager.jobs.get(cid, {})):
+        await manager.stop_task(cid, job)
+    if child_task:
+        await asyncio.wait([child_task], timeout=5)
+
+
 async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
     manager = app.manager
     agents = app.extensions["subagents"]
@@ -169,6 +184,10 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                 await children_spend(app, run)
                 if over := run.used.over(run.limits):
                     raise Stop(over)
+                # Unpriced calls add nothing to the dollars the limit compares, so a researcher whose
+                # calls the ledger cannot price would spend without bound under a dollar limit.
+                if run.limits.usd is not None and run.used.children.unpriced:
+                    raise Stop("unknown_price")
             state = await manager.get_state(cid)
             if not state:
                 raise ValueError("Missing researcher")
@@ -204,11 +223,5 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         # pause or a real research failure should stop the underlying turn and its jobs.
         if isinstance(exc, asyncio.CancelledError) and getattr(app, "_shut_down", False):
             raise
-        # Let the engine settle before a quick resume can see its cancelled turn as live.
-        child_task = state.task if state else None
-        await manager.stop(cid)
-        for job in list(manager.jobs.get(cid, {})):
-            await manager.stop_task(cid, job)
-        if child_task:
-            await asyncio.wait([child_task], timeout=5)
+        await stop_child(manager, cid, state)
         raise

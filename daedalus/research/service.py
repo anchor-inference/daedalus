@@ -58,8 +58,15 @@ STOPS = {
 }
 OPERATOR_STOPS = {"cancelled", "paused", "finish"}
 
+# The leader can call ResearchControl(finish) on its own judgement. It was then told the operator
+# had asked, so a finish is an operator stop only when the operator pressed it.
+LEADER_FINISH = ("you wrapped it up with ResearchControl, so no further follow-up questions were researched; "
+                 "say the operator asked for it only if their message in this chat did")
 
-def stop_explanation(reason: str) -> str:
+
+def stop_explanation(reason: str, finish_by: str = "") -> str:
+    if reason == "finish" and finish_by == "leader":
+        return LEADER_FINISH
     if reason in STOPS:
         return STOPS[reason]
     if reason.endswith("_failed"):
@@ -81,13 +88,17 @@ LINK = re.compile(r"https?://[^\s<>\"'`\[\]{}|\\^]+", re.I)
 
 
 def link_key(url: str) -> str:
-    """Identify a page the way a reader would: scheme, www, a trailing slash, a fragment, tracking tags and percent-encoding do not change it."""
+    """Identify a page the way a reader would: scheme, www, a trailing slash, an in-page fragment, tracking tags and percent-encoding do not change it."""
     try:
         parts = urlsplit(canonical(url) or url)
         host = (parts.hostname or "").removeprefix("www.")
+        fragment = urlsplit(url).fragment
     except ValueError:
         return url.casefold()
-    return host + unquote(parts.path).rstrip("/") + ("?" + unquote(parts.query) if parts.query else "")
+    # A fragment is a place on the page, except in a single-page application whose hash route
+    # names the page itself: dropping "#/…" made two different routes of one site the same link.
+    route = "#" + fragment if fragment.startswith(("/", "!")) else ""
+    return host + unquote(parts.path).rstrip("/") + ("?" + unquote(parts.query) if parts.query else "") + route
 
 
 def answer_links(text: str) -> list[str]:
@@ -125,12 +136,14 @@ def leader_context(run: ResearchRun) -> str:
         f"The workspace already contains research/{run.id}/findings.txt, sources.txt and research.json. "
         "These are host checkpoints. Preserve them and answer.md. Select any useful files for the operator. "
     )
+    # A finish the leader called may still answer the operator's words in chat, so its own
+    # explanation tells the leader how to attribute it instead of this blanket denial.
     blame = "" if run.reason in OPERATOR_STOPS else (
         "The operator did not stop it: never attribute the stop to the operator, to their messages or to a command. ")
     return (
         location +
         "Deep research has ended. Write the final answer in the user's language in this chat. "
-        f"It stopped because {stop_explanation(run.reason)}. State that reason accurately. " + blame +
+        f"It stopped because {stop_explanation(run.reason, run.finish_by)}. State that reason accurately. " + blame +
         "Cite the supporting public links inline instead of internal claim IDs. Explain gaps and "
         "any partial result. Do not restart research. If a file is useful, create it from the "
         "findings and use AttachMedia, including its returned line in the answer. Never attach "
@@ -192,6 +205,27 @@ class Research:
                     run.status = "paused"
                     run.stage = "finished"
                     await self.save(run)
+            await self.adopt_parked()
+
+    async def adopt_parked(self):
+        """Adopt answers parked for runs no job owns. A crash after delivery saved the run finished
+        but before its job adopted the answer left it parked for good, because only running or
+        delivering runs are relaunched. Adopting is idempotent, so a repeat start is harmless."""
+        for row in await self.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'"):
+            rid = row["key"].removeprefix("answer:")
+            async with self.lock:
+                if rid in self.jobs:
+                    continue
+                value = await self.app.db.kv_get("research:" + rid)
+                if not value:
+                    await self.app.db.execute("DELETE FROM kv WHERE key = ?", (row["key"],))
+                    continue
+                try:
+                    run = ResearchRun.model_validate(value)
+                except ValidationError:
+                    logger.error("cannot load a research checkpoint")
+                    continue
+                await self.adopt(run)
 
     async def remove(self, session: str):
         async with self.lock:
@@ -262,7 +296,7 @@ class Research:
             # A run resumed since delivery can only have added claims, so a link counted as
             # verified here is cited by a checked claim even if the leader never saw it.
             reply = dict(answer=answer, unverified_links=unverified_links(run, answer),
-                         leader=leader)
+                         leader=leader, turn=run_id)
             job = self.jobs.get(rid)
             if job and not job.done():
                 # The job's next checkpoint would overwrite a direct write with its own copy.
@@ -280,7 +314,11 @@ class Research:
         reply = reply or await self.app.db.kv_get(key)
         if reply:
             run.answer, run.unverified_links = reply["answer"], reply["unverified_links"]
-            run.used.leader = Spend.model_validate(reply["leader"])
+            # Keyed by the answering turn: a re-delivered research is answered twice and both
+            # turns were paid for, while adopting the same turn again after a crash is one spend.
+            run.used.leader_turns[reply.get("turn", "")] = Spend.model_validate(reply["leader"])
+            run.used.leader = Spend(**{field: sum(getattr(spend, field) for spend in run.used.leader_turns.values())
+                                       for field in Spend.model_fields})
             await self.save(run)
         await self.app.db.execute("DELETE FROM kv WHERE key = ?", (key,))
 
@@ -335,6 +373,10 @@ class Research:
             run.delivered = True
         except Exception:
             logger.exception("research delivery failed for %s", run.id)
+            # Kept for the re-delivery: the leader must hear why the research ended, not that
+            # a hand-off once failed, and the run must end in the outcome it really had.
+            if run.reason != "delivery_failed":
+                run.undelivered_status, run.undelivered_reason = run.status, run.reason
             run.status, run.reason = "partial", "delivery_failed"
         run.stage = "finished"
         await self.save(run)

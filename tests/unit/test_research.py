@@ -28,9 +28,10 @@ from daedalus.research.models import (
     Rejection,
     ResearchRun,
     Source,
+    Spend,
     Stop,
 )
-from daedalus.research.service import Research, answer_spend, leader_context
+from daedalus.research.service import Research, answer_spend, leader_context, link_key
 from daedalus.research.sources import Reader, canonical, differences, document, listing, public_text
 from daedalus.tools import research as research_tools
 from daedalus.tools.web import DownloadRefused
@@ -370,9 +371,50 @@ async def test_unknown_price_cannot_spend_capped_budget(research, monkeypatch):
     client, service, corpus = research
     monkeypatch.setattr("daedalus.research.engine.price_of", lambda *_: ("metered", None, ""))
     monkeypatch.setitem(PRESETS, "standard", Limits(usd=1))
-    await command(client, "start", question="Topic")
+    refused = await client.post(PATH, json=dict(action="start", question="Topic", consent=True))
+    assert refused.status_code == 422 and "known price" in refused.text
+    # A run whose price vanished while it was paused stops before any researcher starts.
+    service.launch(ResearchRun(session="example", topic="Topic", preset=DEFAULT_PRESET, limits=Limits(usd=1)))
     run = await finished(service)
     assert run.reason == "unknown_price" and not corpus.roles
+
+
+async def test_unknown_price_researcher_and_worker_are_refused_under_a_dollar_limit(research, monkeypatch):
+    client, service, corpus = research
+    service.app.manager.subagent_allowance = lambda *a, **kw: Allowance("all", (DEFAULT_PRESET, "local"), True)
+    monkeypatch.setattr("daedalus.research.engine.price_of",
+                        lambda config, providers, preset: ("metered", None if preset == "local" else 1.0, ""))
+    refused = await client.post(PATH, json=dict(action="start", question="Topic", consent=True, worker_preset="local", usd=1))
+    assert refused.status_code == 422 and "local" in refused.text
+    # Without a dollar limit the price does not matter.
+    await command(client, "start", question="Topic", worker_preset="local")
+    run = await finished(service)
+    assert run.reason != "unknown_price", run.reason
+
+
+async def test_unpriced_researcher_usage_stops_a_dollar_limited_run(tmp_path, monkeypatch):
+    from daedalus.research.workspace import investigate
+
+    run = ResearchRun(session="leader", topic="Topic", preset=DEFAULT_PRESET, limits=Limits(usd=1))
+    run.add("Question", [])
+    task = run.tasks[0]
+    task.child = "child"
+    state = SimpleNamespace(metadata={"subagent_of": "leader", "research_run": run.id}, workspace=tmp_path, services=None,
+                            running=True, pending=False, task=None)
+    manager = SimpleNamespace(get_state=AsyncMock(return_value=state), queued_input=AsyncMock(return_value=False),
+                              stop=AsyncMock(), stop_task=AsyncMock(), jobs={"child": {"server": object()}})
+    agents = SimpleNamespace(allowance=AsyncMock(return_value=Allowance("all", (DEFAULT_PRESET,), True)))
+    app = SimpleNamespace(manager=manager, extensions={"subagents": agents})
+
+    async def spend(app, run):
+        # Under a dollar limit an unpriced call adds nothing to the dollars compared.
+        run.used.children.unpriced = 1
+
+    monkeypatch.setattr("daedalus.research.workspace.children_spend", spend)
+    with pytest.raises(Stop, match="unknown_price"):
+        await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5)
+    manager.stop.assert_awaited_once_with("child")
+    manager.stop_task.assert_awaited_once_with("child", "server")
 
 
 async def test_rejected_draft_cannot_be_published_as_complete(research, monkeypatch):
@@ -1034,11 +1076,18 @@ async def test_recovery_retires_started_overtarget_expansion(research, monkeypat
     run.events = [(0, "started", "Q1"), (1500, "returned", "Q1"), (2000, "answered", "Q1"),
                   (2000, "reviewing", ""), (2100, "started", "Q2")]
     run.used.seconds = 2400
-    stopped = AsyncMock()
+    stopped, stop_task = AsyncMock(), AsyncMock()
     monkeypatch.setattr(service.app.manager, "stop", stopped, raising=False)
+    # The withdrawn researcher's background command must stop with it, not outlive its question.
+    monkeypatch.setattr(service.app.manager, "stop_task", stop_task, raising=False)
+    monkeypatch.setattr(service.app.manager, "jobs", {"existing": {"server": object()}}, raising=False)
+    settled = asyncio.get_running_loop().create_future()
+    settled.set_result(None)
+    service.app.manager.get_state.return_value.task = settled
     engine = Engine(service.app, run, service.reader, AsyncMock())
     monkeypatch.setattr(engine, "pipeline", AsyncMock(return_value=""))
     await engine.collect()
+    stop_task.assert_awaited_once_with("existing", "server")
     # It has worked 300 s of the 2000 s its predecessor needed; 380 s remain once the writing is reserved.
     assert late.status == "retired" and "Late follow-up" in run.unanswered()
     assert any(action == "retired" and key == "Q2" for _, action, key in run.events)
@@ -1291,17 +1340,28 @@ async def test_failed_delivery_is_retried_without_repeating_the_review(research)
     state = service.app.manager.get_state.return_value
     state.metadata = {"tools_off": ["WebSearch"]}
     run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(), stage="delivering",
-                      synthesis="Measured change [C1].")
+                      status="partial", reason="time_target", synthesis="Measured change [C1].")
     await service.save(run)
     service.launch(run)
     final = await finished(service)
-    assert final.reason == "delivery_failed" and not final.delivered
+    assert final.status == "partial" and final.reason == "delivery_failed" and not final.delivered
     state.metadata = {}
     await command(client, "resume", run.id)
     final = await finished(service)
-    assert final.delivered and final.reason == "" and final.stage == "finished"
+    # The re-delivery ends in the outcome the research had, not "running", and tells the
+    # leader the real reason it stopped.
+    assert final.delivered and final.stage == "finished"
+    assert (final.status, final.reason) == ("partial", "time_target")
     assert corpus.roles == []
-    service.app.manager.submit.assert_awaited_once()
+    manager = service.app.manager
+    manager.submit.assert_awaited_once()
+    assert "the time target left no room" in manager.submit.await_args.kwargs["view_context"]
+    # Nothing is left running: a restart relaunches nothing and a new research may start.
+    await service.close()
+    await service.start()
+    assert not service.jobs and manager.submit.await_count == 1
+    await command(client, "start", question="Next?")
+    await finished(service)
 
 
 async def test_latest_run_follows_creation_not_rewrite_order(research):
@@ -1748,6 +1808,7 @@ async def test_finish_action_skips_followups_and_delivers(research):
     assert run.synthesis
     context = service.app.manager.submit.await_args.kwargs["view_context"]
     assert "the operator asked to wrap up" in context and "never attribute" not in context
+    assert run.finish_by == "operator"
     response = await client.post(PATH, json=dict(action="finish", id=rid))
     assert response.status_code == 409 and "running or paused" in response.text
 
@@ -1797,4 +1858,108 @@ async def test_leader_wraps_up_its_own_research_and_no_other(research, monkeypat
     corpus.hold.set()
     run = await finished(service)
     assert run.reason == "finish" and run.delivered and "critic" not in corpus.roles
+    # The leader asked on its own: it must not be told the operator did.
+    context = manager.submit.await_args.kwargs["view_context"]
+    assert run.finish_by == "leader"
+    assert "you wrapped it up with ResearchControl" in context and "the operator asked to wrap up" not in context
     assert (await call("example", "finish")).is_error
+
+
+async def test_pause_that_meets_a_finished_research_completes_its_delivery(research):
+    client, service, corpus = research
+    run = ResearchRun(session="example", topic="Size?", preset=DEFAULT_PRESET, limits=Limits(), stage="collecting",
+                      synthesis="Measured change [C1].")
+    await service.save(run)
+    await service.app.db.kv_set("answer:" + run.id, dict(answer="Parked", unverified_links=[], leader=Spend().model_dump(), turn="t"))
+    entered = asyncio.Event()
+
+    async def researching():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # The research ends just as the pause cancels its job.
+            run.status, run.stage = "completed", "delivering"
+            await service.save(run)
+            raise
+
+    service.jobs[run.id] = asyncio.create_task(researching())
+    await entered.wait()
+    response = await client.post(PATH, json=dict(action="pause", id=run.id))
+    assert response.status_code == 409 and "already finished" in response.text
+    final = await finished(service)
+    assert final.delivered and final.stage == "finished" and final.status == "completed"
+    assert final.answer == "Parked" and await service.app.db.kv_get("answer:" + run.id) is None
+
+
+async def test_start_adopts_an_answer_parked_before_a_crash(research):
+    client, service, corpus = research
+    run = await delivered_run(service)
+    reply = dict(answer="Kept", unverified_links=[], leader=Spend(calls=1, tokens=10).model_dump(), turn="t")
+    await service.app.db.kv_set("answer:" + run.id, reply)
+    await service.app.db.kv_set("answer:" + "0" * 32, reply)
+    await service.close()
+    await service.start()
+    saved = (await service.runs("example"))[0]
+    assert saved.answer == "Kept" and saved.used.leader.tokens == 10
+    assert not await service.app.db.fetchall("SELECT key FROM kv WHERE key GLOB 'answer:*'")
+    await service.close()
+    await service.start()
+    assert (await service.runs("example"))[0].used.leader.tokens == 10
+
+
+async def test_leader_spend_sums_each_answer_turn_once(research, tmp_path):
+    client, service, corpus = research
+    run = await delivered_run(service)
+    db = service.app.db
+    await ledger(db, "example", 1000, 10, usd=0.25, run_id="first")
+    await ledger(db, "example", 2000, 20, usd=0.5, run_id="second")
+    leader_reply(service, run.id, "Answer")
+    for turn in ("first", "second", "second"):
+        await service.capture_answer("example", turn, "completed")
+    saved = (await service.runs("example"))[0]
+    # A re-delivered research is answered twice; repeating one turn is still one spend.
+    assert (saved.used.leader.calls, saved.used.leader.tokens, saved.used.leader.usd) == (2, 3030, 0.75)
+    assert set(saved.used.leader_turns) == {"first", "second"}
+
+
+async def test_finish_withholds_a_follow_up_that_has_not_started(research):
+    client, service, corpus = research
+    investigate = AsyncMock(return_value="Report")
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, workspace=True, limits=Limits(), finishing=True)
+    for question in ("Original", "Queued follow-up"):
+        run.add(question, [])
+    run.tasks[0].status, run.tasks[0].report = "done", "Report"
+    queued = run.tasks[1]
+    queued.depends, queued.gap = ["Q1"], "Missing benchmark"
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("daedalus.research.engine.investigate", investigate)
+        assert await engine.pipeline() == ""
+    investigate.assert_not_awaited()
+    assert queued.status == "retired" and "Queued follow-up" in run.unanswered()
+    assert any(action == "retired" and key == "Q2" for _, action, key in run.events)
+
+
+@pytest.mark.parametrize("url", [
+    "https://openalex.org/keywords/godot-engine", "https://scholar.google.com/scholar?q=godot",
+    "https://pubmed.ncbi.nlm.nih.gov/?term=godot", "https://github.com/search?q=godot", "https://github.com/topics/godot",
+    "https://arxiv.org/list/cs.AI/recent", "https://arxiv.org/a/someone_1", "https://example.org/search?q=godot",
+])
+def test_listing_refuses_catalogue_and_search_routes(url):
+    assert listing(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://developers.google.com/search/docs/crawling", "https://developer.mozilla.org/en-US/docs/Web/API/URL/search",
+    "https://github.com/owner/search", "https://learn.microsoft.com/en-us/azure/search/search-what-is-azure-search",
+    "https://openalex.org/W2741809807", "https://example.org/search",
+])
+def test_listing_accepts_documents_under_search_paths(url):
+    assert not listing(url)
+
+
+def test_link_key_keeps_hash_routes_apart():
+    assert link_key("https://app.example/#/a") != link_key("https://app.example/#/b")
+    assert link_key("https://app.example/#!/a") != link_key("https://app.example/#!/b")
+    assert link_key("https://example.org/page#section") == link_key("https://example.org/page")
