@@ -433,7 +433,17 @@ class Engine:
                     researcher_seconds={k: at - starts[k] for k, at in returns.items() if k in starts},
                     verification_seconds=checks, required_seconds=estimate, can_expand=remaining > estimate)
 
-    def follow_up(self, result: dict):
+    def reject(self, cause: str):
+        counts = self.run.rejected_follow_ups
+        counts[cause] = counts.get(cause, 0) + 1
+
+    def follow_up(self, result: dict) -> str:
+        """Queue at most one proposal. Returns ``time_target`` when a valid one was turned away for lack of time.
+
+        A stop with nothing new to research and a stop for lack of time read the same to the
+        operator unless the cause is kept: the leader once blamed the operator for a stop that
+        was really the time target.
+        """
         run = self.run
         parents = {t.id for t in run.tasks if t.status == "done" and not t.gap}
         for task in run.tasks:
@@ -441,6 +451,7 @@ class Engine:
                 parents.difference_update(task.depends)
         for entry in items(result, "tasks"):
             if not isinstance(entry, dict):
+                self.reject("invalid")
                 continue
             depends = items(entry, "depends")
             gap = clean(entry.get("gap"))
@@ -448,23 +459,30 @@ class Engine:
             query = " ".join(clean(entry.get("query"), 250).split())
             if (len(depends) != 1 or not isinstance(depends[0], str) or depends[0] not in parents
                     or not public_text(gap) or not public_text(question) or not public_text(query)):
+                self.reject("invalid")
                 continue
             if any(key.partition(":")[2] == query.casefold() for key in run.queries) or any(
                     task.query.casefold() == query.casefold() for task in run.tasks):
+                self.reject("repeated_query")
                 continue
             if gap.casefold() == question.casefold():
+                self.reject("no_gap")
                 continue
             if any(overlaps(question, t.question) or (t.gap and overlaps(gap, t.gap)) for t in run.tasks):
+                self.reject("overlap")
                 continue
             if not self.timing()["can_expand"]:
                 if gap not in run.gaps:
                     run.gaps.append(gap)
-                return
+                self.reject("time_target")
+                return "time_target"
             if run.add(question, depends):
                 task = run.tasks[-1]
                 task.gap, task.query = gap, query
                 self.provider(task, entry)
-                return
+                return ""
+            self.reject("depth_limit")
+        return ""
 
     async def collect(self):
         r = self.run
@@ -494,7 +512,7 @@ class Engine:
                 last = r.tasks[-1]
                 if last.status != "pending" or last.child or last.attempt or last.report or last.rounds:
                     break
-                if last.gap and self.timing()["can_expand"]:
+                if last.gap and not r.finishing and self.timing()["can_expand"]:
                     break
                 r.tasks.pop()
         while True:
@@ -507,6 +525,8 @@ class Engine:
             # A superficially complete outline can collapse when its citations are checked.
             # Let the critic see the verdicts while there is still time to change the graph.
             await self.verify()
+            if r.finishing:
+                return "finish"
             r.stage = "reviewing"
             r.record("reviewing")
             history = []
@@ -524,10 +544,13 @@ class Engine:
                 return "coverage"
             if r.stale >= 2:
                 return "diminishing_returns"
+            # The operator can ask to wrap up while the critic is still thinking.
+            if r.finishing:
+                return "finish"
             before = len(r.tasks)
-            self.follow_up(result)
+            blocked = self.follow_up(result)
             if len(r.tasks) == before:
-                return "exhausted"
+                return blocked or "exhausted"
 
     async def verify(self):
         r = self.run

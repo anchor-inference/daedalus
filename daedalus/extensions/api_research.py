@@ -15,7 +15,7 @@ from daedalus.research.sources import public_text
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["start", "pause", "resume", "cancel", "save", "extend"]
+    action: Literal["start", "pause", "resume", "cancel", "save", "extend", "finish"]
     target_minutes: int | None = Field(None, ge=1, le=1440, strict=True)
     id: str = Field("", max_length=32)
     question: str = Field("", max_length=600)
@@ -66,6 +66,7 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 # Progress refreshes must not retransmit every quote, page title and old report.
                 progress = latest.model_dump(include={
                     "id": True, "topic": True, "status": True, "stage": True, "reason": True, "delivered": True, "archive_failed": True,
+                    "finishing": True, "rejected_follow_ups": True, "unverified_links": True,
                     "limits": {"seconds"}, "used": {"seconds"}, "tasks": {"__all__": {"question", "status"}},
                 })
                 for row, task in zip(progress["tasks"], latest.tasks, strict=True):
@@ -172,6 +173,22 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     engine.run.limits.seconds = target
                     await engine.save()
                     return {"id": run.id}
+                if action == "finish":
+                    # Wrap up: the wave in progress completes, then the run goes straight to
+                    # verification, the writer and delivery. A paused run resumes to do that.
+                    live = service.live.get(run.id)
+                    if live and live.status == "running":
+                        live.finishing = True
+                        await service.save(live)
+                        return {"id": run.id}
+                    if run.status != "paused" or live:
+                        raise HTTPException(409, "Only running or paused research can be wrapped up")
+                    if any(r.status == "running" or r.stage == "delivering" for r in await service.runs(session_id)):
+                        raise HTTPException(409, "Research already running")
+                    run.status, run.reason, run.delivered, run.finishing = "running", "", False, True
+                    await service.save(run)
+                    service.launch(run)
+                    return {"id": run.id}
                 if action == "save":
                     if run.id in service.jobs:
                         raise HTTPException(409)
@@ -181,6 +198,9 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 if run.status not in valid[action] or run.stage == "delivering":
                     raise HTTPException(409)
                 if action == "resume":
+                    # Resuming a delivered result asks for more research; a paused wrap-up stays one.
+                    if run.status != "paused":
+                        run.finishing = False
                     run.status = "running"
                     run.reason = ""
                     run.delivered = False
@@ -190,6 +210,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     if run.status not in valid[action] or run.stage == "delivering":
                         raise HTTPException(409)
                     reset_workers(run)
+                    # The stopped job never reached the point where it takes a parked answer.
+                    await service.adopt(run)
                     run.status = "paused" if action == "pause" else "cancelled"
                     if action == "cancel":
                         run.reason = run.status
