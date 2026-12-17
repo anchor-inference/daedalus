@@ -18,7 +18,7 @@ from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
 from daedalus.research import engine as research_engine
-from daedalus.research.engine import Engine, same_prose
+from daedalus.research.engine import Engine, renewed, same_prose
 from daedalus.research.models import (
     ACCOUNTING,
     PRESETS,
@@ -28,12 +28,14 @@ from daedalus.research.models import (
     ExperimentCheck,
     Finding,
     Limits,
+    Paragraph,
     Rejection,
     ReportSection,
     ResearchRun,
     Source,
     Spend,
     Stop,
+    Thesis,
     Usage,
 )
 from daedalus.research.service import Research, answer_spend, leader_context, link_key, unverified_links
@@ -104,6 +106,10 @@ class Corpus:
             payload = json.loads(data[data.index("{"):data.rindex("}") + 1])
             allowed = set(payload["claim_ids"])
             return json.dumps({"report": re.sub(r"\[(C\d+)\]", lambda m: m.group() if m.group(1) in allowed else "", payload["report"])})
+        if role == "rework":
+            # Gives every disputed paragraph back as it was, for the audit to judge again.
+            payload = json.loads(data[data.index("{"):data.rindex("}") + 1])
+            return json.dumps({"paragraphs": [dict(id=p["id"], text=p["text"]) for p in payload["disputed"]]})
         assert role in ("writer", "summary")
         # Each section cites the claims it was given, so a report of several sections passes the
         # host's check that a section cites only its own evidence.
@@ -2527,7 +2533,8 @@ async def test_a_draft_is_kept_when_its_audit_fails(research, monkeypatch):
     assert first.draft.startswith("Measured change [C1]") and run.claims()
     assert first.draft in run.refused_draft()
     # Never audited, so a resume audits it again instead of rewriting it.
-    assert not first.checked and [x.by for x in first.rejections] == ["host", "host"]
+    assert [p.status for p in first.paragraphs] == ["pending"] and [x.by for x in first.rejections] == ["host", "host"]
+    assert renewed(first).paragraphs and first.status == "pending"
 
 
 async def test_a_permanent_refusal_fails_at_once_and_an_outage_wait_is_not_work(research, monkeypatch):
@@ -2768,6 +2775,10 @@ class Writer:
         self.calls: list[tuple[str, str]] = []
         self.refuse: dict[str, int] = {}
         self.draft = None
+        # Optional: the paragraph audit's answer for a payload, and a rework of one paragraph.
+        self.verdicts = None
+        self.rework = None
+        self.seen: list[tuple[str, dict]] = []
 
     @staticmethod
     def payload(data: str) -> dict:
@@ -2779,6 +2790,7 @@ class Writer:
         payload = self.payload(data)
         title = payload.get("section", "summary")
         self.calls.append((role, title))
+        self.seen.append((role, payload))
         cited = "".join(f"[{key}]" for key in payload.get("claims", {}))
         if role == "writer":
             text = self.draft(payload) if self.draft else f"{title} measured {cited}. "
@@ -2789,7 +2801,12 @@ class Writer:
             allowed = set(payload["claim_ids"])
             text = re.sub(r"\[(C\d+)\]", lambda m: m.group() if m.group(1) in allowed else "", payload["report"])
             return json.dumps({"report": re.sub(r"\s*<?https?://\S+>?", "", text)})
+        if role == "rework":
+            return json.dumps({"paragraphs": [dict(id=p["id"], text=self.rework(p) if self.rework else p["text"])
+                                              for p in payload["disputed"]]})
         assert role == "audit"
+        if self.verdicts:
+            return json.dumps(self.verdicts(payload))
         if self.refuse.get(title, 0) > 0:
             self.refuse[title] -= 1
             return json.dumps({"accepted": False, "revision": "Soften it", "issues": []})
@@ -2833,7 +2850,9 @@ async def test_a_refusal_rewrites_only_its_own_section(research):
     writer.refuse["Question 2?"] = 1
     await write_report(service, run, writer)
     assert run.status == "completed"
-    assert [writer.count("writer", f"Question {i}?") for i in (1, 2, 3)] == [1, 2, 1]
+    # Only its disputed paragraph goes back, to the rework rather than a whole new draft.
+    assert [writer.count("writer", f"Question {i}?") for i in (1, 2, 3)] == [1, 1, 1]
+    assert writer.count("rework") == 1 and writer.count("rework", "Question 2?") == 1
     assert [s.attempts for s in run.sections] == [1, 2, 1]
     assert [len(s.rejections) for s in run.sections] == [0, 1, 0]
 
@@ -2849,7 +2868,9 @@ async def test_a_refused_section_leaves_the_run_partial_and_named(research):
     # Every other section stands in the report; the refused one is named where it would be.
     assert "## Question 1?\n\nQuestion 1? measured" in run.synthesis
     assert "## Question 3?\n\n*This section did not pass the independent check." in run.synthesis
-    assert "- Question 3?: This section did not pass" in run.synthesis
+    # The limitations give the audit's reason, not a pointer to draft.txt alone.
+    assert "- Question 3?: refused by the independent check" in run.synthesis
+    assert "- Question 3?: left out \u201cQuestion 3? measured" in run.synthesis and "Soften it" in run.synthesis
     assert evidence_of(leader_context(run))["refused_sections"] == ["Question 3?"]
 
 
@@ -3184,11 +3205,14 @@ async def test_a_section_whose_attempts_a_crash_spent_gets_its_fresh_pass(resear
     await write_report(service, run, Writer())
     # Saved after its second refusal, but not yet marked refused.
     second = run.sections[1]
-    second.status, second.attempts, second.checked, second.text = "pending", 2, True, ""
+    second.status, second.attempts, second.text = "pending", 2, ""
+    second.paragraphs[0].status = "disputed"
     run.stage = "writing"
     again = Writer()
     await write_report(service, run, again)
-    assert again.count("writer", "Question 2?") == 1 and second.status == "accepted"
+    # Its accepted work is not written again: the disputed paragraph is reworked and audited.
+    assert again.count("writer", "Question 2?") == 0 and again.count("rework", "Question 2?") == 1
+    assert second.status == "accepted"
 
 
 async def test_a_section_writer_hears_its_own_experiments_and_the_report_states_them(research, monkeypatch):
@@ -3243,3 +3267,145 @@ async def test_a_section_without_experiments_is_written_as_before(research):
 
     await write_report(service, run, call)
     assert "experiments" not in seen[0] and "## Experiments" not in run.synthesis
+
+
+def three_paragraphs(payload: dict) -> str:
+    cited = next(iter(payload["claims"]))
+    return "\n\n".join(f"{word} finding [{cited}]." for word in ("First", "Overstated", "Third"))
+
+
+def overstated(payload: dict) -> dict:
+    """An audit that disputes the paragraph that overstates and accepts every other one."""
+    return {"paragraphs": [dict(id=p["id"], accepted="Overstated" not in p["text"], topic="the overstated finding",
+                                issues=[dict(kind="overstatement", quote="Overstated", detail="The quote says less")]
+                                if "Overstated" in p["text"] else [])
+                           for p in payload["paragraphs"]]}
+
+
+async def test_a_disputed_paragraph_is_left_out_while_the_rest_of_its_section_stands(research):
+    _, service, _ = research
+    run = sectioned_run(1)
+    writer = Writer()
+    writer.draft, writer.verdicts = three_paragraphs, overstated
+    await write_report(service, run, writer)
+    part = run.sections[0]
+    first, second, third = research_engine.paragraphs_of(part.draft)
+    # The accepted paragraphs stand verbatim; the disputed one went back once and was left out.
+    assert part.status == "accepted" and part.text == f"{first}\n\n{third}" and run.status == "completed"
+    assert [p.status for p in part.paragraphs] == ["accepted", "dropped", "accepted"]
+    assert [p.audits for p in part.paragraphs] == [1, 2, 1] and part.paragraphs[1].issues[0].kind == "overstatement"
+    assert writer.count("writer") == 1 and writer.count("rework") == 1 and part.attempts == 2
+    rework = next(payload for role, payload in writer.seen if role == "rework")
+    assert [p["id"] for p in rework["disputed"]] == ["P2"] and rework["kept"] == [first, third]
+    # The second audit judges only the reworked paragraph, with the accepted ones as context.
+    audits = [payload for role, payload in writer.seen if role == "audit" and payload["section"] == "Question 1?"]
+    assert [[p["id"] for p in a["paragraphs"]] for a in audits] == [["P1", "P2", "P3"], ["P2"]]
+    assert audits[1]["accepted_paragraphs"] == [first, third]
+    # The report names what was left out and why, and keeps the unaudited text out of it.
+    assert "Overstated finding" not in run.synthesis and "Overstated finding" in run.refused_draft()
+    assert "*Left out after the independent check, as not supported by the evidence: the overstated finding." in run.synthesis
+    assert "- Question 1?: left out \u201cthe overstated finding\u201d: overstatement: The quote says less" in run.synthesis
+
+
+async def test_the_summary_is_written_from_the_surviving_paragraphs_and_salvaged_alike(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    writer = Writer()
+    writer.draft = three_paragraphs
+
+    def verdicts(payload):
+        if payload["section"] == "Summary":
+            return {"paragraphs": [dict(id=p["id"], accepted="Fact" not in p["text"], topic="a stronger claim",
+                                        issues=[dict(kind="unsupported", detail="Not in the sections")])
+                                   for p in payload["paragraphs"]]}
+        return overstated(payload)
+
+    writer.verdicts = verdicts
+    summaries = iter(["Recommend the first finding [C1].\n\nFact beyond the sections [C1].",
+                      "Fact still beyond them [C1]."])
+    original = writer.__call__
+
+    async def call(data, preset, *, purpose, on_usage, **options):
+        if purpose.endswith(".summary"):
+            writer.calls.append(("summary", "summary"))
+            writer.seen.append(("summary", writer.payload(data)))
+            return json.dumps({"report": next(summaries)})
+        if purpose.endswith(".rework") and writer.payload(data).get("section") is None:
+            writer.calls.append(("rework", "summary"))
+            return json.dumps({"paragraphs": [dict(id="P2", text=next(summaries))]})
+        return await original(data, preset, purpose=purpose, on_usage=on_usage, **options)
+
+    await write_report(service, run, call)
+    packet = next(payload for role, payload in writer.seen if role == "summary")
+    # Only what the sections' audits kept reaches the summary, and what they left out is to validate.
+    assert all("Overstated" not in text for text in packet["sections"].values())
+    assert {"text": "Question 1?: the overstated finding", "kind": "left out by the audit"} in packet["to_validate"]
+    assert all(entry["kind"] == "documented fact" and entry["quote"] for entry in packet["claims"].values())
+    assert "conflicts" in packet
+    # The summary's disputed paragraph is reworked once and then left out; its accepted one stands.
+    assert run.summary.status == "accepted" and run.summary.text == "Recommend the first finding [C1]."
+    assert [p.status for p in run.summary.paragraphs] == ["accepted", "dropped"]
+    assert "## Summary\n\nRecommend the first finding [C1].\n\n" in run.synthesis
+    assert "- Summary: left out \u201ca stronger claim\u201d: unsupported: Not in the sections" in run.synthesis
+
+
+async def test_a_resume_after_a_crash_mid_salvage_repeats_no_decision(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    writer = Writer()
+    writer.draft = three_paragraphs
+    await write_report(service, run, writer)
+    part = run.sections[0]
+    first, second, third = (p.text for p in part.paragraphs)
+    # Saved after the first audit disputed one paragraph, before its rework.
+    part.status, part.text, part.attempts = "pending", "", 1
+    part.paragraphs[1].status = "disputed"
+    part.paragraphs[1].issues = [AuditIssue(kind="overstatement", detail="Say less")]
+    await service.save(run)
+    run = ResearchRun.model_validate(await service.app.db.kv_get("research:" + run.id))
+    run.stage = "writing"
+    again = Writer()
+    again.rework = lambda paragraph: "Second finding, stated as the quote states it [C1]."
+    await write_report(service, run, again)
+    part = run.sections[0]
+    # No new draft, no new decision on the accepted paragraphs: only the disputed one is redone.
+    assert again.count("writer") == 0 and again.count("rework", "Question 1?") == 1
+    audits = [payload for role, payload in again.seen if role == "audit" and payload["section"] == "Question 1?"]
+    assert [[p["id"] for p in a["paragraphs"]] for a in audits] == [["P2"]]
+    assert part.status == "accepted" and part.attempts == 2
+    assert part.text == f"{first}\n\nSecond finding, stated as the quote states it [C1].\n\n{third}"
+    assert second != part.paragraphs[1].text and run.status == "completed"
+
+
+async def test_the_limitations_give_the_reasons_and_the_contested_theses(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    run.topic = "# How large is the change?\n\n## Context\n\nA brief of several pages."
+    run.evidence["E2"] = run.evidence["E1"].model_copy(update=dict(id="E2"))
+    run.findings[0].claims[0].evidence = ["E1", "E2"]
+    writer = Writer()
+    writer.refuse["Question 2?"] = 5
+    writer.verdicts = None
+    engine = await write_report(service, run, writer)
+    run.findings[1].claims[0].reason = "The second study measured a smaller effect"
+    run.theses = [Thesis(id="T1", text="The change is large.", supporting=["C1", "C2"], contradicting=["C4"],
+                         sources=2, opposing_sources=1, verdict="contested")]
+    run.sections[0].text = "One [C1][C2][C3]. Two [C1][C2][C3].\n\nThree [C1][C2][C3]. Four [C1]."
+    report = engine.assemble()
+    # The title is the brief's first line, not the whole brief.
+    assert report.startswith("# How large is the change?\n\n")
+    # A list of citations repeated on the next sentence is printed once; another paragraph keeps its own.
+    assert "One [C1][C2][C3]. Two.\n\nThree [C1][C2][C3]. Four [C1]." in report
+    # Two passages of one page behind a claim make one reference.
+    assert report.count(f"- [C1] Results: <{URL}>") == 1
+    limits = report[report.index("## Limitations"):]
+    assert "- Question 2?: refused by the independent check" in limits and "Soften it" in limits
+    assert ("- Contested: The change is large. For it: 2 independent work(s); against it: 1: Fact 4."
+            " (The second study measured a smaller effect).") in limits
+
+
+def test_a_report_part_splits_into_paragraphs_with_a_lead_in_kept_on_its_list():
+    text = "Opening [C1].\n\nThree options:\n\n- one [C1]\n- two [C2]\n\n\n\nClosing [C2]."
+    assert research_engine.paragraphs_of(text) == ["Opening [C1].", "Three options:\n\n- one [C1]\n- two [C2]",
+                                                   "Closing [C2]."]
+    assert Paragraph(text="x").status == "pending"
