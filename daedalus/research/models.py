@@ -117,6 +117,9 @@ class ResearchTask(BaseModel):
     gap: str = ""
     id: str
     question: str
+    scope: str = ""
+    """What the planner gave this question and left to its neighbours, so researchers of related
+    questions do not each cover the same ground."""
     depends: list[str] = []
     depth: int = 1
     status: str = "pending"
