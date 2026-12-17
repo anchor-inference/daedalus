@@ -460,3 +460,122 @@ def check_metadata(source: Source, record: dict):
         source.registry = "matched"
     else:
         source.registry = "incomplete"
+
+
+# The longest passage a document is cut into, and the shortest that stands alone: the bounds an
+# extracted quote has always had, so a claim on one passage is quoted within them.
+PASSAGE_CHARACTERS = 400
+PASSAGE_FLOOR = 8
+# A claim may rest on a run of consecutive passages: two or three short sentences of a finding.
+QUOTE_CHARACTERS = 2 * PASSAGE_CHARACTERS
+# A sentence ends at a stop, an exclamation or a question mark followed by space; a paragraph at
+# a blank line. Abbreviations ("et al.", "Fig.") cut a sentence early, which only means a claim
+# cites two neighbouring passages.
+SENTENCE_END = re.compile(r"(?<=[.!?…])[\"'”’»)\]]*\s+|\n\s*\n")
+
+
+def passages(body: str) -> list[tuple[int, int]]:
+    """The document cut into numbered passages: ``(start, end)`` offsets of sentences and short
+    paragraphs, each within ``PASSAGE_FLOOR``..``PASSAGE_CHARACTERS`` and holding no leading or
+    trailing space. Passage ``P{n}`` is the n-th span.
+
+    The extraction model once copied its quote out of the passage, and 111 claims of one run were
+    thrown away because the copy differed from the source by a word or a space. It now names
+    passages and the host quotes the source itself. The cut depends on the text alone, so the
+    numbers are the same for every reading of a document with the same digest."""
+    spans: list[tuple[int, int]] = []
+    begin = 0
+    for match in [*SENTENCE_END.finditer(body), None]:
+        # The closing quote or bracket the match starts with belongs to the sentence it ends.
+        stop = match.start() + len(match.group().rstrip()) if match else len(body)
+        spans.extend(_pieces(body, begin, stop))
+        begin = match.end() if match else len(body)
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        # A heading or a numbered marker too short to quote joins the passage after it; the last
+        # one joins the passage before it.
+        if merged and merged[-1][1] - merged[-1][0] < PASSAGE_FLOOR and end - merged[-1][0] <= PASSAGE_CHARACTERS:
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    if len(merged) > 1 and merged[-1][1] - merged[-1][0] < PASSAGE_FLOOR and merged[-1][1] - merged[-2][0] <= PASSAGE_CHARACTERS:
+        merged[-2:] = [(merged[-2][0], merged[-1][1])]
+    return [(start, end) for start, end in merged if end - start >= PASSAGE_FLOOR]
+
+
+def _pieces(body: str, start: int, stop: int) -> list[tuple[int, int]]:
+    """``body[start:stop]`` without its outer space, cut at clause or word boundaries into pieces
+    no longer than ``PASSAGE_CHARACTERS``. A table row or a run-on sentence of a PDF is one
+    "sentence" of thousands of characters, and it is quoted piece by piece."""
+    while start < stop and body[start].isspace():
+        start += 1
+    while stop > start and body[stop - 1].isspace():
+        stop -= 1
+    out = []
+    while stop - start > PASSAGE_CHARACTERS:
+        window = body[start:start + PASSAGE_CHARACTERS]
+        cut = max(window.rfind("; "), window.rfind(", "), window.rfind("\n"))
+        if cut < PASSAGE_CHARACTERS // 2:
+            cut = window.rfind(" ")
+        cut = cut + 1 if cut >= PASSAGE_CHARACTERS // 4 else PASSAGE_CHARACTERS
+        end = start + cut
+        while end > start and body[end - 1].isspace():
+            end -= 1
+        out.append((start, end))
+        start += cut
+        while start < stop and body[start].isspace():
+            start += 1
+    if stop > start:
+        out.append((start, stop))
+    return out
+
+
+def numbered(body: str, spans: list[tuple[int, int]], question: str, room: int) -> tuple[str, set[int]]:
+    """The passages of a document most about the question as ``[P12] text`` lines, as many as
+    ``room`` characters hold, in document order with ``…`` where passages were left out, and the
+    indexes of the passages shown.
+
+    Passages are ranked in runs of neighbours about 1500 characters long, so a finding keeps the
+    sentences around it. Space inside a passage is collapsed for the model only; the quote is
+    taken from the document."""
+    def line(index: int) -> str:
+        start, end = spans[index]
+        return f"[P{index + 1}] " + " ".join(body[start:end].split())
+
+    if sum(end - start + 8 for start, end in spans) <= room:
+        return "\n".join(line(i) for i in range(len(spans))), set(range(len(spans)))
+    runs: list[list[int]] = [[]]
+    for index, (_, end) in enumerate(spans):
+        if runs[-1] and end - spans[runs[-1][0]][0] > 1500:
+            runs.append([])
+        runs[-1].append(index)
+    terms = set(re.findall(r"\w{3,}", question.casefold()))
+
+    def score(run: list[int]) -> int:
+        return len(terms.intersection(re.findall(r"\w{3,}", body[spans[run[0]][0]:spans[run[-1]][1]].casefold())))
+
+    shown: set[int] = set()
+    used = 0
+    for run in sorted(runs, key=score, reverse=True):
+        size = sum(spans[i][1] - spans[i][0] + 8 for i in run)
+        if shown and used + size > room:
+            break
+        shown.update(run)
+        used += size
+    lines, last = [], -1
+    for index in sorted(shown):
+        if last >= 0 and index != last + 1:
+            lines.append("…")
+        lines.append(line(index))
+        last = index
+    return "\n".join(lines), shown
+
+
+def locate(text: str, quote: str) -> tuple[int, int] | None:
+    """Where ``quote`` stands in ``text`` with any run of space in either matching any other, as
+    offsets into ``text``; None when it is not there."""
+    words = quote.split()
+    if not words:
+        return None
+    match = re.search(r"\s+".join(map(re.escape, words)), text)
+    return (match.start(), match.end()) if match else None

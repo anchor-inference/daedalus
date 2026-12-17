@@ -23,7 +23,7 @@ def run_view(**changes):
 
 
 MONITOR = dict(
-    active={}, events=[[30, "found", "s1"]], model="reader", claims_dropped={"quote_mismatch": 3, "odd_new_reason": 1},
+    active={}, events=[[30, "found", "s1"]], model="reader", claims_dropped={"unknown_passage": 3, "odd_new_reason": 1},
     used=dict(tokens=120000, usd=0.4, unpriced=False, children=dict(tokens=300000, usd=0.9, unpriced=0), leader=dict(tokens=62000, usd=0.07, unpriced=0)),
     rejections=[dict(by="audit", revision="Cite the figure.", issues=[dict(kind="overstatement", quote="doubled", detail="too strong")], length=900)],
     unaudited_draft="UNAUDITED DRAFT. The libraries doubled.",
@@ -109,7 +109,7 @@ def check(page, lang):
     for part in ("120", "300", "62"):
         expect(spend).to_contain_text(part)
     expect(spend.get_by_role("note")).to_have_count(1)
-    expect(panel).to_contain_text("quote does not match 3" if english else "цитата не совпала 3")
+    expect(panel).to_contain_text("unknown passage 3" if english else "неизвестный фрагмент 3")
     expect(panel).to_contain_text("odd_new_reason 1")
     expect(panel).to_contain_text("no time left 2" if english else "не хватает времени 2")
     details = panel.locator("details")
