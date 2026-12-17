@@ -203,6 +203,14 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             run.record("started", task.id)
             await save()
             assignment = dict(topic=run.topic, question=task.question)
+            if task.scope:
+                assignment["scope"] = task.scope
+            # A dependant starts as soon as its parents' researchers have answered, before their
+            # findings are extracted, so it gets their notes: what they found and the sources they
+            # read, which are already in the run's library and need no second download.
+            earlier = [dict(question=t.question, notes=t.report) for t in run.tasks if t.id in task.depends and t.report]
+            if earlier and not task.gap:
+                assignment["earlier_research"] = earlier
             if task.gap:
                 parent = next(t for t in run.tasks if t.id == task.depends[0])
                 assignment.update(missing_evidence=task.gap, previous_question=parent.question,

@@ -3243,3 +3243,100 @@ async def test_a_section_without_experiments_is_written_as_before(research):
 
     await write_report(service, run, call)
     assert "experiments" not in seen[0] and "## Experiments" not in run.synthesis
+
+
+def test_the_plan_merges_questions_that_repeat_each_other_and_flags_shared_evidence():
+    run = ResearchRun(session="s", topic="Engine", preset=DEFAULT_PRESET, limits=Limits(seconds=8100, parallel=8))
+    engine = Engine.__new__(Engine)
+    engine.run, engine.reader = run, SimpleNamespace(providers={"web": None})
+    engine.propose({"tasks": [
+        {"question": "How does Nanite virtualized geometry limit foliage rendering?", "query": "Nanite foliage geometry limits",
+         "evidence": ["Engine documentation"]},
+        {"question": "Which Nanite virtualized geometry limits apply to foliage rendering?", "query": "Nanite foliage geometry limits"},
+        {"question": "How does Lumen lighting behave underwater?", "query": "Lumen underwater lighting",
+         "evidence": ["engine documentation"]},
+        {"question": "What does the merged question imply for budgets?", "query": "frame budget", "depends": ["Q2"]},
+        {"question": "How does texture streaming work?", "query": "texture streaming"},
+        {"question": "How does audio mixing work?", "query": "audio mixing"},
+    ]})
+    questions = [t.question for t in run.tasks]
+    # The second question repeats the first, so it joins it; a dependency on it follows it there.
+    assert questions[0] == ("How does Nanite virtualized geometry limit foliage rendering? "
+                            "Which Nanite virtualized geometry limits apply to foliage rendering?")
+    assert len(run.tasks) == 5 and run.tasks[2].depends == ["Q1"]
+    # Naming the same evidence keeps the questions apart and tells the later one whose part it is.
+    assert "Shares evidence with: How does Nanite" in run.tasks[1].scope
+    # Questions that share only their short words stay separate.
+    assert questions[3:] == ["How does texture streaming work?", "How does audio mixing work?"]
+    actions = [(action, key) for _, action, key in run.events]
+    assert ("merged", "Q1") in actions and ("overlap", "Q2") in actions
+
+
+def test_a_dependant_without_its_parent_in_the_plan_is_deferred():
+    run = ResearchRun(session="s", topic="T", preset=DEFAULT_PRESET, limits=Limits(seconds=3600, parallel=5))
+    engine = Engine.__new__(Engine)
+    engine.run, engine.reader = run, SimpleNamespace(providers={"web": None})
+    entries = [{"question": f"Direction {n}", "query": f"direction {n}"} for n in range(6)]
+    # The first names a question planned after it; the last builds on one that does not fit.
+    entries.insert(0, {"question": "Builds ahead", "query": "ahead", "depends": ["Q3"]})
+    entries.append({"question": "Builds on the last", "query": "builds", "depends": ["Q7"]})
+    engine.propose({"tasks": entries})
+    assert [t.question for t in run.tasks] == [f"Direction {n}" for n in range(6)]
+    assert run.deferred == ["Builds ahead", "Builds on the last"]
+
+
+async def test_the_planner_is_asked_for_disjoint_scopes_and_a_validation_task(research):
+    client, service, corpus = research
+    seen = []
+
+    async def isolated(session, preset, role, instruction, data, output, on_usage, images=None, *, effort=""):
+        seen.append(instruction)
+        on_usage(LLMResponseUsage(input_tokens=10, output_tokens=10))
+        return json.dumps({"tasks": [
+            {"question": "Which rendering path meets the frame budget?", "query": "rendering path budget", "scope": "the choice"},
+            {"question": "Which measurements show the chosen path meets the budget on low-end hardware?",
+             "query": "benchmark frame time", "scope": "validation"},
+        ]})
+
+    service.app.extensions["subagents"].isolated = isolated
+    run = ResearchRun(session="example", topic="Tune a game renderer", preset=DEFAULT_PRESET, limits=Limits())
+    engine = engine_for(service, run)
+    engine.propose(await engine.ask("planner", attachments=[], task_limit=run.plan_size))
+    prompt = seen[0]
+    assert "decisions the asker must make" in prompt and "validation task" in prompt
+    assert "acceptance thresholds" in prompt and "evidence" in prompt and "scope" in prompt
+    assert [t.scope for t in run.tasks] == ["the choice", "validation"]
+
+
+async def test_a_dependant_researches_once_its_parent_has_answered_and_chains_start_first(research, monkeypatch):
+    client, service, corpus = research
+    run = ResearchRun(session="example", topic="Ocean", preset=DEFAULT_PRESET, workspace=True, limits=Limits(parallel=1, verifiers=2))
+    for question, depends in (("Independent", []), ("Root", []), ("Leaf", ["Q2"])):
+        run.add(question, depends)
+    order: list[str] = []
+    leaf_researching = asyncio.Event()
+    notes: dict[str, list[str]] = {}
+
+    async def investigate(app, run, task, save):
+        order.append(task.id)
+        notes[task.id] = [t.report for t in run.tasks if t.id in task.depends]
+        if task.id == "Q3":
+            leaf_researching.set()
+        return f"Notes of {task.id}"
+
+    async def worker(self, task):
+        if task.id == "Q2":
+            # The root's extraction is still running when its dependant's researcher starts.
+            await asyncio.wait_for(leaf_researching.wait(), 5)
+        task.status = "done"
+        self.run.record("answered", task.id)
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    monkeypatch.setattr(Engine, "worker", worker)
+    engine = Engine(service.app, run, service.reader, AsyncMock())
+    assert await asyncio.wait_for(engine.pipeline(), 10) == []
+    # The root of the chain takes the single researcher slot first, and the leaf goes next,
+    # ahead of the independent question, which has nothing waiting on it.
+    assert order == ["Q2", "Q3", "Q1"]
+    assert notes["Q3"] == ["Notes of Q2"]
+    assert all(t.status == "done" for t in run.tasks)
