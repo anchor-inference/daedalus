@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import tempfile
 import uuid
@@ -57,6 +58,12 @@ async def zip_folder(services: Any, folder: Path) -> tuple[Path, int, list[str]]
         raise ZipRefused(f"{folder} holds more than {ZIP_MAX_FILES} files; send a smaller folder, or make the archive with Exec")
     left_out: list[str] = []
     total = 0
+    # A research run's folder holds the same download many times over (its archive links them on disk),
+    # and a zip cannot hold a link, so each content goes in once and duplicates.txt names the other paths.
+    # Only that folder is treated so: any other folder keeps every file it was asked to send.
+    research = await fs.is_file(folder / "research.json")
+    stored: dict[str, str] = {}
+    repeats: list[tuple[str, str]] = []
     spool = Path(tempfile.gettempdir()) / f"daedalus-sendzip-{uuid.uuid4().hex}.zip"
     try:
         with zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
@@ -74,8 +81,17 @@ async def zip_folder(services: Any, folder: Path) -> tuple[Path, int, list[str]]
                 except ValueError:
                     raise ZipRefused(f"{folder} holds more than {ZIP_MAX_BYTES >> 20} MiB; send a smaller folder, or make the archive with Exec") from None
                 total += len(data)
-                await asyncio.to_thread(bundle.writestr, rel.replace(os.sep, "/"), data)
+                name = rel.replace(os.sep, "/")
+                if research and data:
+                    digest = hashlib.sha256(data).hexdigest()
+                    if (first := stored.setdefault(digest, name)) != name:
+                        repeats.append((name, first))
+                        continue
+                await asyncio.to_thread(bundle.writestr, name, data)
                 kept += 1
+            if repeats:
+                note = "Identical to an earlier file, so left out of this zip; copy it back to restore the path.\n"
+                bundle.writestr("duplicates.txt", note + "".join(f"{gone} -> {first}\n" for gone, first in repeats))
         if not kept:
             raise ZipRefused(f"{folder} has no file to send")
         if fs.remote:

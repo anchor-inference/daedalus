@@ -270,3 +270,35 @@ async def test_a_folder_past_the_bound_is_refused(tmp_path: Path, monkeypatch: p
     locator.get(ctx.session_id).send_file = None
     result = await send_file().invoke(ctx, {"path": "big", "zip": True})
     assert result.is_error and "MiB" in result.content and not (workspace / "big.zip").exists()
+
+
+async def test_a_research_folder_zip_holds_each_content_once_and_names_the_repeats(tmp_path: Path) -> None:
+    workspace, ctx = session(tmp_path)
+    folder = workspace / "run"
+    for task in ("Q1", "Q2"):
+        (folder / task).mkdir(parents=True)
+        (folder / task / "paper.pdf").write_bytes(b"one paper")
+    (folder / "research.json").write_text("{}")
+    services = locator.get(ctx.session_id)
+    services.walls = Walls(readable=(workspace,), writable=(workspace,))
+    services.send_file = None
+    result = await send_file().invoke(ctx, {"path": "run/", "zip": True})
+    assert not result.is_error, result.content
+    with zipfile.ZipFile(workspace / "run.zip") as bundle:
+        assert sorted(bundle.namelist()) == ["Q1/paper.pdf", "duplicates.txt", "research.json"]
+        assert "Q2/paper.pdf -> Q1/paper.pdf" in bundle.read("duplicates.txt").decode()
+
+
+async def test_any_other_folder_zip_keeps_its_identical_files(tmp_path: Path) -> None:
+    workspace, ctx = session(tmp_path)
+    folder = workspace / "plain"
+    folder.mkdir()
+    (folder / "a.txt").write_bytes(b"same")
+    (folder / "b.txt").write_bytes(b"same")
+    services = locator.get(ctx.session_id)
+    services.walls = Walls(readable=(workspace,), writable=(workspace,))
+    services.send_file = None
+    result = await send_file().invoke(ctx, {"path": "plain/", "zip": True})
+    assert not result.is_error, result.content
+    with zipfile.ZipFile(workspace / "plain.zip") as bundle:
+        assert sorted(bundle.namelist()) == ["a.txt", "b.txt"]

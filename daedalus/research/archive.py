@@ -1,14 +1,19 @@
 """Materialize every research checkpoint inside the run's own workspace directory."""
+import hashlib
 import json
+import logging
 import os
 import re
 import secrets
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
 from daedalus.host.filesystem import open_file
 
 from .models import ResearchRun
+
+logger = logging.getLogger(__name__)
 
 
 def documents(run: ResearchRun) -> dict[str, str]:
@@ -125,3 +130,67 @@ def archive(root: Path, run: ResearchRun) -> None:
                 except FileNotFoundError:
                     pass
         os.fsync(fd)
+    share_identical_files(root / "research" / run.id)
+
+
+def share_identical_files(folder: Path) -> int:
+    """Replace byte-identical files under a run folder with hard links to one copy; how many were replaced.
+
+    Researchers work apart and often download the same paper, so a long run can hold hundreds of copies.
+    Every path stays where its writer put it, so their links keep working; only the disk blocks are shared.
+    Never raises: a folder that cannot be shared is simply left as it is, because the archive is worth
+    more than the saving.
+    """
+    try:
+        return _share(folder)
+    except Exception as exc:
+        logger.warning("Research folder %s was not deduplicated (%s: %s)", folder.name, type(exc).__name__, exc)
+        return 0
+
+
+def _share(folder: Path) -> int:
+    by_size: dict[int, list[Path]] = {}
+    for current, _dirs, names in os.walk(folder, followlinks=False):
+        for name in names:
+            path = Path(current, name)
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            # lstat, not stat: a symlink must never be hashed or replaced, it may lead out of the folder.
+            if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                by_size.setdefault(info.st_size, []).append(path)
+    replaced = 0
+    for paths in by_size.values():
+        if len(paths) < 2:
+            continue
+        kept: dict[str, Path] = {}
+        for path in paths:
+            temporary = path.with_name(".dedupe-" + secrets.token_hex(8))
+            try:
+                first = kept.setdefault(_digest(path), path)
+                if first is path:
+                    continue
+                one, other = first.lstat(), path.lstat()
+                if (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino):
+                    continue
+                os.link(first, temporary, follow_symlinks=False)
+                os.replace(temporary, path)
+                replaced += 1
+            except OSError as exc:
+                # Another filesystem, a read-only folder or a file that vanished: this copy stays as it is.
+                logger.warning("Research file %s was not shared (%s)", path.name, exc)
+            finally:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+    return replaced
+
+
+def _digest(path: Path) -> str:
+    sha = hashlib.sha256()
+    with open(path, "rb") as stream:
+        while block := stream.read(1 << 20):
+            sha.update(block)
+    return sha.hexdigest()
