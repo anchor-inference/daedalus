@@ -15,7 +15,7 @@ from daedalus.host.helper_models import price_of
 from daedalus.security.untrusted import fenced
 from daedalus.stores.database import Database
 
-from .archive import archive
+from .archive import REPORT, archive, read_report
 from .engine import Engine
 from .models import ResearchRun, Spend, Stop
 from .sources import Reader, canonical
@@ -135,21 +135,31 @@ def leader_context(run: ResearchRun) -> str:
     leads = {f"research/{run.id}/{task.id}/": task.report for task in run.tasks if task.report}
     # A refused draft once vanished and the leader rewrote the answer from the notes alone. It goes
     # along with the audit's objections so the leader can keep what survived them.
-    refused = dict(text=run.unaudited_draft, objections=[item.model_dump() for item in run.rejections[-2:]]) if run.unaudited_draft else None
+    refused = dict(text=run.unaudited_draft, objections=[item.model_dump() for item in run.rejections]) if run.unaudited_draft else None
     evidence = json.dumps(dict(status=run.status, reason=run.reason, draft=run.synthesis, refused_draft=refused,
                                verified_claims=verified_claims(run), unverified_leads=leads, gaps=run.unanswered()),
                           ensure_ascii=False)
+    folder = f"research/{run.id}/"
     location = "" if run.archive_failed else (
-        f"The workspace already contains research/{run.id}/findings.txt, sources.txt and research.json. "
-        "These are host checkpoints. Preserve them and answer.md. Select any useful files for the operator. "
+        f"The workspace already contains {folder}findings.txt, sources.txt and research.json. "
+        "These are host checkpoints. Preserve them. Select any useful files for the operator. "
     )
+    # The full report is a file and the chat gets its summary: a report of tens of thousands of
+    # characters as a chat message buried the conversation and could not be opened or shared.
+    # It is built in parts so no single tool call comes near the reply's output limit.
+    delivery = (
+        "Deep research has ended. Write the full final report in the user's language as Markdown to "
+        f"{folder}{REPORT}: build it in parts, Write for the first section and AppendFile for each next "
+        "section, never the whole report in one call. Then attach it with AttachMedia. In this chat post "
+        "only a short summary in the user's language: the main conclusion, three to five key points and "
+        "the line AttachMedia returned. Everything below about the answer applies to the report. "
+    ) if not run.archive_failed else "Deep research has ended. Write the final answer in the user's language in this chat. "
     # A finish the leader called may still answer the operator's words in chat, so its own
     # explanation tells the leader how to attribute it instead of this blanket denial.
     blame = "" if run.reason in OPERATOR_STOPS else (
         "The operator did not stop it: never attribute the stop to the operator, to their messages or to a command. ")
     return (
-        location +
-        "Deep research has ended. Write the final answer in the user's language in this chat. "
+        location + delivery +
         f"It stopped because {stop_explanation(run.reason, run.finish_by)}. State that reason accurately. " + blame +
         "Cite the supporting public links inline instead of internal claim IDs. Explain gaps and "
         "any partial result. Do not restart research. If a file is useful, create it from the "
@@ -295,18 +305,27 @@ class Research:
         if not state or not state.run_origin.startswith("research:"):
             return
         rid = state.run_origin.removeprefix("research:")
-        answer = await manager.guest_answer(session, run_id)
-        if not answer:
+        summary = await manager.guest_answer(session, run_id)
+        if not summary:
             return
+        try:
+            report = await asyncio.to_thread(read_report, state.workspace, rid)
+        except (OSError, ValueError):
+            logger.warning("Could not read the report of research %s", rid, exc_info=True)
+            report = ""
         leader = (await answer_spend(self.app.db, run_id)).model_dump()
         async with self.lock:
             value = await self.app.db.kv_get("research:" + rid)
             if not value or value.get("session") != session:
                 return
             run = ResearchRun.model_validate(value)
+            # The report is the answer. A report the host itself wrote from an earlier chat answer
+            # is not this turn's: a leader that answered in chat again is recorded by its chat text.
+            answer = report if report and report != run.answer else summary
             # A run resumed since delivery can only have added claims, so a link counted as
             # verified here is cited by a checked claim even if the leader never saw it.
-            reply = dict(answer=answer, unverified_links=unverified_links(run, answer),
+            links = unverified_links(run, answer + ("\n" + summary if answer != summary else ""))
+            reply = dict(answer=answer, unverified_links=list(dict.fromkeys(links)),
                          leader=leader, turn=run_id, parked=time.time())
             job = self.jobs.get(rid)
             if job and not job.done():

@@ -51,9 +51,13 @@ def documents(run: ResearchRun) -> dict[str, str]:
                    for x in run.rejections]
         files["draft.txt"] = "\n".join(["UNAUDITED DRAFT. The audit did not accept this text; do not cite it as verified.",
                                          "Why it was refused:", *reasons, "", run.unaudited_draft])
-    if run.answer:
-        files["answer.md"] = run.answer
     return files
+
+
+REPORT = "report.md"
+# What the host reads back from a report the leader wrote: far above any report, below what
+# would let a runaway file fill the checkpoint.
+REPORT_BYTES = 16 * 1024 * 1024
 
 
 @contextmanager
@@ -79,9 +83,28 @@ def directory(root: Path, *parts: str, create: bool = True):
         os.close(fd)
 
 
+def read_report(root: Path, run_id: str) -> str:
+    """The report the leader wrote to ``research/<id>/report.md``, or "" when there is none."""
+    try:
+        with directory(root, "research", run_id, create=False) as fd:
+            handle = open_file(REPORT, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(handle, "rb") as stream:
+                return stream.read(REPORT_BYTES).decode("utf-8", errors="replace").strip()
+    except (FileNotFoundError, NotADirectoryError):
+        return ""
+
+
 def archive(root: Path, run: ResearchRun) -> None:
     with directory(root, "research", run.id) as fd:
-        for name, text in documents(run).items():
+        files = documents(run)
+        # The report is the leader's file. The host writes it only when the leader answered in
+        # chat alone, so the full answer is still a file beside the checkpoints.
+        if run.answer:
+            try:
+                os.stat(REPORT, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                files[REPORT] = run.answer
+        for name, text in files.items():
             tmp = ".snapshot-" + secrets.token_hex(12)
             handle = open_file(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
             try:
