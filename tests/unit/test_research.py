@@ -18,7 +18,7 @@ from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
 from daedalus.research import engine as research_engine
-from daedalus.research.engine import Engine
+from daedalus.research.engine import Engine, same_prose
 from daedalus.research.models import (
     ACCOUNTING,
     PRESETS,
@@ -971,7 +971,8 @@ async def test_leader_gets_evidence_but_transcript_shows_question_and_answer(set
         service = Research(SimpleNamespace(manager=manager, db=db))
         await service.start()
         run = ResearchRun(session=state.session.id, topic="How large?", preset=DEFAULT_PRESET, limits=Limits(),
-                          stage="delivering", status="completed", synthesis="Verified evidence")
+                          stage="delivering", status="completed", synthesis="Verified evidence",
+                          sections=[ReportSection(id="Q1", title="How large?", tasks=["Q1"], status="accepted", text="Verified")])
         waiter = asyncio.create_task(_wait_finished(manager))
         await service.finish(run)
         assert run.delivered
@@ -2509,10 +2510,14 @@ async def test_a_draft_is_kept_when_its_audit_fails(research, monkeypatch):
     service.app.manager.small_model = no_audit
     await command(client, "start", question="Size?")
     run = await finished(service)
-    assert run.status == "partial" and run.reason == "audit_failed"
+    # The failed audit costs each section its attempts, not the writing as a whole.
+    assert run.status == "partial" and run.reason == "sections_refused"
     # Saved before the audit was asked, and still there for the operator and a resume.
-    assert run.sections[0].draft.startswith("Measured change [C1]") and run.claims()
-    assert run.sections[0].draft in run.refused_draft()
+    first = run.sections[0]
+    assert first.draft.startswith("Measured change [C1]") and run.claims()
+    assert first.draft in run.refused_draft()
+    # Never audited, so a resume audits it again instead of rewriting it.
+    assert not first.checked and [x.by for x in first.rejections] == ["host", "host"]
 
 
 async def test_a_permanent_refusal_fails_at_once_and_an_outage_wait_is_not_work(research, monkeypatch):
@@ -2991,3 +2996,186 @@ async def test_a_section_writer_sees_each_claims_access_and_correction(research)
     # The writer is told to say a claim rests on an abstract only, or on a corrected source.
     assert {(c["access"], c["notice"]) for c in seen[0]["claims"].values()} == {("abstract", "corrected")}
     assert run.status == "completed"
+
+
+def engine_for(service, run: ResearchRun, save=None) -> Engine:
+    async def checkpoint():
+        await service.save(run)
+
+    return Engine(service.app, run, service.reader, save or checkpoint)
+
+
+def test_a_repair_may_change_only_the_format():
+    before = "Measured change [C1][C9] in a long sentence, see https://example.org/x and <b>bold</b> words."
+    assert same_prose(before, "Measured change [C1] in a long sentence, see and bold words.")
+    # Dropping the end of a section, or words from its middle, is not a format repair, however
+    # little of it goes: a similarity of 0.9 let a tenth of a section vanish.
+    long = " ".join(f"word{i}" for i in range(60)) + " [C1]."
+    assert not same_prose(long, long.replace(" word57 word58 word59", ""))
+    assert not same_prose(long, long.replace(" word20 word21 word22", ""))
+
+
+async def test_a_cut_repair_is_rejected(research):
+    _, service, _ = research
+    run = sectioned_run(1)
+    engine = engine_for(service, run)
+    part = ReportSection(id="Q1", title="Question 1?", tasks=["Q1"], draft="Measured change [C1][C99] and its whole account.")
+
+    async def cut(role, **data):
+        # Every citation mended, but the rest of the draft lost at the output limit.
+        return {"report": "Measured change [C1]", "cut": True}
+
+    engine.ask = cut
+    text, found = await engine.mend(part, {"C1"})
+    assert text == part.draft and found and part.repairs == 1
+
+
+async def test_a_failed_audit_costs_only_its_own_section(research):
+    _, service, _ = research
+    run = sectioned_run(3)
+    writer = Writer()
+    inner = writer.__call__
+
+    async def call(data, preset, **kwargs):
+        if kwargs["purpose"] == "research.audit" and '"section": "Question 2?"' in data:
+            raise ValueError("model 'x' is not allowed for helpers of this session")
+        return await inner(data, preset, **kwargs)
+
+    service.app.manager.small_model = call
+    await engine_for(service, run).execute()
+    assert [s.status for s in run.sections] == ["accepted", "refused", "accepted"]
+    assert run.status == "partial" and run.reason == "sections_refused"
+    assert [x.by for x in run.sections[1].rejections] == ["host", "host"]
+    assert "## Question 3?\n\nQuestion 3? measured" in run.synthesis
+
+
+async def test_sections_fit_both_the_rewrite_and_the_audit(research):
+    _, service, _ = research
+    preset = service.app.config.presets[DEFAULT_PRESET]
+    preset.context_window, preset.max_output_tokens = 20000, 2000
+    run = sectioned_run(1, claims=40)
+    # A few claims carry long quotes: an equal claim count per part would overflow.
+    for index, claim in enumerate(run.findings[0].claims):
+        claim.text = ("Long fact. " * 1000) if index % 10 == 0 else "Short fact."
+    engine = engine_for(service, run)
+    planned = engine.plan_sections()
+    room = engine.section_room([s.title for s, _ in planned])
+    assert len(planned) > 1
+    assert all(len(json.dumps(packet, ensure_ascii=False)) <= room + 100 for _, packet in planned)
+    # A rewrite carries the evidence with the previous draft and the part written so far, and
+    # the audit carries it with the draft.
+    draft = engine.draft_room("writer")
+    assert all(len(json.dumps(packet, ensure_ascii=False)) + 2 * draft <= engine.room("writer") for _, packet in planned)
+    assert sorted(key for _, packet in planned for key in packet["claims"]) == sorted(c.id for c in run.claims())
+    for section, _ in planned:
+        section.status, section.text = "accepted", " ".join(f"[C{i}]" for i in range(1, 41)) + " " + "Word. " * 20000
+    packet, _ = engine.summary_packet()
+    assert len(json.dumps(packet, ensure_ascii=False)) <= min(engine.room("summary"), engine.room("audit")) - engine.draft_room("summary")
+
+
+async def test_an_old_synthesis_is_neither_the_report_nor_audited(research, tmp_path):
+    _, service, _ = research
+    run = await delivered_run(service)
+    run.synthesis, run.sections = "An old writer draft citing [C12].", []
+    folder = tmp_path / "research" / run.id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "report.md").write_text("The leader's report.")
+    await service.save(run)
+    assert (folder / "report.md").read_text() == "The leader's report."
+    context = leader_context(run)
+    assert "Do not write, edit or append" not in context and evidence_of(context)["audited_report"] == ""
+
+
+async def test_a_summary_of_changed_sections_is_dropped(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    engine = engine_for(service, run)
+    service.app.manager.small_model = Writer()
+    await engine.execute()
+    assert "## Summary" in run.synthesis
+    run.sections[1].text = "Question 2? changed [C4]."
+    engine.settle_summary()
+    assert run.summary.status == "pending" and "## Summary" not in engine.assemble()
+    assert "- Summary: This section was not finished" in engine.assemble()
+
+
+@pytest.mark.parametrize("left", ["", "audit_failed"])
+async def test_a_resumed_writing_derives_its_outcome_from_the_sections(research, left):
+    _, service, _ = research
+    run = sectioned_run(2)
+    await write_report(service, run, Writer())
+    assert run.status == "completed"
+    # Paused while writing and resumed, which clears the reason, or left a failure saved by a
+    # crash: the collection is skipped either way, and every section is already accepted.
+    run.stage, run.status, run.reason = "writing", "running", left
+    again = Writer()
+    await write_report(service, run, again)
+    assert again.calls == [] and run.status == "completed" and run.reason == "coverage"
+
+
+async def test_the_research_leaves_room_for_writing_the_report(research):
+    _, service, _ = research
+    run = sectioned_run(5)
+    engine = engine_for(service, run)
+    held, _ = engine.writing_reserve()
+    assert held > 5 * 2 * research_engine.DRAFT_TOKENS
+    run.limits.tokens = run.used.total_tokens + 60_000
+    assert held > 60_000
+    # A researcher's call that would leave too little for the report is refused; the report's
+    # own calls are not held back by it.
+    with pytest.raises(Stop, match="tokens"):
+        await engine.ask("critic")
+    service.app.manager.small_model = Writer()
+    assert (await engine.ask("writer", section="Question 1?", claims={"C1": {}}))["report"]
+
+
+async def test_a_stop_after_planning_does_not_archive_the_old_report(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    await write_report(service, run, Writer())
+    old = run.sections[1].text
+    assert old in run.synthesis
+    run.findings[1].claims[0].text = "A corrected fact."
+    run.stage = "writing"
+
+    async def paused():
+        raise PermissionError
+
+    # The pause lands on the checkpoint written right after the sections were planned again.
+    with pytest.raises(PermissionError):
+        await engine_for(service, run, paused).write()
+    assert old not in run.synthesis and "## Question 2?\n\n*This section was not finished" in run.synthesis
+
+
+async def test_caveats_of_a_question_without_a_section_are_listed(research):
+    _, service, _ = research
+    run = sectioned_run(1)
+    run.add("Question 2?", [])
+    run.tasks[-1].status = "done"
+    run.findings.append(Finding(task="Q2", summary="Unclear", claims=[
+        Claim(id="C9", text="Maybe larger.", evidence=["E1"], verdict="interpretation", reason="one reading of a figure")]))
+    await write_report(service, run, Writer())
+    assert "## Question 2?" not in run.synthesis
+    assert "- Question 2?: Maybe larger. (interpretation: one reading of a figure)" in run.synthesis
+
+
+async def test_the_leader_hears_of_unwritten_sections(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    await write_report(service, run, Writer())
+    run.sections[1].status = "pending"
+    context = leader_context(run)
+    assert evidence_of(context)["unwritten_sections"] == ["Question 2?"] and "the report is incomplete" in context
+
+
+async def test_a_section_whose_attempts_a_crash_spent_gets_its_fresh_pass(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    await write_report(service, run, Writer())
+    # Saved after its second refusal, but not yet marked refused.
+    second = run.sections[1]
+    second.status, second.attempts, second.checked, second.text = "pending", 2, True, ""
+    run.stage = "writing"
+    again = Writer()
+    await write_report(service, run, again)
+    assert again.count("writer", "Question 2?") == 1 and second.status == "accepted"

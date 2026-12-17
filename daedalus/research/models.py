@@ -308,6 +308,9 @@ class ResearchRun(BaseModel):
     # report itself from the verified claims.
     synthesis: str = ""
     sections: list[ReportSection] = []
+    collected: str = ""
+    """How the collection ended, kept apart from ``reason``: a resume clears the reason and,
+    while writing, skips the collection, so the outcome is derived again from this."""
     summary: ReportSection | None = None
     stale: int = 0
     covered: bool = False
@@ -416,6 +419,13 @@ class ResearchRun(BaseModel):
             return [self.topic]
         supported = {f.task for f in self.findings if any(c.verdict == "supported" for c in f.claims)}
         return list(dict.fromkeys([*self.gaps, *(t.question for t in self.tasks if t.id not in supported), *self.deferred]))
+
+    def engine_report(self) -> str:
+        """The report the engine assembled from audited sections, or "".
+
+        Before sections, ``synthesis`` held the single writer's draft. Read as a report, a run
+        from then had that draft written over the leader's report.md and called audited."""
+        return self.synthesis if self.sections else ""
 
     def written(self) -> list[ReportSection]:
         """The sections and the summary, in the report's order."""

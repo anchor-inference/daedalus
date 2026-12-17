@@ -109,8 +109,8 @@ def archive(root: Path, run: ResearchRun) -> None:
         # The engine's report is the canonical one and replaces whatever the file held. Without
         # it the report is the leader's file, and the host writes it only when the leader
         # answered in chat alone, so the full answer is still a file beside the checkpoints.
-        if run.synthesis:
-            files[REPORT] = run.synthesis
+        if report := run.engine_report():
+            files[REPORT] = report
         elif run.answer:
             try:
                 os.stat(REPORT, dir_fd=fd, follow_symlinks=False)

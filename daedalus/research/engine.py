@@ -9,7 +9,6 @@ import time
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
-from difflib import SequenceMatcher
 from statistics import median
 from typing import Any
 
@@ -148,6 +147,16 @@ SECTION_CYCLE_SECONDS = 240
 SECTION_ATTEMPTS = 2
 # Mechanical repairs of one draft. They cost a cheap call each and spend no audit decision.
 REPAIR_ATTEMPTS = 2
+# The stops that end the writing of every section: the run's own limits. Any other failure of a
+# writer, repair or audit call costs only its section an attempt. An audit that failed for good
+# once cancelled every sibling section, and did so again on each resume.
+BUDGET_STOPS = ("usd", "tokens", "unknown_price")
+# Tokens of one section's draft, for the money and tokens held back for the report while the
+# research spends. A section of a deep run's report is around twelve thousand characters.
+DRAFT_TOKENS = 4000
+# The least evidence a section carries in characters, so a misconfigured tiny context does not
+# split every claim into a section of its own.
+SECTION_FLOOR = 20000
 # Part of every section's input digest: a change to what a section is asked to write makes the
 # sections accepted under the old instructions stale.
 SECTION_FORMAT = 1
@@ -275,16 +284,67 @@ def faults(text: str, allowed: set[str]) -> list[str]:
 
 
 def same_prose(before: str, after: str) -> bool:
-    """Whether a repair left the words alone, citations, links and tags aside."""
+    """Whether a repair left the words exactly as they were, citations, links and tags aside.
+
+    A similarity of 0.9 let a repair drop the last tenth of a section, or forty words from its
+    middle, and hand the audit a text its writer never wrote."""
     def words(text: str) -> list[str]:
         text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
         text = re.sub(r"\S*://\S*|\bwww\.\S*", " ", TAG.sub(" ", CITATION.sub(" ", text)))
         return re.findall(r"\w+", text.casefold())
-    return SequenceMatcher(None, words(before), words(after)).ratio() >= 0.9
+    return words(before) == words(after)
+
+
+def chunked(items: dict[str, Any], budget: int) -> list[list[str]]:
+    """The keys of ``items`` in parts of at most ``budget`` characters of JSON, as even as that
+    allows. Parts of an equal claim count overflowed when a few claims carried long quotes."""
+    sizes = {key: len(json.dumps({key: value}, ensure_ascii=False)) for key, value in items.items()}
+    parts = max(1, -(-sum(sizes.values()) // budget))
+    target = -(-sum(sizes.values()) // parts)
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    size = 0
+    for key, length in sizes.items():
+        if current and size + length > budget:
+            chunks.append(current)
+            current, size = [], 0
+        current.append(key)
+        size += length
+        if size >= target:
+            chunks.append(current)
+            current, size = [], 0
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def fitted(items: list[Any], budget: int) -> list[Any]:
+    """The leading ``items`` whose JSON fits in ``budget`` characters."""
+    kept, size = [], 0
+    for item in items:
+        size += len(json.dumps(item, ensure_ascii=False)) + 2
+        if size > budget:
+            break
+        kept.append(item)
+    return kept
 
 
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+# Verdicts a section states as caveats rather than findings.
+CAVEATS = ("conflicting", "interpretation", "hypothesis")
+
+
+def renewed(part: ReportSection) -> ReportSection:
+    """``part`` ready for another pass. A refused part gets one on resume with its last
+    objections, and so does one whose attempts were spent by a crash between its last
+    refusal and the checkpoint that would have marked it refused: it once was refused at
+    once without that pass."""
+    if part.status == "refused" or (part.status == "pending" and part.attempts >= SECTION_ATTEMPTS):
+        part.status, part.attempts, part.repairs = "pending", 0, 0
+    return part
 
 
 def groups(run: ResearchRun) -> dict[str, list[str]]:
@@ -375,6 +435,27 @@ class Engine:
         tokens = max(model.context_window - model.max_output_tokens, model.context_window // 2) - 4000
         return max(tokens, 4000) * 3
 
+    def draft_room(self, role: str) -> int:
+        """Characters of the longest reply a call of ``role`` may write."""
+        model = self.app.config.presets.get(self.run.model_for(role)[0]) or ModelPresetConfig(provider="", model="")
+        return model.max_output_tokens * 3
+
+    def writing_reserve(self) -> tuple[int, float]:
+        """Tokens and dollars the report will take, held back while the research spends.
+
+        The researchers once could spend the whole budget, and the report it was all for then
+        stopped at its first section. Each section is written and audited, each call carrying its
+        evidence and a draft, and the summary reads every section once more."""
+        r = self.run
+        claims = [c for c in r.claims() if c.verdict in ("supported", "unchecked")]
+        if not claims:
+            return 0, 0.0
+        evidence = sum(len(json.dumps(self.evidence_of(c), ensure_ascii=False)) for c in claims) // 3
+        sections = max(1, len(groups(r)))
+        tokens = 2 * (evidence + sections * DRAFT_TOKENS) + 2 * (sections + 1) * DRAFT_TOKENS
+        _, rate, _ = price_of(self.app.config, self.app.manager.providers, r.model_for("writer")[0])
+        return tokens, tokens * (rate or 0) / 1e6
+
     async def ask(self, role: str, *, images: list[tuple[str, str]] | None = None, **data) -> dict:
         r = self.run
         limits, used = r.limits, r.used
@@ -402,12 +483,13 @@ class Engine:
         if rate is None and limits.usd is not None:
             raise Stop("unknown_price")
         await children_spend(self.app, r)
+        held_tokens, held_usd = (0, 0.0) if role in ("writer", "summary", "repair", "audit") else self.writing_reserve()
         failures = attempt = 0
         correction = ""
         while attempt < 3:
             bound = overhead + len(correction) + helper_tokens(output, effort, output)
             cost = bound * (rate or 0) / 1e6
-            if over := used.over(limits, cost + reserve * 6000 * (rate or 0) / 1e6, bound):
+            if over := used.over(limits, cost + reserve * 6000 * (rate or 0) / 1e6 + held_usd, bound + held_tokens):
                 raise Stop(over)
             used.calls += 1
             used.tokens += bound
@@ -1356,11 +1438,13 @@ class Engine:
             for task in r.tasks:
                 if task.status == "abandoned":
                     task.status, task.failures = "pending", 0
+        stopped = ""
         try:
             if self.phase != "writing" or any(t.status == "pending" for t in r.tasks):
-                r.reason = await self.collect()
+                r.collected = await self.collect()
         except Stop as exc:
-            r.reason = str(exc)
+            r.collected = str(exc)
+        r.reason = r.collected
         for task in r.tasks:
             if task.status == "running":
                 task.status = "pending"
@@ -1377,30 +1461,42 @@ class Engine:
                 await self.stall(min(waiting) - self.seconds())
                 await self.verify()
         except Stop as exc:
-            r.reason = str(exc)
-        await self.write()
-        refused = self.run.refused()
-        if r.covered and not r.unanswered() and r.synthesis and not refused and r.reason == "coverage":
-            r.status = "completed"
-        else:
-            r.status = "partial"
-            if r.reason == "coverage":
-                r.reason = "sections_refused" if refused else "verification_incomplete"
+            stopped = str(exc)
+        stopped = await self.write() or stopped
+        self.conclude(stopped)
+
+    def conclude(self, stopped: str):
+        """Settle the run's status and reason from how its collection ended, what stopped it
+        since, and the state of every part of the report.
+
+        The reason once doubled as the writing's outcome: a resume cleared it and skipped the
+        collection, so a run whose every section was accepted ended partial with no reason, and
+        a failure saved by an earlier pass outlived the pass that mended it."""
+        r = self.run
+        reason = stopped or r.collected or ("coverage" if r.covered else "exhausted")
+        whole = bool(r.synthesis) and r.summary is not None and all(s.status == "accepted" for s in r.written())
+        if reason == "coverage" and r.covered and not r.unanswered() and whole:
+            r.status, r.reason = "completed", reason
+            return
+        r.status = "partial"
+        if reason == "coverage":
+            reason = "sections_refused" if r.refused() else "verification_incomplete"
+        r.reason = reason
 
     def plan_sections(self) -> list[tuple[ReportSection, dict]]:
         """The report's sections, each with the evidence its writer and its audit see.
 
-        A section is a planned question with its follow-ups. One whose evidence would not fit the
-        writer's context is split into parts rather than thinned: thinning once dropped claims
-        from the report that the verifier had accepted. A section accepted before keeps its text
-        while its evidence is unchanged; any change to that evidence writes it again."""
+        A section is a planned question with its follow-ups. One whose evidence would not fit is
+        split into parts rather than thinned: thinning once dropped claims from the report that
+        the verifier had accepted. A section accepted before keeps its text while its evidence is
+        unchanged; any change to that evidence writes it again."""
         r = self.run
         claims = {c.id: (f.task, c) for f in r.findings for c in f.claims}
         questions = {t.id: t.question for t in r.tasks}
-        # A preset whose context is misconfigured as tiny would split every claim into its own part.
-        room = max(self.room("writer"), 20000)
+        grouped = groups(r)
+        room = self.section_room([questions.get(root, root) for root in grouped])
         planned: list[tuple[ReportSection, dict]] = []
-        for root, tasks in groups(r).items():
+        for root, tasks in grouped.items():
             supported = {}
             caveats = []
             for key, (task, claim) in claims.items():
@@ -1408,23 +1504,21 @@ class Engine:
                     continue
                 if claim.verdict == "supported":
                     supported[key] = self.evidence_of(claim)
-                elif claim.verdict in ("conflicting", "interpretation", "hypothesis"):
+                elif claim.verdict in CAVEATS:
                     caveats.append(dict(text=claim.text, verdict=claim.verdict, reason=claim.reason))
             if not supported:
-                # Nothing verified to write: the question stays among the open questions under
-                # the report's limitations.
+                # Nothing verified to write: the question and its caveats stay under the report's
+                # limitations.
                 continue
             title = questions.get(root, root)
             open_questions = [questions[t] for t in tasks if t in questions and not any(
                 task == t and c.verdict == "supported" for task, c in claims.values())]
             gaps = [t.gap for t in r.tasks if t.id in tasks and t.gap]
-            keys = list(supported)
-            parts = max(1, -(-len(json.dumps(supported, ensure_ascii=False)) // room))
-            size = -(-len(keys) // parts)
-            chunks = [keys[i:i + size] for i in range(0, len(keys), size)]
+            fixed = dict(questions=[questions.get(t, t) for t in tasks], caveats=fitted(caveats, room // 4),
+                         open_questions=open_questions, gaps=gaps)
+            chunks = chunked(supported, max(room - len(json.dumps(fixed, ensure_ascii=False)), SECTION_FLOOR // 2))
             for index, chunk in enumerate(chunks, 1):
-                packet = dict(questions=[questions.get(t, t) for t in tasks], claims={key: supported[key] for key in chunk},
-                              caveats=caveats, open_questions=open_questions, gaps=gaps)
+                packet = dict(fixed, claims={key: supported[key] for key in chunk})
                 name = title if len(chunks) == 1 else f"{title} ({index}/{len(chunks)})"
                 ident = root if len(chunks) == 1 else f"{root}.{index}"
                 planned.append((ReportSection(id=ident, title=name, tasks=tasks,
@@ -1434,14 +1528,20 @@ class Engine:
         for fresh, _ in planned:
             old = kept.get(fresh.id)
             if old and old.digest == fresh.digest:
-                # A refused section gets a new pass on resume, carrying its last objections.
-                if old.status == "refused":
-                    old.status, old.attempts, old.repairs = "pending", 0, 0
-                sections.append(old)
+                sections.append(renewed(old))
             else:
                 sections.append(fresh)
         r.sections = sections
         return [(s, packet) for s, (_, packet) in zip(sections, planned, strict=True)]
+
+    def section_room(self, titles: list[str]) -> int:
+        """Characters of evidence one section may carry so that every call about it fits: a
+        rewrite, which also carries the previous draft and the part written so far, and the
+        audit, which carries the draft. Splitting by the writer's room alone, counting only the
+        claims, overflowed the audit and every rewrite."""
+        draft = self.draft_room("writer")
+        room = min(self.room("writer") - 2 * draft, self.room("audit") - draft)
+        return max(room - len(json.dumps(titles, ensure_ascii=False)) - 2000, SECTION_FLOOR)
 
     def evidence_of(self, claim: Claim) -> dict:
         r = self.run
@@ -1456,8 +1556,9 @@ class Engine:
         return dict(text=claim.text, origin=claim.origin, evidence=quotes, access=first.full_text if first else "",
                     notice=first.notice if first else "")
 
-    async def write(self):
+    async def write(self) -> str:
         """Write the report section by section, then its summary, and assemble ``report.md``.
+        Returns the limit that stopped the writing, or "".
 
         One writer call for the whole report was rejected twice in a four-hour run, once for
         length and once by the audit, and the run ended with nothing written though its
@@ -1466,11 +1567,12 @@ class Engine:
         r = self.run
         r.stage = "writing"
         self.record("writing")
-        planned = self.plan_sections()
-        await self.save()
         cycles: list[float] = []
-        titles = [s.title for s, _ in planned]
+        stopped = ""
         try:
+            planned = self.plan_sections()
+            await self.save()
+            titles = [s.title for s, _ in planned]
             todo = [(s, packet) for s, packet in planned if s.status != "accepted"]
             # As wide as the research itself: two at a time put forty sections at about eighty
             # minutes of writing. Each section's audit runs inside its own slot, so the bound holds
@@ -1486,35 +1588,62 @@ class Engine:
             await self.parallel(todo, width, one)
             await self.summarize(cycles)
         except Stop as exc:
-            # A limit or an outage ends the writing, not what it accepted: those sections are
-            # the report, the rest are named as missing, and a resume writes only them.
-            r.reason = str(exc)
-        r.synthesis = self.assemble()
+            # A limit ends the writing, not what it accepted: those sections are the report, the
+            # rest are named as missing, and a resume writes only them.
+            stopped = str(exc)
+        finally:
+            # Assembled however the writing ended. A pause or a cancel after the sections were
+            # planned again once left the report of the earlier evidence to be archived.
+            self.settle_summary()
+            r.synthesis = self.assemble()
         await self.save()
         await self.measured(cycles)
+        return stopped
+
+    def summary_packet(self) -> tuple[dict, str]:
+        """What the summary writer and its audit see, and its digest. Section openings and claim
+        texts are bounded together to fit both calls: the claims once went in whole, with every
+        quote, however long the report."""
+        r = self.run
+        accepted = [s for s in r.sections if s.status == "accepted"]
+        draft = self.draft_room("summary")
+        room = max(min(self.room("summary"), self.room("audit")) - draft - 2000, SECTION_FLOOR)
+        texts = {s.title: s.text for s in accepted}
+        share = room // 2 // max(1, len(accepted))
+        if sum(map(len, texts.values())) > room // 2:
+            # A report longer than the summary's room gives it each section's opening, cut at a
+            # paragraph: the sections lead with their conclusions.
+            texts = {title: text if len(text) <= share else text[:max(text.rfind("\n\n", 0, share), share // 2)]
+                     for title, text in texts.items()}
+        cited = dict.fromkeys(key for s in accepted for key in CITATION.findall(s.text))
+        known = {c.id: c for c in r.claims()}
+        entries = []
+        for key in cited:
+            if claim := known.get(key):
+                evidence = self.evidence_of(claim)
+                entries.append((key, dict(text=claim.text, access=evidence["access"], notice=evidence["notice"])))
+        packet = dict(sections=texts, claims=dict(fitted(entries, room // 2)))
+        return packet, digest(dict(format=SECTION_FORMAT, evidence=packet))
+
+    def settle_summary(self):
+        """Drop a summary that no longer matches the accepted sections. One from an earlier pass
+        was once assembled above sections that had changed since."""
+        r = self.run
+        if not any(s.status == "accepted" for s in r.sections):
+            r.summary = None
+        elif r.summary and r.summary.digest != self.summary_packet()[1]:
+            r.summary.status, r.summary.text = "pending", ""
 
     async def summarize(self, cycles: list[float]):
         r = self.run
-        accepted = [s for s in r.sections if s.status == "accepted"]
-        if not accepted:
+        if not any(s.status == "accepted" for s in r.sections):
             r.summary = None
             return
-        cited = dict.fromkeys(key for s in accepted for key in CITATION.findall(s.text))
-        claims = {c.id: c for c in r.claims()}
-        texts = {s.title: s.text for s in accepted}
-        share = max(self.room("summary"), 20000) // 2 // len(accepted)
-        if sum(map(len, texts.values())) > share * len(accepted):
-            # A report longer than the summary writer's context gives it each section's opening,
-            # cut at a paragraph: the sections lead with their conclusions.
-            texts = {title: text if len(text) <= share else text[:max(text.rfind("\n\n", 0, share), share // 2)]
-                     for title, text in texts.items()}
-        packet = dict(sections=texts,
-                      claims={key: self.evidence_of(claims[key]) for key in cited if key in claims})
-        key = digest(dict(format=SECTION_FORMAT, evidence=packet))
+        packet, key = self.summary_packet()
         if r.summary is None or r.summary.digest != key:
             r.summary = ReportSection(id="summary", title="Summary", tasks=[], digest=key)
-        elif r.summary.status == "refused":
-            r.summary.status, r.summary.attempts, r.summary.repairs = "pending", 0, 0
+        else:
+            renewed(r.summary)
         if r.summary.status != "accepted":
             await self.section(r.summary, "summary", packet, set(packet["claims"]), cycles)
 
@@ -1531,8 +1660,9 @@ class Engine:
                 try:
                     text = await self.compose(role, packet, revision, part.draft if revision else "")
                 except Stop as exc:
-                    if str(exc) != "invalid_answer":
+                    if str(exc) in BUDGET_STOPS:
                         raise
+                    logger.warning("Research %s %s could not be written (%s)", r.id, part.id, exc)
                     text = ""
                 part.draft, part.checked, part.repairs = text, False, 0
                 await self.save()
@@ -1545,7 +1675,18 @@ class Engine:
                 await self.save()
                 continue
             logger.info("Research %s %s %s: %d characters", r.id, role, part.id, len(text))
-            audit = await self.ask("audit", section=part.title, report=text, evidence=packet)
+            try:
+                audit = await self.ask("audit", section=part.title, report=text, evidence=packet)
+            except Stop as exc:
+                if str(exc) in BUDGET_STOPS:
+                    raise
+                # The draft stays unchecked, so the next attempt audits it again instead of
+                # rewriting a draft nobody faulted.
+                part.attempts += 1
+                part.rejections.append(Rejection(by="host", revision=f"The audit could not be completed ({exc}).",
+                                                 length=len(text), section=part.title))
+                await self.save()
+                continue
             cycles.append(self.seconds() - began)
             part.checked = True
             part.attempts += 1
@@ -1592,13 +1733,14 @@ class Engine:
             except Stop as exc:
                 # A repair that cannot be had leaves the draft to its writer; only a limit ends
                 # the writing.
-                if str(exc) not in ("invalid_answer", "repair_failed"):
+                if str(exc) in BUDGET_STOPS:
                     raise
                 break
             repaired = normalize(redact(answer["report"].strip())) if isinstance(answer.get("report"), str) else ""
-            # A repair may only touch the format. One that rewrote the prose would hand the audit
-            # a text the writer never wrote, so it is dropped and the draft goes back to its writer.
-            if not repaired or not same_prose(text, repaired):
+            # A repair may only touch the format. One that rewrote the prose, or was cut at the
+            # output limit, would hand the audit a text the writer never wrote, so it is dropped
+            # and the draft goes back to its writer.
+            if answer.get("cut") or not repaired or not same_prose(text, repaired):
                 break
             text = repaired
             found = faults(text, allowed)
@@ -1635,4 +1777,15 @@ class Engine:
         lines += ["", "## Limitations and open questions", ""]
         lines += [f"- {s.title}: {notice(s)}" for s in r.written() if s.status != "accepted"]
         lines += [f"- {' '.join(question.split())}" for question in r.unanswered()]
+        # A question with no verified claim has no section, but what the verifier did find on it,
+        # conflicting or only an interpretation, is still worth the operator's reading.
+        questions = {t.id: t.question for t in r.tasks}
+        for root, tasks in groups(r).items():
+            found = [c for f in r.findings if f.task in tasks for c in f.claims]
+            if any(c.verdict == "supported" for c in found):
+                continue
+            for claim in (c for c in found if c.verdict in CAVEATS):
+                note = f": {' '.join(claim.reason.split())}" if claim.reason else ""
+                lines.append(f"- {' '.join(questions.get(root, root).split())}: {' '.join(claim.text.split())}"
+                             f" ({claim.verdict}{note})")
         return "\n".join(lines).rstrip() + "\n"
