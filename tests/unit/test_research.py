@@ -868,9 +868,9 @@ async def test_extract_effort_is_separate_from_researcher_effort(research, extra
     assert (await client.get(PATH)).json()["runs"][0]["extract_effort"] == extract
 
 
-async def test_truncated_worker_retries_with_room_and_role_effort(research):
+async def test_a_cut_worker_reply_is_asked_shorter_within_the_preset_output(research):
     client, service, corpus = research
-    caps = []
+    caps, cut = [], []
 
     async def truncated(data, preset, **options):
         result = await corpus.call(data, preset, **options)
@@ -878,7 +878,8 @@ async def test_truncated_worker_retries_with_room_and_role_effort(research):
         if role == "worker":
             assert options["effort"] == "low"
             caps.append(options["max_tokens"])
-            if caps[-1] == caps[0]:
+            cut.append(options["instructions"])
+            if len(cut) == 1:
                 return result[:-1]
         elif role in ("critic", "verifier", "audit"):
             assert options["effort"] == "medium"
@@ -890,7 +891,10 @@ async def test_truncated_worker_retries_with_room_and_role_effort(research):
     await command(client, "start", question="Size?", worker_effort="low", reviewer_effort="medium")
     run = await finished(service)
     assert run.status == "completed", run.reason
-    assert max(caps) > caps[0] >= 8192
+    output = service.app.config.presets[DEFAULT_PRESET].max_output_tokens
+    assert set(caps) == {output} or min(caps) >= output
+    # Two questions run at once, so the retry is any later call, not necessarily the next one.
+    assert "fewer items" not in cut[0] and any("fewer items" in text for text in cut[1:])
     assert run.used.tokens == len(corpus.roles) * 180
 
 
@@ -966,7 +970,7 @@ async def test_leader_gets_evidence_but_transcript_shows_question_and_answer(set
         assert message_view(transcript[0])["text"] == "How large?"
         final = message_view(transcript[-1])
         assert final["text"].startswith("Final answer")
-        assert (state.workspace / "research" / run.id / "answer.md").read_text().startswith("Final answer")
+        assert (state.workspace / "research" / run.id / "report.md").read_text().startswith("Final answer")
         assert final["media"][0]["items"][0]["filename"] == "sources.txt"
     finally:
         await manager.close()
@@ -1308,18 +1312,16 @@ async def test_rejected_draft_is_kept_as_unaudited(research, monkeypatch, tmp_pa
     assert run.rejections and run.rejections[-1].revision == "The audit refused the draft without a reason."
 
 
-async def test_over_length_draft_is_shortened_not_cut(research, monkeypatch):
+async def test_a_long_draft_goes_to_the_audit_whole(research, monkeypatch):
     client, service, corpus = research
     original = corpus.call
-    reports = ["Measured change [C1]. " + "Detail. " * 2000, "Measured change [C1]."]
+    report = "Measured change [C1]. " + "Detail. " * 3000
     audited = []
 
     async def write(*args, **kwargs):
         if kwargs["purpose"] == "research.writer":
             corpus.roles.append("writer")
-            if "Shorten it" in args[0]:
-                return json.dumps({"report": reports[1]})
-            return json.dumps({"report": reports[0]})
+            return json.dumps({"report": report})
         if kwargs["purpose"] == "research.audit":
             audited.append(args[0])
         return await original(*args, **kwargs)
@@ -1327,9 +1329,9 @@ async def test_over_length_draft_is_shortened_not_cut(research, monkeypatch):
     monkeypatch.setattr(service.app.manager, "small_model", write)
     await command(client, "start", question="Topic")
     run = await finished(service)
-    assert run.synthesis == "Measured change [C1]."
-    assert len(audited) == 1 and "Detail." not in audited[0]
-    assert corpus.roles.count("writer") == 2
+    assert run.synthesis == report.strip()
+    assert len(audited) == 1 and report.strip() in audited[0]
+    assert corpus.roles.count("writer") == 1
 
 
 async def test_resume_discards_only_unstarted_unjustified_expansion(research, monkeypatch):
@@ -2586,3 +2588,128 @@ async def test_timing_statistics_that_fail_do_not_fail_the_run(research, monkeyp
     await command(client, "start", question="Size?")
     run = await finished(service)
     assert run.status == "completed", run.reason
+
+
+async def test_the_report_file_is_the_answer_and_the_chat_carries_its_summary(research, tmp_path):
+    _, service, _ = research
+    run = await delivered_run(service)
+    report = "# Report\n\nTwelve percent, measured: https://lead.example/post\n" + "Detail. " * 5000
+    (tmp_path / "research" / run.id / "report.md").write_text(report, encoding="utf-8")
+    leader_reply(service, run.id, "Twelve percent. Full report attached.")
+    await service.capture_answer("example", "turn", "completed")
+    saved = (await service.runs("example"))[0]
+    assert saved.answer == report.strip()
+    assert saved.unverified_links == ["https://lead.example/post"]
+    # The host never writes over the leader's report.
+    assert (tmp_path / "research" / run.id / "report.md").read_text(encoding="utf-8") == report
+
+
+async def test_a_leader_that_answered_only_in_chat_still_leaves_a_report_file(research, tmp_path):
+    _, service, _ = research
+    run = await delivered_run(service)
+    leader_reply(service, run.id, "The whole answer, in chat.")
+    await service.capture_answer("example", "turn", "completed")
+    assert (await service.runs("example"))[0].answer == "The whole answer, in chat."
+    assert (tmp_path / "research" / run.id / "report.md").read_text(encoding="utf-8") == "The whole answer, in chat."
+    # A later answer in chat is that turn's answer, not the file the host wrote for the first one.
+    leader_reply(service, run.id, "A newer answer, in chat.")
+    await service.capture_answer("example", "later", "completed")
+    assert (await service.runs("example"))[0].answer == "A newer answer, in chat."
+
+
+async def test_leader_context_asks_for_the_report_file_built_in_parts(research):
+    _, service, _ = research
+    run = await delivered_run(service)
+    context = leader_context(run)
+    assert f"research/{run.id}/report.md" in context
+    assert "AppendFile" in context and "AttachMedia" in context and "short summary" in context
+    run.archive_failed = True
+    assert "report.md" not in leader_context(run)
+
+
+async def test_every_role_may_write_the_preset_output_and_the_writer_sees_every_claim(research, monkeypatch):
+    client, service, corpus = research
+    service.app.config.presets[DEFAULT_PRESET].max_output_tokens = 50_000
+    original = corpus.call
+    budgets, writer_data, worker_data = [], [], []
+    report = "Long researcher report. " * 2000
+
+    async def investigate(app, run, task, save):
+        task.register([URL])
+        return report
+
+    async def call(data, preset, **kwargs):
+        budgets.append(kwargs["max_tokens"])
+        role = kwargs["purpose"].split(".")[1]
+        if role == "worker":
+            worker_data.append(data)
+            corpus.roles.append("worker")
+            sid = re.search(r"S[0-9a-f]{16}", data)[0]
+            return json.dumps({"summary": "Measured", "claims": [{"text": f"{QUOTE} {i}", "source": sid, "quote": QUOTE} for i in range(80)]})
+        if role == "writer":
+            writer_data.append(data)
+        return await original(data, preset, **kwargs)
+
+    monkeypatch.setattr("daedalus.research.engine.investigate", investigate)
+    monkeypatch.setattr(service.app.manager, "small_model", call)
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert budgets and all(b >= 50_000 for b in budgets)
+    assert report.strip() in worker_data[0].replace("\\n", "\n")
+    supported = [c for c in run.claims() if c.verdict == "supported"]
+    assert len(supported) > 60
+    assert all(f'"{c.id}"' in writer_data[-1] for c in supported)
+
+
+async def test_a_report_cut_at_the_output_limit_is_continued_not_lost(research, monkeypatch):
+    client, service, corpus = research
+    original = corpus.call
+    parts = []
+
+    async def call(data, preset, **kwargs):
+        if kwargs["purpose"] == "research.writer":
+            corpus.roles.append("writer")
+            parts.append(data)
+            if len(parts) == 1:
+                return '{"report": "First half of the measured change [C1], and'
+            return json.dumps({"report": " the second half [C1]."})
+        return await original(data, preset, **kwargs)
+
+    monkeypatch.setattr(service.app.manager, "small_model", call)
+    await command(client, "start", question="Size?")
+    run = await finished(service)
+    assert run.synthesis == "First half of the measured change [C1], and the second half [C1]."
+    assert "written_so_far" in parts[1] and "First half" in parts[1]
+
+
+async def test_a_leader_report_built_in_parts_survives_a_cut_append_and_becomes_the_answer(settings, db):
+    from tests.unit.test_cut_write import CuttingProvider
+    from tests.unit.test_session_runner import _manager, _wait_finished
+
+    provider = CuttingProvider([])
+    manager = await _manager(settings, db, provider)
+    try:
+        state = await manager.create_session("Research")
+        service = Research(SimpleNamespace(manager=manager, db=db))
+        await service.start()
+        run = ResearchRun(session=state.session.id, topic="How large?", preset=DEFAULT_PRESET, limits=Limits(),
+                          stage="delivering", status="completed", synthesis="Verified evidence")
+        path = f"research/{run.id}/report.md"
+        provider.script = [
+            {"tool": "Write", "args": {"path": path, "content": "# Report\n\nFirst section.\n"}},
+            # The reply cap cuts the second section in the middle; the part that arrived is kept.
+            {"tool": "AppendFile", "cut": json.dumps({"path": path, "content": "Second section, cut "})[:-2]},
+            {"tool": "AppendFile", "args": {"path": path, "content": "here.\n"}},
+            {"text": "Twelve percent. The full report is attached."},
+        ]
+        waiter = asyncio.create_task(_wait_finished(manager))
+        await service.finish(run)
+        assert (await waiter)[0][2] == "completed"
+        for _ in range(100):
+            if (saved := (await service.runs(run.session))[0]).answer:
+                break
+            await asyncio.sleep(0.01)
+        assert saved.answer == "# Report\n\nFirst section.\nSecond section, cut here."
+        assert (state.workspace / path).read_text() == "# Report\n\nFirst section.\nSecond section, cut here.\n"
+    finally:
+        await manager.close()

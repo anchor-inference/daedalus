@@ -23,9 +23,9 @@ class Limits(BaseModel):
     tokens: int | None = Field(None, gt=0)
 
 
-# The operator's question, typed or dictated. The planner turns it into short search queries,
-# so its length only costs planning tokens; a dictated question of several minutes fits.
-TOPIC_LIMIT = 8000
+# The operator's question, typed or dictated: as long as a chat message may be, since the question
+# is that message. The planner turns it into short search queries, so its length only costs tokens.
+TOPIC_LIMIT = 20_000
 # A researcher's question, start to report, measured over recent runs.
 TASK_SECONDS = 1600
 
@@ -315,7 +315,7 @@ class ResearchRun(BaseModel):
         return self.preset, self.leader_effort
 
     def add(self, question: str, depends: list[str]) -> bool:
-        question = " ".join(question.split())[:600]
+        question = " ".join(question.split())
         depths = {t.id: t.depth for t in self.tasks}
         if not question or any(t.question.casefold() == question.casefold() for t in self.tasks):
             return False
@@ -323,7 +323,7 @@ class ResearchRun(BaseModel):
         if not all(parent in depths for parent in depends):
             return False
         depth = 1 + max((depths[parent] for parent in depends), default=0)
-        if depth > self.limits.depth or len(self.tasks) >= 100:
+        if depth > self.limits.depth:
             if question not in self.gaps:
                 self.gaps.append(question)
             return False

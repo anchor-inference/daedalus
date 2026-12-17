@@ -15,7 +15,7 @@ const word = (key: string) => t(`research.${key}`);
 
 // Audio goes through the same recogniser as dictation, before the session or paid run exists.
 // The server's limit on the question; the planner turns it into short searches, so a dictated question fits.
-export const QUESTION_LIMIT = 8000;
+export const QUESTION_LIMIT = 20000;
 
 /** The chat's name for a first message: its first non-empty line, without heading or emphasis marks. */
 export function chatTitle(text: string) {

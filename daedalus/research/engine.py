@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from protocore.contracts.llm import LLMError
 
+from daedalus.config import ModelPresetConfig
 from daedalus.host.helper_models import price_of
 from daedalus.host.summary_calls import all_or_nothing
 from daedalus.host.task_effort import helper_tokens
@@ -108,7 +109,6 @@ TIMING_KEY = "research-timing"
 WRITER_CYCLE_SECONDS = 360
 CLAIM_SECONDS = 2.0
 CRITIC_SECONDS = 90
-REPORT_LIMIT = 12000
 
 
 class Unreachable(Exception):
@@ -149,7 +149,9 @@ def items(data: dict, key: str) -> list:
     return value if isinstance(value, list) else []
 
 
-def clean(value: Any, limit: int = 500) -> str:
+def clean(value: Any, limit: int | None = None) -> str:
+    """A model's string, stripped and redacted. Only a search query is cut, for the search API;
+    a fixed cut on everything else threw away the ends of questions, reasons and revisions."""
     return redact(value.strip()[:limit]) if isinstance(value, str) else ""
 
 
@@ -178,6 +180,25 @@ def proportional(findings: list[Finding], supported: dict, limit: int) -> list[s
     return [key for task, ids in pools.items() for key in ids[:quota[task]]][:limit]
 
 
+def cut_string(answer: str, key: str) -> str:
+    """The text of ``key`` in a JSON reply that ended at the output limit inside that string.
+
+    A writer whose report ran past the preset's output was asked for a shorter one, and the part
+    it had written was thrown away; the part is kept and the writer continues from it."""
+    match = re.search(r'"' + re.escape(key) + r'"\s*:\s*"', answer)
+    if not match:
+        return ""
+    body = answer[match.end():]
+    # Drop an escape the cut split in two, so the rest decodes.
+    body = re.sub(r"\\(u[0-9a-fA-F]{0,3})?$", "", body)
+    if (len(body) - len(body.rstrip("\\"))) % 2:
+        body = body[:-1]
+    try:
+        return json.loads('"' + body + '"')
+    except ValueError:
+        return ""
+
+
 def overlaps(left: str, right: str) -> bool:
     # Word order and punctuation alone do not make an additional search useful.
     def terms(text):
@@ -187,10 +208,18 @@ def overlaps(left: str, right: str) -> bool:
     return bool(a and b) and len(a & b) >= 0.7 * min(len(a), len(b))
 
 
-def passage(body: str, question: str) -> str:
+def passage(body: str, question: str, room: int) -> str:
+    """The parts of a document most about the question, as much of it as ``room`` characters hold.
+
+    Two fixed 1600-character chunks per page once showed the extractor a sliver of a long paper
+    however large the model's context was; the room now comes from the preset's context window."""
+    if len(body) <= room:
+        return body
     terms = set(re.findall(r"\w{3,}", question.casefold()))
     chunks = [body[i:i+1600] for i in range(0, len(body), 1500)]
-    return "\n…\n".join(sorted(chunks, key=lambda c: len(terms.intersection(re.findall(r"\w{3,}", c.casefold()))), reverse=True)[:2])
+    ranked = sorted(chunks, key=lambda c: len(terms.intersection(re.findall(r"\w{3,}", c.casefold()))), reverse=True)
+    kept = ranked[:max(1, room // 1600)]
+    return "\n…\n".join(kept)
 
 
 MODEL_ROLES = ("planner", "researcher", "worker", "critic", "verifier", "audit", "writer", "visual")
@@ -254,6 +283,14 @@ class Engine:
     def clock(self):
         self.run.used.seconds = self.seconds()
 
+    def room(self, role: str) -> int:
+        """Characters of data a call of ``role`` can carry: the preset's context window less the
+        output it may write, at a conservative three characters a token. The operator's context
+        window and output settings bound what is sent, not constants of this module."""
+        model = self.app.config.presets.get(self.run.model_for(role)[0]) or ModelPresetConfig(provider="", model="")
+        tokens = max(model.context_window - model.max_output_tokens, model.context_window // 2) - 4000
+        return max(tokens, 4000) * 3
+
     async def ask(self, role: str, *, images: list[tuple[str, str]] | None = None, **data) -> dict:
         r = self.run
         limits, used = r.limits, r.used
@@ -265,14 +302,15 @@ class Engine:
                         "and answer thoroughly. Do not wait out the clock or truncate a response.")
         raw = json.dumps(dict(topic=r.topic, providers=list(self.reader.providers), **data), ensure_ascii=False)
         prompt = fenced(raw, kind="research", origin="external", source="documents", quoted_by="host")
-        output = 16384 if role == "writer" else 8192
         pending = sum(c.verdict == "unchecked" for c in r.claims())
         reserve = {"audit": 0, "writer": 1, "verifier": 2}.get(role, 2 + (pending + 5) // 6 + int(role != "critic"))
         # Reserve before yielding to a sibling. Lost responses keep the reservation after a crash.
         preset, effort = r.model_for(role)
         overhead = len((instruction + prompt).encode()) + 256 + 5000 * len(images or [])
-        model = self.app.config.presets.get(preset)
-        ceiling = model.max_output_tokens if model else 0
+        # The reply may use the whole output the operator set for the preset. Fixed caps of 8192
+        # and 16384 tokens cut long drafts and claim lists below what the model was allowed.
+        model = self.app.config.presets.get(preset) or ModelPresetConfig(provider="", model="")
+        output = model.max_output_tokens
         _, rate, _ = price_of(self.app.config, self.app.manager.providers, preset)
         if rate is None and limits.usd is not None:
             raise Stop("unknown_price")
@@ -280,9 +318,7 @@ class Engine:
         failures = attempt = 0
         correction = ""
         while attempt < 3:
-            if ceiling:
-                output = min(output, ceiling)
-            bound = overhead + len(correction) + helper_tokens(output, effort, ceiling)
+            bound = overhead + len(correction) + helper_tokens(output, effort, output)
             cost = bound * (rate or 0) / 1e6
             if over := used.over(limits, cost + reserve * 6000 * (rate or 0) / 1e6, bound):
                 raise Stop(over)
@@ -345,15 +381,18 @@ class Engine:
             try:
                 result = json.loads(answer[answer.index("{"):answer.rindex("}")+1])
             except ValueError:
-                # Identical retries cut off the same JSON three times. Reserve a longer answer on
-                # the next attempt, still bounded by the preset and run; once the reply already
-                # has all the room there is, only a shorter answer can parse.
-                if ceiling and output >= ceiling:
+                # The reply already had the whole output the preset allows, so an identical retry
+                # would be cut at the same place; only a shorter answer can parse. A reply that is
+                # not JSON for another reason is simply asked again.
+                if answer.count("{") > answer.count("}"):
+                    # A cut report is kept and continued by the caller rather than asked for again
+                    # shorter, which lost what was written and shortened the answer itself.
+                    if role == "writer" and (partial := cut_string(answer, "report")):
+                        return {"report": partial, "cut": True}
                     correction = (" Your previous reply was cut off at the output limit and was not valid JSON."
                                   " Return a shorter object: fewer items and shorter strings.")
                 else:
                     correction = " Your previous reply was not valid JSON. Return exactly one complete JSON object."
-                output *= 2
                 attempt += 1
                 continue
             if isinstance(result, dict):
@@ -490,14 +529,13 @@ class Engine:
         links = [canonical(line.strip()) for line in task.report.splitlines() if line.startswith("https://")]
         task.register(links)
         task.candidates = list(dict.fromkeys(u for u in links if u)) or list(task.discovered)
-        task.report = task.report[:5000]
         self.record("returned", task.id)
         task.status = "pending"
         await self.save()
 
     async def worker(self, task: ResearchTask):
         r = self.run
-        notes = "\n".join(line for line in task.report.splitlines() if public_text(line))[:2000]
+        notes = "\n".join(line for line in task.report.splitlines() if public_text(line))
         unreached: list[str] = []
 
         def answered() -> bool:
@@ -520,6 +558,7 @@ class Engine:
             # A researcher already ranked these URLs. Read them together so the model can
             # compare primary sources in one call instead of refining after every three.
             batch = task.candidates[:6]
+            share = self.room("worker") // (len(batch) + 1)
             for url, sid in zip(batch, await all_or_nothing(self.read(url) for url in batch), strict=True):
                 if sid is None:
                     unreached.append(url)
@@ -530,8 +569,8 @@ class Engine:
                 body = await self.app.db.kv_get(f"document:{r.id}:{sid}")
                 bodies[sid] = body
                 docs[sid] = dict(title=src.title, published=src.published, url=src.url, access=src.full_text,
-                                 text=passage(body, task.question + " " + task.query))
-                links.extend(src.links[-6:])
+                                 text=passage(body, task.question + " " + task.query, share))
+                links.extend(src.links)
             if not docs:
                 # Nothing readable or new in this batch, so there is nothing to extract from: a model
                 # call would only spend a round and its latency on an empty prompt. Without a result
@@ -544,14 +583,13 @@ class Engine:
                 continue
             result = await self.ask("worker", question=task.question, query=task.query, documents=docs, links=links,
                                     researcher_notes=notes,
-                                    prior=[f.summary for f in r.findings if f.task in [*task.depends, task.id]][-6:])
+                                    prior=[f.summary for f in r.findings if f.task in [*task.depends, task.id]])
             claims = []
             entries = items(result, "claims")
             # A dropped claim is invisible in the answer, so each way of losing one is counted by
             # reason: a high count of quote mismatches means the model is paraphrasing, or the
             # passage's whitespace differs from the normalised quote.
-            r.drop("over_limit", len(entries) - 6)
-            for entry in entries[:6]:
+            for entry in entries:
                 if not isinstance(entry, dict):
                     r.drop("malformed")
                     continue
@@ -581,8 +619,8 @@ class Engine:
             r.findings.append(Finding(task=task.id, summary=clean(result.get("summary")), claims=claims))
             task.read.extend(docs)
             task.rounds += 1
-            task.leads.extend(clean(x) for x in items(result, "leads")[:3] if clean(x))
-            follow = clean(result.get("follow"), 2048)
+            task.leads.extend(clean(x) for x in items(result, "leads") if clean(x))
+            follow = clean(result.get("follow"))
             task.candidates = task.candidates[len(batch):]
             task.sufficient.append(result.get("sufficient") is True)
             # Sources are counted across the task's rounds: a later round that confirms what an
@@ -945,7 +983,7 @@ class Engine:
                     if str(exc) not in ("visual_failed", "invalid_answer"):
                         raise
                     result = {}
-                if description := clean(result.get("description"), 4000):
+                if description := clean(result.get("description")):
                     inputs["description"] = description
                     inputs.pop("images")
                     await self.app.db.kv_set(key, inputs)
@@ -954,7 +992,8 @@ class Engine:
                     # lost the question's text too, which the plan can use without them.
                     logger.warning("Research %s images could not be described; planning without them", r.id)
                     self.record("visual_failed")
-            excerpts = [passage(text, r.topic) for text in inputs.get("texts", [])]
+            texts = inputs.get("texts", [])
+            excerpts = [passage(text, r.topic, self.room("planner") // (len(texts) + 1)) for text in texts]
             if inputs.get("description"):
                 excerpts.append(inputs["description"])
             try:
@@ -1014,11 +1053,11 @@ class Engine:
                 results = [f for f in r.findings if f.task == task.id]
                 claims = [c for f in results for c in f.claims]
                 history.append(dict(id=task.id, question=task.question, gap=task.gap,
-                                    summaries=[f.summary[:240] for f in results],
+                                    summaries=[f.summary for f in results],
                                     verdicts=dict(Counter(c.verdict for c in claims)),
-                                    examples=[c.text[:180] for c in claims if c.verdict == "supported"][:2]))
+                                    examples=[c.text for c in claims if c.verdict == "supported"]))
             try:
-                result = await self.ask("critic", questions=history, timing=self.timing(), deferred=r.deferred[:20])
+                result = await self.ask("critic", questions=history, timing=self.timing(), deferred=r.deferred)
             except Stop as exc:
                 if str(exc) not in ("critic_failed", "invalid_answer"):
                     raise
@@ -1031,7 +1070,7 @@ class Engine:
                     return str(exc)
                 continue
             self.review_failures = 0
-            r.gaps = [clean(g) for g in items(result, "gaps") if clean(g)][:30]
+            r.gaps = [clean(g) for g in items(result, "gaps") if clean(g)]
             if result.get("covered") is True and not r.unanswered() and not items(result, "tasks"):
                 r.covered = True
                 return "coverage"
@@ -1146,6 +1185,9 @@ class Engine:
         checks = {}
         ids = list(dict.fromkeys(r.evidence[c.evidence[0]].source for c in batch))
         bodies = dict(zip(ids, await all_or_nothing(self.refresh(r.sources[sid]) for sid in ids), strict=True))
+        # Each claim's share of the verifier's context: its quote, the text on both sides and the
+        # document's opening, where retraction notices and the authors stand.
+        span = max(400, self.room("verifier") // (3 * len(batch)))
         for claim in batch:
             e = r.evidence[claim.evidence[0]]
             s = r.sources[e.source]
@@ -1157,8 +1199,8 @@ class Engine:
             if pos < 0:
                 claim.verdict, claim.reason = "unsupported", "passage missing from current document"
                 continue
-            checks[claim.id] = dict(text=claim.text, quote=e.quote, context=body[max(0,pos-400):pos+len(e.quote)+400],
-                                    header=body[:400], title=s.title, authors=s.authors[:6], doi=s.doi, url=s.url)
+            checks[claim.id] = dict(text=claim.text, quote=e.quote, context=body[max(0, pos-span):pos+len(e.quote)+span],
+                                    header=body[:span], title=s.title, authors=s.authors, doi=s.doi, url=s.url)
         self.invalidate()
         if not checks:
             await self.save()
@@ -1245,41 +1287,55 @@ class Engine:
         supported = {c.id: dict(text=c.text, origin=c.origin, access=r.sources[r.evidence[c.evidence[0]].source].full_text)
                      for c in r.claims() if c.verdict == "supported"}
         if supported:
-            selected = proportional(r.findings, supported, 60)
+            # Every supported claim goes to the writer when the writer's context holds them; only a
+            # run larger than that is thinned, each question keeping its share.
+            size = len(json.dumps(supported, ensure_ascii=False))
+            room = self.room("writer")
+            selected = proportional(r.findings, supported, len(supported) if size <= room else max(1, len(supported) * room // size))
             caveats = [(c.text, c.verdict, c.reason) for c in r.claims() if c.verdict in ("conflicting", "interpretation", "hypothesis")]
             revision = ""
             cycles = []
             for _ in range(2):
                 began = self.seconds()
                 answer = await self.ask("writer", claims={key: supported[key] for key in selected},
-                                        caveats=caveats[:8], gaps=r.unanswered()[:12], revision=revision)
-                raw = answer.get("report")
-                length = len(raw.strip()) if isinstance(raw, str) else 0
+                                        caveats=caveats, gaps=r.unanswered(), revision=revision)
+                raw = answer.get("report") if isinstance(answer.get("report"), str) else ""
+                # A report longer than one reply is written in parts: each part is cut at the
+                # preset's output limit and the next continues from its last words.
+                while answer.get("cut"):
+                    answer = await self.ask("writer", claims={key: supported[key] for key in selected},
+                                            caveats=caveats, gaps=r.unanswered(), revision=revision,
+                                            written_so_far=raw,
+                                            instruction="Your report was cut at the output limit. Return only its continuation,"
+                                                        " starting exactly after written_so_far, as {report:string}.")
+                    more = answer.get("report") if isinstance(answer.get("report"), str) else ""
+                    if not more.strip():
+                        break
+                    raw += more
+                # No length cap of its own: the writer's output ceiling already bounds it. A
+                # 12000-character cap sent every broad topic's 20000-character draft back to be
+                # shortened, which spent one of the two cycles and left the audit a single try.
+                report = redact(raw.strip()) if isinstance(raw, str) else ""
+                length = len(report)
                 logger.info("Research %s writer returned %d characters", r.id, length)
-                report = clean(raw, REPORT_LIMIT)
                 refs = re.findall(r"\[(C\d+)\]", report)
-                if length > REPORT_LIMIT:
-                    # Cutting the draft would drop its conclusion and any sentence the audit
-                    # needs to see whole, so the writer shortens it itself.
-                    revision = f"The report has {length} characters. Shorten it to under {REPORT_LIMIT} without dropping citations."
-                    report = clean(raw, 4 * REPORT_LIMIT)
-                elif not refs or set(refs) - set(selected) or "://" in report or re.search(r"\]\s*\(", report):
+                if not refs or set(refs) - set(selected) or "://" in report or re.search(r"\]\s*\(", report):
                     revision = "Use only the supplied claim IDs in square brackets. Cite each factual sentence."
                 else:
                     # Kept before the audit is asked: an audit that failed after all its waits
                     # took the only copy of a finished draft with it.
                     r.unaudited_draft = report
                     await self.save()
-                    audit = await self.ask("audit", report=report, gaps=r.unanswered()[:12],
+                    audit = await self.ask("audit", report=report, gaps=r.unanswered(),
                                            claims={key: supported[key] for key in sorted(set(refs))})
                     cycles.append(self.seconds() - began)
                     if audit.get("accepted") is True:
                         r.synthesis, r.unaudited_draft = report, ""
                         break
-                    revision = clean(audit.get("revision"), 2000)
-                    issues = [AuditIssue(kind=clean(x.get("kind"), 40) or "other", quote=clean(x.get("quote"), 300),
-                                         detail=clean(x.get("detail"), 500))
-                              for x in items(audit, "issues") if isinstance(x, dict)][:20]
+                    revision = clean(audit.get("revision"))
+                    issues = [AuditIssue(kind=clean(x.get("kind")) or "other", quote=clean(x.get("quote")),
+                                         detail=clean(x.get("detail")))
+                              for x in items(audit, "issues") if isinstance(x, dict)]
                     r.unaudited_draft = report
                     r.rejections.append(Rejection(by="audit", revision=revision, issues=issues, length=length))
                     if not revision and not issues:
