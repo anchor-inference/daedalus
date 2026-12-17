@@ -170,6 +170,9 @@ def share_identical_files(folder: Path) -> int:
 
     Researchers work apart and often download the same paper, so a long run can hold hundreds of copies.
     Every path stays where its writer put it, so their links keep working; only the disk blocks are shared.
+    Only each task's ``sources/`` is shared. Sharing the whole folder once linked a researcher's scripts
+    and manifest to the copies the experiment check had made of them in ``checks/``, and the check, which
+    refuses any file with a second name, then left eleven experiments unchecked.
     Never raises: a folder that cannot be shared is simply left as it is, because the archive is worth
     more than the saving.
     """
@@ -182,7 +185,8 @@ def share_identical_files(folder: Path) -> int:
 
 def _share(folder: Path) -> int:
     by_size: dict[int, list[Path]] = {}
-    for current, _dirs, names in os.walk(folder, followlinks=False):
+    downloads = [task / "sources" for task in sorted(folder.iterdir()) if task.name != "checks" and not task.is_symlink()]
+    for current, _dirs, names in (walk for place in downloads for walk in os.walk(place, followlinks=False)):
         for name in names:
             path = Path(current, name)
             try:
