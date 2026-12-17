@@ -988,7 +988,15 @@ class Subagents:
     async def _match(self, leader_id: str, name: str) -> dict[str, Any]:
         """One of the leader's subagents by name or session id; the error lists the ones it has."""
         children = await self.children(leader_id)
-        match = next((c for c in children if c["name"] == name.strip() or c["session_id"] == name.strip()), None)
+        wanted = name.strip()
+        match = next((c for c in children if c["name"] == wanted or c["session_id"] == wanted), None)
+        if match is None:
+            # A research run names its helpers "Research <run> · Q1", and a leader asked to tidy them
+            # up calls them by the task id it saw in the report. Refusing "Q1" sent one leader into
+            # forty failed calls until the tool was switched off for the run, so the part after the
+            # last separator is accepted when exactly one subagent ends with it.
+            tails = [c for c in children if str(c["name"]).rpartition(" · ")[2] == wanted]
+            match = tails[0] if len(tails) == 1 else None
         if match is None:
             known = ", ".join(str(c["name"]) for c in children) or "none"
             raise ValueError(f"no subagent named {name!r}; yours: {known}. A subagent started without keep=true is removed when it finishes.")

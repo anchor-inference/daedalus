@@ -547,3 +547,18 @@ async def test_no_reminder_after_a_run_that_did_not_complete_or_for_a_helper_on_
     finally:
         manager.shutting_down = False
     assert submitted == []
+
+
+async def test_a_research_helper_is_found_by_its_task_id(app: Any) -> None:
+    manager: SessionManager = app.manager
+    subs = Subagents(app)
+    leader = await manager.create_session("lead")
+    _capture(manager)
+    first = await subs.spawn(leader_id=leader.session.id, name="Research b3b296 · Q1")
+    await subs.spawn(leader_id=leader.session.id, name="Research b3b296 · Q12")
+    await subs.spawn(leader_id=leader.session.id, name="Research a1c2d3 · Q12")
+    await subs.delete(leader_id=leader.session.id, name="Q1")
+    assert await manager.get_state(first["session_id"]) is None
+    # Two runs each have a Q12, so the bare id is ambiguous and the full names are listed.
+    with pytest.raises(ValueError, match="no subagent named 'Q12'"):
+        await subs.delete(leader_id=leader.session.id, name="Q12")
