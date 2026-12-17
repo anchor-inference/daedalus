@@ -6,6 +6,7 @@ import hashlib
 import html
 import json
 import re
+import unicodedata
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Protocol
@@ -127,20 +128,42 @@ def openalex_record(endpoint: str, record: dict) -> tuple[Source, str]:
     source, body = document(endpoint, head + "<p>" + html.escape(text) + "</p>")
     if source.doi:
         source.canonical_url = "https://doi.org/" + source.doi
-    source.full_text = "abstract" if abstract else "unknown"
+    # A record without an abstract holds the work's description only: title, venue and date.
+    source.full_text = "abstract" if abstract else "metadata"
     oa = record.get("best_oa_location") or {}
     source.links = [link for link in dict.fromkeys(canonical(x or "") for x in (
         oa.get("pdf_url"), oa.get("landing_page_url"), location.get("landing_page_url"))) if link]
     return source, body
 
 
+# Query parameters that sign a temporary link to a stored file. Such a link is issued afresh on
+# every visit, often under a new upload folder too, so only its host and file name are stable.
+SIGNED_LINK = {"signature", "x-amz-signature", "x-goog-signature", "key-pair-id", "expires", "x-amz-expires", "sig", "se"}
+
+
+def address(url: str) -> str:
+    """The part of a canonical address that names a document across two reads of one URL.
+
+    Both reads start from the same stored address, so a landing that differs only in its query
+    carries a marker the server minted for that visit, not another document: nature.com redirects
+    to ``…pdf?error=cookies_not_supported&code=<new uuid>`` every time, and that once marked every
+    Nature paper changed. A page that really moved changes its host or path. A signed download link
+    (CloudFront, S3, Google Cloud) also renews the folder it points into, so it keeps the file name."""
+    u = urlsplit(url)
+    path = u.path
+    if {name.lower() for name, _ in parse_qsl(u.query, keep_blank_values=True)} & SIGNED_LINK:
+        path = path.rsplit("/", 1)[-1]
+    return f"{u.scheme}://{u.netloc}{path}"
+
+
 def differences(stored: Source, fresh: Source) -> dict[str, tuple]:
     """The fields in which a re-read names a different document, with both values for the log.
 
-    The DOI and the canonical address are compared exactly: they are what tells a substituted page.
-    Authors compare as a set of normalised names, because catalogues reorder and re-case them and
-    write "Surname, Given" as often as "Given Surname", and the title by its words, because the same
-    title arrives with different spacing and punctuation."""
+    The DOI is compared exactly and the canonical address by its ``address``: they are what tells a
+    substituted page. Authors compare as a set of normalised names, because catalogues reorder and
+    re-case them and write "Surname, Given" as often as "Given Surname", and the title by its words,
+    because the same title arrives with different spacing and punctuation. A changed passage is
+    caught apart from these, when the quote is no longer found in the fresh text."""
     def words(text: str) -> str:
         return " ".join(re.findall(r"\w+", text.casefold()))
 
@@ -149,11 +172,13 @@ def differences(stored: Source, fresh: Source) -> dict[str, tuple]:
 
     pairs = {
         "doi": (stored.doi, fresh.doi),
-        "canonical_url": (stored.canonical_url, fresh.canonical_url),
         "title": (words(stored.title), words(fresh.title)),
         "authors": (names(stored.authors), names(fresh.authors)),
     }
-    return {field: pair for field, pair in pairs.items() if pair[0] != pair[1]}
+    found = {field: pair for field, pair in pairs.items() if pair[0] != pair[1]}
+    if address(stored.canonical_url) != address(fresh.canonical_url):
+        found["canonical_url"] = (stored.canonical_url, fresh.canonical_url)
+    return found
 
 
 class Head(HTMLParser):
@@ -194,6 +219,27 @@ class Head(HTMLParser):
             self.in_title = False
 
 
+# Headings a research article's full text carries and its abstract page does not, as a group.
+ARTICLE_SECTIONS = ("introduction", "methods", "results", "discussion", "conclusion")
+
+
+def access(meta: dict[str, list[str]], text: str) -> str:
+    """How much of a work an HTML page holds: ``available`` (the whole of it) or ``abstract``.
+
+    Only a page that describes a scholarly work (citation tags) can be a landing page in front of
+    the paper; any other page is itself the document. A scholarly page counts as the full text when
+    it is long and names most of an article's sections. Before, every page with a PDF link was
+    taken for an abstract and every other one was left ``unknown``, so most supported claims
+    reached the report with no access level at all, while Nature, PLOS and PubMed Central pages
+    carry the whole paper next to their PDF link. A structured abstract names some sections too,
+    which is why length is required as well."""
+    if not any(key.startswith("citation_") for key in meta):
+        return "available"
+    lowered = text.casefold()
+    sections = sum(re.search(rf"\b{name}s?\b", lowered) is not None for name in ARTICLE_SECTIONS)
+    return "available" if len(text) >= 15000 and sections >= 3 else "abstract"
+
+
 def document(url: str, raw: str, html: bool = True) -> tuple[Source, str]:
     head = Head(url)
     if html:
@@ -228,7 +274,7 @@ def document(url: str, raw: str, html: bool = True) -> tuple[Source, str]:
         title=redact(title[:300]), authors=meta.get("citation_author", meta.get("author", []))[:30],
         published=(meta.get("citation_publication_date") or meta.get("article:published_time") or [""])[0],
         doi=doi, retrieved=datetime.now(UTC).isoformat(), kind="publication" if doi else "web",
-        full_text=("abstract" if meta.get("citation_pdf_url") else "unknown") if html else "available",
+        full_text=access(meta, text) if html else "available",
         digest=digest, links=head.links[-39:],
     ), text
 
@@ -353,23 +399,64 @@ class Reader:
         raise ValueError("unavailable text")
 
 
-def check_metadata(source: Source, record: dict):
-    def normalize(text: str):
-        return re.sub(r"\W+", "", text.casefold())
+# Name suffixes Crossref keeps in a family name and a page writes after the given name or drops.
+NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
 
+
+def folded(text: str) -> list[str]:
+    """The words of a title or a name as a registry and a publisher both mean them: markup and
+    entities removed, accents dropped, case ignored. Crossref writes species names in ``<i>``,
+    keeps "Müller" where a page or a PDF says "Muller", and spells "&amp;" as an entity."""
+    text = html.unescape(re.sub(r"<[^>]*>", " ", text))
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.findall(r"\w+", text.casefold())
+
+
+def titles_agree(registered: str, page: str) -> bool:
+    """Whether a page's title is the registered one. One may contain the other whole, because a
+    page appends its journal (" | Journal of …") and a registry often keeps the title without its
+    subtitle; otherwise most of their words must be shared. A wrong DOI names another work, whose
+    title shares a few common words at most. A title of a word or two is contained in many others,
+    so for those the author comparison is what tells the works apart."""
+    a, b = folded(registered), folded(page)
+    short, long = sorted((a, b), key=len)
+    if f" {' '.join(short)} " in f" {' '.join(long)} ":
+        return True
+    return len(set(a) & set(b)) >= 0.7 * len(set(a) | set(b))
+
+
+def authors_agree(families: list[str], authors: list[str]) -> bool:
+    """Whether a page's authors are the registered ones. A page often lists only the first few, a
+    PDF names everyone in one string and Crossref may list a consortium the page leaves out, so the
+    shorter list must mostly be found in the longer: more than half of it, not all."""
+    wanted = [set(folded(f)) - NAME_SUFFIXES for f in families]
+    wanted = [w for w in wanted if w]
+    present = [set(folded(a)) for a in authors]
+    present = [p for p in present if p]
+    found = sum(any(w <= p for p in present) for w in wanted)
+    return 2 * found > min(len(wanted), len(present))
+
+
+def check_metadata(source: Source, record: dict):
+    """Compare a page with its DOI's Crossref record and take the record's notices.
+
+    Exact comparison marked nine real papers in ten hours a mismatch, because of markup in the
+    registered title, a subtitle, accents and a "Jr." in a family name, and each mismatch took every
+    claim citing the paper down as changed. The comparison now tolerates how one title and one
+    author list are written, and still refuses a page that names another work or other people.
+    A correction or an erratum is a caveat, not a fault of the paper; only a retraction refuses."""
     updates = {u["type"].lower() for u in record.get("updated-by", [])}
     if updates & {"retraction", "withdrawal", "removal"}:
         source.notice = "retracted"
     elif updates:
         source.notice = "corrected"
-    titles = record.get("title", [])
-    names = [normalize(a.get("family", "")) for a in record.get("author", []) if a.get("family")]
-    authors = [normalize(a) for a in source.authors]
+    titles = [t for t in record.get("title", []) if folded(t)]
+    families = [a["family"] for a in record.get("author", []) if a.get("family")]
     if (record["DOI"].lower() != source.doi
-            or (titles and source.title and normalize(titles[0]) != normalize(source.title))
-            or (authors and names and not all(any(n in a for a in authors) for n in names[:30]))):
+            or (titles and folded(source.title) and not titles_agree(titles[0], source.title))
+            or (families and source.authors and not authors_agree(families, source.authors))):
         source.registry = "mismatch"
-    elif names and authors and titles and source.title:
+    elif families and source.authors and titles and source.title:
         source.registry = "matched"
     else:
         source.registry = "incomplete"

@@ -83,8 +83,13 @@ def verified_claims(run: ResearchRun) -> dict[str, dict]:
     for claim in run.claims():
         if claim.verdict != "supported":
             continue
-        links = [run.sources[run.evidence[key].source].url for key in claim.evidence]
-        claims[claim.id] = {"text": claim.text, "links": links}
+        sources = [run.sources[run.evidence[key].source] for key in claim.evidence]
+        claims[claim.id] = {"text": claim.text, "links": [s.url for s in sources]}
+        # Said with the claim, so the answer qualifies it the way the report does.
+        caveats = [*({"abstract only"} if all(s.full_text in ("abstract", "metadata") for s in sources) else ()),
+                   *({"source corrected"} if any(s.notice == "corrected" for s in sources) else ())]
+        if caveats:
+            claims[claim.id]["caveats"] = caveats
     return claims
 
 
@@ -166,7 +171,7 @@ def leader_context(run: ResearchRun) -> str:
         "findings and use AttachMedia, including its returned line in the answer. Never attach "
         "unrelated files. You may attach verified research outputs under the listed directories after "
         "checking their provenance, contents and redistribution rights. Base every factual statement and "
-        "every cited link on verified_claims. unverified_leads are researcher notes nobody has checked: never "
+        "every cited link on verified_claims, and keep a claim's caveats when you state it. unverified_leads are researcher notes nobody has checked: never "
         "present them as findings or cite them as support. Mention them only in a separate final list headed "
         "as unverified leads, each marked unverified. The host compares every link in the answer with the "
         "verified claims and shows the operator those it cannot match. refused_draft, when present, is a synthesis "

@@ -56,6 +56,7 @@ class Corpus:
         self.entered = asyncio.Event()
         self.verdict = "supported"
         self.notice = "unknown"
+        self.refusal = ""
         self.quote = QUOTE
         self.changed = False
 
@@ -89,7 +90,7 @@ class Corpus:
                 return json.dumps({"tasks": [{"question": "Bias?", "depends": ["Q1"], "gap": "Check sampling bias", "query": "Bias"}]})
             return '{"covered": true}'
         if role == "verifier":
-            return json.dumps({"checks": [dict(id=cid, verdict=self.verdict, notice=self.notice, reason="Tested")
+            return json.dumps({"checks": [dict(id=cid, verdict=self.verdict, notice=self.notice, reason="Tested", refusal=self.refusal)
                                           for cid in re.findall(r'"(C\d+)"', data)]})
         if role == "audit":
             return '{"accepted": true}'

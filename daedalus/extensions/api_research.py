@@ -132,6 +132,10 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 if latest.stage == "verifying":
                     claims = latest.claims()
                     progress["checks"] = dict(done=sum(c.verdict != "unchecked" for c in claims), total=len(claims))
+                # Separated so a reader tells a source the host could not read again from evidence
+                # that did not hold the claim.
+                if refusals := latest.refusals():
+                    progress["refusals"] = refusals
                 pending, _ = latest.source_index()
                 progress["source_count"] = len(latest.sources) + len(pending)
                 if not latest.delivered and latest.stage == "finished":

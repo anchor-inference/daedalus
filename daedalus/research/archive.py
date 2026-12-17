@@ -13,6 +13,8 @@ from .models import ResearchRun
 
 def documents(run: ResearchRun) -> dict[str, str]:
     lines = [run.topic, "", f"{run.status} · {run.stage}", ""]
+    if refusals := run.refusals():
+        lines.extend(["Unsupported claims: " + ", ".join(f"{key} {count}" for key, count in refusals.items()), ""])
     sources = []
     for source in run.sources.values():
         sources.extend([f"[{source.id}] {source.title}", source.url, ""])
@@ -28,11 +30,15 @@ def documents(run: ResearchRun) -> dict[str, str]:
                 continue
             lines.extend([finding.summary, ""])
             for claim in finding.claims:
-                lines.append(f"[{claim.id} · {claim.verdict}] {claim.text}")
+                lines.append(f"[{claim.id} · {' · '.join(filter(None, (claim.verdict, claim.refusal)))}] {claim.text}")
                 for key in claim.evidence:
                     evidence = run.evidence.get(key)
                     if evidence:
-                        lines.append(f"  [{evidence.source}] {evidence.quote}")
+                        source = run.sources.get(evidence.source)
+                        # What the reader of the archive needs to weigh the quote: how much of
+                        # the work was read, and whether the paper carries a correction.
+                        standing = f" ({source.full_text}{', corrected' if source.notice == 'corrected' else ''})" if source else ""
+                        lines.append(f"  [{evidence.source}{standing}] {evidence.quote}")
                 if claim.reason:
                     lines.append("  " + claim.reason)
                 lines.append("")

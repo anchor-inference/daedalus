@@ -162,6 +162,9 @@ class Source(BaseModel):
     published: str = ""
     retrieved: str
     kind: str
+    # How much of the work was read: available (all of it), partial (a cut PDF), abstract, or
+    # metadata (a catalogue record with no abstract). Runs read before every source got a level
+    # still hold "unknown".
     full_text: str
     digest: str
     verification: str = "unchecked"
@@ -185,6 +188,16 @@ class Evidence(BaseModel):
     page: int | None = None
 
 
+# The source decided: it could not be read again, it named another document on two reads or no
+# longer holds the quoted passage, or it was retracted. A correction is not among them: it is a
+# caveat the writer states, and the claim keeps its verdict.
+SOURCE_REFUSALS = ("source_unavailable", "source_changed", "retracted")
+# The verifier decided: the passage says something else or about another work or author, it is
+# related but does not establish the claim, or it states the opposite.
+EVIDENCE_REFUSALS = ("misread", "insufficient", "contradicted")
+REFUSALS = SOURCE_REFUSALS + EVIDENCE_REFUSALS
+
+
 class Claim(BaseModel):
     id: str
     text: str
@@ -192,6 +205,10 @@ class Claim(BaseModel):
     verdict: str = "unchecked"
     reason: str = ""
     origin: str = ""
+    # Why an unsupported claim was refused, as one of REFUSALS. ``reason`` is the verifier's prose;
+    # this is what the run counts, so a reviewer can tell a host that failed to read a source from
+    # evidence that did not hold. Empty for a claim that was not refused.
+    refusal: str = ""
 
 
 class Finding(BaseModel):
@@ -349,6 +366,17 @@ class ResearchRun(BaseModel):
 
     def claims(self) -> list[Claim]:
         return [c for f in self.findings for c in f.claims]
+
+    def refusals(self) -> dict[str, int]:
+        """Unsupported claims counted by why they were refused, in the order of ``REFUSALS``.
+        A claim refused before the categories existed counts as ``unclassified``."""
+        counts = {}
+        for claim in self.claims():
+            if claim.verdict == "unsupported":
+                key = claim.refusal or "unclassified"
+                counts[key] = counts.get(key, 0) + 1
+        order = [*REFUSALS, "unclassified"]
+        return dict(sorted(counts.items(), key=lambda item: order.index(item[0]) if item[0] in order else len(order)))
 
     def unanswered(self) -> list[str]:
         if not self.tasks:

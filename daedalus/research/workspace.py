@@ -29,7 +29,9 @@ Follow the supplied folder layout. As soon as you consult a source, append its p
 sources.txt in your assigned directory, one URL per line. Do this during research, before the final
 reply. Use sources/ for originals, notes/ for extracts and provenance, scripts/ for your own code,
 data/ for intermediate data and output/ for deliverables. Finish all jobs before replying. Give concise findings, relevant relative file paths and primary
-source URLs (one https URL per line, no bullets). The host will independently verify the sources."""
+source URLs (one https URL per line, no bullets). For a paper, prefer its full text (the PDF or an
+open-access copy) to an abstract or landing page, and give that URL: a claim the host can check only
+against an abstract is reported as resting on the abstract. The host will independently verify the sources."""
 
 
 LAYOUT = {
