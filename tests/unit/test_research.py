@@ -62,6 +62,7 @@ class Corpus:
         self.notice = "unknown"
         self.refusal = ""
         self.quote = QUOTE
+        self.passage = "P1"
         self.changed = False
 
     async def pace(self):
@@ -88,7 +89,7 @@ class Corpus:
             self.entered.set()
             await self.hold.wait()
             sid = re.search(r"S[0-9a-f]{16}", data)[0]
-            return json.dumps({"summary": "Measured", "claims": [{"text": QUOTE, "source": sid, "quote": self.quote}]})
+            return json.dumps({"summary": "Measured", "claims": [{"text": QUOTE, "source": sid, "passages": [self.passage], "quote": self.quote}]})
         if role == "critic":
             if self.roles.count("critic") == 1:
                 return json.dumps({"tasks": [{"question": "Bias?", "depends": ["Q1"], "gap": "Check sampling bias", "query": "Bias"}]})
@@ -282,7 +283,7 @@ async def test_cancel_and_consent(research):
 
 
 @pytest.mark.parametrize(("field", "value"), [("notice", "retracted"), ("verdict", "conflicting"),
-                                               ("quote", "This was never said"), ("changed", True)])
+                                               ("passage", "P9"), ("changed", True)])
 async def test_uncorroborated_claims_remain_partial(research, field, value):
     client, service, corpus = research
     setattr(corpus, field, value)
@@ -686,7 +687,7 @@ async def test_stop_refining_only_with_distinct_grounded_sources(research, monke
         ids = list(dict.fromkeys(re.findall(r"S[0-9a-f]{16}", data)))
         result = json.loads(answer)
         result["sufficient"] = True
-        result["claims"].append(dict(text=QUOTE, source=ids[1], quote=QUOTE if grounded else "Invented quote"))
+        result["claims"].append(dict(text=QUOTE, source=ids[1], passages=["P1" if grounded else "P40"]))
         return json.dumps(result)
 
     monkeypatch.setattr(corpus, "fetch", fetch)
@@ -843,7 +844,7 @@ async def test_worker_stops_on_cumulative_sources(research, monkeypatch):
     assert not run.claims_dropped
 
 
-async def test_dropped_quote_is_counted(research, monkeypatch):
+async def test_dropped_claims_are_counted_and_quotes_come_from_the_source(research, monkeypatch):
     client, service, corpus = research
 
     async def call(data, preset, **kwargs):
@@ -853,10 +854,13 @@ async def test_dropped_quote_is_counted(research, monkeypatch):
         sid = re.search(r"S[0-9a-f]{16}", data)[0]
         result = json.loads(answer)
         result["claims"] = [
-            dict(text=QUOTE, source=sid, quote="This was never said"),
-            dict(text=QUOTE, source=sid, quote="  The measured   change\nwas twelve percent. "),
-            dict(text=QUOTE, source="S0000000000000000", quote=QUOTE),
-            dict(text=QUOTE, source=sid, quote="short"),
+            # A quote the model garbled is not a reason to lose the claim: the passage is quoted.
+            dict(text=QUOTE, source=sid, passages=["P1"], quote="This was never said"),
+            # Spacing that differs from the document still narrows to the exact text.
+            dict(text=QUOTE, source=sid, passages=["[P1]"], quote="  The measured   change\nwas twelve percent. "),
+            dict(text=QUOTE, source="S0000000000000000", passages=["P1"]),
+            dict(text=QUOTE, source=sid, passages=["P7"]),
+            dict(text=QUOTE, source=sid),
             "not a claim",
         ]
         result["sufficient"] = False
@@ -867,10 +871,12 @@ async def test_dropped_quote_is_counted(research, monkeypatch):
     run = await finished(service)
     rounds = sum(t.rounds for t in run.tasks)
     assert rounds
-    # The whitespace-damaged quote is repaired by normalisation, so it is the only one that survives.
-    assert run.claims_dropped == {"quote_mismatch": rounds, "unknown_source": rounds, "quote_length": rounds, "malformed": rounds}
+    assert run.claims_dropped == {"unknown_source": rounds, "unknown_passage": rounds, "no_passage": rounds, "malformed": rounds}
     assert all(t.sufficient == [False] * t.rounds for t in run.tasks)
-    assert run.claims()
+    quotes = sorted({run.evidence[c.evidence[0]].quote for c in run.claims()})
+    assert quotes == ["Results " + QUOTE, QUOTE]
+    for evidence in run.evidence.values():
+        assert (await service.app.db.kv_get(f"document:{run.id}:{evidence.source}"))[evidence.start:evidence.end] == evidence.quote
 
 
 @pytest.mark.parametrize(("extract", "expected"), [("", "low"), ("high", "high")])
@@ -1127,9 +1133,9 @@ async def test_verification_reports_decisions_and_live_time(research):
     await asyncio.wait_for(entered.wait(), 5)
     first = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
     second = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
-    assert first["ticking"] and first["stage"] == "verifying"
+    # A task's claims are checked as soon as its extraction settles, still within collection.
+    assert first["ticking"] and first["stage"] == "collecting"
     assert second["used"]["seconds"] > first["used"]["seconds"]
-    assert first["checks"]["done"] == 0 and first["checks"]["total"] > 0
     resume.set()
     run = await finished(service)
     assert any(kind == "checked" and int(count) == len(run.claims()) for _, kind, count in run.events)
@@ -1138,24 +1144,26 @@ async def test_verification_reports_decisions_and_live_time(research):
     assert not final.get("ticking") and "checks" not in final
 
 
-async def test_parallel_checks_checkpoint_out_of_order_and_resume(research):
+async def test_verification_starts_before_the_last_researcher_and_resumes_mid_way(research):
     client, service, corpus = research
+    last = asyncio.Event()
     hold = asyncio.Event()
     overlapped = asyncio.Event()
-    started = 0
+    calls: list[list[str]] = []
+    answered = []
 
     async def many(data, preset, **options):
-        nonlocal started
         role = options["purpose"]
+        if role == "research.worker" and "Size 2?" in data:
+            await last.wait()
         if role == "research.verifier":
-            started += 1
-            if started == 1:
-                await hold.wait()
-            if started == 3:
+            calls.append(re.findall(r'"(C\d+)": \{', data))
+            if len(calls) == 2:
                 overlapped.set()
                 await hold.wait()
         answer = await corpus.call(data, preset, **options)
         if role == "research.worker":
+            answered.append(data)
             claim = json.loads(answer)["claims"][0]
             return json.dumps({"summary": QUOTE, "claims": [dict(claim, text=f"{i} {QUOTE}") for i in range(6)]})
         if role == "research.planner":
@@ -1167,15 +1175,22 @@ async def test_parallel_checks_checkpoint_out_of_order_and_resume(research):
     service.app.manager.small_model = many
     rid = await command(client, "start", question="Size?", parallel=3, verifiers=2)
     await asyncio.wait_for(overlapped.wait(), 5)
-    assert (await client.get(PATH + "?selected=latest")).json()["runs"][0]["checks"] == {"done": 6, "total": 18}
+    # Two tasks' claims went to the verifier while the third researcher was still at work.
+    assert len(answered) == 2 and not last.is_set()
+    assert all(len(ids) == 6 for ids in calls)
     await command(client, "pause", rid)
     saved = (await service.runs("example"))[0]
-    assert saved.limits.parallel == 3 and saved.limits.verifiers == 2
-    assert [c.id for c in saved.claims() if c.verdict == "supported"] == [f"C{i}" for i in range(7, 13)]
+    checked = {c.id for c in saved.claims() if c.verdict == "supported"}
+    assert checked == set(calls[0]) and len(saved.claims()) == 12
+    before = len(calls)
+    last.set()
     hold.set()
     await command(client, "resume", rid)
     result = await finished(service)
-    assert result.status == "completed" and started == 5
+    assert result.status == "completed" and all(c.verdict == "supported" for c in result.claims())
+    resumed = [cid for ids in calls[before:] for cid in ids]
+    # The resume checks what was left, once each, and nothing already decided.
+    assert sorted(resumed) == sorted(c.id for c in result.claims() if c.id not in checked)
 
 
 async def test_research_parallelism_respects_session_capacity(research):
@@ -1371,9 +1386,11 @@ async def test_time_target_is_guidance_even_on_resume(research):
     client, service, corpus = research
     instructions = []
 
-    async def observe(*args, **kwargs):
-        instructions.append(kwargs["instructions"])
-        return await corpus.call(*args, **kwargs)
+    async def observe(data, *args, **kwargs):
+        # The clock follows the data, so the instructions stay one cacheable prefix.
+        assert "seconds elapsed" not in kwargs["instructions"]
+        instructions.append(data)
+        return await corpus.call(data, *args, **kwargs)
 
     service.app.manager.small_model = observe
     run = ResearchRun(session="example", preset=DEFAULT_PRESET, topic="Size?", limits=PRESETS["deep"], status="paused")
@@ -2481,11 +2498,11 @@ async def test_one_failed_verification_batch_leaves_the_others(research, monkeyp
     original = Engine.verify_batch
     batches = []
 
-    async def verify_batch(self, batch):
+    async def verify_batch(self, batch, around=None):
         batches.append(batch)
         if len(batches) == 1:
             raise sqlite3.OperationalError("database is locked")
-        await original(self, batch)
+        await original(self, batch, around)
 
     monkeypatch.setattr(Engine, "verify_batch", verify_batch)
     await engine.parallel([[c] for c in run.claims()], 1, engine.check)
@@ -2673,7 +2690,7 @@ async def test_every_role_may_write_the_preset_output_and_the_writer_sees_every_
             worker_data.append(data)
             corpus.roles.append("worker")
             sid = re.search(r"S[0-9a-f]{16}", data)[0]
-            return json.dumps({"summary": "Measured", "claims": [{"text": f"{QUOTE} {i}", "source": sid, "quote": QUOTE} for i in range(80)]})
+            return json.dumps({"summary": "Measured", "claims": [{"text": f"{QUOTE} {i}", "source": sid, "passages": ["P1"]} for i in range(80)]})
         if role == "writer":
             writer_data.append(data)
         return await original(data, preset, **kwargs)

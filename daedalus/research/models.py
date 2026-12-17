@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
-from daedalus.config import TaskEffort
+from daedalus.config import REASONING_EFFORTS, TaskEffort
 
 
 class Limits(BaseModel):
@@ -215,6 +215,9 @@ class Claim(BaseModel):
     # this is what the run counts, so a reviewer can tell a host that failed to read a source from
     # evidence that did not hold. Empty for a claim that was not refused.
     refusal: str = ""
+    # The wording the researcher gave, when the verifier narrowed the claim to what its passage
+    # entails; on a part refused that way, the wording it was split from.
+    original: str = ""
 
 
 ThesisVerdict = Literal["corroborated", "single_source", "contested", "contradicted", "unassessed"]
@@ -373,6 +376,18 @@ class ExperimentCheck(BaseModel):
     seconds: float = 0.0
 
 
+def lighter(effort: TaskEffort) -> TaskEffort:
+    """One reasoning step below ``effort``, never below low, and empty or none as they are.
+
+    Extraction and the section writer once spent 1.32 million reasoning tokens in one run at the
+    effort chosen for the researchers and the leader. Picking passages that entail a claim and
+    writing up claims already checked are bounded tasks, so they think one step less unless the
+    operator set an effort for them; the verifier and the audit keep theirs."""
+    if effort not in REASONING_EFFORTS:
+        return effort
+    return REASONING_EFFORTS[max(0, REASONING_EFFORTS.index(effort) - 1)]
+
+
 class ResearchRun(BaseModel):
     answer: str = ""
     archive_failed: bool = False
@@ -392,7 +407,7 @@ class ResearchRun(BaseModel):
     leader_effort: TaskEffort = ""
     worker_effort: TaskEffort = ""
     extract_effort: TaskEffort = ""
-    """Effort of the extraction calls alone; empty means the researchers' ``worker_effort``."""
+    """Effort of the extraction calls alone; empty means one step below the researchers' ``worker_effort``."""
     reviewer_effort: TaskEffort = ""
     reviewer_preset: str = ""
     limits: Limits
@@ -476,13 +491,15 @@ class ResearchRun(BaseModel):
             return self.worker_preset or self.preset, self.worker_effort
         if role == "worker":
             # The extraction call is short and structured; it may want a different effort than a
-            # researcher that runs a whole agent loop. Empty keeps them the same.
-            return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
+            # researcher that runs a whole agent loop. Empty thinks one step less than the researcher.
+            return self.worker_preset or self.preset, self.extract_effort or lighter(self.worker_effort)
         if role == "repair":
             # Mending citations and markup is mechanical; the extraction model is cheap and enough.
             return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
         if role in ("critic", "verifier", "audit", "checker", "corroboration"):
             return self.reviewer_preset or self.preset, self.reviewer_effort
+        if role == "writer":
+            return self.preset, lighter(self.leader_effort)
         return self.preset, self.leader_effort
 
     def add(self, question: str, depends: list[str]) -> bool:
