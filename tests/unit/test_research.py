@@ -18,7 +18,7 @@ from daedalus.extensions.subagents import Subagents
 from daedalus.host.events import EventBus
 from daedalus.host.subagent_models import Allowance
 from daedalus.research import engine as research_engine
-from daedalus.research.engine import Engine, proportional
+from daedalus.research.engine import Engine
 from daedalus.research.models import (
     ACCOUNTING,
     PRESETS,
@@ -28,6 +28,7 @@ from daedalus.research.models import (
     Finding,
     Limits,
     Rejection,
+    ReportSection,
     ResearchRun,
     Source,
     Spend,
@@ -94,8 +95,16 @@ class Corpus:
                                           for cid in re.findall(r'"(C\d+)"', data)]})
         if role == "audit":
             return '{"accepted": true}'
-        assert role == "writer"
-        return '{"report":"Measured change [C1]."}'
+        if role == "repair":
+            # Drops the citations the section may not use, as the repair instruction asks.
+            payload = json.loads(data[data.index("{"):data.rindex("}") + 1])
+            allowed = set(payload["claim_ids"])
+            return json.dumps({"report": re.sub(r"\[(C\d+)\]", lambda m: m.group() if m.group(1) in allowed else "", payload["report"])})
+        assert role in ("writer", "summary")
+        # Each section cites the claims it was given, so a report of several sections passes the
+        # host's check that a section cites only its own evidence.
+        cited = "".join(f"[{key}]" for key in dict.fromkeys(re.findall(r'"(C\d+)": \{', data))) or "[C1]"
+        return json.dumps({"report": f"Measured change {cited}."})
 
 
 @pytest.fixture
@@ -569,7 +578,8 @@ async def test_rejected_draft_cannot_be_published_as_complete(research, monkeypa
     await command(client, "start", question="Topic")
     run = await finished(service)
     assert run.status == "partial" and not run.synthesis
-    assert run.claims() and run.reason == "verification_incomplete"
+    assert run.claims() and run.reason == "sections_refused"
+    assert {s.status for s in run.sections} == {"refused"}
 
 
 async def test_private_session_cannot_search(research):
@@ -966,12 +976,13 @@ async def test_leader_gets_evidence_but_transcript_shows_question_and_answer(set
         await service.finish(run)
         assert run.delivered
         assert (await waiter)[0][2] == "completed"
-        assert "Verified evidence" in provider.requests[0].messages[-1].text
+        assert f"research/{run.id}/report.md. Do not write" in provider.requests[0].messages[-1].text
         transcript = await manager.sessions.list_transcript(run.session)
         assert message_view(transcript[0])["text"] == "How large?"
         final = message_view(transcript[-1])
         assert final["text"].startswith("Final answer")
-        assert (state.workspace / "research" / run.id / "report.md").read_text().startswith("Final answer")
+        # The engine's report is the file and stays as the engine wrote it.
+        assert (state.workspace / "research" / run.id / "report.md").read_text() == "Verified evidence"
         assert final["media"][0]["items"][0]["filename"] == "sources.txt"
     finally:
         await manager.close()
@@ -1208,16 +1219,17 @@ async def test_timing_reserves_writer_and_audit(research):
     engine = Engine(service.app, run, service.reader, AsyncMock())
     timing = engine.timing()
     # Ten claims took 20 s, so the new question's ten more need about as long.
-    assert timing["reserve_seconds"] == 2 * 360 + 20 + 60
+    # One section in one wave, a wave of rewrites and the summary, at the stand-in section cycle.
+    assert timing["reserve_seconds"] == 3 * 240 + 20 + 60
     assert timing["required_seconds"] == 500 + 800 and timing["can_expand"]
     await engine.measured([1000.0, 1400.0])
     later = Engine(service.app, run, service.reader, AsyncMock())
     await later.measurements()
     assert later.cycles == [1000.0, 1400.0]
-    # Measured writer and audit cycles replace the stand-in, and now leave no room.
-    assert later.timing()["reserve_seconds"] == 2 * 1200 + 20 + 60
+    # Measured section cycles replace the stand-in, and now leave no room.
+    assert later.timing()["reserve_seconds"] == 3 * 1200 + 20 + 60
     assert not later.timing()["can_expand"]
-    run.limits.overrun = 0.5
+    run.limits.overrun = 1.0
     assert later.timing()["can_expand"]
 
 
@@ -1269,21 +1281,6 @@ async def test_recovery_retires_started_overtarget_expansion(research, monkeypat
     assert late.status == "pending"
 
 
-async def test_writer_selection_covers_all_tasks():
-    supported = {f"C{i}": {} for i in range(1, 101)}
-    findings = [Finding(task="Q1", summary="", claims=[Claim(id=f"C{i}", text="x", evidence=["E"]) for i in range(1, 81)]),
-                *(Finding(task=f"Q{n}", summary="", claims=[Claim(id=f"C{i}", text="x", evidence=["E"])
-                                                             for i in range(81 + 5 * (n - 2), 86 + 5 * (n - 2))])
-                  for n in range(2, 6))]
-    selected = proportional(findings, supported, 60)
-    assert len(selected) == 60 == len(set(selected))
-    owner = {c.id: f.task for f in findings for c in f.claims}
-    counts = {task: sum(owner[key] == task for key in selected) for task in ("Q1", "Q2", "Q3", "Q4", "Q5")}
-    # Eighty claims against twenty: the large question gets most, every question gets a share.
-    assert counts["Q1"] == 48 and all(counts[f"Q{n}"] == 3 for n in range(2, 6))
-    assert proportional(findings[1:], supported, 60) == [f"C{i}" for i in range(81, 101)]
-
-
 async def test_rejected_draft_is_kept_as_unaudited(research, monkeypatch, tmp_path):
     client, service, corpus = research
     original = corpus.call
@@ -1297,32 +1294,34 @@ async def test_rejected_draft_is_kept_as_unaudited(research, monkeypatch, tmp_pa
     monkeypatch.setattr(service.app.manager, "small_model", reject)
     rid = await command(client, "start", question="Topic")
     run = await finished(service)
-    assert run.status == "partial" and not run.synthesis and run.reason == "verification_incomplete"
-    assert run.unaudited_draft == "Measured change [C1]."
-    assert [x.by for x in run.rejections] == ["audit", "audit"]
-    assert run.rejections[0].revision == "Soften the conclusion" and run.rejections[0].length == len(run.unaudited_draft)
-    assert run.rejections[0].issues[0].model_dump() == verdict["issues"][0]
+    assert run.status == "partial" and not run.synthesis and run.reason == "sections_refused"
+    first = run.sections[0]
+    assert first.status == "refused" and first.draft.startswith("Measured change [C")
+    # Each section spends its own two audit decisions.
+    assert all([x.by for x in s.rejections] == ["audit", "audit"] for s in run.sections)
+    assert first.rejections[0].revision == "Soften the conclusion" and first.rejections[0].length == len(first.draft)
+    assert first.rejections[0].issues[0].model_dump() == verdict["issues"][0] and first.rejections[0].section == first.title
     draft = (tmp_path / "research" / rid / "draft.txt").read_text()
     assert draft.startswith("UNAUDITED DRAFT") and "overstatement: Says more than the source" in draft
-    assert draft.endswith("Measured change [C1].")
+    assert draft.endswith(run.sections[-1].draft)
     verdict.pop("revision")
     verdict.pop("issues")
     await command(client, "resume", rid)
     run = await finished(service)
     # A refusal with no reason still says so instead of leaving the record empty.
-    assert run.rejections and run.rejections[-1].revision == "The audit refused the draft without a reason."
+    assert run.sections[0].rejections[-1].revision == "The audit refused the draft without a reason."
 
 
 async def test_a_long_draft_goes_to_the_audit_whole(research, monkeypatch):
     client, service, corpus = research
     original = corpus.call
-    report = "Measured change [C1]. " + "Detail. " * 3000
     audited = []
 
     async def write(*args, **kwargs):
         if kwargs["purpose"] == "research.writer":
             corpus.roles.append("writer")
-            return json.dumps({"report": report})
+            cited = "".join(f"[{key}]" for key in dict.fromkeys(re.findall(r'"(C\d+)": \{', args[0])))
+            return json.dumps({"report": f"Measured change {cited}. " + "Detail. " * 3000})
         if kwargs["purpose"] == "research.audit":
             audited.append(args[0])
         return await original(*args, **kwargs)
@@ -1330,9 +1329,11 @@ async def test_a_long_draft_goes_to_the_audit_whole(research, monkeypatch):
     monkeypatch.setattr(service.app.manager, "small_model", write)
     await command(client, "start", question="Topic")
     run = await finished(service)
-    assert run.synthesis == report.strip()
-    assert len(audited) == 1 and report.strip() in audited[0]
-    assert corpus.roles.count("writer") == 1
+    assert run.status == "completed" and all(len(s.text) > 24000 and s.text in run.synthesis for s in run.sections)
+    # One audit per section and one for the summary, each with its whole draft.
+    assert len(audited) == len(run.sections) + 1
+    assert all(any(json.dumps(s.text) in data for data in audited) for s in run.sections)
+    assert corpus.roles.count("writer") == len(run.sections)
 
 
 async def test_resume_discards_only_unstarted_unjustified_expansion(research, monkeypatch):
@@ -1971,14 +1972,15 @@ async def test_leader_context_separates_leads_from_claims(research):
 async def test_leader_context_carries_the_refused_draft_and_its_objections(research):
     _, service, _ = research
     run = await delivered_run(service)
-    run.unaudited_draft = "Draft that cites [C1]."
-    run.rejections = [Rejection(by="audit", revision="Overstated.", issues=[AuditIssue(kind="overstatement", quote="cites", detail="too strong")])]
+    run.sections = [ReportSection(id="Q1", title="Size?", tasks=["Q1"], status="refused", draft="Draft that cites [C1].",
+                                  rejections=[Rejection(by="audit", revision="Overstated.", section="Size?",
+                                                        issues=[AuditIssue(kind="overstatement", quote="cites", detail="too strong")])])]
     context = leader_context(run)
     refused = evidence_of(context)["refused_draft"]
-    assert refused["text"] == "Draft that cites [C1]."
+    assert refused["text"] == "Size?\n\nDraft that cites [C1]."
     assert refused["objections"][0]["issues"][0]["kind"] == "overstatement"
-    assert "the full synthesis was not accepted" in context
-    run.unaudited_draft, run.rejections = "", []
+    assert "say those sections were not accepted" in context
+    run.sections = []
     assert evidence_of(leader_context(run))["refused_draft"] is None
 
 
@@ -2228,15 +2230,16 @@ async def test_old_checkpoint_gets_its_start_once(research):
 async def test_monitor_reports_spend_breakdown_and_refused_draft_only_when_stopped(research):
     client, service, _ = research
     run = ResearchRun(created=1.0, session="example", topic="Spent", preset=DEFAULT_PRESET, limits=Limits(),
-                      status="partial", stage="finished", reason="usd", unaudited_draft="UNAUDITED DRAFT. text",
-                      rejections=[Rejection(by="audit", revision="Cite it", length=20)])
+                      status="partial", stage="finished", reason="usd",
+                      sections=[ReportSection(id="Q1", title="Size", tasks=["Q1"], status="refused", draft="UNAUDITED DRAFT. text",
+                                              rejections=[Rejection(by="audit", revision="Cite it", length=20)])])
     run.used.tokens, run.used.usd = 100, 0.5
     run.used.children.tokens, run.used.children.usd = 300, 1.5
     run.used.leader.tokens, run.used.leader.usd = 50, 0.25
     await service.save(run)
     view = (await client.get(PATH + "?selected=monitor:" + run.id)).json()
     assert view["used"]["children"]["usd"] == 1.5 and view["used"]["leader"]["tokens"] == 50 and view["used"]["usd"] == 0.5
-    assert view["unaudited_draft"].startswith("UNAUDITED") and view["rejections"][0]["revision"] == "Cite it"
+    assert view["unaudited_draft"] == "Size\n\nUNAUDITED DRAFT. text" and view["rejections"][0]["revision"] == "Cite it"
     running = run.model_copy(update={"id": "b" * 32, "status": "running", "created": 2.0})
     await service.save(running)
     view = (await client.get(PATH + "?selected=monitor:" + running.id)).json()
@@ -2507,7 +2510,9 @@ async def test_a_draft_is_kept_when_its_audit_fails(research, monkeypatch):
     await command(client, "start", question="Size?")
     run = await finished(service)
     assert run.status == "partial" and run.reason == "audit_failed"
-    assert run.unaudited_draft == "Measured change [C1]." and run.claims()
+    # Saved before the audit was asked, and still there for the operator and a resume.
+    assert run.sections[0].draft.startswith("Measured change [C1]") and run.claims()
+    assert run.sections[0].draft in run.refused_draft()
 
 
 async def test_a_permanent_refusal_fails_at_once_and_an_outage_wait_is_not_work(research, monkeypatch):
@@ -2659,7 +2664,8 @@ async def test_every_role_may_write_the_preset_output_and_the_writer_sees_every_
     assert report.strip() in worker_data[0].replace("\\n", "\n")
     supported = [c for c in run.claims() if c.verdict == "supported"]
     assert len(supported) > 60
-    assert all(f'"{c.id}"' in writer_data[-1] for c in supported)
+    # Every verified claim reaches a section's writer; none is thinned away.
+    assert all(any(f'"{c.id}"' in data for data in writer_data) for c in supported)
 
 
 async def test_a_report_cut_at_the_output_limit_is_continued_not_lost(research, monkeypatch):
@@ -2668,7 +2674,7 @@ async def test_a_report_cut_at_the_output_limit_is_continued_not_lost(research, 
     parts = []
 
     async def call(data, preset, **kwargs):
-        if kwargs["purpose"] == "research.writer":
+        if kwargs["purpose"] == "research.writer" and '"section": "Size?"' in data:
             corpus.roles.append("writer")
             parts.append(data)
             if len(parts) == 1:
@@ -2679,7 +2685,8 @@ async def test_a_report_cut_at_the_output_limit_is_continued_not_lost(research, 
     monkeypatch.setattr(service.app.manager, "small_model", call)
     await command(client, "start", question="Size?")
     run = await finished(service)
-    assert run.synthesis == "First half of the measured change [C1], and the second half [C1]."
+    assert run.sections[0].text == "First half of the measured change [C1], and the second half [C1]."
+    assert run.sections[0].text in run.synthesis
     assert "written_so_far" in parts[1] and "First half" in parts[1]
 
 
@@ -2693,8 +2700,9 @@ async def test_a_leader_report_built_in_parts_survives_a_cut_append_and_becomes_
         state = await manager.create_session("Research")
         service = Research(SimpleNamespace(manager=manager, db=db))
         await service.start()
+        # No section was accepted, so the leader writes the report itself.
         run = ResearchRun(session=state.session.id, topic="How large?", preset=DEFAULT_PRESET, limits=Limits(),
-                          stage="delivering", status="completed", synthesis="Verified evidence")
+                          stage="delivering", status="partial", reason="sections_refused")
         path = f"research/{run.id}/report.md"
         provider.script = [
             {"tool": "Write", "args": {"path": path, "content": "# Report\n\nFirst section.\n"}},
@@ -2714,3 +2722,272 @@ async def test_a_leader_report_built_in_parts_survives_a_cut_append_and_becomes_
         assert (state.workspace / path).read_text() == "# Report\n\nFirst section.\nSecond section, cut here.\n"
     finally:
         await manager.close()
+
+
+def sectioned_run(questions: int, claims: int = 3) -> ResearchRun:
+    """A run whose research is done and verified, ready for its report: one planned question per
+    section, each with its own verified claims."""
+    run = ResearchRun(session="example", topic="How large is the change?", preset=DEFAULT_PRESET, workspace=True,
+                      limits=Limits(seconds=80000, parallel=2), stage="writing", covered=True, reason="coverage")
+    run.sources["S1"] = Source(id="S1", url=URL, canonical_url=URL, title="Results", retrieved="2026-01-01",
+                               kind="html", full_text="full", digest="0")
+    run.evidence["E1"] = Evidence(id="E1", source="S1", start=0, end=len(QUOTE), quote=QUOTE)
+    number = 0
+    for index in range(1, questions + 1):
+        run.add(f"Question {index}?", [])
+        run.tasks[-1].status = "done"
+        found = []
+        for _ in range(claims):
+            number += 1
+            found.append(Claim(id=f"C{number}", text=f"Fact {number}.", evidence=["E1"], verdict="supported"))
+        run.findings.append(Finding(task=f"Q{index}", summary="Measured", claims=found))
+    return run
+
+
+class Writer:
+    """The report's models: a writer that cites the section's own claims at a chosen length, an
+    audit that refuses what ``refuse`` names, and a repair that drops citations it may not use."""
+
+    def __init__(self, length: int = 40):
+        self.length = length
+        self.calls: list[tuple[str, str]] = []
+        self.refuse: dict[str, int] = {}
+        self.draft = None
+
+    @staticmethod
+    def payload(data: str) -> dict:
+        return json.loads(data[data.index("{"):data.rindex("}") + 1])
+
+    async def __call__(self, data, preset, *, purpose, on_usage, **options):
+        role = purpose.split(".")[1]
+        on_usage(LLMResponseUsage(input_tokens=100, output_tokens=50))
+        payload = self.payload(data)
+        title = payload.get("section", "summary")
+        self.calls.append((role, title))
+        cited = "".join(f"[{key}]" for key in payload.get("claims", {}))
+        if role == "writer":
+            text = self.draft(payload) if self.draft else f"{title} measured {cited}. "
+            return json.dumps({"report": text + "Detail. " * (self.length // 8)})
+        if role == "summary":
+            return json.dumps({"report": f"In short {cited}."})
+        if role == "repair":
+            allowed = set(payload["claim_ids"])
+            text = re.sub(r"\[(C\d+)\]", lambda m: m.group() if m.group(1) in allowed else "", payload["report"])
+            return json.dumps({"report": re.sub(r"\s*<?https?://\S+>?", "", text)})
+        assert role == "audit"
+        if self.refuse.get(title, 0) > 0:
+            self.refuse[title] -= 1
+            return json.dumps({"accepted": False, "revision": "Soften it", "issues": []})
+        return '{"accepted": true}'
+
+    def count(self, role: str, title: str | None = None) -> int:
+        return sum(r == role and (title is None or t == title) for r, t in self.calls)
+
+
+async def write_report(service, run: ResearchRun, writer: Writer) -> Engine:
+    service.app.manager.small_model = writer
+
+    async def save():
+        await service.save(run)
+
+    engine = Engine(service.app, run, service.reader, save)
+    await engine.execute()
+    return engine
+
+
+async def test_a_long_report_is_written_section_by_section(research, tmp_path):
+    _, service, _ = research
+    run = sectioned_run(10)
+    writer = Writer(length=12000)
+    await write_report(service, run, writer)
+    assert run.status == "completed" and run.reason == "coverage"
+    assert [s.status for s in run.sections] == ["accepted"] * 10 and run.summary.status == "accepted"
+    # Size follows the evidence: ten sections of twelve thousand characters make one report.
+    assert len(run.synthesis) > 100_000
+    assert writer.count("writer") == 10 and writer.count("audit") == 11
+    assert run.synthesis.startswith("# How large is the change?\n\n## Summary\n\nIn short")
+    assert "## Question 7?" in run.synthesis and f"- [C30] Results: <{URL}>" in run.synthesis
+    report = tmp_path / "research" / run.id / "report.md"
+    assert report.read_text(encoding="utf-8") == run.synthesis
+
+
+async def test_a_refusal_rewrites_only_its_own_section(research):
+    _, service, _ = research
+    run = sectioned_run(3)
+    writer = Writer()
+    writer.refuse["Question 2?"] = 1
+    await write_report(service, run, writer)
+    assert run.status == "completed"
+    assert [writer.count("writer", f"Question {i}?") for i in (1, 2, 3)] == [1, 2, 1]
+    assert [s.attempts for s in run.sections] == [1, 2, 1]
+    assert [len(s.rejections) for s in run.sections] == [0, 1, 0]
+
+
+async def test_a_refused_section_leaves_the_run_partial_and_named(research):
+    _, service, _ = research
+    run = sectioned_run(3)
+    writer = Writer()
+    writer.refuse["Question 3?"] = 5
+    await write_report(service, run, writer)
+    assert run.status == "partial" and run.reason == "sections_refused"
+    assert [s.title for s in run.refused()] == ["Question 3?"]
+    # Every other section stands in the report; the refused one is named where it would be.
+    assert "## Question 1?\n\nQuestion 1? measured" in run.synthesis
+    assert "## Question 3?\n\n*This section did not pass the independent check." in run.synthesis
+    assert "- Question 3?: This section did not pass" in run.synthesis
+    assert evidence_of(leader_context(run))["refused_sections"] == ["Question 3?"]
+
+
+async def test_a_format_fault_is_repaired_without_an_audit_attempt(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    writer = Writer()
+    writer.draft = lambda payload: (f"Measured [{next(iter(payload['claims']))}][C99], see https://example.org/x. "
+                                    if payload["section"] == "Question 1?" else f"Measured [{next(iter(payload['claims']))}]. ")
+    await write_report(service, run, writer)
+    first = run.sections[0]
+    assert run.status == "completed" and first.status == "accepted"
+    assert first.repairs == 1 and first.attempts == 1 and not first.rejections
+    assert "C99" not in first.text and "://" not in first.text
+    assert writer.count("repair") == 1 and writer.count("audit") == 3
+
+
+async def test_resume_keeps_accepted_sections_and_rewrites_a_stale_one(research):
+    _, service, _ = research
+    run = sectioned_run(3)
+    writer = Writer()
+    await write_report(service, run, writer)
+    accepted = [s.text for s in run.sections]
+    # A restart: the run comes back from its checkpoint and writes again.
+    run = ResearchRun.model_validate(await service.app.db.kv_get("research:" + run.id))
+    run.stage, run.reason = "writing", "coverage"
+    again = Writer()
+    await write_report(service, run, again)
+    assert again.calls == [] and [s.text for s in run.sections] == accepted and run.status == "completed"
+    # New evidence for the second question makes its section, and the summary over it, stale.
+    run.findings[1].claims[0].text = "A corrected fact."
+    run.stage = "writing"
+    stale = Writer()
+    await write_report(service, run, stale)
+    assert stale.count("writer") == 1 and stale.count("writer", "Question 2?") == 1 and stale.count("summary") == 1
+    assert run.status == "completed"
+
+
+async def test_a_resumed_refused_section_gets_a_new_pass_with_its_objections(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    writer = Writer()
+    writer.refuse["Question 2?"] = 2
+    await write_report(service, run, writer)
+    assert run.status == "partial" and run.sections[1].status == "refused"
+    run.stage, run.reason = "writing", "coverage"
+    again = Writer()
+    await write_report(service, run, again)
+    # Only the refused section is written again, from its last draft and the audit's objection.
+    assert again.count("writer") == 1 and again.count("writer", "Question 2?") == 1
+    assert run.status == "completed" and run.sections[1].status == "accepted"
+
+
+async def test_the_engine_report_becomes_the_answer_and_stays_on_redelivery(research, tmp_path):
+    _, service, _ = research
+    run = sectioned_run(2)
+    await write_report(service, run, Writer())
+    run.stage, run.delivered = "finished", True
+    await service.save(run)
+    leader_reply(service, run.id, "A short summary in chat.")
+    await service.capture_answer("example", "turn", "completed")
+    saved = (await service.runs("example"))[0]
+    assert saved.answer == run.synthesis.strip()
+    # A second delivery answers again in chat: the report is still the answer, not the chat text.
+    await service.capture_answer("example", "turn2", "completed")
+    assert (await service.runs("example"))[0].answer == run.synthesis.strip()
+
+
+async def test_leader_attaches_the_engine_report_or_writes_one_when_none_was_accepted(research):
+    _, service, _ = research
+    run = sectioned_run(2)
+    await write_report(service, run, Writer())
+    context = leader_context(run)
+    assert f"research/{run.id}/report.md. Do not write, edit or append to that file" in context
+    assert "AttachMedia" in context and "AppendFile" not in context and "user's language" not in context
+    evidence = evidence_of(context)
+    assert evidence["summary"].startswith("In short") and [s["status"] for s in evidence["sections"]] == ["accepted"] * 2
+    # No section accepted: the leader builds the report itself, in English and in parts.
+    run.synthesis = ""
+    for section in run.sections:
+        section.status, section.draft = "refused", "Refused text [C1]."
+    context = leader_context(run)
+    assert "Write the full final report in English as Markdown" in context and "AppendFile" in context
+    assert "user's language" not in context
+    assert evidence_of(context)["refused_draft"]["text"] == "Question 1?\n\nRefused text [C1].\n\nQuestion 2?\n\nRefused text [C1]."
+
+
+async def test_progress_counts_written_sections(research):
+    client, service, _ = research
+    run = sectioned_run(3)
+    run.status = "running"
+    run.sections = [ReportSection(id=f"Q{i}", title=f"Question {i}?", tasks=[f"Q{i}"], status=status)
+                    for i, status in enumerate(("accepted", "refused", "pending"), 1)]
+    await service.save(run)
+    view = (await client.get(PATH + "?selected=latest")).json()["runs"][0]
+    assert view["stage"] == "writing" and view["writing"] == {"done": 2, "total": 3}
+
+
+async def test_sections_are_written_as_wide_as_the_run_and_the_reserve_counts_waves(research):
+    _, service, _ = research
+    run = sectioned_run(20)
+    run.limits.parallel = 10
+    service.app.config.subagents.max_active = 10
+    writer = Writer()
+    active = peak = 0
+    inner = writer.__call__
+
+    async def call(data, preset, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            # Long enough that the checkpoint each slot saves first cannot stagger the calls apart.
+            await asyncio.sleep(0.3)
+            return await inner(data, preset, **kwargs)
+        finally:
+            active -= 1
+
+    service.app.manager.small_model = call
+
+    async def save():
+        await service.save(run)
+
+    engine = Engine(service.app, run, service.reader, save)
+    # Twenty sections at ten wide: two waves, a wave of rewrites and the summary. At two wide the
+    # same report needs ten waves before its rewrites.
+    reserve = engine.timing()["reserve_seconds"]
+    run.limits.parallel = 2
+    assert engine.timing()["reserve_seconds"] - reserve == ((10 + 2) - (2 + 2)) * 240
+    run.limits.parallel = 10
+    await engine.execute()
+    assert run.status == "completed" and peak == 10
+
+
+async def test_a_section_writer_sees_each_claims_access_and_correction(research):
+    _, service, _ = research
+    run = sectioned_run(1)
+    run.sources["S1"].full_text, run.sources["S1"].notice = "abstract", "corrected"
+    writer = Writer()
+    seen = []
+    inner = writer.__call__
+
+    async def call(data, preset, **kwargs):
+        if kwargs["purpose"] == "research.writer":
+            seen.append(Writer.payload(data))
+        return await inner(data, preset, **kwargs)
+
+    service.app.manager.small_model = call
+
+    async def save():
+        await service.save(run)
+
+    await Engine(service.app, run, service.reader, save).execute()
+    # The writer is told to say a claim rests on an abstract only, or on a corrected source.
+    assert {(c["access"], c["notice"]) for c in seen[0]["claims"].values()} == {("abstract", "corrected")}
+    assert run.status == "completed"

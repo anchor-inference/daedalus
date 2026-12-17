@@ -229,6 +229,35 @@ class Rejection(BaseModel):
     revision: str = ""
     issues: list[AuditIssue] = []
     length: int = 0
+    # The title of the report section the draft was for, so a list of refusals across sections
+    # still says which part each one concerns.
+    section: str = ""
+
+
+class ReportSection(BaseModel):
+    """One part of the report, written, checked and accepted on its own.
+
+    A single writer call for the whole report was rejected for one fault anywhere in it, and the
+    whole run then ended partial with nothing written. A section is refused alone and rewritten
+    alone. ``digest`` is the hash of everything its writer saw: an accepted section is kept across
+    a resume only while that input is unchanged."""
+    id: str
+    title: str
+    tasks: list[str]
+    digest: str = ""
+    status: Literal["pending", "accepted", "refused"] = "pending"
+    text: str = ""
+    # The last draft that was written. It is saved before the audit is asked, so an audit that
+    # failed after all its waits does not take the only copy of a finished draft with it, and a
+    # refused one stays readable beside its objections.
+    draft: str = ""
+    checked: bool = False
+    """Whether ``draft`` has had its audit decision. A draft saved before a restart that has not
+    goes straight to the audit on resume instead of being written again."""
+    attempts: int = 0
+    """Audit decisions spent on this section in the current pass; a format repair spends none."""
+    repairs: int = 0
+    rejections: list[Rejection] = []
 
 
 class ResearchRun(BaseModel):
@@ -274,11 +303,12 @@ class ResearchRun(BaseModel):
     deferred: list[str] = []
     claims_dropped: dict[str, int] = {}
     """Claims the extraction model returned that were discarded, by reason."""
+    # The report the engine assembled from the accepted sections, and the text of
+    # ``research/<id>/report.md``. Empty when no section was accepted; the leader then writes the
+    # report itself from the verified claims.
     synthesis: str = ""
-    # The last draft that was refused, kept so the work is not lost. It never passed the
-    # audit, so it must never stand in for the synthesis or make a run complete.
-    unaudited_draft: str = ""
-    rejections: list[Rejection] = []
+    sections: list[ReportSection] = []
+    summary: ReportSection | None = None
     stale: int = 0
     covered: bool = False
     delivered: bool = False
@@ -326,6 +356,9 @@ class ResearchRun(BaseModel):
         if role == "worker":
             # The extraction call is short and structured; it may want a different effort than a
             # researcher that runs a whole agent loop. Empty keeps them the same.
+            return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
+        if role == "repair":
+            # Mending citations and markup is mechanical; the extraction model is cheap and enough.
             return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
         if role in ("critic", "verifier", "audit"):
             return self.reviewer_preset or self.preset, self.reviewer_effort
@@ -383,3 +416,21 @@ class ResearchRun(BaseModel):
             return [self.topic]
         supported = {f.task for f in self.findings if any(c.verdict == "supported" for c in f.claims)}
         return list(dict.fromkeys([*self.gaps, *(t.question for t in self.tasks if t.id not in supported), *self.deferred]))
+
+    def written(self) -> list[ReportSection]:
+        """The sections and the summary, in the report's order."""
+        return [*([self.summary] if self.summary else []), *self.sections]
+
+    def refused(self) -> list[ReportSection]:
+        """The parts the audit refused, which leave the report partial."""
+        return [s for s in self.written() if s.status == "refused"]
+
+    def objections(self) -> list[Rejection]:
+        """Every refusal of a report part, by the audit or the host; ``refusals`` counts the claims."""
+        return [item for s in self.written() for item in s.rejections]
+
+    def refused_draft(self) -> str:
+        """The last drafts of the parts not accepted, refused or cut off before their audit, each
+        under its title. None of it passed the audit, so it must never stand in for the report or
+        make a run complete."""
+        return "\n\n".join(f"{s.title}\n\n{s.draft}" for s in self.written() if s.status != "accepted" and s.draft)

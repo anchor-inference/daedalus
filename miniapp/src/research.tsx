@@ -15,7 +15,7 @@ export type Run = {
   /** 0: counted before researchers, the answer turn and cache reads were included. */
   accounting?: number; finishing?: boolean; unverified_links?: string[]; rejected_follow_ups?: Record<string, number>;
   tasks: { question: string; status: string; returned: boolean }[];
-  archive_failed?: boolean; source_count: number; ticking?: boolean; checks?: { done: number; total: number };
+  archive_failed?: boolean; source_count: number; ticking?: boolean; checks?: { done: number; total: number }; writing?: { done: number; total: number };
 };
 
 const word = (key: string) => t(`research.${key}`);
@@ -109,6 +109,7 @@ function Progress({ run, done }: { run: Run; done: number }) {
   const active = run.tasks.filter(q => q.status === "running");
   const processing = active.filter(q => q.returned).length;
   const checking = run.stage === "verifying" && run.checks;
+  const writing = run.stage === "writing" && run.writing;
   const track = (name: string, value: number, total: number, active: boolean) =>
     <div className="research-track" data-active={active} role="progressbar" aria-label={word(name)}
       aria-valuemin={0} aria-valuemax={total || 1} aria-valuenow={total ? value : undefined}>
@@ -132,6 +133,9 @@ function Progress({ run, done }: { run: Run; done: number }) {
     {checking && checking.total > 0 ? <>
       <div className="research-checks">{word("checked")} <b>{checking.done}/{checking.total}</b></div>
       {track("checked", checking.done, checking.total, live)}
+    </> : writing && writing.total > 0 ? <>
+      <div className="research-checks">{word("sectionsWritten")} <b>{writing.done}/{writing.total}</b></div>
+      {track("sectionsWritten", writing.done, writing.total, live)}
     </> : live && run.stage !== "collecting" && track(run.stage, 0, 0, true)}
   </div>;
 }

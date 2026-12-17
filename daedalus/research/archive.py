@@ -50,18 +50,16 @@ def documents(run: ResearchRun) -> dict[str, str]:
     if run.gaps:
         lines.extend(["Open questions", *run.gaps, ""])
     snapshot = run.model_dump(mode="json", include={
-        "topic", "stage", "status", "reason", "tasks", "sources", "evidence", "findings", "gaps", "synthesis", "unaudited_draft", "rejections",
+        "topic", "stage", "status", "reason", "tasks", "sources", "evidence", "findings", "gaps", "sections", "summary",
     })
     files = {"findings.txt": "\n".join(lines), "sources.txt": "\n".join(sources),
              "research.json": json.dumps(snapshot, ensure_ascii=False, indent=2)}
-    if run.synthesis:
-        files["draft.txt"] = run.synthesis
-    elif run.unaudited_draft:
+    if draft := run.refused_draft():
         # Kept so the writing is not lost, and headed so nobody mistakes it for a checked answer.
-        reasons = [f"- {x.by}: {x.revision}" + "".join(f"\n  {i.kind}: {i.detail or i.quote}" for i in x.issues)
-                   for x in run.rejections]
-        files["draft.txt"] = "\n".join(["UNAUDITED DRAFT. The audit did not accept this text; do not cite it as verified.",
-                                         "Why it was refused:", *reasons, "", run.unaudited_draft])
+        reasons = [f"- {x.section or 'Report'}, {x.by}: {x.revision}" + "".join(f"\n  {i.kind}: {i.detail or i.quote}" for i in x.issues)
+                   for x in run.objections()]
+        files["draft.txt"] = "\n".join(["UNAUDITED DRAFT. The audit did not accept these sections; do not cite them as verified.",
+                                         "Why they were refused:", *reasons, "", draft])
     return files
 
 
@@ -95,7 +93,7 @@ def directory(root: Path, *parts: str, create: bool = True):
 
 
 def read_report(root: Path, run_id: str) -> str:
-    """The report the leader wrote to ``research/<id>/report.md``, or "" when there is none."""
+    """The report in ``research/<id>/report.md``, the engine's or the leader's, or "" when there is none."""
     try:
         with directory(root, "research", run_id, create=False) as fd:
             handle = open_file(REPORT, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
@@ -108,9 +106,12 @@ def read_report(root: Path, run_id: str) -> str:
 def archive(root: Path, run: ResearchRun) -> None:
     with directory(root, "research", run.id) as fd:
         files = documents(run)
-        # The report is the leader's file. The host writes it only when the leader answered in
-        # chat alone, so the full answer is still a file beside the checkpoints.
-        if run.answer:
+        # The engine's report is the canonical one and replaces whatever the file held. Without
+        # it the report is the leader's file, and the host writes it only when the leader
+        # answered in chat alone, so the full answer is still a file beside the checkpoints.
+        if run.synthesis:
+            files[REPORT] = run.synthesis
+        elif run.answer:
             try:
                 os.stat(REPORT, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:

@@ -136,6 +136,9 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 # that did not hold the claim.
                 if refusals := latest.refusals():
                     progress["refusals"] = refusals
+                if latest.stage == "writing" and latest.sections:
+                    # Sections settle one by one over many minutes; a bare "writing" looked stuck.
+                    progress["writing"] = dict(done=sum(s.status != "pending" for s in latest.sections), total=len(latest.sections))
                 pending, _ = latest.source_index()
                 progress["source_count"] = len(latest.sources) + len(pending)
                 if not latest.delivered and latest.stage == "finished":
@@ -158,8 +161,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 refused = run.status != "running"
                 return {"active": active, "events": run.events, "model": run.model_for("worker")[0], "claims_dropped": run.claims_dropped,
                         "used": run.used.model_dump(include={"tokens": True, "usd": True, "unpriced": True, "children": True, "leader": True}),
-                        "rejections": [r.model_dump() for r in run.rejections] if refused else [],
-                        "unaudited_draft": run.unaudited_draft if refused else "",
+                        "rejections": [r.model_dump() for r in run.objections()] if refused else [],
+                        "unaudited_draft": run.refused_draft() if refused else "",
                         "tasks": [dict(task.model_dump(include={"id", "question", "child", "status", "rounds", "sufficient"}), read=by_task[task.id], returned=bool(task.report))
                                   for task in run.tasks],
                         "sources": sources}
