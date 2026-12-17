@@ -39,22 +39,35 @@ from daedalus.tools import shell
 
 from .archive import directory
 from .models import AggregateCheck, ExperimentCheck, ResearchRun, Stop
+from .preflight import FILE_BYTES, MANIFEST, declared_files, helpers, path_problem, problems, undeclared_files
 
 logger = logging.getLogger(__name__)
 
-MANIFEST = "output/experiments.json"
+# The exact shape matters: in one run more than half the experiment records ended "not checked"
+# because the manifest left out a helper script or a summary file, or named a path that was not there.
 CONTRACT = """When you run computational work (a simulation, a model fit, a statistical test, a benchmark),
-declare every experiment in output/experiments.json so the host can rerun and recompute it on its own:
-{"experiments":[{"name","script":"scripts/x.py","args":[...],"inputs":["data/..."],"seconds":expected runtime,
-"subset_args":[...] for a short deterministic subset when the full run is long,"perturb":{"args":[...]},
-"outputs":[{"file":"output/runs.json","path":"runs","rows":expected row count,"key":["mode","seed"]}],
-"aggregates":[{"name","source":"output/runs.json","path":"runs","where":{"mode":"A"},"field",
-"op":"count|sum|mean|median|min|max|std|variance|pstd|pvariance","units","reported":number or
+declare it in output/experiments.json so the host can rerun and recompute it on its own. Every path is
+relative to your task folder (scripts/sim.py, never an absolute path or ..). Every script in the folder
+and every result file under output/ must be named in the manifest: as an experiment's script, input,
+output or reported file, or under "helpers" when it computes nothing to check (a text extractor, a
+plotting script, a table compiled from sources). Anything left out is reported as not checked.
+Schema (one object per experiment; args are strings):
+{"experiments":[{"name":"short name","script":"scripts/x.py","args":["4"],"inputs":["data/..."],
+"seconds":expected runtime,"subset_args":[...] for a short deterministic subset when the full run is long,
+"perturb":{"args":[...]},"outputs":[{"file":"output/runs.json","path":"runs","rows":expected row count,
+"key":["mode","seed"]}],"aggregates":[{"name","source":"output/runs.json","path":"runs","where":{"mode":"A"},
+"field","op":"count|sum|mean|median|min|max|std|variance|pstd|pvariance","units","reported":number or
 {"file":"output/summary.json","key":"a.b"},"tolerance":relative,"rerun_tolerance":relative for stochastic runs}],
 "seed_field":"seed","seeds":[...],"tests":[{"name","field","groups","paired":boolean,"source"}],
-"assumptions":[...],"conclusions":[...]}]}. The script writes its raw outputs to the declared relative
-paths, takes its seeds from its arguments or inputs, needs no network and installs nothing.
-Scripts and results left undeclared are reported as not checked."""
+"assumptions":[...],"conclusions":[...]}],"helpers":["scripts/extract_text.py","output/table.csv"]}
+Example: {"experiments":[{"name":"survival by mode","script":"scripts/sim.py","args":["100"],"seconds":20,
+"outputs":[{"file":"output/runs.json","path":"runs","rows":600,"key":["mode","seed"]}],
+"aggregates":[{"name":"mean A","source":"output/runs.json","path":"runs","where":{"mode":"A"},
+"field":"survivors","op":"mean","reported":{"file":"output/summary.json","key":"A.mean"}}],
+"conclusions":["Mode B keeps more survivors"]}],"helpers":["scripts/fetch_text.py"]}
+The script writes its raw outputs to the declared paths, takes its seeds from its arguments or inputs,
+needs no network and installs nothing. Before you reply, run `python <your task folder>/check_experiments.py`
+(the host put it there) and fix every problem it prints; the host runs the same check when you reply."""
 
 CHECKER = """Independently assess one computational experiment a researcher ran. Derive the expected
 design from the script and the declaration: dimensions, units, sample counts, independence of
@@ -65,11 +78,8 @@ recomputed itself; trust its numbers over the declaration. A rerun proves repeat
 the model represents reality. Return {methodology:"sound"|"concerns"|"invalid",issues:[string],
 unsupported:[string]} where unsupported lists declared conclusions the experiment cannot carry."""
 
-SCRIPT_SUFFIXES = {".py", ".r", ".jl", ".ipynb", ".sh", ".js", ".m", ".do", ".sas"}
-RESULT_SUFFIXES = {".json", ".jsonl", ".csv", ".tsv", ".npy", ".npz", ".parquet", ".pkl", ".feather"}
-# One file of an experiment, and all the files one check copies. A large simulation's raw output is
-# tens of megabytes; past these the check is refused rather than the host's memory spent on it.
-FILE_BYTES = 64 << 20
+# All the files one check copies (one file's bound is the preflight's FILE_BYTES). A large simulation's
+# raw output is tens of megabytes; past these the check is refused rather than the host's memory spent on it.
 SNAPSHOT_BYTES = 256 << 20
 SNAPSHOT_FILES = 2000
 SCRIPT_CHARACTERS = 40_000
@@ -124,15 +134,14 @@ class Outcome:
 def clean_path(value: Any) -> str:
     """A declared path as plain relative parts. One that could leave the task's folder is refused here,
     and every read still walks it a component at a time without following a link."""
-    if not isinstance(value, str) or not 0 < len(value) <= 240 or "\x00" in value or "\\" in value:
-        raise Refused("invalid path")
-    parts = value.split("/")
-    if value.startswith("/") or any(part in ("", ".", "..") for part in parts):
-        raise Refused(f"path escapes the task folder: {value}")
+    if problem := path_problem(value):
+        raise Refused(problem)
     return value
 
 
-def read_file(root_fd: int, path: str, limit: int = FILE_BYTES) -> bytes:
+def read_file(root_fd: int, path: str, limit: int = FILE_BYTES, *, bytes_wanted: bool = True) -> bytes:
+    """A declared file's bytes, walked without following a link and refused when it has a second name.
+    With ``bytes_wanted`` false it only proves the file would be read, and returns nothing."""
     parts = clean_path(path).split("/")
     fd = os.dup(root_fd)
     try:
@@ -158,7 +167,7 @@ def read_file(root_fd: int, path: str, limit: int = FILE_BYTES) -> bytes:
                 raise Refused(f"{path}: not a regular file of its own")
             if info.st_size > limit:
                 raise Refused(f"{path}: larger than {limit >> 20} MiB")
-            return stream.read(limit)
+            return stream.read(limit) if bytes_wanted else b""
     finally:
         os.close(fd)
 
@@ -174,17 +183,6 @@ def listing(root_fd: int) -> list[str]:
     return sorted(names)
 
 
-def declared_files(entry: dict) -> list[str]:
-    names = [entry.get("script"), *(entry.get("inputs") or [])]
-    names += [o.get("file") for o in entry.get("outputs") or [] if isinstance(o, dict)]
-    for spec in [*(entry.get("aggregates") or []), *(entry.get("tests") or [])]:
-        if isinstance(spec, dict):
-            names.append(spec.get("source"))
-            if isinstance(spec.get("reported"), dict):
-                names.append(spec["reported"].get("file"))
-    return list(dict.fromkeys(name for name in names if isinstance(name, str) and name))
-
-
 def discover(root: Path, run: ResearchRun) -> list[Found]:
     """The experiments each task declared, and one entry per task for the scripts and results nobody
     declared. Blocking: call it through ``asyncio.to_thread``."""
@@ -198,11 +196,22 @@ def discover(root: Path, run: ResearchRun) -> list[Found]:
     return found
 
 
+def manifest_problems(root: Path, run_id: str, task: str) -> list[str]:
+    """What in a task's folder would leave its experiments unchecked, each with its fix; empty when it is
+    ready or the folder is gone. Read as the check reads it, never following a link. Blocking."""
+    try:
+        with directory(root, "research", run_id, task, create=False) as fd:
+            return problems(listing(fd), lambda name: read_file(fd, name, bytes_wanted=name == MANIFEST))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
 def task_experiments(fd: int, task: str) -> list[Found]:
     found: list[Found] = []
     names = listing(fd)
     entries: list = []
     problem = ""
+    document: Any = None
     try:
         document = json.loads(read_file(fd, MANIFEST, 1 << 20))
         entries = document.get("experiments") if isinstance(document, dict) else document
@@ -213,6 +222,10 @@ def task_experiments(fd: int, task: str) -> list[Found]:
     except (Refused, ValueError) as exc:
         problem = f"the manifest could not be read: {exc}"
     declared: set[str] = {MANIFEST}
+    listed = helpers(document)
+    # Helpers are declared files that compute nothing to check; they are named, never rerun.
+    if isinstance(listed, list):
+        declared.update(name for name in listed if isinstance(name, str))
     for index, entry in enumerate(entries[:50]):
         item = Found(key=f"{task}:{index + 1}", task=task)
         if not isinstance(entry, dict):
@@ -239,9 +252,8 @@ def task_experiments(fd: int, task: str) -> list[Found]:
             item.problem = str(exc)
         item.digest = digest.hexdigest()
         found.append(item)
-    scripts = [n for n in names if Path(n).suffix.lower() in SCRIPT_SUFFIXES and n not in declared]
-    results = [n for n in names if n.startswith("output/") and Path(n).suffix.lower() in RESULT_SUFFIXES and n not in declared]
-    if scripts or problem or (results and any(Path(n).suffix.lower() in SCRIPT_SUFFIXES for n in names)):
+    scripts, results = undeclared_files(names, declared)
+    if scripts or problem or results:
         files = scripts + results
         found.append(Found(key=f"{task}:undeclared", task=task, files=files, problem=problem,
                            digest=hashlib.sha256("\n".join([problem, *files]).encode()).hexdigest()))
@@ -887,9 +899,7 @@ def summary_markdown(run: ResearchRun) -> list[str]:
     phrases it, so a failed or inconclusive experiment cannot be softened into a finding."""
     if not run.experiment_checks:
         return []
-    lines = ["## Experiments", "",
-             "The researchers' own computational experiments, rerun and recomputed by the host. A reproduced "
-             "result repeats under the recorded conditions; it does not show that the model fits reality.", ""]
+    lines = ["## Experiments", "", intro(run), ""]
     questions = {t.id: " ".join(t.question.split()) for t in run.tasks}
     for c in run.experiment_checks:
         name = c.name or c.script or "undeclared files"
@@ -901,6 +911,25 @@ def summary_markdown(run: ResearchRun) -> list[str]:
             line += " " + "; ".join(d.rstrip(".") for d in details) + "."
         lines.append(line)
     return lines + [""]
+
+
+def intro(run: ResearchRun) -> str:
+    """The section's first paragraph, with the real tally. It once said every experiment had been
+    rerun and recomputed while nineteen of thirty had not been run at all."""
+    checks = run.experiment_checks
+    tally = {verdict: sum(c.verdict == verdict for c in checks) for verdict in VERDICT_WORDS}
+    pending = len(checks) - sum(tally.values())
+    rerun = tally["reproduced"] + tally["qualified"] + tally["failed"] + tally["inconclusive"]
+    parts = [f"{tally['reproduced']} reproduced", f"{tally['qualified']} reproduced with qualifications",
+             f"{tally['failed']} failed", f"{tally['inconclusive']} inconclusive",
+             f"{tally['not_checked']} not checked"] + ([f"{pending} without a verdict"] if pending else [])
+    text = (f"The researchers recorded {len(checks)} computational experiment{'s' if len(checks) != 1 else ''}; "
+            f"the host took up {rerun} of them: " + ", ".join(parts) + ".")
+    if tally["not_checked"]:
+        text += (" An experiment not checked was neither rerun nor recomputed, because its script or results "
+                 "were not declared or could not be read; its figures rest on the researcher alone.")
+    return text + (" A reproduced result repeats under the recorded conditions; it does not show that the model "
+                   "fits reality.")
 
 
 def counts(run: ResearchRun) -> dict:

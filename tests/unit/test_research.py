@@ -1065,7 +1065,7 @@ async def test_research_pause_stops_script_and_resumes_same_session(settings, db
         job = asyncio.create_task(investigate(app, run, task, AsyncMock()))
         await until(lambda: (leader.workspace / "marker").exists())
         folder = leader.workspace / "research" / run.id / task.id
-        assert {p.name for p in folder.iterdir()} == {"sources", "notes", "scripts", "data", "output", "README.md", "sources.txt"}
+        assert {p.name for p in folder.iterdir()} == {"sources", "notes", "scripts", "data", "output", "README.md", "sources.txt", "check_experiments.py"}
         steer = AsyncMock()
         with monkeypatch.context() as patch:
             patch.setattr(manager, "submit", steer)

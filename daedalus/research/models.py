@@ -128,6 +128,9 @@ class ResearchTask(BaseModel):
     rounds: int = 0
     failures: int = 0
     """Attempts that failed. The third gives the task up as ``abandoned``; a resume reopens it."""
+    held_answer: str | None = None
+    """The researcher's answer while it mends its experiment manifest in the one follow-up turn; that
+    turn's own reply is a note about the manifest, not the report. ``None`` until the follow-up is asked."""
     sufficient: list[bool] = []
     """One entry per extraction round: whether the model called the evidence sufficient. Rounds with
     no documents never ask it and add nothing. Says why the early exit did or did not fire."""

@@ -12,8 +12,9 @@ from daedalus.host.filesystem import open_file
 from daedalus.host.task_effort import settings_effort
 from daedalus.security.untrusted import fenced
 
+from . import preflight
 from .archive import directory
-from .experiments import CONTRACT
+from .experiments import CONTRACT, manifest_problems
 from .models import ResearchRun, ResearchTask, Spend, Stop
 from .sources import canonical
 
@@ -52,9 +53,12 @@ def prepare(root: Path, rid: str, qid: str):
             pass
     guide = f"# {qid}\n\n" + "\n".join(f"- `{key}/` — {value}" for key, value in LAYOUT.items())
     guide += "\n\nAppend each public source URL to `sources.txt` as you consult it, one per line.\n"
-    guide += "Declare every experiment you run in `output/experiments.json`; the host reruns and checks it.\n"
+    guide += ("Declare every experiment you run, and every other script and result, in `output/experiments.json`; "
+              f"the host reruns and checks it. `python {preflight.CHECKER_NAME}` lists what is missing.\n")
+    # The checker is the host's own preflight module, so the researcher and the host can never disagree.
+    checker = Path(preflight.__file__).read_text(encoding="utf-8")
     with directory(root, *parts) as fd:
-        for name, contents in (("README.md", guide), ("sources.txt", "")):
+        for name, contents in (("README.md", guide), ("sources.txt", ""), (preflight.CHECKER_NAME, checker)):
             try:
                 file = open_file(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
             except FileExistsError:
@@ -127,6 +131,15 @@ async def stop_child(manager, cid: str, state=None) -> None:
         await asyncio.wait([child_task], timeout=5)
 
 
+def manifest_prompt(folder: str, found: list[str]) -> str:
+    return (f"Your answer is kept. Before the run moves on, fix {folder}/output/experiments.json: the host's "
+            "check of your experiments found the problems below, and an experiment it cannot read is reported "
+            "as not checked. Change only the manifest and the files it names (declare, correct a path, or run "
+            "the script that writes a missing file); do not research further. Run "
+            f"`python {folder}/check_experiments.py` until it prints OK, then reply in one line.\n"
+            + "\n".join(f"- {line}" for line in found))
+
+
 async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
     manager = app.manager
     agents = app.extensions["subagents"]
@@ -186,20 +199,39 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         if task.register(urls):
             await save()
 
+    async def mend_manifest(reply: str) -> bool:
+        """Ask for the one follow-up turn when the experiment manifest would leave work unchecked;
+        whether it was asked. Most experiments of one long run went unchecked for manifest faults the
+        researcher could have mended in a minute, found only once the researcher was gone. Never a
+        second turn: what is still wrong is reported by the check as "not checked"."""
+        found = await asyncio.to_thread(manifest_problems, leader.workspace, run.id, task.id)
+        if not found:
+            return False
+        task.held_answer = reply
+        await save()
+        await manager.submit(cid, manifest_prompt(folder, found), as_answer=False, origin=f"subagent-task:{run.session}",
+                             client_message_id=f"research:{run.id}:{task.id}:{task.attempt}:manifest")
+        return True
+
     target = run.limits.seconds
     try:
         await collect()
-        if not state.running and not state.pending and not await manager.queued_input(cid):
-            # A crash between the last child message and the parent's checkpoint must
-            # not run a completed download or script twice.
-            if task.attempt and state.run_id and not state.last_error_kind:
-                previous = await manager.runs.get(state.run_id, TENANT)
-                if previous.status in ("completed", "partial") and not manager.ended_asking(cid, state.run_id):
-                    reply = await agents.answer(cid)
-                    if reply:
-                        await within_limits()
+        idle = not state.running and not state.pending and not await manager.queued_input(cid)
+        # A crash between the last child message and the parent's checkpoint must
+        # not run a completed download or script twice.
+        if idle and task.attempt and state.run_id and not state.last_error_kind:
+            previous = await manager.runs.get(state.run_id, TENANT)
+            if previous.status in ("completed", "partial") and not manager.ended_asking(cid, state.run_id):
+                reply = task.held_answer if task.held_answer is not None else await agents.answer(cid)
+                if reply:
+                    await within_limits()
+                    if task.held_answer is not None or not await mend_manifest(reply):
                         return reply
+                    # The manifest's follow-up turn is running now; it is awaited like any other.
+                    idle = False
+        if idle:
             task.attempt += 1
+            task.held_answer = None
             run.record("started", task.id)
             await save()
             assignment = dict(topic=run.topic, question=task.question)
@@ -240,7 +272,11 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                 # The spend is polled every few seconds, and a researcher can cross a limit and
                 # finish between two polls: its answer was accepted without a look at what it cost.
                 await within_limits()
-                return await agents.answer(cid) or ""
+                if task.held_answer is not None:
+                    return task.held_answer
+                reply = await agents.answer(cid) or ""
+                if not await mend_manifest(reply):
+                    return reply
             if state.running and target != run.limits.seconds:
                 previous_target = target
                 target = run.limits.seconds
