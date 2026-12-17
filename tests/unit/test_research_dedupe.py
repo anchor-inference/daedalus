@@ -78,7 +78,7 @@ def test_archive_still_writes_its_documents_when_sharing_blows_up(tmp_path: Path
 
 
 def test_archive_shares_the_researchers_copies(tmp_path: Path) -> None:
-    run = ResearchRun(id="r1", session="s", topic="t", preset="standard", limits=PRESETS["standard"])
+    run = ResearchRun(id="r1", session="s", topic="t", preset="standard", limits=PRESETS["standard"], stage="verifying")
     archive(tmp_path, run)
     folder = tmp_path / "research" / "r1"
     for task in ("Q1", "Q2"):
@@ -103,3 +103,19 @@ def test_scripts_and_the_checks_copies_are_never_linked(tmp_path: Path) -> None:
     (folder / "Q2" / "scripts" / "sim.py").write_bytes(b"print('same')\n")
     assert share_identical_files(folder) == 0
     assert all(path.stat().st_nlink == 1 for path in folder.rglob("*") if path.is_file())
+
+
+def test_archive_leaves_the_researchers_folders_alone_while_they_collect(tmp_path: Path) -> None:
+    # Every checkpoint during collection archives; sharing then hard-linked files in the sources/
+    # of researchers that may still be writing them, and walked the whole folder each time.
+    run = ResearchRun(id="r1", session="s", topic="t", preset="standard", limits=PRESETS["standard"], stage="collecting")
+    archive(tmp_path, run)
+    folder = tmp_path / "research" / "r1"
+    for task in ("Q1", "Q2"):
+        (folder / task / "sources").mkdir(parents=True)
+        (folder / task / "sources" / "x.pdf").write_bytes(b"one paper")
+    archive(tmp_path, run)
+    assert (folder / "Q1" / "sources" / "x.pdf").stat().st_nlink == 1
+    run.stage = "verifying"
+    archive(tmp_path, run)
+    assert (folder / "Q1" / "sources" / "x.pdf").stat().st_ino == (folder / "Q2" / "sources" / "x.pdf").stat().st_ino

@@ -218,6 +218,10 @@ class Claim(BaseModel):
     # The wording the researcher gave, when the verifier narrowed the claim to what its passage
     # entails; on a part refused that way, the wording it was split from.
     original: str = ""
+    # The claim a part refused by narrowing was split from. Such a part has no wording of its own
+    # to check again: a source that is clean again must not return it to unchecked, or the next
+    # pass narrows the claim it came from a second time.
+    split_from: str = ""
 
 
 ThesisVerdict = Literal["corroborated", "single_source", "contested", "contradicted", "unassessed"]

@@ -2498,11 +2498,11 @@ async def test_one_failed_verification_batch_leaves_the_others(research, monkeyp
     original = Engine.verify_batch
     batches = []
 
-    async def verify_batch(self, batch, around=None):
+    async def verify_batch(self, batch, around=None, **options):
         batches.append(batch)
         if len(batches) == 1:
             raise sqlite3.OperationalError("database is locked")
-        await original(self, batch, around)
+        await original(self, batch, around, **options)
 
     monkeypatch.setattr(Engine, "verify_batch", verify_batch)
     await engine.parallel([[c] for c in run.claims()], 1, engine.check)

@@ -271,6 +271,11 @@ class Unreachable(Exception):
     name that did not resolve. Unlike a refusal it is never remembered as unreadable for the run."""
 
 
+# The ranks in the run's shared model-call capacity: a researcher or extraction is served before a
+# background claim check, which can wait for the pass after collection.
+COLLECTING, CHECKING = 0, 1
+
+
 class Slots:
     """A semaphore that grants a free slot to the waiting task of the lowest rank, not the first
     to ask. A dependant becomes ready only when its parent's research is in, after the tasks
@@ -666,7 +671,10 @@ class Engine:
         self.checks = asyncio.Semaphore(run.limits.verifiers)
         # Model calls in flight across the pipeline and the verification that runs beside it. The
         # host refuses an isolated call past the subagent limit, and a refusal waits like an outage.
-        self.capacity = asyncio.Semaphore(app.config.subagents.max_active)
+        # Ranked like the researchers' own slots: a plain first-come semaphore here handed a freed
+        # slot to whoever asked first, undoing the critical-path order of the slots in front of it,
+        # and let background checks take slots a waiting researcher or extraction needed.
+        self.capacity = Slots(app.config.subagents.max_active)
         # Verifier calls started for a task as soon as its extraction settled, while other
         # researchers still work. Their own semaphore: ``checks`` is taken again inside a reread.
         self.verifying = asyncio.Semaphore(run.limits.verifiers)
@@ -1233,7 +1241,6 @@ class Engine:
         r = self.run
         researchers = Slots(r.limits.parallel)
         processors = Slots(r.limits.verifiers)
-        capacity = self.capacity
         pending = {t.id: asyncio.Event() for t in r.tasks if t.status == "pending"}
         # Set when a task's researcher has answered. A dependant's researcher starts then, with the
         # parent's notes, instead of after the parent's extraction: waiting for that once left one
@@ -1281,7 +1288,7 @@ class Engine:
             # Acquire each stage before the shared slot. Otherwise a queue of
             # waiting researchers could starve extraction and vice versa.
             if r.workspace and not task.report:
-                async with researchers.hold(rank[task.id]), capacity:
+                async with researchers.hold(rank[task.id]), self.capacity.hold((COLLECTING, rank[task.id])):
                     # The finish can arrive while this waits for a slot.
                     if withheld(task):
                         return
@@ -1294,7 +1301,7 @@ class Engine:
             # up: it is extracted without that prior work rather than thrown away.
             if not await ready(task, pending):
                 return
-            async with processors.hold(rank[task.id]), capacity:
+            async with processors.hold(rank[task.id]), self.capacity.hold((COLLECTING, rank[task.id])):
                 if withheld(task):
                     return
                 task.status = "running"
@@ -1731,13 +1738,21 @@ class Engine:
 
     async def check_source(self, group: list[Claim], batches: list[list[Claim]], gate: Callable[[], Any] | None = None):
         """A document's verifier calls one after another: the first writes the cached prefix that
-        the others read. ``gate`` is entered around each call when other work shares the slots."""
+        the others read. ``gate`` is entered around each call when other work shares the slots.
+
+        With a gate (checks beside the researchers) the run is saved once for the group, not after
+        every call: each save archives the run, and a save per call multiplied the archive's work
+        while collection was busiest. A crash loses at most one group's verdicts, checked again."""
         for batch in batches:
             if gate is None:
                 await self.check(batch, group)
                 continue
-            async with gate():
-                await self.check(batch, group)
+            await self.check(batch, group, gate=gate, save=False)
+        if gate is not None:
+            try:
+                await self.save()
+            except Exception:  # noqa: BLE001 — the verdicts are saved with the next checkpoint
+                logger.warning("Research %s could not save its early verdicts", self.run.id, exc_info=True)
 
     def stream(self, task: ResearchTask):
         """Begin checking a task's claims now that its extraction settled.
@@ -1758,7 +1773,7 @@ class Engine:
     async def streamed(self, claims: list[Claim]):
         @contextlib.asynccontextmanager
         async def gate():
-            async with self.verifying, self.capacity:
+            async with self.verifying, self.capacity.hold((CHECKING, 0)):
                 yield
 
         try:
@@ -1766,6 +1781,10 @@ class Engine:
         except (Stop, PermissionError) as exc:
             logger.warning("Research %s early verification stopped (%s); its claims wait for the pass after collection",
                            self.run.id, exc or type(exc).__name__)
+        except Exception:  # noqa: BLE001 — the pass after collection checks these claims again
+            # Anything else vanished without a word into the gather that drains these jobs.
+            logger.warning("Research %s early verification failed; its claims wait for the pass after collection",
+                           self.run.id, exc_info=True)
 
     async def drain(self):
         while self.streams:
@@ -1779,11 +1798,12 @@ class Engine:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
-    async def check(self, batch: list[Claim], around: list[Claim] | None = None):
+    async def check(self, batch: list[Claim], around: list[Claim] | None = None, *,
+                    gate: Callable[[], Any] | None = None, save: bool = True):
         """One verification batch, failing alone. Its claims stay unchecked for the next round or
         a resumed run; one batch's verifier outage or database error used to cancel every other."""
         try:
-            await self.verify_batch(batch, around)
+            await self.verify_batch(batch, around, gate=gate, save=save)
         except Stop as exc:
             if str(exc) not in ("verifier_failed", "invalid_answer"):
                 raise
@@ -1863,16 +1883,20 @@ class Engine:
         ) if snapshot else Snapshot()
         return body
 
-    async def verify_batch(self, batch: list[Claim], around: list[Claim] | None = None):
+    async def verify_batch(self, batch: list[Claim], around: list[Claim] | None = None, *,
+                           gate: Callable[[], Any] | None = None, save: bool = True):
         """Check claims that quote one document. ``around`` are the claims whose passages make the
         document context, ``batch`` by default: every call for a group passes the whole group, so
-        the calls open with the same bytes and a provider's prompt cache serves all but the first."""
+        the calls open with the same bytes and a provider's prompt cache serves all but the first.
+        ``gate`` is entered around the verifier call alone: holding a shared slot across the
+        source's reread (a network fetch) kept it from researchers and extraction for nothing."""
         r = self.run
         sources = list(dict.fromkeys(r.evidence[c.evidence[0]].source for c in batch))
         if len(sources) > 1:
             for sid in sources:
                 part = [c for c in batch if r.evidence[c.evidence[0]].source == sid]
-                await self.verify_batch(part, [c for c in around or part if r.evidence[c.evidence[0]].source == sid])
+                await self.verify_batch(part, [c for c in around or part if r.evidence[c.evidence[0]].source == sid],
+                                        gate=gate, save=save)
             return
         s = r.sources[sources[0]]
         body = await self.refresh(s)
@@ -1893,7 +1917,8 @@ class Engine:
                     spans.append((pos, pos + len(quote)))
         self.invalidate()
         if not checks:
-            await self.save()
+            if save:
+                await self.save()
             return
         # The document leads and the claims follow, so the part that repeats between calls is the
         # prefix. Its opening is where retraction notices and the authors stand. Only the text
@@ -1902,7 +1927,11 @@ class Engine:
         room = self.room("verifier") // 2
         context = surroundings(body, [(0, min(len(body), OPENING_CHARACTERS)), *spans], room)
         document = dict(source=s.id, title=s.title, authors=s.authors, doi=s.doi, url=s.url, passages=context)
-        result = await self.ask("verifier", document=document, claims=checks)
+        if gate is None:
+            result = await self.ask("verifier", document=document, claims=checks)
+        else:
+            async with gate():
+                result = await self.ask("verifier", document=document, claims=checks)
         for claim in batch:
             if claim.id not in checks:
                 continue
@@ -1928,7 +1957,8 @@ class Engine:
         self.invalidate()
         self.clock()
         r.record("checked", str(sum(c.verdict != "unchecked" for c in r.claims())))
-        await self.save()
+        if save:
+            await self.save()
 
     def narrow(self, claim: Claim, narrowed: str, dropped: list[str], refusal: str):
         """Keep the part of a claim its passage entails and refuse the rest.
@@ -1939,11 +1969,16 @@ class Engine:
         ``original``, and each part left out joins the finding as an unsupported claim of its own,
         counted under the refusal the verifier gave it."""
         finding = next(f for f in self.run.findings if any(c is claim for c in f.claims))
-        claim.original, claim.text = claim.text, narrowed
+        # A claim narrowed once and sent back to unchecked (its source failed a re-read, then read
+        # clean) is narrowed again: the researcher's wording must survive that, and the parts it
+        # already dropped must not join the finding a second time under new ids.
+        claim.original, claim.text = claim.original or claim.text, narrowed
         for part in dropped or [claim.original]:
+            if any(c.text == part and c.evidence == claim.evidence for c in finding.claims):
+                continue
             finding.claims.append(Claim(id=self.claim_id(), text=part, evidence=list(claim.evidence), verdict="unsupported",
                                         reason=f"Left out of {claim.id} in verification. {claim.reason}", origin=claim.origin,
-                                        refusal=refusal, original=claim.original))
+                                        refusal=refusal, original=claim.original, split_from=claim.id))
 
     def invalidate(self):
         """Apply each source's standing to every claim that cites it, in both directions.
@@ -1959,7 +1994,8 @@ class Engine:
             if s.notice == "retracted" or s.verification in ("changed", "unavailable"):
                 claim.reason = "retracted" if s.notice == "retracted" else s.verification
                 claim.verdict, claim.refusal = "unsupported", refusals[claim.reason]
-            elif claim.verdict == "unsupported" and claim.reason in ("retracted", "corrected", "changed", "unavailable"):
+            elif (claim.verdict == "unsupported" and claim.reason in ("retracted", "corrected", "changed", "unavailable")
+                  and not claim.split_from):
                 claim.verdict, claim.reason, claim.refusal = "unchecked", "", ""
 
     async def check_experiments(self):

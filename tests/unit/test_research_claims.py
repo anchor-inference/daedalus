@@ -1,11 +1,13 @@
 """How a claim is quoted from passages the host numbered, kept to one proposition, and checked in
 calls that share a document so a provider can cache it."""
 
+import asyncio
 import json
+import logging
 import re
 from unittest.mock import AsyncMock
 
-from daedalus.research.engine import Engine
+from daedalus.research.engine import CHECKING, COLLECTING, Engine, Slots
 from daedalus.research.models import Claim, ResearchRun
 from daedalus.research.sources import PASSAGE_CHARACTERS, PASSAGE_FLOOR, numbered, passages
 from tests.support.models import DEFAULT_PRESET
@@ -101,6 +103,39 @@ async def test_the_verifier_narrows_a_compound_claim_and_refuses_the_rest(resear
     assert run.refusals()["misread"] == 1
     # A narrowed wording equal to the claim changes nothing.
     assert claims["C2"].original == "" and len(claims) == 3
+    assert dropped.split_from == "C1" and not first.split_from
+
+
+async def test_a_claim_narrowed_again_keeps_its_wording_and_its_dropped_parts_once(research):
+    # A source that failed a re-read and then read clean sent its claims back to unchecked, the
+    # refused parts with them; the second pass overwrote the researcher's wording with the narrowed
+    # one and added the dropped part again under a new id.
+    _, service, corpus = research
+    run = await cited(service, 1)
+    reads(corpus, PAGE)
+    wording = "The measured change was twelve percent in next-generation chips."
+    run.claims()[0].text = wording
+    corpus.call = AsyncMock(side_effect=[json.dumps({"checks": [
+        dict(id="C1", verdict="supported", reason="Twelve percent only.",
+             narrowed=narrowed, dropped=["in next-generation chips"], refusal="misread"),
+    ]}) for narrowed in ("The measured change was twelve percent.", "The change was twelve percent.")])
+    service.app.manager.small_model = corpus.call
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    await engine.verify()
+    source = run.sources[run.evidence[run.claims()[0].evidence[0]].source]
+    source.verification = "changed"
+    engine.invalidate()
+    source.verification = "unchecked"
+    engine.invalidate()
+    claims = {c.id: c for c in run.claims()}
+    assert claims["C1"].verdict == "unchecked"
+    # The split-off part has no wording of its own to check again: it stays refused.
+    assert claims["C2"].verdict == "unsupported" and claims["C2"].split_from == "C1"
+    await engine.verify()
+    claims = {c.id: c for c in run.claims()}
+    assert list(claims) == ["C1", "C2"]
+    assert (claims["C1"].text, claims["C1"].original) == ("The change was twelve percent.", wording)
+    assert claims["C2"].original == wording
 
 
 async def test_verifier_calls_for_one_document_share_their_prefix(research, monkeypatch):
@@ -142,3 +177,79 @@ def test_extraction_and_the_writer_think_one_step_less_by_default():
     run.extract_effort, run.worker_effort, run.leader_effort = "", "low", "none"
     assert run.model_for("worker")[1] == "low" and run.model_for("writer")[1] == "none"
     assert Claim(id="C1", text="x", evidence=[]).original == ""
+
+
+def verdicts(run: ResearchRun) -> str:
+    return json.dumps({"checks": [dict(id=c.id, verdict="supported", reason="Stated.") for c in run.claims()]})
+
+
+async def test_checks_beside_the_researchers_save_once_per_document(research):
+    # Each save archives the run; a save after every verifier call multiplied that work while the
+    # researchers were busiest. The save that reserves each call's spend stays: a crash must not
+    # forget money already promised to a provider.
+    _, service, corpus = research
+    run = await cited(service, 20)
+    reads(corpus, PAGE)
+    corpus.call = AsyncMock(return_value=verdicts(run))
+    service.app.manager.small_model = corpus.call
+    save = AsyncMock()
+    engine = Engine(service.app, run, corpus, save)
+    [(_, batches)] = engine.plan(run.claims())
+    assert len(batches) == 3
+    await engine.streamed(run.claims())
+    assert corpus.call.await_count == 3 and save.await_count == 3 + 1
+    assert all(c.verdict == "supported" for c in run.claims())
+
+
+async def test_an_unexpected_failure_of_the_early_checks_is_logged(research, caplog):
+    _, service, corpus = research
+    run = await cited(service, 2)
+    engine = Engine(service.app, run, corpus, AsyncMock())
+
+    async def broken(*_, **__):
+        raise KeyError("lost")
+
+    engine.check_source = broken
+    with caplog.at_level(logging.WARNING):
+        await engine.streamed(run.claims())
+    assert "early verification failed" in caplog.text and "KeyError" in caplog.text
+
+
+async def test_a_reread_does_not_hold_the_shared_capacity(research):
+    # A check held a model-call slot across the source's reread, a network fetch, and kept it from
+    # the researchers for nothing.
+    _, service, corpus = research
+    run = await cited(service, 2)
+    reads(corpus, PAGE)
+    corpus.call = AsyncMock(return_value=verdicts(run))
+    service.app.manager.small_model = corpus.call
+    engine = Engine(service.app, run, corpus, AsyncMock())
+    engine.capacity = Slots(1)
+    seen = []
+    refresh = engine.refresh
+
+    async def watched(source):
+        seen.append(engine.capacity.free)
+        return await refresh(source)
+
+    engine.refresh = watched
+    await engine.streamed(run.claims())
+    assert seen and all(free == 1 for free in seen)
+    assert engine.capacity.free == 1
+
+
+async def test_collection_work_is_served_before_a_waiting_check():
+    slots = Slots(1)
+    order = []
+
+    async def take(rank, name):
+        async with slots.hold(rank):
+            order.append(name)
+            await asyncio.sleep(0)
+
+    async with slots.hold((COLLECTING, 0)):
+        waiting = [asyncio.create_task(take((CHECKING, 0), "check")),
+                   asyncio.create_task(take((COLLECTING, 5), "researcher"))]
+        await asyncio.sleep(0)
+    await asyncio.gather(*waiting)
+    assert order == ["researcher", "check"]

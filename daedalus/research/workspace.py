@@ -204,13 +204,21 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         whether it was asked. Most experiments of one long run went unchecked for manifest faults the
         researcher could have mended in a minute, found only once the researcher was gone. Never a
         second turn: what is still wrong is reported by the check as "not checked"."""
+        if not reply:
+            # An empty answer is not held: the held answer is returned however the follow-up ends,
+            # and an empty one would fail the researcher on every retry instead of once.
+            return False
         found = await asyncio.to_thread(manifest_problems, leader.workspace, run.id, task.id)
         if not found:
             return False
         task.held_answer = reply
         await save()
-        await manager.submit(cid, manifest_prompt(folder, found), as_answer=False, origin=f"subagent-task:{run.session}",
-                             client_message_id=f"research:{run.id}:{task.id}:{task.attempt}:manifest")
+        try:
+            await manager.submit(cid, manifest_prompt(folder, found), as_answer=False, origin=f"subagent-task:{run.session}",
+                                 client_message_id=f"research:{run.id}:{task.id}:{task.attempt}:manifest")
+        except Exception:  # noqa: BLE001 — the answer is kept, only the manifest stays unmended
+            logger.warning("Could not ask researcher %s to mend its experiment manifest", task.id, exc_info=True)
+            return False
         return True
 
     target = run.limits.seconds
@@ -219,19 +227,26 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
         idle = not state.running and not state.pending and not await manager.queued_input(cid)
         # A crash between the last child message and the parent's checkpoint must
         # not run a completed download or script twice.
+        if idle and task.attempt and task.held_answer is not None:
+            # The researcher had answered and only the manifest's follow-up turn was left. However
+            # that turn ended (failed, interrupted, without an answer) the finished answer stands:
+            # treating it as a failed researcher started the whole question again and lost it.
+            await within_limits()
+            return task.held_answer
         if idle and task.attempt and state.run_id and not state.last_error_kind:
             previous = await manager.runs.get(state.run_id, TENANT)
             if previous.status in ("completed", "partial") and not manager.ended_asking(cid, state.run_id):
-                reply = task.held_answer if task.held_answer is not None else await agents.answer(cid)
+                reply = await agents.answer(cid)
                 if reply:
                     await within_limits()
-                    if task.held_answer is not None or not await mend_manifest(reply):
+                    if not await mend_manifest(reply):
                         return reply
                     # The manifest's follow-up turn is running now; it is awaited like any other.
                     idle = False
         if idle:
+            # A held answer never reaches this point: it is returned above, whatever became of the
+            # follow-up turn, so a fresh attempt never discards a finished answer.
             task.attempt += 1
-            task.held_answer = None
             run.record("started", task.id)
             await save()
             assignment = dict(topic=run.topic, question=task.question)
@@ -272,6 +287,13 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
             # up, not at the first 503; meanwhile its sources are still collected and saved.
             if (not state.running and not state.pending and not manager.unfinished_jobs(cid)
                     and not manager.awaiting_outage_retry(cid) and not await manager.queued_input(cid)):
+                if task.held_answer is not None:
+                    # Only the manifest's follow-up turn was running. Its failure, interruption or
+                    # silence leaves the manifest unmended; it must not throw the answer away, which
+                    # the failure path did by restarting the question.
+                    await collect()
+                    await within_limits()
+                    return task.held_answer
                 if state.last_error_kind or manager.ended_asking(cid, state.run_id or ""):
                     raise RuntimeError("Researcher stopped")
                 if not state.run_id or (await manager.runs.get(state.run_id, TENANT)).status not in ("completed", "partial"):
@@ -280,8 +302,6 @@ async def investigate(app, run: ResearchRun, task: ResearchTask, save) -> str:
                 # The spend is polled every few seconds, and a researcher can cross a limit and
                 # finish between two polls: its answer was accepted without a look at what it cost.
                 await within_limits()
-                if task.held_answer is not None:
-                    return task.held_answer
                 reply = await agents.answer(cid) or ""
                 if not await mend_manifest(reply):
                     return reply

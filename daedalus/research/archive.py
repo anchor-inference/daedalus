@@ -162,7 +162,12 @@ def archive(root: Path, run: ResearchRun) -> None:
                 except FileNotFoundError:
                     pass
         os.fsync(fd)
-    share_identical_files(root / "research" / run.id)
+    # While researchers collect, every checkpoint archives, and the streamed claim checks save after
+    # each source: sharing then walked the whole run folder again and again and hard-linked files in
+    # the sources/ of researchers that may still be writing them. The first archive after collection
+    # (or of a run that stopped mid-way) shares what they left.
+    if run.status != "running" or run.stage not in ("planning", "collecting"):
+        share_identical_files(root / "research" / run.id)
 
 
 def share_identical_files(folder: Path) -> int:

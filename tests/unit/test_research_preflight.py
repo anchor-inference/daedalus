@@ -203,3 +203,54 @@ async def test_a_restart_during_the_follow_up_keeps_the_first_answer(tmp_path, q
     assert await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5) == "Report"
     app.manager.submit.assert_not_awaited()
     app.extensions["subagents"].answer.assert_not_awaited()
+
+
+@pytest.mark.parametrize("ending", ["failed", "interrupted", "silent"])
+async def test_a_follow_up_that_ends_badly_keeps_the_first_answer(tmp_path, quick, ending):
+    # A failed or interrupted follow-up turn used to raise "Researcher stopped", which retried the
+    # question as a fresh attempt and discarded the finished answer.
+    run = research_run()
+    folder = simulated(tmp_path)
+    (folder / "scripts" / "extract_text.py").write_text("print('text')\n")
+    app, task = researcher(tmp_path, run, attempt=0, answers=["Report", ""])
+    idle = app.manager.get_state.return_value
+
+    async def submit(*_, client_message_id, **__):
+        if client_message_id.endswith(":manifest"):
+            if ending == "failed":
+                idle.last_error_kind = "provider"
+            elif ending == "interrupted":
+                app.manager.runs.get.return_value = SimpleNamespace(status="cancelled")
+
+    app.manager.submit.side_effect = submit
+    assert await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5) == "Report"
+    assert task.held_answer == "Report" and task.attempt == 1
+
+
+@pytest.mark.parametrize("ending", ["failed", "interrupted"])
+async def test_a_restart_after_a_failed_follow_up_keeps_the_first_answer(tmp_path, quick, ending):
+    run = research_run()
+    folder = simulated(tmp_path)
+    (folder / "scripts" / "extract_text.py").write_text("print('text')\n")
+    app, task = researcher(tmp_path, run, attempt=1, answers=[])
+    task.held_answer = "Report"
+    if ending == "failed":
+        app.manager.get_state.return_value.last_error_kind = "provider"
+    else:
+        app.manager.runs.get.return_value = SimpleNamespace(status="cancelled")
+    assert await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5) == "Report"
+    app.manager.submit.assert_not_awaited()
+    assert task.attempt == 1 and task.held_answer == "Report"
+
+
+async def test_a_follow_up_that_cannot_be_submitted_keeps_the_answer(tmp_path, quick):
+    run = research_run()
+    folder = simulated(tmp_path)
+    (folder / "scripts" / "extract_text.py").write_text("print('text')\n")
+    app, task = researcher(tmp_path, run, attempt=1, answers=["Report"])
+
+    async def submit(*_, client_message_id, **__):
+        raise RuntimeError("busy")
+
+    app.manager.submit.side_effect = submit
+    assert await asyncio.wait_for(investigate(app, run, task, AsyncMock()), 5) == "Report"
