@@ -268,6 +268,23 @@ class Rejection(BaseModel):
     section: str = ""
 
 
+class Paragraph(BaseModel):
+    """One paragraph of a report part, with its own audit decision.
+
+    A whole part was once refused for one disputed sentence: a run of eighteen sections kept two,
+    though the audits called most of the rest accurate. Each paragraph is now judged alone, an
+    accepted one is kept verbatim, a disputed one goes back to its writer with its issues, and
+    one still disputed when the attempts are spent is left out and named under the report's
+    limitations."""
+    text: str
+    status: Literal["pending", "accepted", "disputed", "dropped"] = "pending"
+    issues: list[AuditIssue] = []
+    # A few words naming what the paragraph asserts, from the audit, so a paragraph left out can
+    # be named without printing the unsupported text in the report.
+    topic: str = ""
+    audits: int = 0
+
+
 class ReportSection(BaseModel):
     """One part of the report, written, checked and accepted on its own.
 
@@ -292,6 +309,15 @@ class ReportSection(BaseModel):
     """Audit decisions spent on this section in the current pass; a format repair spends none."""
     repairs: int = 0
     rejections: list[Rejection] = []
+    paragraphs: list[Paragraph] = []
+    """The checked draft split into paragraphs, each with its own audit decision. Saved after
+    every step, so a restart in the middle of a salvage repeats no paragraph's decision."""
+    notes: list[AuditIssue] = []
+    """What the audit said of the part as a whole, such as a material finding it leaves out. No
+    single paragraph carries it, so it refuses nothing and is reported under the limitations."""
+
+    def dropped(self) -> list[Paragraph]:
+        return [p for p in self.paragraphs if p.status == "dropped"]
 
 
 class AggregateCheck(BaseModel):
@@ -526,7 +552,12 @@ class ResearchRun(BaseModel):
         return [item for s in self.written() for item in s.rejections]
 
     def refused_draft(self) -> str:
-        """The last drafts of the parts not accepted, refused or cut off before their audit, each
-        under its title. None of it passed the audit, so it must never stand in for the report or
+        """The last drafts of the parts not accepted, refused or cut off before their audit, and the
+        paragraphs an accepted part left out, each under its title. None of it passed the audit, so it must never stand in for the report or
         make a run complete."""
-        return "\n\n".join(f"{s.title}\n\n{s.draft}" for s in self.written() if s.status != "accepted" and s.draft)
+        parts = [f"{s.title}\n\n{s.draft}" for s in self.written() if s.status != "accepted" and s.draft]
+        # The paragraphs an accepted part left out are unaudited text too, and the operator reads
+        # them beside the objections that removed them.
+        parts += [f"{s.title} (left out)\n\n" + "\n\n".join(p.text for p in s.dropped())
+                  for s in self.written() if s.status == "accepted" and s.dropped()]
+        return "\n\n".join(parts)
