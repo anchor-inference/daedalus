@@ -16,6 +16,7 @@ export type Run = {
   accounting?: number; finishing?: boolean; unverified_links?: string[]; rejected_follow_ups?: Record<string, number>;
   tasks: { question: string; status: string; returned: boolean }[];
   archive_failed?: boolean; source_count: number; ticking?: boolean; checks?: { done: number; total: number }; writing?: { done: number; total: number };
+  experiments?: { done: number; total: number };
 };
 
 const word = (key: string) => t(`research.${key}`);
@@ -108,7 +109,9 @@ function Progress({ run, done }: { run: Run; done: number }) {
   const returned = run.tasks.filter(q => q.returned || q.status === "done").length;
   const active = run.tasks.filter(q => q.status === "running");
   const processing = active.filter(q => q.returned).length;
-  const checking = run.stage === "verifying" && run.checks;
+  // The host's own rerun of the researchers' experiments, between verification and writing.
+  const checking = run.stage === "verifying" ? run.checks && { ...run.checks, name: "checked" }
+    : run.stage === "checking" ? run.experiments && { ...run.experiments, name: "experiments" } : undefined;
   const writing = run.stage === "writing" && run.writing;
   const track = (name: string, value: number, total: number, active: boolean) =>
     <div className="research-track" data-active={active} role="progressbar" aria-label={word(name)}
@@ -131,8 +134,8 @@ function Progress({ run, done }: { run: Run; done: number }) {
       {row("processed", done, processing)}
     </> : run.tasks.length > 0 && track("questions", done, run.tasks.length, false)}
     {checking && checking.total > 0 ? <>
-      <div className="research-checks">{word("checked")} <b>{checking.done}/{checking.total}</b></div>
-      {track("checked", checking.done, checking.total, live)}
+      <div className="research-checks">{word(checking.name)} <b>{checking.done}/{checking.total}</b></div>
+      {track(checking.name, checking.done, checking.total, live)}
     </> : writing && writing.total > 0 ? <>
       <div className="research-checks">{word("sectionsWritten")} <b>{writing.done}/{writing.total}</b></div>
       {track("sectionsWritten", writing.done, writing.total, live)}

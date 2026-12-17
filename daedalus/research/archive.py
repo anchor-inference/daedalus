@@ -51,9 +51,12 @@ def documents(run: ResearchRun) -> dict[str, str]:
         lines.extend(["Open questions", *run.gaps, ""])
     snapshot = run.model_dump(mode="json", include={
         "topic", "stage", "status", "reason", "tasks", "sources", "evidence", "findings", "gaps", "sections", "summary",
+        "experiment_checks",
     })
     files = {"findings.txt": "\n".join(lines), "sources.txt": "\n".join(sources),
              "research.json": json.dumps(snapshot, ensure_ascii=False, indent=2)}
+    if run.experiment_checks:
+        files["experiments.txt"] = experiments_text(run)
     if draft := run.refused_draft():
         # Kept so the writing is not lost, and headed so nobody mistakes it for a checked answer.
         reasons = [f"- {x.section or 'Report'}, {x.by}: {x.revision}" + "".join(f"\n  {i.kind}: {i.detail or i.quote}" for i in x.issues)
@@ -61,6 +64,31 @@ def documents(run: ResearchRun) -> dict[str, str]:
         files["draft.txt"] = "\n".join(["UNAUDITED DRAFT. The audit did not accept these sections; do not cite them as verified.",
                                          "Why they were refused:", *reasons, "", draft])
     return files
+
+
+def experiments_text(run: ResearchRun) -> str:
+    """The independent checks of the researchers' experiments, one block per experiment."""
+    lines = ["Independent experiment checks",
+             "A rerun shows the result repeats under the recorded conditions, not that the model fits reality.", ""]
+    for c in run.experiment_checks:
+        lines.append(f"[{c.id}] {c.task} {c.name or c.script or 'undeclared files'}: {c.verdict or 'pending'}"
+                     f" (reproduction {c.reproduction or '-'}, methodology {c.methodology or '-'})")
+        if c.reason:
+            lines.append(f"  {c.reason}")
+        if c.environment:
+            lines.append(f"  environment: {c.environment}; {c.seconds:.1f} s")
+        for a in c.aggregates:
+            values = ", ".join(f"{label} {value:g}" for label, value in
+                               (("reported", a.reported), ("raw", a.original), ("rerun", a.rerun)) if value is not None)
+            state = "agrees" if a.agrees else "differs" if a.agrees is False else "not compared"
+            lines.append(f"  {a.name}: {values or 'no value'}; {state}" + (f" ({a.note})" if a.note else ""))
+        lines += [f"  discrepancy: {d}" for d in c.discrepancies]
+        lines += [f"  method: {i}" for i in c.issues]
+        lines += [f"  not supported: {u}" for u in c.unsupported]
+        lines += [f"  perturbed {p.get('args')}: {p.get('failure') or p.get('aggregates')}" for p in c.perturbations]
+        lines += [f"  not checked: {f}" for f in c.files]
+        lines.append("")
+    return "\n".join(lines)
 
 
 REPORT = "report.md"

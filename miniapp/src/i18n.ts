@@ -6067,6 +6067,8 @@ export const DICT: Record<string, Record<Lang, string>> = {
   "research.reviewing": { en: "Checking coverage", ru: "Проверка полноты" },
   "research.verifying": { en: "Verifying citations", ru: "Проверка цитат" },
   "research.writing": { en: "Preparing the answer", ru: "Подготовка ответа" },
+  "research.checking": { en: "Checking experiments", ru: "Проверка экспериментов" },
+  "research.experiments": { en: "Experiments checked", ru: "Проверено экспериментов" },
   "research.finished": { en: "Finished", ru: "Работа завершена" },
   "research.sources": { en: "Sources", ru: "Источники" },
   "research.exhausted": { en: "No more leads", ru: "Направления исчерпаны" },

@@ -13,6 +13,7 @@ from daedalus.host.task_effort import settings_effort
 from daedalus.security.untrusted import fenced
 
 from .archive import directory
+from .experiments import CONTRACT
 from .models import ResearchRun, ResearchTask, Spend, Stop
 from .sources import canonical
 
@@ -31,7 +32,8 @@ reply. Use sources/ for originals, notes/ for extracts and provenance, scripts/ 
 data/ for intermediate data and output/ for deliverables. Finish all jobs before replying. Give concise findings, relevant relative file paths and primary
 source URLs (one https URL per line, no bullets). For a paper, prefer its full text (the PDF or an
 open-access copy) to an abstract or landing page, and give that URL: a claim the host can check only
-against an abstract is reported as resting on the abstract. The host will independently verify the sources."""
+against an abstract is reported as resting on the abstract. The host will independently verify the sources.
+""" + CONTRACT
 
 
 LAYOUT = {
@@ -50,6 +52,7 @@ def prepare(root: Path, rid: str, qid: str):
             pass
     guide = f"# {qid}\n\n" + "\n".join(f"- `{key}/` — {value}" for key, value in LAYOUT.items())
     guide += "\n\nAppend each public source URL to `sources.txt` as you consult it, one per line.\n"
+    guide += "Declare every experiment you run in `output/experiments.json`; the host reruns and checks it.\n"
     with directory(root, *parts) as fd:
         for name, contents in (("README.md", guide), ("sources.txt", "")):
             try:

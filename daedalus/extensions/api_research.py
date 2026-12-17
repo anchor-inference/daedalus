@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from daedalus.config import TaskEffort
 from daedalus.extensions import api_research_files
 from daedalus.research.engine import unpriced_models
+from daedalus.research.experiments import counts as experiment_counts
 from daedalus.research.models import ACCOUNTING, PRESETS, TOPIC_LIMIT, ResearchRun
 from daedalus.research.service import UNDELIVERED, Research, allowed, reset_workers
 from daedalus.research.sources import public_text
@@ -139,6 +140,8 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                 if latest.stage == "writing" and latest.sections:
                     # Sections settle one by one over many minutes; a bare "writing" looked stuck.
                     progress["writing"] = dict(done=sum(s.status != "pending" for s in latest.sections), total=len(latest.sections))
+                if latest.experiment_checks:
+                    progress["experiments"] = experiment_counts(latest)
                 pending, _ = latest.source_index()
                 progress["source_count"] = len(latest.sources) + len(pending)
                 if not latest.delivered and latest.stage == "finished":

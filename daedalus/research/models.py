@@ -260,6 +260,53 @@ class ReportSection(BaseModel):
     rejections: list[Rejection] = []
 
 
+class AggregateCheck(BaseModel):
+    """One reported figure of an experiment against what the host computed itself."""
+    name: str
+    reported: float | None = None
+    # From the researcher's raw outputs, then from the rerun's. None where it could not be computed.
+    original: float | None = None
+    rerun: float | None = None
+    agrees: bool | None = None
+    note: str = ""
+
+
+Verdict = Literal["", "reproduced", "qualified", "failed", "inconclusive", "not_checked"]
+
+
+class ExperimentCheck(BaseModel):
+    """The independent check of one experiment a researcher declared, or of the files it did not.
+
+    ``reproduction`` and ``methodology`` are kept apart on purpose: a simulation can be repeated
+    to the last digit and still rest on a test that does not suit its data, and the external
+    review that asked for this found exactly that. ``verdict`` is the one word for both, and
+    an empty verdict is a check the stage has not finished yet."""
+    id: str
+    # "<task>:<index in its manifest>" or "<task>:undeclared": what a resume matches on.
+    key: str
+    task: str
+    name: str = ""
+    script: str = ""
+    # Of the declaration and every file it names; a changed file invalidates the verdict.
+    digest: str = ""
+    verdict: Verdict = ""
+    reproduction: Literal["", "reproduced", "partial", "failed", "inconclusive", "not_run"] = ""
+    methodology: Literal["", "sound", "concerns", "invalid", "unassessed"] = ""
+    reason: str = ""
+    aggregates: list[AggregateCheck] = []
+    discrepancies: list[str] = []
+    issues: list[str] = []
+    conclusions: list[str] = []
+    # Conclusions the checker found the experiment cannot carry.
+    unsupported: list[str] = []
+    perturbations: list[dict] = []
+    # Scripts and result files nobody declared, listed so they are not mistaken for checked work.
+    files: list[str] = []
+    environment: str = ""
+    # Compute time of the reruns, apart from the model's spend.
+    seconds: float = 0.0
+
+
 class ResearchRun(BaseModel):
     answer: str = ""
     archive_failed: bool = False
@@ -330,6 +377,7 @@ class ResearchRun(BaseModel):
     # Links in the leader's answer that no verified claim cites. The answer itself is
     # left as written; the list lets the reader tell checked support from leads.
     unverified_links: list[str] = []
+    experiment_checks: list[ExperimentCheck] = []
 
     @property
     def plan_size(self) -> int:
@@ -363,7 +411,7 @@ class ResearchRun(BaseModel):
         if role == "repair":
             # Mending citations and markup is mechanical; the extraction model is cheap and enough.
             return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
-        if role in ("critic", "verifier", "audit"):
+        if role in ("critic", "verifier", "audit", "checker"):
             return self.reviewer_preset or self.preset, self.reviewer_effort
         return self.preset, self.leader_effort
 

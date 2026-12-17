@@ -25,6 +25,7 @@ from daedalus.research.models import (
     AuditIssue,
     Claim,
     Evidence,
+    ExperimentCheck,
     Finding,
     Limits,
     Rejection,
@@ -3179,3 +3180,57 @@ async def test_a_section_whose_attempts_a_crash_spent_gets_its_fresh_pass(resear
     again = Writer()
     await write_report(service, run, again)
     assert again.count("writer", "Question 2?") == 1 and second.status == "accepted"
+
+
+async def test_a_section_writer_hears_its_own_experiments_and_the_report_states_them(research, monkeypatch):
+    _, service, _ = research
+    run = sectioned_run(2)
+    run.experiment_checks = [
+        ExperimentCheck(id="X1", key="Q1:1", task="Q1", name="ecosystem", verdict="failed", reproduction="failed",
+                        methodology="sound", reason="the rerun does not repeat the reported mean",
+                        discrepancies=["mean_A: reported 12, rerun 7"]),
+        ExperimentCheck(id="X2", key="Q2:1", task="Q2", name="benchmark", verdict="inconclusive",
+                        reproduction="not_run", methodology="unassessed", reason="the sandbox is unavailable"),
+    ]
+
+    async def kept(engine):
+        # The checks above stand for ones settled earlier; the stage must not rediscover them.
+        return None
+    monkeypatch.setattr(research_engine, "check_all", kept)
+    writer = Writer()
+    seen = {}
+    inner = writer.__call__
+
+    async def call(data, preset, **kwargs):
+        if kwargs["purpose"] == "research.writer":
+            payload = Writer.payload(data)
+            seen[payload["section"]] = payload.get("experiments")
+        return await inner(data, preset, **kwargs)
+
+    await write_report(service, run, call)
+    # Each section is told only its own question's verdict.
+    assert [c["id"] for c in seen["Question 1?"]["checks"]] == ["X1"]
+    assert [c["id"] for c in seen["Question 2?"]["checks"]] == ["X2"]
+    assert seen["Question 1?"]["checks"][0]["verdict"] == "failed"
+    # The host writes the experiments section itself, saying a failure and an open check plainly.
+    report = run.synthesis
+    assert report.index("## Experiments") < report.index("## References")
+    assert "**ecosystem** (Question 1?): failed: the host's check contradicts what was reported." in report
+    assert "mean_A: reported 12, rerun 7" in report
+    assert "**benchmark** (Question 2?): inconclusive: the host could not settle it." in report
+
+
+async def test_a_section_without_experiments_is_written_as_before(research):
+    _, service, _ = research
+    run = sectioned_run(1)
+    writer = Writer()
+    seen = []
+    inner = writer.__call__
+
+    async def call(data, preset, **kwargs):
+        if kwargs["purpose"] == "research.writer":
+            seen.append(Writer.payload(data))
+        return await inner(data, preset, **kwargs)
+
+    await write_report(service, run, call)
+    assert "experiments" not in seen[0] and "## Experiments" not in run.synthesis
