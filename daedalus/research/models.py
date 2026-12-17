@@ -1,7 +1,7 @@
 """Durable research state. Document bodies live separately so a checkpoint never copies the corpus."""
 
 import hashlib
-from typing import Literal
+from typing import Literal, get_args
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
@@ -211,6 +211,40 @@ class Claim(BaseModel):
     refusal: str = ""
 
 
+ThesisVerdict = Literal["corroborated", "single_source", "contested", "contradicted", "unassessed"]
+THESIS_VERDICTS: tuple[str, ...] = get_args(ThesisVerdict)
+
+
+class Thesis(BaseModel):
+    """One proposition several atomic claims may assert, across questions and sources.
+
+    A claim stays one source's assertion; a thesis is what the report states. Every claim backed
+    by a single quote left the writer unable to say that three studies agree or that one does not,
+    so a thesis gathers the claims that assert the same thing and those whose evidence says the
+    opposite. ``sources`` and ``opposing_sources`` count independent works, not pages or claims:
+    the host computes them, never the model. ``unassessed`` marks a thesis the grouping never
+    looked at, after its call failed, so the writer neither claims agreement nor a lone source."""
+    id: str
+    text: str
+    tasks: list[str] = []
+    supporting: list[str] = []
+    contradicting: list[str] = []
+    qualifications: list[str] = []
+    sources: int = 0
+    opposing_sources: int = 0
+    verdict: ThesisVerdict = "unassessed"
+
+
+class ThesisBatch(BaseModel):
+    """One grouping call's claims and its validated answer. ``digest`` covers all the call saw, so
+    a resume asks again only for a batch whose claims changed, and a batch whose call failed stays
+    unsettled for the next pass while this one writes from one thesis per claim."""
+    digest: str
+    claims: list[str]
+    theses: list[Thesis] = []
+    settled: bool = False
+
+
 class Finding(BaseModel):
     task: str
     summary: str
@@ -378,6 +412,10 @@ class ResearchRun(BaseModel):
     # left as written; the list lets the reader tell checked support from leads.
     unverified_links: list[str] = []
     experiment_checks: list[ExperimentCheck] = []
+    # The claims grouped into theses before the report is written, and the grouping calls that
+    # produced them, kept so a resume repeats only the calls whose claims changed.
+    theses: list[Thesis] = []
+    thesis_batches: list[ThesisBatch] = []
 
     @property
     def plan_size(self) -> int:
@@ -411,7 +449,7 @@ class ResearchRun(BaseModel):
         if role == "repair":
             # Mending citations and markup is mechanical; the extraction model is cheap and enough.
             return self.worker_preset or self.preset, self.extract_effort or self.worker_effort
-        if role in ("critic", "verifier", "audit", "checker"):
+        if role in ("critic", "verifier", "audit", "checker", "corroboration"):
             return self.reviewer_preset or self.preset, self.reviewer_effort
         return self.preset, self.leader_effort
 

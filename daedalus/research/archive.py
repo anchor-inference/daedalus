@@ -11,6 +11,7 @@ from pathlib import Path
 
 from daedalus.host.filesystem import open_file
 
+from . import theses
 from .models import ResearchRun
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ def documents(run: ResearchRun) -> dict[str, str]:
              "research.json": json.dumps(snapshot, ensure_ascii=False, indent=2)}
     if run.experiment_checks:
         files["experiments.txt"] = experiments_text(run)
+    if run.theses:
+        files["theses.txt"] = theses.text(run)
     if draft := run.refused_draft():
         # Kept so the writing is not lost, and headed so nobody mistakes it for a checked answer.
         reasons = [f"- {x.section or 'Report'}, {x.by}: {x.revision}" + "".join(f"\n  {i.kind}: {i.detail or i.quote}" for i in x.issues)

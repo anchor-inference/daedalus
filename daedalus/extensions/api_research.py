@@ -15,6 +15,7 @@ from daedalus.research.experiments import counts as experiment_counts
 from daedalus.research.models import ACCOUNTING, PRESETS, TOPIC_LIMIT, ResearchRun
 from daedalus.research.service import UNDELIVERED, Research, allowed, reset_workers
 from daedalus.research.sources import public_text
+from daedalus.research.theses import counts as thesis_counts
 
 
 class Command(BaseModel):
@@ -142,6 +143,10 @@ def register(api: FastAPI, app: Any, auth: Any, service: Research):
                     progress["writing"] = dict(done=sum(s.status != "pending" for s in latest.sections), total=len(latest.sections))
                 if latest.experiment_checks:
                     progress["experiments"] = experiment_counts(latest)
+                if latest.theses:
+                    # How far the report's claims agree: theses backed by several independent works,
+                    # by one, or disputed.
+                    progress["theses"] = thesis_counts(latest)
                 pending, _ = latest.source_index()
                 progress["source_count"] = len(latest.sources) + len(pending)
                 if not latest.delivered and latest.stage == "finished":

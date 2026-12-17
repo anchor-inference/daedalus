@@ -96,6 +96,9 @@ class Corpus:
                                           for cid in re.findall(r'"(C\d+)"', data)]})
         if role == "audit":
             return '{"accepted": true}'
+        if role == "corroboration":
+            ids = list(dict.fromkeys(re.findall(r'"(C\d+)": \{', data)))
+            return json.dumps({"theses": [{"text": "The change was twelve percent.", "support": ids, "against": []}]})
         if role == "repair":
             # Drops the citations the section may not use, as the repair instruction asks.
             payload = json.loads(data[data.index("{"):data.rindex("}") + 1])
@@ -153,6 +156,8 @@ async def finished(service):
 
 async def test_researchers_run_ahead_of_processing_and_resume_without_repeating(research, monkeypatch):
     client, service, corpus = research
+    # Room for the critic's follow-up after the claims are grouped into theses and written.
+    monkeypatch.setitem(PRESETS, "standard", Limits(seconds=1200))
     corpus.hold.clear()
     returned = []
 
@@ -1778,6 +1783,8 @@ async def test_cancelled_call_releases_its_reservation(research, monkeypatch):
 
 async def test_run_used_includes_researcher_usage(research, monkeypatch):
     client, service, corpus = research
+    # Room for the critic's follow-up after the claims are grouped into theses and written.
+    monkeypatch.setitem(PRESETS, "standard", Limits(seconds=1200))
     db = service.app.db
     await ledger(db, "child-1", 5000, 200, cache_read=4500, usd=0.5)
     await ledger(db, "child-1", 3000, 100, cache_read=2000)
@@ -2334,7 +2341,8 @@ async def test_a_search_outage_is_not_an_empty_answer(research, monkeypatch):
         return await original(query)
 
     monkeypatch.setattr(corpus, "search", search)
-    monkeypatch.setitem(PRESETS, "standard", Limits(parallel=1, verifiers=1))
+    # Room for the critic's follow-up after the claims are grouped into theses and written.
+    monkeypatch.setitem(PRESETS, "standard", Limits(seconds=1200, parallel=1, verifiers=1))
     await command(client, "start", question="Size?")
     run = await finished(service)
     # The first task's search failed every attempt: it was not cached, not marked done with
@@ -2430,7 +2438,8 @@ async def test_a_task_whose_pages_all_failed_for_now_is_not_finished_empty(resea
         return await original(url)
 
     monkeypatch.setattr(corpus, "fetch", fetch)
-    monkeypatch.setitem(PRESETS, "standard", Limits(parallel=1, verifiers=1))
+    # Room for the critic's follow-up after the claims are grouped into theses and written.
+    monkeypatch.setitem(PRESETS, "standard", Limits(seconds=1200, parallel=1, verifiers=1))
     await command(client, "start", question="Size?")
     run = await finished(service)
     assert run.status == "completed", run.reason
