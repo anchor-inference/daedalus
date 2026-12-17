@@ -1,12 +1,18 @@
 """Bound CPU, memory and output independently of what a remote PDF declares."""
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
 import sys
 import tempfile
 from pathlib import Path
+
+from daedalus.processes import shell_exited
+
+PARSE_SECONDS = 25
+"""How long one document may take to read. A slower one is killed and counts as unreadable."""
 
 
 async def pages(data: bytes) -> dict:
@@ -22,7 +28,7 @@ async def pages(data: bytes) -> dict:
             start_new_session=True,
         )
         try:
-            async with asyncio.timeout(25):
+            async with asyncio.timeout(PARSE_SECONDS):
                 output, _ = await proc.communicate()
         finally:
             if proc.returncode is None:
@@ -30,7 +36,14 @@ async def pages(data: bytes) -> dict:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                await proc.wait()
+                # Not a bare ``proc.wait()``: it resolves only once stdout is closed too, and a reader
+                # killed mid-output leaves the pipe paused with its rest unread, so nothing ever saw
+                # the end. A ten-megabyte handbook held a research run's verification that way for
+                # good. The rest is read so the pipe closes, within a bound in case it never does.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(5):
+                        await proc.stdout.read()
+                await shell_exited(proc)
         if proc.returncode:
             raise ValueError("unreadable PDF")
         return json.loads(output)

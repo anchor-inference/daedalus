@@ -34,6 +34,7 @@ from statistics import fmean, median, pstdev, pvariance, stdev, variance
 from typing import Any
 
 from daedalus.host.filesystem import open_file
+from daedalus.processes import shell_exited
 from daedalus.tools import shell
 
 from .archive import directory
@@ -588,7 +589,9 @@ async def execute(argv: list[str], cwd: Path, seconds: float) -> Outcome:
     except TimeoutError:
         outcome.timed_out = True
         kill()
-        await process.wait()
+        # A script that left its process group still holds the pipes, and ``process.wait()`` waits
+        # for them as well as for the process.
+        await shell_exited(process)
         readers.cancel()
     except asyncio.CancelledError:
         kill()
