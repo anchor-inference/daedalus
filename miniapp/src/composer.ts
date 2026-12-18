@@ -266,6 +266,8 @@ export type Approval = {
   /** The agent's ask to work in the operator's Chrome: the name of that Chrome and the agent's reason.
    *  The operator's yes switches the conversation, so the card says that rather than "allow once". */
   chrome?: { name: string; reason: string };
+  /** The change the call would make, as a patch. */
+  diff?: string;
   /** A call the auto-review blocked, held for the operator's "Allow anyway": the reviewer's reason.
    *  Its Allow overrides a check rather than answering a question, so the card says so. */
   blocked?: string;
@@ -337,7 +339,7 @@ export function requestApproval(r: WaitingRequest, sessionId: string): Approval 
   const helper = r.asker.session_id !== sessionId;
   const base = { key: r.key, callId: `request:${r.id}`, tool: r.tool, ...(r.owner.session_id !== sessionId ? { owner: r.owner.session_id } : {}), ...(helper ? { asker: r.asker } : {}) };
   if (r.chrome) return { ...base, detail: r.chrome.reason, chrome: { name: r.chrome.name, reason: r.chrome.reason } };
-  return { ...base, detail: r.text.split("\n")[0].slice(0, 160), ...(r.blocked ? { blocked: r.blocked } : {}) };
+  return { ...base, detail: r.text.split("\n")[0].slice(0, 160), ...(r.blocked ? { blocked: r.blocked } : {}), ...(r.diff ? { diff: r.diff } : {}) };
 }
 
 /** The call id the host's listing of an answered request has: a refusal answered from the transcript's

@@ -166,6 +166,7 @@ class FakeApp:
         self.config = RuntimeConfig()
         self.manager = FakeManager()
         self.front: Any = None
+        self.extensions: dict[str, Any] = {}
         self.saved: list[RuntimeConfig] = []
 
     async def save_config(self, config: RuntimeConfig) -> None:

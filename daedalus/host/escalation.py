@@ -189,6 +189,8 @@ def _request(owner: Mapping[str, Any], asker: Mapping[str, Any], key: str, entry
         out["blocked"] = str(blocked.get("reason") or "")
     if "chrome" in card and isinstance(card["chrome"], Mapping):
         out["chrome"] = {"name": str(card["chrome"].get("name") or "Chrome"), "reason": str(card["chrome"].get("reason") or "")}
+    if entry.get("diff"):
+        out["diff"] = str(entry["diff"])  # what an edit asked for in the operator's terminal would change
     if similar is not None and agent_free(owner):
         out["similar"] = str(similar.get("label") or "")
     if entry.get("server") and agent_free(owner):

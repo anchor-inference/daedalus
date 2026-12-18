@@ -31,7 +31,7 @@ import { listOf, peek, useOffline, useQuery } from "./store";
 import { t, useLang } from "./i18n";
 import { startPresence } from "./presence";
 import { insideTerminal } from "./terminal/keys";
-import { startEvents } from "./events";
+import { startEvents, useEvent } from "./events";
 import { useSummary } from "./notifications";
 import { NotificationToasts } from "./toasts";
 import { PairingHost } from "./remote";
@@ -241,8 +241,10 @@ export function App() {
   }, [mode]);
   // Inside Telegram every request carries initData; outside, the browser needs a token or the session cookie.
   const [authed, setAuthed] = useState<boolean | null>(() => (telegram()?.initData ? true : null));
-  // Nothing in the app works without a model, so the app asks for one before it shows anything else.
+  // Nothing the host runs works without a model, so the app asks for one before it shows anything else.
+  // A session mirrored from a terminal runs on that machine's own, so the first of them opens the app.
   const [onboarding, setOnboarding] = useState<OnboardingState | null>(null);
+  useEvent(["session.mirror"], () => setOnboarding((state) => (state && !state.mirrored ? { ...state, mirrored: true } : state)));
   // What this window shows goes to the host from the moment it may ask anything at all.
   useEffect(() => (authed ? startPresence() : undefined), [authed]);
   // The host's events drive the badge and the lists from here on; the polls below are the net under it.
@@ -611,7 +613,7 @@ export function App() {
     );
   }
   if (onboarding === null) return <div className="app"><div className="empty">{t("common.loading")}</div></div>;
-  if (!onboarding.has_model) {
+  if (!onboarding.has_model && !onboarding.mirrored) {
     // Outside the shell, like the login page: the wide shell is a grid whose first column belongs
     // to the sidebar, and a screen drawn in it without one sits beside the sidebar's width of nothing.
     return (
@@ -619,6 +621,7 @@ export function App() {
         <Suspense fallback={<div className="gate"><div className="empty">{t("common.loading")}</div></div>}>
           <OnboardingScreen toast={showToast} onDone={() => setOnboarding({ ...onboarding, has_model: true })} />
         </Suspense>
+        <PairingHost />
         <ToastHost />
         <ConfirmHost />
       </>

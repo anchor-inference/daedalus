@@ -38,6 +38,7 @@ class NativeManager:
         self._states = {"session": SimpleNamespace(run_id="run", running=True, engine=Engine())}
         # No chat here runs through a vendor's client; stop_run asks before it stops the core's engine.
         self.native = SimpleNamespace(active=lambda session_id: None)
+        self.mirrors = None
 
     def live_state(self, session_id: str) -> Any:
         return self._states.get(session_id)

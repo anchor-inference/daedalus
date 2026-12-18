@@ -115,6 +115,7 @@ from daedalus.extensions import (
     api_mcp,
     api_meetings,
     api_memory,
+    api_mirror,
     api_native,
     api_notes,
     api_pages,
@@ -2423,6 +2424,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         terminals = app.extensions.get("terminals")
         running_terminals = await terminals.running_by_session([row["id"] for row in rows]) if terminals is not None else {}  # type: ignore[attr-defined]
         remotes = await api_remote.remote_views(app, [row["id"] for row in rows])
+        mirrors = app.extensions.get("mirrors")
         for row in rows:
             # The device and folder of a remote conversation, for the subtitle on its row; the list
             # says only whether a turn waits for the device, the session itself says on what.
@@ -2451,6 +2453,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 row["model"] = f"{overrides['provider']}/{overrides['model_name']}"
             else:
                 row["model"] = default_label
+            if mirrors is not None:
+                row.update(mirrors.row(row["id"]))
         active = manager.active_sessions()
         counts = await manager.projects.summary(active)
         empty = {"total": 0, "active": 0, "loops": 0, "last_message_at": ""}
@@ -2817,8 +2821,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         leader = await manager.get_state(str(state.metadata["subagent_of"])) if state.metadata.get("subagent_of") else None
         subagents = await app.extensions["subagents"].views(session_id, describe=subagent_settings) if "subagents" in app.extensions else []
         head = _session_head(state)
+        mirrors = app.extensions.get("mirrors")
         return {
-            "context": context,
+            "context": mirrors.context(session_id, context) if mirrors is not None else context,
             "id": session_id,
             "title": state.session.title,
             "status": status,
@@ -2919,10 +2924,12 @@ def build_app(app: Application, api_token: str) -> FastAPI:
             "messages": messages,
             "first_seq": first_seq,
             "has_older": bool(first_seq and oldest and first_seq > oldest),
-            "usage": dict(usage) if usage else {},
+            "usage": mirrors.usage(session_id, dict(usage or {})) if mirrors is not None else dict(usage or {}),
             # How fast each run on this page generated, by run id, for the speed under its turn. The
             # runs of the page only, so a poll that reads one message asks about one run.
             "run_speeds": await run_speeds(app.db, session_id, (str(v["run_id"]) for v in messages if v.get("run_id"))),
+            # A conversation that runs in a terminal: its model, folder and plan are that terminal's.
+            **(mirrors.overlay(session_id) if mirrors is not None else {}),
         }
 
     @api.get("/api/sessions/{session_id}/subagents")
@@ -7481,6 +7488,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         default = app.config.default_preset()
         return {
             "has_model": app.config.has_model,
+            # A conversation that runs in a terminal brings its own model: an installation that has one of
+            # those has something to show without any of its own.
+            "mirrored": (mirrors := app.extensions.get("mirrors")) is not None and mirrors.any(),
             "presets": len(app.config.presets),
             "default_preset": default[0] if default else "",
             "providers": providers,
@@ -8030,6 +8040,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
 
     # The side panel's door goes last: it looks up the operator's handlers it forwards to.
     api_panel.register(api, app, new_body=NewSessionBody)
+    # Inside the doors below, which check who is asking before it decides where the request goes.
+    api_mirror.register(api, app, auth)
     api_remote.register(api, app, auth)
     # A live link's door: outermost, so a visitor's request is checked before any guard of the operator's.
     api_session_share.register(api, app, auth)

@@ -45,6 +45,8 @@ export type ProviderCard = {
 
 export type OnboardingState = {
   has_model: boolean;
+  /** Whether a session of a terminal is shown here, which needs no model of this installation's. */
+  mirrored?: boolean;
   presets: number;
   default_preset: string;
   providers: ProviderCard[];

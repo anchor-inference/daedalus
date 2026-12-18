@@ -93,6 +93,12 @@ class SessionUnreadResult(TypedDict):
     run_id: NotRequired[str]
 
 
+class SessionMirror(TypedDict):
+    """A session that runs in a terminal changed there: its link, its model or its plan. Read it again."""
+
+    online: bool
+
+
 class SessionControlling(TypedDict):
     """What the session controls right now changed (``chrome``, ``computer``, ``remote``; empty when
     nothing): the sidebar moves it into or out of the Browser, Computer and Remote tabs without waiting
@@ -931,6 +937,7 @@ REGISTRY: dict[str, EventSpec] = {
     "session.status": EventSpec(SessionStatus),
     "session.unread_result": EventSpec(SessionUnreadResult),
     "session.controlling": EventSpec(SessionControlling),
+    "session.mirror": EventSpec(SessionMirror, persist=False),
     "session.created": EventSpec(SessionCreated),
     "session.bypass": EventSpec(SessionBypass),
     "session.goal": EventSpec(SessionGoal),

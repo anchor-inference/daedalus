@@ -103,7 +103,7 @@ async def test_a_terminal_pairs_through_the_public_doors_and_the_operators_appro
     assert polled.headers["cache-control"] == "no-store"
     token = polled.json()["token"]
     me = await rig.client.get("/api/cli/me", headers=device(token))
-    assert me.status_code == 200 and me.json()["device"]["name"] == "Work laptop" and me.json()["server"]["contract"] == 1
+    assert me.status_code == 200 and me.json()["device"]["name"] == "Work laptop" and me.json()["server"]["contract"] == 2
     listed = (await rig.client.get("/api/cli/devices", headers=OPERATOR)).json()["devices"]
     assert [d["name"] for d in listed] == ["Work laptop"] and listed[0]["connected"] is False
     unknown = await rig.client.post("/api/cli/pair/poll", json={"device_code": "nope"})
@@ -142,6 +142,8 @@ MATRIX: list[tuple[str, str, bool]] = [
     ("POST", "/api/cli/sessions/s1/attach", True),
     ("PUT", "/api/cli/sessions/s1/guard", True),
     ("WS", "/api/cli/relay", True),
+    ("PUT", "/api/cli/mirrors/s1/files/f1", True),
+    ("GET", "/api/cli/mirrors/s1/files/f1", True),
     # The operator's alone.
     ("DELETE", "/api/sessions/s1", False),
     ("GET", "/api/sessions", False),
@@ -158,6 +160,9 @@ MATRIX: list[tuple[str, str, bool]] = [
     ("POST", "/api/auth/sessions/revoke", False),
     ("GET", "/api/memory", False),
     ("WS", "/api/terminals/t1/ws", False),
+    ("POST", "/api/mirrors/s1/messages", False),
+    ("POST", "/api/mirrors/s1/policy/grant", False),
+    ("GET", "/api/sessions/s1/mirror/models", False),
 ]
 
 
@@ -169,7 +174,7 @@ def test_the_matrix_says_what_a_device_token_reaches(method: str, path: str, ope
 def test_every_route_the_door_names_is_one_the_app_has() -> None:
     """A route in the door's list that the app does not have is a path a typo opened, or a route that
     was renamed and left the client behind. The relay is the one route of another part."""
-    source = "".join((REPO / "daedalus" / "extensions" / name).read_text(encoding="utf-8") for name in ("api.py", "api_remote.py", "api_btw.py"))
+    source = "".join((REPO / "daedalus" / "extensions" / name).read_text(encoding="utf-8") for name in ("api.py", "api_remote.py", "api_btw.py", "api_mirror.py"))
     declared = [re.sub(r"\{[a-z_]+\}", "s1", path) for path in re.findall(r'@api\.(?:get|post|put|patch|delete)\("([^"]+)"', source)]
     for method, pattern, _rule in ROUTES:
         if method != "WS":

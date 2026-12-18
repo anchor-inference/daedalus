@@ -61,6 +61,7 @@ import { turnFor, withOlder } from "../anchor";
 import { ChatSearch } from "../chatsearch";
 import { ComputerBanner, ComputerButton, ComputerSheet, useComputer } from "../computer";
 import { takeComputerSheet } from "../chatkind";
+import { FromTerminal, MirrorAway, MirrorHead, MirrorNoticeLine, MirrorTasks, mirrorOf, useAnsweredInTerminal } from "../mirror";
 import { RemoteHead, RemotePaused, remoteOf, remotePlace, useRemoteState } from "../remote";
 import { useMedia } from "../ui/index";
 import { SCROLL_KEYS, Windowed, keepOpened, openedLine, stillAtEnd, type OpenedLine, type WindowedHandle } from "../virtual";
@@ -250,7 +251,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   // A chat on a vendor's own client: its history lives in that client, so the actions that rewrite
   // history here are greyed out with the reason, and a goal or a schedule first shows the notice.
-  const native = nativeVendorOf(detail?.provider, detail?.effective_provider, detail?.model);
+  // The conversation runs in a terminal: the host keeps a copy and runs nothing in it, so what asks the
+  // host to work here (a goal, a fork, a schedule, its terminals, its settings) is not offered.
+  const mirror = mirrorOf(detail);
+  const native = mirror ? null : nativeVendorOf(detail?.provider, detail?.effective_provider, detail?.model);
   // A live link's visitor is not shown the chat's artifacts: they are the operator's, as its notes are.
   const artifactsKey = visit ? null : artifactListKey({ session: id });
   const artifactsAnswer = useQuery<{ artifacts: Artifact[] }>(artifactsKey, { pollMs: 30000, staleMs: 0 }).data;
@@ -340,7 +344,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     showSide("coach");
   };
   const [research, setResearch] = useState<{ session: string; run: string } | null>(null);
-  const canResearch = !(bare || embedded || visit || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of);
+  const canResearch = !(bare || embedded || visit || mirror || !detail || isPrivate(detail) || detail.subagent_of || detail.prompt_coach_of || detail.btw_of);
   const researchState = useResearch(canResearch ? id : "", research?.session === id ? research.run : undefined);
   const researchRun = researchState.run;
   const researchStatus = researchRun?.delivered ? "" : researchRun?.status;
@@ -399,8 +403,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   const chatChanges = useChatChanges(id && !visit && !bare && !embedded && hasChanges && panel.state.open.includes("changes") ? id : null, detail?.status);
   // The chat's own board is a tab of an ordinary chat and the main chat; an orchestrator's and a member's
   // Board tab is their project's. A guest's visit, a prompt coach's and a side question's chat have none.
-  const boardOffered = !visit && !bare && !embedded && panelContext !== "orchestrator" && panelContext !== "member";
-  const panelTabs = tabsNow.current = tabsFor(panelContext, { research: !!researchRun || panel.state.tab === "research", approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents", artifacts: !!sessionArtifacts?.length || panel.state.tab === "artifacts" });
+  const boardOffered = !visit && !mirror && !bare && !embedded && panelContext !== "orchestrator" && panelContext !== "member";
+  const panelTabs = tabsNow.current = tabsFor(panelContext, { mirror: !!mirror, research: !!researchRun || panel.state.tab === "research", approvals: (detail?.waiting?.length ?? 0) > 0 || panel.state.tab === "approvals", board: boardOffered, changes: hasChanges, browser: hasBrowser || panel.state.tab === "browser", preview: panel.state.stack.length > 0, subagents: (detail?.subagents?.length ?? 0) > 0 || panel.state.tab === "subagents", questions: sideWaiting > 0 || panel.state.tab === "questions", sources: sourcesOf !== null || panel.state.tab === "sources", agents: agentTalks.length > 0 || guestHeld.length > 0 || panel.state.tab === "agents", artifacts: !!sessionArtifacts?.length || panel.state.tab === "artifacts" });
   // A conversation with another agent that starts, a reply that comes, a message that waits for the operator:
   // the Agents tab opens on that change, once. A phone opens no sheet over the chat for it, as it opens none
   // for a subagent; the approval sits over the composer there and the tab is a tile.
@@ -977,6 +981,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     }
     refreshSoon("tail");
   }, [id, refreshSoon]);
+  useAnsweredInTerminal(id, toast);
   // A remote chat's computer connecting, dropping, being renamed or holding the turn changes the
   // header and the paused banner; the host says so on the global stream, and the session's own
   // stream does not. The device's events name the device, not the session.
@@ -993,7 +998,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     setDetail((previous) => (previous ? { ...previous, goal } : previous));
     refreshSoon("tail");
   }, [refreshSoon]);
-  useEvent(["session.controlling", "remote.waiting", "remote.guard", "device.connection", "device.changed"], (event) => {
+  useEvent(["session.controlling", "session.mirror", "remote.waiting", "remote.guard", "device.connection", "device.changed"], (event) => {
     const device = String(event.payload?.device_id ?? "");
     if (event.session_id === id || (device && device === remoteDevice.current)) refreshSoon("state");
   }, [id, refreshSoon]);
@@ -1065,10 +1070,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   );
   // Refusing tells the host too, so the request stops being open on every other front that shows it.
   const deny = useCallback(
-    async (a: Approval) => {
+    async (a: Approval, why = "") => {
       setSeenCalls((k) => new Set(k).add(a.callId).add(requestCallId(a, id)));
       try {
-        await api.post(`/api/sessions/${a.owner ?? id}/policy/refuse`, { key: a.key });
+        await api.post(`/api/sessions/${a.owner ?? id}/policy/refuse`, { key: a.key, ...(why ? { feedback: why } : {}) });
       } catch (e) {
         toast(errorText(e));
       }
@@ -1591,7 +1596,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     // steer that breaks off the call under way, so the agent reads it at its very next step.
     const followUp = running && !interrupt;
     const reply = orchestrating ? currentReply(id) : null;
-    let result: { receipt?: { status: string }; translating?: TranslatingMessage };
+    let result: { receipt?: { status: string }; translating?: TranslatingMessage; command?: boolean };
     const pendingId = clientMessageId ?? crypto.randomUUID();
     const pendingText = text || [...files.map((file) => file.name), ...(secrets ?? []).map((name) => `🔒 ${name}`)].join(", ");
     // Submission can wait behind a busy run for several seconds. Show the operator's words
@@ -1625,7 +1630,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
       // is: the bubble stays "translating" until the host's change event says where the message went.
       const held = result.translating?.id === pendingId;
       if (!held && result.receipt?.status !== "queued" && result.receipt?.status !== "consumed") throw new Error(t("composer.delivery.unconfirmed"));
-      setSendingMessages((current) => current.map((m) => (m.id === pendingId ? { ...m, translating: held ? m.translating || result.translating!.to : "", acked: true } : m)));
+      // A line the terminal of a mirrored session ran as its own command is not a message: a bubble held
+      // for it would wait for good.
+      if (result.command) setSendingMessages((current) => current.filter((m) => m.id !== pendingId));
+      else setSendingMessages((current) => current.map((m) => (m.id === pendingId ? { ...m, translating: held ? m.translating || result.translating!.to : "", acked: true } : m)));
     } catch (error) {
       setSendingMessages((current) => current.filter((message) => message.id !== pendingId));
       throw error;
@@ -1734,6 +1742,15 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     }
   }
 
+  async function chooseMirrorModel(model: string, effort: string) {
+    try {
+      await api.post(`/api/sessions/${id}/model`, { model, effort });
+      load();
+    } catch (e) {
+      toast(errorText(e));
+    }
+  }
+
   async function chooseEffort(effort: string) {
     try {
       const answer = await api.post<{ share_pick?: VisitPick }>(`/api/sessions/${id}/model`, effort === "off" ? { thinking: false } : { thinking: true, reasoning_effort: effort });
@@ -1759,7 +1776,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     // Deleting the orchestrator's chat switches the orchestrator off and moves the project to the
     // Agents list, team and board included; taken for removing the project, it once left the
     // operator with a project they had meant to be rid of, so the dialog says which is which.
-    const said = orchestrating ? t("session.delete.orchestrator") : t("session.delete.body");
+    const said = orchestrating ? t("session.delete.orchestrator") : t(mirror ? "mirror.delete.body" : "session.delete.body");
     if (!(await confirmAsync(t("session.delete.title"), { body: ends ? `${said} ${ends}` : said, action: t("session.delete.action") }))) return;
     try {
       await api.delete(`/api/sessions/${id}`);
@@ -1935,7 +1952,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
         return true;
       },
       reveal: revealReply,
-      translateInto: detail?.translation?.operator,
+      // A translation is a call to a model of the host's, which spends nothing on a session that is not its own.
+      translateInto: mirror ? undefined : detail?.translation?.operator,
       native,
     }),
     [id, detail?.workspace, paneFolders, openFromChat, panel.open, openBrowser, openSources, toast, link, detail?.pending?.questions, revealReply, detail?.translation?.operator, native],
@@ -2010,7 +2028,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   const revealer = useReveal();
   const revealWorkspace = () => void revealer?.reveal({ session_id: id });
   // A link set to no terminals: the visitor has no way in to them, and the host lists none anyway.
-  const noTerminals = visit && visitLimits()?.terminals === "none";
+  const noTerminals = !!mirror || (visit && visitLimits()?.terminals === "none");
   const phoneTiles: SessionTile[] = phone && !pane ? [
     { id: "search", icon: "search", label: t("session.phone.search"), onSelect: () => setPhoneSheet("search") },
     ...(noTerminals ? [] : [{ id: "terminal", icon: "terminal", label: t("session.phone.terminal"), count: sessionTerminals.running.length, disabled: !!terminalDock.reason && sessionTerminals.running.length === 0, onSelect: () => terminalDock.setSheet(true) } as SessionTile]),
@@ -2045,7 +2063,20 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   };
   // The session's menu, the chat header's ⋯. The rare things the Details tab used to carry as buttons in
   // its cards — change the model, move the folder, copy the id, clear, delete — are here.
-  const sessionMenu: MenuItem[] = visit ? [
+  const away = !!mirror && mirror.state !== "online";
+  const sessionMenu: MenuItem[] = mirror ? [
+    { label: t("session.rename"), icon: "pen", disabled: away, onSelect: () => setEditingTitle(detail?.title ?? "") },
+    { label: t("session.model.menu"), icon: "model", disabled: away, onSelect: () => openPicker() },
+    { label: t("panel.tab.notes"), icon: "note", onSelect: () => panel.open("notes") },
+    ...(onSplit ? [{ label: t("session.split"), icon: "split" as IconName, onSelect: onSplit }] : []),
+    ...(inGrid ? [{ label: t("split.alone"), icon: "expand" as IconName, onSelect: () => openAlone(id) }] : []),
+    "-",
+    { label: t("session.export"), icon: "download", onSelect: exportMarkdown },
+    { label: t("session.copyid"), icon: "copy", ticks: true, onSelect: copySessionId },
+    { label: t("session.compact"), icon: "compact", onSelect: compact, disabled: busy || away },
+    "-",
+    { label: t("session.delete"), icon: "trash", onSelect: remove, danger: true },
+  ] : visit ? [
     ...(hasDetails ? [{ label: t("session.model.menu"), icon: "model" as IconName, onSelect: () => openPicker() }] : []),
     ...(hasDetails
       ? [
@@ -2095,7 +2126,13 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     { label: t("session.delete"), icon: "trash", onSelect: remove, danger: true },
   ];
   // A visitor's menus keep what stays inside the session; the host refuses the rest whatever is pressed.
-  const phoneRows: SessionRow[] = phone && !pane && visit ? [
+  const phoneRows: SessionRow[] = phone && !pane && mirror ? [
+    { icon: "pen", label: t("session.rename"), disabled: away, onSelect: () => setPhoneSheet("rename") },
+    { icon: "download", label: t("session.export"), onSelect: exportMarkdown },
+    { icon: "copy", label: t("session.copyid"), onSelect: () => void copySessionId() },
+    { icon: "compact", label: t("session.compact"), value: contextPct !== null ? `${contextPct} %` : undefined, disabled: busy || away, onSelect: compact },
+    { icon: "trash", label: t("session.delete"), danger: true, onSelect: remove },
+  ] : phone && !pane && visit ? [
     { icon: "copy", label: t("session.copyid"), onSelect: () => void copySessionId() },
     { icon: "compact", label: t("session.compact"), value: contextPct !== null ? `${contextPct} %` : undefined, disabled: busy, onSelect: compact },
   ] : phone && !pane ? [
@@ -2139,7 +2176,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     {orchestrating ? <span>{shortModel(detail.fallback?.to ?? detail.model, 32)}</span>
       : <button type="button" className="ov-model" onClick={(e) => openPicker(e.currentTarget)} aria-haspopup="menu" title={t("strip.model.title", { model: detail.fallback?.to ?? detail.model })}>{shortModel(detail.fallback?.to ?? detail.model, 32)}</button>}
     {effortText && <span>{effortText}</span>}
-    <span className={detail.bypass ? "attn" : undefined}>{t(detail.bypass ? "panel.ov.bypass" : "panel.ov.asks")}</span>
+    {!mirror && <span className={detail.bypass ? "attn" : undefined}>{t(detail.bypass ? "panel.ov.bypass" : "panel.ov.asks")}</span>}
     {detail.branch && <span>{t("panel.ov.branch", { branch: detail.branch })}</span>}
   </> : null;
   const runningHelpers = detail?.subagents?.filter((child) => child.running) ?? [];
@@ -2204,7 +2241,8 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
   const remoteNow = useRemoteState(remote);
   const remotePaused = remoteNow === "paused";
   const phoneSub = offline ? <StateSub tone="offline">{t("session.phone.reconnecting")}</StateSub>
-    : remote && remoteNow && remoteNow !== "connected" ? <StateSub tone={remotePaused ? "waiting" : "offline"}>{t(`remote.state.${remoteNow}`)}</StateSub>
+    : mirror && mirror.state !== "online" ? <StateSub tone="offline">{t(`mirror.state.${mirror.state}`)}</StateSub>
+    : remote && !mirror && remoteNow && remoteNow !== "connected" ? <StateSub tone={remotePaused ? "waiting" : "offline"}>{t(`remote.state.${remoteNow}`)}</StateSub>
     : compacting ? <StateSub tone="compacting">{t("session.compacting.bar")}</StateSub>
     : busy ? <LiveSub status={status} base={tail} live={live} />
     : saving ? <StateSub tone="saving">{t("session.livebar.saving")}</StateSub>
@@ -2301,7 +2339,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           {detail && (
             <span className="chat-sub">
               {detail.imported && <span className="truncate chat-sub-from">{t("imp.head.from", { name: harnessMeta(detail.imported.harness, detail.imported.harness_name).name })}</span>}
-              {remote && remoteNow && <RemoteHead b={remote} state={remoteNow} />}
+              {remote && mirror ? <MirrorHead b={remote} mirror={mirror} working={busy && !remotePaused} /> : remote && remoteNow && <RemoteHead b={remote} state={remoteNow} />}
               {compacting ? <CompactionBar c={compacting} />
                 : (busy || saving) && !remotePaused ? <LiveBar status={status} saving={saving} base={tail} live={live} workspace={detail.workspace} since={detail.run_started_at} onJump={jumpToBottom} />
                 : status === "failed" ? <span className="head-status failed" role="status"><b>{statusWord(status)}</b></span>
@@ -2316,7 +2354,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
         <div className="head-actions">
           {headActions}
           {staffId && <StaffControls projectId={focus!.projectId} staffId={staffId} toast={toast} />}
-          {!visit && <LiveLinkChip sessionId={id} onOpen={() => setSharing(true)} />}
+          {!visit && !mirror && <LiveLinkChip sessionId={id} onOpen={() => setSharing(true)} />}
           {!visit && detail?.share && detail.share.mode !== "local" && (
             <button type="button" className={`chip ${detail.share.mode === "public" ? "bad" : "attn"}`} onClick={() => setSharing(true)}>
               {t(detail.share.mode === "public" ? "session.share.chip.public" : "session.share.chip.key")}
@@ -2334,7 +2372,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           )}
           {phone && browserShown && <BrowserHeadButton groups={browsers.groups} onOpen={openBrowser} streaming={panel.state.tab !== "browser"} saving={deviceSaving(true)} />}
           {!visit && !!sessionArtifacts?.length && <ArtifactsButton count={sessionArtifacts.length} on={panel.state.tab === "artifacts"} onToggle={() => (panel.state.tab === "artifacts" ? panel.close() : panel.openArtifact(null))} />}
-          {!visit && <ComputerButton view={computer.view} onOpen={() => setComputerOpen(true)} />}
+          {!visit && !mirror && <ComputerButton view={computer.view} onOpen={() => setComputerOpen(true)} />}
           {!noTerminals && <TerminalButton dock={terminalDock} phone={phone} />}
           {/* Search, the panel and the menu close the row in that order on every chat, the three a
               header always has; the buttons before them appear only when there is something to show. */}
@@ -2416,11 +2454,11 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
                       {i > 0 && !settled[i].imported && !!settled[i - 1].imported && <HandoffLine at={settled[i].startedAt} />}
                       {/* The newest answer keeps its row of actions in view, as the last thing in the chat
                           and what the operator acts on next; the earlier ones show theirs on hover. */}
-                      <TurnView turn={settled[i]} live={false} latest={!busy && i === settled.length - 1} onTurnAction={turnAction} />
+                      <TurnView turn={settled[i]} live={false} latest={!busy && i === settled.length - 1} onTurnAction={mirror ? undefined : turnAction} />
                     </Safe>;
                   }}
                 />
-                {busy && <LiveTurn base={tail} live={live} since={detail?.run_started_at} onTurnAction={turnAction} onRender={pinBottom} />}
+                {busy && <LiveTurn base={tail} live={live} since={detail?.run_started_at} onTurnAction={mirror ? undefined : turnAction} onRender={pinBottom} />}
                 {/* A message the host is holding is drawn once, as its card above the composer, where
                     its Steer and × are; the bubble here would be the same words a second time. */}
                 {pendingRows(sendingMessages, detail?.translating).filter((pending) => !sentMessageReachedTranscript(detail?.messages, pending.id) && !queuedInput.some((queued) => queued.id === pending.id)).map((pending) => <PendingMessage key={pending.id} text={pending.text} translating={pending.translating} />)}
@@ -2457,7 +2495,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             // left — the line above the composer said what went wrong and offered nothing to do.
             <div className="ph-runerror">
               <Banner tone="bad" icon="alert" sub={[shortModel(detail.model, 28), detail.messages.at(-1)?.created_at ? clock(detail.messages.at(-1)!.created_at) : ""].filter(Boolean).join(" · ")}
-                action={retrySeq !== null ? <button type="button" className="ph-btn sm primary" onClick={() => void turnAction("retry", retrySeq)}><Icon name="reload" size={16} />{t("turn.retry")}</button> : undefined}>
+                action={retrySeq !== null && !mirror ? <button type="button" className="ph-btn sm primary" onClick={() => void turnAction("retry", retrySeq)}><Icon name="reload" size={16} />{t("turn.retry")}</button> : undefined}>
                 {t("session.runerror")}: {detail.error}
               </Banner>
             </div>
@@ -2475,11 +2513,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           {/* Words selected in one of the agent's answers can be replied to from a pill over them: the
               reply waits in this composer as a card, and the side question can take the passage instead. */}
           {detail?.id === id && <SelectionReply sessionId={id} scroller={scroller} phone={phone} toast={toast}
-            onAskAside={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined
+            onAskAside={mirror || bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined
               : (quote) => openBtw("", `${quote.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n")}\n\n`)} />}
-          {detail?.id === id && <Composer
+          {detail?.id === id && mirror && away && remote && <MirrorAway b={remote} mirror={mirror} toast={toast} />}
+          {detail?.id === id && !away && <Composer
             ref={composer}
-            above={orchestrating ? <>{showGoalLine && <GoalStrip projectId={focus!.projectId} />}<ReplyChip sessionId={id} /></> : <>{!visit && <ChatGoalStrip sessionId={id} goal={detail?.goal} onChanged={goalChanged} toast={toast} />}<TalkApprovals sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} phone={phone} toast={toast} /></>}
+            above={orchestrating ? <>{showGoalLine && <GoalStrip projectId={focus!.projectId} />}<ReplyChip sessionId={id} /></> : mirror ? <MirrorTasks todos={mirror.todos} /> : <>{!visit && <ChatGoalStrip sessionId={id} goal={detail?.goal} onChanged={goalChanged} toast={toast} />}<TalkApprovals sessionId={id} talks={agentTalks} guestHeld={guestHeld} polls={agentPolls} phone={phone} toast={toast} /></>}
             beside={<>{chromeApprovalsShown(detail, browsers.user) && <ApprovalChip key={id} sessionId={id} toast={toast} />}<ContextChip sessionId={id} /></>}
             sessionId={id}
             // A turn parked for its computer reads "waiting", the word a question uses, but nothing is
@@ -2487,10 +2526,12 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             // the turn, so the field says that instead.
             status={remotePaused && status === "waiting" ? "idle" : status}
             onSend={send}
-            interrupts
+            interrupts={!mirror}
             onStop={stop}
-            commands={commands}
-            skills={skills}
+            // The terminal knows its own commands: a line that starts with a slash goes to it as it is typed.
+            commands={mirror ? NO_COMMANDS : commands}
+            skills={mirror ? undefined : skills}
+            mirror={mirror ? { view: mirror, onChooseModel: (model, effort) => void chooseMirrorModel(model, effort) } : undefined}
             onCommand={runCommand}
             model={detail?.model ?? ""}
             fallback={detail?.fallback ?? null}
@@ -2502,23 +2543,23 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
             suggestion={suggestion}
             onSuggestionUsed={() => setSuggestion("")}
             yagni={!!detail?.yagni}
-            onYagni={bare || visit ? undefined : setYagni}
+            onYagni={bare || visit || mirror ? undefined : setYagni}
             bypass={!!detail?.bypass}
-            onBypass={bare || embedded || visit ? undefined : setBypass}
+            onBypass={bare || embedded || visit || mirror ? undefined : setBypass}
             translation={detail?.translation ?? { agent: "", operator: lang(), active: false, explicit: false }}
             translationDefault={detail?.translation ? detail.translation.default ?? (detail.translation.explicit ? undefined : detail.translation.agent) : undefined}
-            onAgentLang={bare || visit ? undefined : chooseAgentLang}
-            onCoach={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : openCoach}
+            onAgentLang={bare || visit || mirror ? undefined : chooseAgentLang}
+            onCoach={mirror || bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : openCoach}
             onResearch={!canResearch
               ? undefined : (run) => setResearch({ session: id, run })}
-            onBtw={bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => openBtw(question)}
+            onBtw={mirror || bare || embedded || visit || main || orchestrating || detail?.prompt_coach_of || detail?.btw_of ? undefined : (question) => openBtw(question)}
             place={{ project: detail?.project?.name, workspace: detail?.workspace_name || detail?.workspace, system: !!(detail?.project?.system || detail?.project?.settings.system) }}
             targetProject={detail?.project?.id}
             targetWorkspace={detail?.workspace}
             idlePlaceholder={remotePaused ? t("remote.composer.paused") : focusPlaceholder}
             save={composerSave}
             context={detail?.context ?? null}
-            onContext={hasDetails ? () => panel.open("context") : undefined}
+            onContext={hasDetails || mirror ? () => panel.open("context") : undefined}
             asr={asr}
             queued={queuedInput}
             onWithdraw={withdraw}
@@ -2979,7 +3020,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
   const asked = useAskedTranslation({ sessionId, seq: turn.answerSeq, text: turn.answer, translation: turn.answerTranslation, live, into: translateInto });
   if (turn.summary) return <SummaryBlock message={turn.summary} />;
   // A goal's line with no turn before it to stand under (the transcript's first row, or after a summary).
-  if (!turn.user && !turn.answer && !turn.activity.length && turn.goalEvents?.length) return <>{turn.goalEvents.map((event, i) => <GoalEventLine key={i} event={event} />)}</>;
+  if (!turn.user && !turn.answer && !turn.activity.length && (turn.goalEvents?.length || turn.notices?.length)) return <>{turn.goalEvents?.map((event, i) => <GoalEventLine key={i} event={event} />)}{turn.notices?.map((notice, i) => <MirrorNoticeLine key={i} notice={notice} />)}</>;
   // A live turn counts from the run's start as the host has it (a run resumed after a question starts
   // again from the answer); a settled one from its first message to its last.
   const elapsed = live ? Math.max(0, Date.now() - (runStart ?? turn.startedAt)) : turn.endedAt - turn.startedAt;
@@ -3009,7 +3050,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
   const answer = asked.text;
   const answerKey = asked.key;
   // A message that was only files has no bubble, unless something else is said in one.
-  const bubble = !!turn.user && !!(words.trim() || inbound || fromPage || turn.user.visitor || turn.user.goal || turn.user.yagni || turn.user.reply_to || turn.user.secrets?.length);
+  const bubble = !!turn.user && !!(words.trim() || inbound || fromPage || turn.user.images_elsewhere || turn.user.visitor || turn.user.goal || turn.user.yagni || turn.user.reply_to || turn.user.secrets?.length);
   const files = live ? null : turnFiles(turn.activity, workspace, folders);
   // Split, every text the agent wrote between its steps is a reply of its own and cuts the steps
   // into blocks around it; merged, the texts fold into one block of steps with the tool calls.
@@ -3067,10 +3108,12 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
           {bubble && !fromGuest && <UserBubble>
             {inbound && <span className="msg-origin">{t("turn.origin.inbound", { source: inbound })}</span>}
             {fromPage && <span className="msg-origin" data-from-page={fromPage}>{t("turn.origin.page", { slug: fromPage })}</span>}
+            {turn.user.via === "terminal" && <FromTerminal />}
             {turn.user.visitor && <span className="msg-origin msg-visitor" title={t("turn.visitor.title")}>{turn.user.visitor.name ? t("turn.visitor.named", { name: turn.user.visitor.name }) : t("turn.visitor")}</span>}
             {turn.user.goal && <span className="msg-origin msg-goal" data-goal={turn.user.goal.kind} title={goalMarkTitle(turn.user.goal)}><Icon name="target" size={12} />{goalMarkLabel(turn.user.goal)}</span>}
             {turn.user.yagni && <span className="msg-origin msg-yagni" title={t("turn.yagni.title")}>{t(turn.user.yagni === "on" ? "turn.yagni.on" : "turn.yagni.off")}</span>}
             {turn.user.reply_to && <ReplyQuote reply={turn.user.reply_to} />}
+            {!!turn.user.images_elsewhere && <span className="msg-origin">{plural("mirror.images", turn.user.images_elsewhere)}</span>}
             {words.trim() && <UserWords text={words} cacheKey={live ? undefined : `u${seq ?? turn.key}${agentWords ? "a" : ""}`} />}
             {outgoing && <OutgoingTranslation translation={outgoing} agentSide={agentWords} onFlip={() => setAgentWords(!agentWords)} />}
             {turn.user.secrets?.length ? <div className="msg-secrets">{turn.user.secrets.map((secret) => <SecretChip key={secret.name} name={secret.name} scope={secret.scope} />)}</div> : null}
@@ -3157,6 +3200,7 @@ const TurnView = memo(function TurnView({ turn, live, latest = false, runStart =
       {turn.outcome && !live && <RunOutcomeLine outcome={turn.outcome} failures={turn.failures ?? []} recovered={!!turn.recovered} />}
       {/* Outside it too: what became of the chat's goal after this turn is read whether the turn is folded or not. */}
       {turn.goalEvents?.map((event, i) => <GoalEventLine key={i} event={event} />)}
+      {turn.notices?.map((notice, i) => <MirrorNoticeLine key={i} notice={notice} />)}
     </div>
   );
 });
@@ -4240,7 +4284,8 @@ function ToolRow({ item, nested }: { item: ToolItem; nested?: boolean }) {
 function ToolCard({ item }: { item: ToolItem }) {
   const a = item.args;
   const parts: ReactNode[] = [];
-  if (item.name === "Exec") parts.push(<RawHtml key="c" html={codeBlock(String(a.command ?? ""), "bash")} />);
+  if (item.diff) parts.push(<div key="c" className="approval-diff"><DiffView text={item.diff} /></div>);
+  else if (item.name === "Exec") parts.push(<RawHtml key="c" html={codeBlock(String(a.command ?? ""), "bash")} />);
   else if (item.name === "Write") parts.push(<RawHtml key="c" html={codeBlock(String(a.content ?? "").slice(0, 4000), langOf(String(a.path ?? "")))} />);
   else if (item.name === "Edit") {
     // An Edit carries one replacement or a batch of them (edits=[…]); both are drawn as one diff.
@@ -4316,6 +4361,7 @@ function ReceiptDialog({ sessionId, receipt, onClose }: { sessionId: string; rec
 
 /** `link` is the address this chat lives at, which a link to one of its messages starts from. */
 const NO_FOLDERS: SessionFolder[] = [];
+const NO_COMMANDS: SlashCommand[] = [];
 
 /** `asking`: the key of the questions the session waits on (empty: none), so the transcript's AskUser
  *  call that asked them reads as waiting and an older unanswered one does not. */

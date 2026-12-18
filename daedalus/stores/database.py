@@ -5439,6 +5439,24 @@ async def _usage_effort_and_version(conn: aiosqlite.Connection) -> None:
 
 MIGRATIONS.append(DataMigration("SELECT 1;", _usage_effort_and_version))
 
+# Conversations that run in a terminal of the operator's and are only shown here
+# (``daedalus.remote.mirror``). ``client_session`` is the session's id in that terminal's client, unique
+# within the device, which is what makes opening it again find the same conversation. ``segments`` is how
+# far the copy goes: the key of every whole part of the transcript with its last row. Not a row of
+# ``cli_device_sessions``: that table hands a device the server's conversations and their tools.
+MIGRATIONS.append("""
+CREATE TABLE IF NOT EXISTS mirrored_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL REFERENCES cli_devices(id) ON DELETE CASCADE,
+    client_session TEXT NOT NULL,
+    cwd TEXT NOT NULL DEFAULT '',
+    segments TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE (device_id, client_session)
+);
+""")
+
 CACHE_PAGES = -65536
 """Page cache, as negative kibibytes: 64 MiB. The default is two megabytes, which a session
 open walks straight through."""

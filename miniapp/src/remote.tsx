@@ -156,6 +156,7 @@ export function RemotePaused({ b, onCancel }: { b: RemoteBinding; onCancel: () =
 export function remoteRowWords(s: Pick<SessionSummary, "kind" | "remote">): string {
   const b = remoteOf(s);
   if (!b) return "";
+  if (b.mirror && b.mirror !== "online") return `${b.device_name} · ${t(`mirror.state.${b.mirror}`)}`;
   return b.waiting ? `${b.device_name} · ${t("remote.state.paused.short")}` : b.device_name;
 }
 

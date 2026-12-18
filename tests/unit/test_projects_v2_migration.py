@@ -189,6 +189,7 @@ async def test_every_project_keeps_its_folder_and_every_session_its_directory(tm
         "artifact_canvas_links", "artifact_shares",
         "native_sessions", "native_modes",
     })
+    later.add("mirrored_sessions")  # the sessions of a terminal the app shows
     assert new - later == {"project_folders", "project_briefs", "project_journal", "staff", "staff_sessions", "staff_messages", "asks", "watches"}
     assert after["project_folders"] == counts["projects"]
 

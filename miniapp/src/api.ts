@@ -899,6 +899,8 @@ export type WaitingRequest = {
   until?: string;
   blocked?: string;
   chrome?: { name: string; reason: string };
+  /** The change the call would make, as a patch, when the terminal that asks sent one. */
+  diff?: string;
   similar?: string;
   server?: string;
   group_id?: string;
@@ -927,8 +929,9 @@ export type SessionSummary = {
   /** The whole path of it, for the row's tooltip: the list groups by project now, not by folder. */
   workspace_path?: string;
   workspace_own?: boolean;
-  /** Where its commands run; "host" from a container installation is marked on its row. */
-  env?: "container" | "host";
+  /** Where its commands run; "host" from a container installation is marked on its row, and "remote" is a
+   *  session that runs in a terminal on another computer. */
+  env?: "container" | "host" | "remote";
   /** The project this agent works in: the id it is grouped by and the name shown. */
   project_id: string;
   project: string;
@@ -966,7 +969,29 @@ export type RemoteBinding = {
   disconnected_at?: string | null;
   guard?: "ask" | "auto" | "plan" | null;
   waiting?: RemoteWaiting | boolean | null;
+  /** Set where the whole agent runs in that terminal and this is its copy (mirror.tsx): whether the
+   *  terminal is there. */
+  mirror?: MirrorPresence;
 };
+
+export type MirrorPresence = "online" | "reconnecting" | "offline";
+
+/** A conversation that runs in a terminal, as the terminal last described it (mirror.tsx). */
+export type MirrorView = {
+  state: MirrorPresence;
+  /** The session's id there, which `dae --resume` takes. */
+  resume: string;
+  model: string;
+  model_label: string;
+  effort: string;
+  todos: MirrorTodo[];
+};
+
+export type MirrorTodo = { text: string; status: "pending" | "active" | "done" };
+
+export type MirrorModel = { id: string; label: string; efforts?: string[]; default?: string; context_window?: number };
+
+export type MirrorNotice = { level: "info" | "warning" | "error"; text: string };
 
 export type RemoteWaiting = { since: string; calls: { tool_call_id: string; tool: string }[] };
 
@@ -1559,6 +1584,12 @@ export type MessageView = {
   guest?: { label: string; tools: string; kind?: "reply"; by?: "owner" } | null;
   /** Written by a live link's visitor rather than the operator: the name they gave, empty when none. */
   visitor?: { name: string } | null;
+  /** `terminal` on a message typed at the keyboard of a session that runs in a terminal. */
+  via?: string | null;
+  /** How many pictures such a message carried that were never sent here. */
+  images_elsewhere?: number | null;
+  /** A line the terminal wrote into its own conversation. */
+  notice?: MirrorNotice | null;
   /** The message crossed languages: an operator's message translated for the agent (`out`, `text` is the
    *  operator's words and `alternate` what the agent got), or the agent's final answer translated for the
    *  operator (`in`, `text` is the translation once `done` and `alternate` the original). */
@@ -1567,7 +1598,7 @@ export type MessageView = {
   thinking: string;
   /** `origin` is "cli" on a call a native chat's client ran itself rather than Daedalus. */
   tool_calls: { id: string; name: string; arguments: Record<string, unknown>; origin?: "cli" | "daedalus" }[];
-  tool_results: { id: string; content: string; is_error: boolean; length?: number | null; clipped?: boolean; sources?: { url: string; title?: string; snippet?: string; image?: string }[]; images?: ToolImage[]; /** The files the operator's reply to a question carried, drawn with the answer. */ attachments?: MessageAttachment[] }[];
+  tool_results: { id: string; content: string; is_error: boolean; length?: number | null; clipped?: boolean; /** The change an edit made, as a patch, where the terminal that ran it sent one. */ diff?: string; sources?: { url: string; title?: string; snippet?: string; image?: string }[]; images?: ToolImage[]; /** The files the operator's reply to a question carried, drawn with the answer. */ attachments?: MessageAttachment[] }[];
   created_at: string;
 };
 
@@ -1616,6 +1647,7 @@ export type SessionDetail = {
   kind?: SessionSummary["kind"];
   controlling?: SessionSummary["controlling"];
   remote?: RemoteBinding | null;
+  mirror?: MirrorView | null;
   workspace_sessions?: { id: string; title: string }[];
   /** The project this session belongs to. */
   project: ProjectRef;
