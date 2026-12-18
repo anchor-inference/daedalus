@@ -97,11 +97,12 @@ MIN_NEW_OPERATOR_MESSAGES = 2
 "thanks" is not worth a call. The nightly sweep and "update now" read a single message too."""
 LONG_SLICE_CHARS = 40_000
 
-NOT_THE_OPERATORS = ("staff_session_id", "spawned_by", "companion_parent")
+NOT_THE_OPERATORS = ("staff_session_id", "spawned_by", "companion_parent", "mirror")
 """Session metadata, beyond what the chat search already leaves out (subagents, staff, schedules,
 heartbeats, coaches, side questions, private chats), that marks a session as an agent's work rather
 than the operator's conversation: a team member's session, one another agent started, one the
-companion delegated to. Imported sessions are the operator's own chats held elsewhere and are read."""
+companion delegated to; or a session that runs in the operator's terminal under their own model keys
+and is only shown here, which this server spends nothing on. Imported sessions are the operator's own chats held elsewhere and are read."""
 
 RECOMMENDED_PRESETS = ("opencode.deepseek-v4.1-flash", "deepseek.deepseek-v4-flash")
 """The model the pass runs on when the operator chose none, in order of preference: on the benchmark

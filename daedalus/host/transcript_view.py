@@ -36,7 +36,7 @@ from daedalus.host.run_outcome import OUTCOME_METADATA_KEY
 from daedalus.security import operator_secrets, redact
 from daedalus.tools.websearch import sources_of
 
-VIEW_VERSION = 19
+VIEW_VERSION = 20
 """Bumped whenever the shape below changes; stored views from an older version are recomputed. It
 covers this file only — what the redactor masks is covered by the key, by value and by shape, so a
 new secret format does not depend on anyone remembering this number."""
@@ -191,6 +191,11 @@ def message_view(message: Message) -> dict[str, Any]:
         "outcome": message.metadata.get(OUTCOME_METADATA_KEY) if isinstance(message.metadata, dict) else None,
         # The line in a leader's chat that says a helper is parked by the daily cap or its report waits.
         "subagent_notice": message.metadata.get("daedalus.subagent_notice") if isinstance(message.metadata, dict) else None,
+        # Typed at the keyboard of the terminal the conversation runs in, rather than here; a line that
+        # terminal showed in the conversation; and images it had before this copy of it was made.
+        "via": message.metadata.get("daedalus.via") if isinstance(message.metadata, dict) else None,
+        "notice": message.metadata.get("daedalus.mirror_notice") if isinstance(message.metadata, dict) else None,
+        "images_elsewhere": message.metadata.get("daedalus.mirror_images") if isinstance(message.metadata, dict) else None,
         # How an operator's message reached the model: ``steer`` placed into a turn under way,
         # ``drained`` opening the turn after the one it was written during, ``follow_up`` after it.
         "delivery": delivery if isinstance(delivery, str) else None,
@@ -285,6 +290,11 @@ def _result_preview(block: ToolResultBlock) -> dict[str, Any]:
         # the list the model read, which the app leaves out of the answer it shows.
         if attached := attached_files.of_answer(block.metadata, answered["answers"]):
             view["attachments"] = attached
+    if isinstance(block.metadata, dict) and isinstance(told := block.metadata.get("length"), int) and told > len(content):
+        # A terminal sends the ends of a long output: what is here is cut, whatever its own length says.
+        view["length"], view["clipped"] = told, True
+    if isinstance(block.metadata, dict) and (diff := block.metadata.get("diff")):
+        view["diff"] = redact.redact(str(diff))
     if block.images:
         view["images"] = tool_image_entries(block.images)
     # A search's hits are mostly past the preview; the answer's list of sources needs all of them,

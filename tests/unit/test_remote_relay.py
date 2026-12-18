@@ -195,7 +195,7 @@ async def test_the_welcome_names_the_conversations_bound_to_the_device_and_guard
         client.sessions = [session_id, "someone-elses-session"]
         await client.connect()
         assert client.welcome is not None and client.welcome["bound"] == [{"session_id": session_id, "cwd": str(root)}]
-        assert client.welcome["contract"] == 1
+        assert client.welcome["contract"] == 2
         await until(lambda: built.hub.guard(DEVICE, session_id) == "plan", timeout=5)
         # A session outside the device's scope is not the device's to guard.
         assert built.hub.guard(DEVICE, "someone-elses-session") == "auto"

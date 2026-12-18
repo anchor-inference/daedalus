@@ -164,6 +164,31 @@ class EventMapper:
         not confirm, a restart): the words so far are kept and the turn reads as stopped."""
         return self._ended("cancelled") if not self.status else []
 
+    # -- a source that says what it wrote whole, as well as piece by piece ----------------------------
+
+    def written(self, block_id: str) -> int:
+        """How many characters of a block this run already has; 0 for a block it has not begun."""
+        block = self._step.blocks.get(block_id) if self._step is not None else None
+        return sum(len(part) for part in block.parts) if block is not None and block.open else 0
+
+    def settle(self, block_id: str, kind: str, text: str) -> list[TurnEvent]:
+        """The whole of a block, after any of its pieces: what they left out is added, and it is closed.
+        Pieces that say something else are replaced, so the transcript has the words as they ended up."""
+        block = self._step.blocks.get(block_id) if self._step is not None else None
+        have = "".join(block.parts) if block is not None and block.open else ""
+        events: list[TurnEvent] = []
+        if text.startswith(have):
+            events = self._content(block_id, kind, text[len(have):])
+        elif block is not None:
+            block.parts = [text]
+        self.spoke = True
+        return [*events, *self._stop_block(block_id)]
+
+    def split(self) -> list[TurnEvent]:
+        """End the open step here, because something that is not the model's comes next: a message of the
+        operator's, read in the middle of the turn, stands between the steps it was read between."""
+        return self._close("tool_use")
+
     # -- steps ------------------------------------------------------------------------------------
 
     def _event(self, kind: EventType, payload: dict[str, Any]) -> TurnEvent:

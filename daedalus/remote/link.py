@@ -26,8 +26,9 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL = 1
 """The relay protocol this build speaks; ``device.hello`` names the client's."""
-CONTRACT = 1
-"""The version of the client contract, answered in ``device.welcome``."""
+CONTRACT = 2
+"""The version of the client contract, answered in ``device.welcome``. 2 added mirrored sessions
+(:mod:`daedalus.remote.mirror`)."""
 
 MAX_MESSAGE = 1 << 20
 """The largest text frame either side sends. A longer one is a broken or hostile peer."""
@@ -49,6 +50,7 @@ FORBIDDEN = 1004
 TIMEOUT = 1005
 UNSUPPORTED = 1007
 METHOD_NOT_FOUND = -32601
+INTERNAL = -32603
 
 GUARDS = ("ask", "auto", "plan")
 """The client's local guard levels; ``auto`` until a client says otherwise."""
@@ -141,6 +143,12 @@ class Hello:
             known=known,
         )
 
+    @property
+    def runs_tools(self) -> bool:
+        """Whether the server's conversations may run their tools on this connection. A terminal that only
+        shows a session of its own here says it does not, and is never sent a tool call."""
+        return self.capabilities.get("exec") is not False
+
     def fs_methods(self) -> frozenset[str]:
         """The native file calls the client serves, by their names without ``fs.``."""
         raw = self.capabilities.get("fs")
@@ -148,17 +156,20 @@ class Hello:
 
 
 Notify = Callable[[str, dict[str, Any]], Awaitable[None]]
+Answer = Callable[[str, dict[str, Any]], Awaitable[Any]]
+"""Answers a request of the client's: its method and params in, the result out, :class:`RemoteError` to refuse."""
 
 
 class DeviceLink:
     """One live relay of one device. Made by the hub once ``device.hello`` has been read."""
 
-    def __init__(self, device_id: str, name: str, socket: RelaySocket, hello: Hello, *, on_notify: Notify | None = None) -> None:
+    def __init__(self, device_id: str, name: str, socket: RelaySocket, hello: Hello, *, on_notify: Notify | None = None, on_request: Answer | None = None) -> None:
         self.device_id = device_id
         self.name = name
         self.socket = socket
         self.hello = hello
         self.on_notify = on_notify
+        self.on_request = on_request
         self.ended = asyncio.Event()
         self.reason = ""
         self._waiting: dict[str, asyncio.Future[Any]] = {}
@@ -294,10 +305,21 @@ class DeviceLink:
                     logger.exception("device %s: notification %s failed", self.device_id, method)
             return
         if "method" in message:
-            # The server does not take requests from a terminal: everything the client may do on its
-            # own goes through the REST routes and their scope.
+            # Answered in turn with the notifications around it: a mirror's open decides what the records
+            # after it mean. Everything else a client may do on its own goes through the REST routes.
+            answer: dict[str, Any] = {"jsonrpc": "2.0", "id": message.get("id")}
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            try:
+                if self.on_request is None:
+                    raise RemoteError(METHOD_NOT_FOUND, "the server takes no requests on the relay")
+                answer["result"] = await self.on_request(str(message.get("method") or ""), params)
+            except RemoteError as exc:
+                answer["error"] = {"code": exc.code, "message": exc.message}
+            except Exception:  # noqa: BLE001 — one request that failed must not end the operator's link
+                logger.exception("device %s: request %s failed", self.device_id, message.get("method"))
+                answer["error"] = {"code": INTERNAL, "message": "the server could not do this"}
             with contextlib.suppress(Exception):
-                await self._send({"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": METHOD_NOT_FOUND, "message": "the server takes no requests on the relay"}})
+                await self._send(answer)
             return
         request_id = str(message.get("id") or "")
         future = self._waiting.get(request_id)

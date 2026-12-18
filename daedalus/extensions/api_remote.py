@@ -21,13 +21,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from daedalus import __version__
 from daedalus.remote.devices import PAIRING_TTL, POLL_INTERVAL, Devices, Refused, shown_code
 from daedalus.remote.door import SCOPE_KEY, DeviceDoor
+from daedalus.remote.link import CONTRACT
 
 if TYPE_CHECKING:
     from daedalus.app import Application
     from daedalus.remote.control import RemoteControl
+    from daedalus.remote.mirror import MirrorDesk
 
-CONTRACT = 1
-"""The version of the client contract this server speaks."""
 CWD_MAX = 4096
 
 
@@ -110,7 +110,11 @@ async def remote_views(app: Application, session_ids: Iterable[str]) -> dict[str
     devices = cast("Devices | None", app.extensions.get("remote_devices"))
     if devices is None:
         return {}
-    homes = await devices.homes(session_ids)
+    asked = list(session_ids)
+    homes: dict[str, Any] = dict(await devices.homes(asked))
+    mirrors = cast("MirrorDesk | None", app.extensions.get("mirrors"))
+    mirrored = mirrors.homes(asked) if mirrors is not None else {}
+    homes.update(mirrored)
     if not homes:
         return {}
     control = cast("RemoteControl | None", app.extensions.get("remote_control"))
@@ -127,6 +131,8 @@ async def remote_views(app: Application, session_ids: Iterable[str]) -> dict[str
             "disconnected_at": control.session_disconnected_at(home.device_id, session_id) if control is not None else None,
             "guard": control.guard_of(home.device_id, session_id) if control is not None else None,
             "waiting": control.waiting_of(session_id) if control is not None else None,
+            # It runs there, loop and all, and this server only shows it: the app may not work without it.
+            **({"mirror": True} if session_id in mirrored else {}),
         }
     return out
 
@@ -152,6 +158,9 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
     async def device_views(found: Devices, rows: list[Any]) -> list[dict[str, Any]]:
         counts = await found.session_counts()
         live = control()
+        mirrors = cast("MirrorDesk | None", app.extensions.get("mirrors"))
+        if mirrors is not None:
+            counts = {row.id: counts.get(row.id, 0) + mirrors.count_of(row.id) for row in rows}
         return [{**row.view(connected=live.connected(row.id) if live is not None else False, sessions=counts.get(row.id, 0)),
                  "disconnected_at": live.disconnected_at(row.id) if live is not None else None} for row in rows]
 
@@ -297,6 +306,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         rows = [
             row for row in await manager.list_sessions(limit=2000)
             if not row["metadata"].get("archived") and not row["metadata"].get("subagent_of")
+            # It runs in a terminal of its own: opening it in another would be a second hand on a copy.
+            and not row["metadata"].get("mirror")
             and all(word in str(row["title"]).lower() for word in words)
         ]
         rows.sort(key=lambda row: row["last_message_at"], reverse=True)
@@ -317,7 +328,8 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         """``/resume``: the operator opens a conversation from this terminal, which puts it in the
         device's scope. Its hands stay where they are."""
         device_id = device_of(request)
-        if await manager.get_state(session_id) is None:
+        state = await manager.get_state(session_id)
+        if state is None or state.metadata.get("mirror"):
             raise HTTPException(404, "no such session")
         await devices().attach(device_id, session_id)
         return await one_row(session_id, device_id)

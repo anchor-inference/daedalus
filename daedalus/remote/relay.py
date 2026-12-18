@@ -39,10 +39,12 @@ from daedalus.remote.link import (
     GUARDS,
     HELLO_SECONDS,
     MAX_MESSAGE,
+    METHOD_NOT_FOUND,
     PROTOCOL,
     DeviceLink,
     Hello,
     RelaySocket,
+    RemoteError,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,16 @@ class ControlBook(Protocol):
     def guard_of(self, device_id: str, session_id: str) -> str | None: ...
 
     async def set_waiting(self, session_id: str, device_id: str, calls: list[dict[str, Any]] | None, *, since: str = "") -> None: ...
+
+
+class MirrorSide(Protocol):
+    """The sessions that run in a terminal and are shown here, as the relay needs them."""
+
+    async def asked(self, link: DeviceLink, method: str, params: dict[str, Any]) -> Any: ...
+
+    async def told(self, link: DeviceLink, method: str, params: dict[str, Any]) -> None: ...
+
+    async def ended(self, link: DeviceLink) -> None: ...
 
 
 class MemoryControl:
@@ -193,6 +205,9 @@ class DeviceHub:
         self.on_connect: list[Callable[[DeviceLink], Awaitable[None]]] = []
         """Called once a link is up and welcomed: the parked turns of its conversations go on from here."""
         self.on_disconnect: list[Callable[[str], Awaitable[None]]] = []
+        self.mirrors: MirrorSide | None = None
+        """Whose sessions the terminals show here (``daedalus.remote.mirror``): it answers their
+        ``mirror.*`` messages and hears of every link that ends."""
 
     # -- what the rest of the host asks ----------------------------------------------------------
 
@@ -203,7 +218,7 @@ class DeviceHub:
             client = self.control.carrier(device_id, session_id)
             link = self.links.get((device_id, client)) if client is not None else None
             return link if link is not None and link.connected else None
-        live = [link for (device, _), link in self.links.items() if device == device_id and link.connected]
+        live = [link for (device, _), link in self.links.items() if device == device_id and link.connected and link.hello.runs_tools]
         return live[-1] if live else None
 
     def connected(self, device_id: str) -> bool:
@@ -223,8 +238,15 @@ class DeviceHub:
         wait for the client to declare it."""
         bound = await self._bound(device_id)
         for key, link in list(self.links.items()):
-            if key[0] == device_id and link.connected:
+            if key[0] == device_id and link.connected and link.hello.runs_tools:
                 await self._linked(link, [*self._shown.get(key, []), *(item["session_id"] for item in bound)])
+
+    async def carry(self, link: DeviceLink, sessions: list[str]) -> None:
+        """Name the sessions a link that runs no tools carries: the one it mirrors, while it does."""
+        key = (link.device_id, link.hello.client)
+        if self.links.get(key) is link and link.connected:
+            self._shown[key] = list(sessions)
+            await self._linked(link, list(sessions))
 
     async def wait_connected(self, device_id: str, timeout: float) -> bool:
         """Whether the device is connected, waiting up to ``timeout`` seconds for it to be."""
@@ -261,7 +283,8 @@ class DeviceHub:
         if hello is None:
             return
         key = (device.id, hello.client)
-        link = DeviceLink(device.id, device.name, socket, hello, on_notify=lambda method, params: self._notified(link, method, params))
+        link = DeviceLink(device.id, device.name, socket, hello, on_notify=lambda method, params: self._notified(link, method, params),
+                          on_request=lambda method, params: self._asked(link, method, params))
         async with self._lock:
             if not self.control.may_link(device.id, hello.client):
                 await socket.close(CLOSE_TOO_MANY, "too many connections from this terminal")
@@ -270,7 +293,9 @@ class DeviceHub:
             self.links[key] = link
         if old is not None and old.connected:
             await old.close(CLOSE_REPLACED, "this terminal connected again")
-        bound = await self._bound(device.id)
+        # A terminal that only mirrors a session of its own carries none of the device's conversations here:
+        # their calls would otherwise go to the newest link, which has nothing to run them with.
+        bound = await self._bound(device.id) if hello.runs_tools else []
         try:
             await link.notify("device.welcome", {"device_id": device.id, "contract": CONTRACT, "server_version": self.server_version, "bound": bound})
             shown = [session_id for session_id in hello.sessions if await self._may_show(device.id, session_id, bound)]
@@ -282,7 +307,7 @@ class DeviceHub:
                 self._changed.notify_all()
             logger.info("terminal %s (%s) connected from %s, %d conversation(s) bound", device.id, device.name, address or "?", len(bound))
             carrying = asyncio.create_task(link.carry(), name=f"relay:{device.id}")
-            for callback in list(self.on_connect):
+            for callback in list(self.on_connect) if hello.runs_tools else []:
                 try:
                     await callback(link)
                 except Exception:  # noqa: BLE001 — a turn that cannot go on must not cost the link
@@ -302,7 +327,10 @@ class DeviceHub:
                 # was current says the process went.
                 with contextlib.suppress(Exception):
                     await self.control.unlinked(device.id, client=hello.client)
-            if not self.connected(device.id):
+            if self.mirrors is not None:
+                with contextlib.suppress(Exception):
+                    await self.mirrors.ended(link)
+            if hello.runs_tools and not self.connected(device.id):
                 for callback in list(self.on_disconnect):
                     with contextlib.suppress(Exception):
                         await callback(device.id)
@@ -347,7 +375,18 @@ class DeviceHub:
         except Exception:  # noqa: BLE001 — the marks are a courtesy; the link is the work
             logger.warning("terminal %s: could not mark its conversations", link.device_id, exc_info=True)
 
+    async def _asked(self, link: DeviceLink, method: str, params: dict[str, Any]) -> Any:
+        if self.mirrors is None:
+            raise RemoteError(METHOD_NOT_FOUND, "the server takes no requests on the relay")
+        return await self.mirrors.asked(link, method, params)
+
     async def _notified(self, link: DeviceLink, method: str, params: dict[str, Any]) -> None:
+        if method.startswith("mirror."):
+            if self.mirrors is not None:
+                await self.mirrors.told(link, method, params)
+            return
+        if not link.hello.runs_tools:
+            return  # the rest is about conversations whose tools run on the link
         if method == "device.guard":
             session_id = str(params.get("session_id") or "")
             if session_id and await self._may_show(link.device_id, session_id, await self._bound(link.device_id)):

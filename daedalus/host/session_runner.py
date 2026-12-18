@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from protocore.contracts.interrupt import InterruptKind
 from protocore.contracts.llm import (
@@ -233,6 +233,9 @@ from daedalus.tools.atlas import service_of as atlas_service_of
 from daedalus.tools.dispatcher import build as build_dispatcher_tools
 from daedalus.tools.shell import RemoteJob, guest_limits_status, guest_sandbox_status, stop_job
 from daedalus.tools.shell import title as shell_title
+
+if TYPE_CHECKING:
+    from daedalus.remote.mirror import MirrorDesk  # It imports this module: the annotation alone needs it
 
 logger = logging.getLogger(__name__)
 
@@ -1148,6 +1151,9 @@ class SessionManager:
         self.remote: RemoteTurns | None = None
         """The operator's terminal clients, set when the relay is installed: what a remote conversation
         runs its commands and file tools through (``daedalus.remote``)."""
+        self.mirrors: MirrorDesk | None = None
+        """The conversations that run in a terminal of the operator's, loop and all, and are only shown
+        here (``daedalus.remote.mirror``)."""
         self.delete_hooks: list[Callable[[str], Awaitable[None]]] = []
         self.bypass_hooks: list[Callable[[str, bool], Awaitable[None]]] = []
         """Told when a session's "Bypass all checks" moves: the browser carries it to the guard of the
@@ -1363,6 +1369,8 @@ class SessionManager:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)  # the last history write must land
         await self.native.close_all()
+        if self.mirrors is not None:
+            await self.mirrors.close()
         # A summary written ahead owes nothing to disk and may have minutes left to write: the flush
         # below waits for every background task, so it is dropped first rather than waited for.
         for state in self._states.values():
@@ -2861,6 +2869,7 @@ class SessionManager:
         no run can start against the history while it is being rewritten. The replaced
         transcript is kept in the workspace as ``.history-<timestamp>.jsonl``.
         """
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -3606,6 +3615,7 @@ class SessionManager:
         """Start the session over with an empty working history: the workspace, the brief, the model, the
         loop and every other setting stay; the transcript keeps the old turns and a marker says they are gone.
         """
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -4558,6 +4568,13 @@ class SessionManager:
                               claimed=True, attachments=list(delivery.get("files") or []), _translated=True)
         return _translation_outcome(marks)
 
+    def _runs_here(self, session_id: str) -> None:
+        """Refuse to act on a conversation that runs in the operator's terminal. The app's routes ask the
+        terminal instead (``api_mirror``); whatever else reaches this (a schedule, an agent, Telegram) has
+        no say over that machine, and a run started here would answer in a copy nobody works in."""
+        if self.mirrors is not None and self.mirrors.holds(session_id):
+            raise RuntimeError("this conversation runs in a terminal; only the app, with that terminal connected, can act in it")
+
     async def submit(
         self,
         session_id: str,
@@ -4628,6 +4645,7 @@ class SessionManager:
         # in with each value the operator handed over put back as its placeholder. A password pasted into a
         # message by habit is then still not in the transcript, the model's input or the provider's logs.
         text = self.redactor.conceal_named(text)
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -5314,6 +5332,7 @@ class SessionManager:
         """
         async with self.db.transaction() as conn:
             await assert_admission_open_in(conn)
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is not None and state.pending is not None and self.native.held.asked(session_id, state.pending.tool_call_id):
             return await self._answer_native(state, answers, via=via, source=source, claimed=claimed)
@@ -5779,6 +5798,8 @@ class SessionManager:
         return recoverable and state.outage_settled != state.run_id
 
     async def stop(self, session_id: str) -> bool:
+        if self.mirrors is not None and self.mirrors.holds(session_id):
+            return await self.mirrors.interrupt(session_id)
         state = self._states.get(session_id)
         if state is not None and state.run_id is not None and not state.running:
             # A stopped session must not wake up later: the scheduled retry outlived its stopped
@@ -5800,6 +5821,8 @@ class SessionManager:
     async def stop_run(self, session_id: str, run_id: str) -> bool:
         """Stop only the observed run; checking before an awaited authorization leaves a race."""
         state = self._states.get(session_id)
+        if self.mirrors is not None and self.mirrors.holds(session_id):
+            return state is not None and state.run_id == run_id and await self.mirrors.interrupt(session_id)
         if state is not None and state.run_id == run_id and state.running and self.native.active(session_id) is not None:
             return await self.native.cancel(session_id)
         if state is None or state.run_id != run_id or not state.running or state.engine is None:
@@ -6426,6 +6449,7 @@ class SessionManager:
     ) -> str:
         async with self.db.transaction() as conn:
             await assert_admission_open_in(conn)
+        self._runs_here(state.session.id)
         if state.running and not continue_turn:
             raise RuntimeError("a run is already active in this session")
         state.run_active_since = time.monotonic()
@@ -9304,6 +9328,7 @@ class SessionManager:
         Returns what was approved (the refusal's tool and text when the host saw it) and the open grants.
         ``via`` is where it was approved, for the ``permission.resolved`` event.
         """
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -9432,6 +9457,7 @@ class SessionManager:
 
         Named by an open request's ``key`` (the approval card) or by the ``server`` itself (the
         session's MCP panel, before anything has asked)."""
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -9506,6 +9532,7 @@ class SessionManager:
         way a command-line member keeps an "Always"; and every request still open that it covers is
         answered with it, so twenty asks of the same kind take one answer, not twenty.
         """
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -9603,6 +9630,7 @@ class SessionManager:
         Bypass and the policy's refusals are untouched: a grant only answers a question, and the gate
         gives it to a call only after the policy asked one.
         """
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)
@@ -9638,6 +9666,7 @@ class SessionManager:
     async def refuse(self, session_id: str, key: str, *, via: str) -> dict[str, Any]:
         """The operator leaves a refused call refused. Nothing changes for the agent, which was already
         told no; the request stops being open, and everyone showing it hears that it was answered."""
+        self._runs_here(session_id)
         state = await self.get_state(session_id)
         if state is None:
             raise KeyError(session_id)

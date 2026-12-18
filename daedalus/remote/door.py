@@ -40,7 +40,7 @@ _PART = r"[A-Za-z0-9_.:-]{1,200}"
 OPEN = "open"
 """Any device, no session named."""
 ANY_SESSION = "any_session"
-"""Names a session the device need not have in scope yet: the attach of ``/resume``."""
+"""Names a session the device need not have in scope: the attach of ``/resume``, and an image of a session it mirrors."""
 SESSION = "session"
 """Names a session that must be in the device's scope."""
 EVENTS = "events"
@@ -57,6 +57,9 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ("DELETE", rf"/api/cli/sessions/{_SID}/attach", SESSION),
         ("POST", rf"/api/cli/sessions/{_SID}/hands", SESSION),
         ("PUT", rf"/api/cli/sessions/{_SID}/guard", SESSION),
+        # Not in the device's scope, and not to be: the route itself asks whether the device mirrors it.
+        ("GET", rf"/api/cli/mirrors/{_SID}/files/{_PART}", ANY_SESSION),
+        ("PUT", rf"/api/cli/mirrors/{_SID}/files/{_PART}", ANY_SESSION),
         ("GET", "/api/models", OPEN),
         ("GET", "/api/commands", OPEN),
         ("GET", "/api/skills", OPEN),
