@@ -12,6 +12,7 @@ import { Icon } from "./icons";
 import { t } from "./i18n";
 import { errorText } from "./ui";
 import { layerOpen } from "./ui/primitives";
+import { DiffView } from "./previewparts";
 import { ServerGrantButton } from "./servergrant";
 import { askerWords } from "./approvallist";
 
@@ -36,7 +37,7 @@ export function useProjectScope(sessionId: string, key: string, enabled: boolean
   return scope && scope.key === key ? scope.scope : null;
 }
 
-export function ApprovalCard({ sessionId, approval, phone, similar, server, onApprove, onApproveSimilar, onApproveServer, onDeny, toast, onAnswered, onShowAll }: {
+export function ApprovalCard({ sessionId, approval, phone, similar, server, explains, onApprove, onApproveSimilar, onApproveServer, onDeny, toast, onAnswered, onShowAll }: {
   sessionId: string;
   /** The list of every request that waits, in the panel; offered when more than this one waits. */
   onShowAll?: () => void;
@@ -48,13 +49,18 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
   onApprove?: (a: Approval) => void;
   onApproveSimilar?: (a: Approval) => void;
   onApproveServer?: (a: Approval, hours: number) => void;
-  onDeny?: (a: Approval) => void;
+  /** With `explains`, the words the operator refused with, when they gave any. */
+  onDeny?: (a: Approval, why?: string) => void;
+  /** A refusal may carry a reason, and differs by it: with one the agent goes on and is told, without
+   *  one its turn ends. Only where the session that asks keeps that difference (a terminal's). */
+  explains?: boolean;
   toast: (text: string) => void;
   /** The card was answered here: the composer gives the field back its focus on a refusal, and hides a
    *  card the project's rule answered (no handler of the screen's ran, so nothing else would). */
   onAnswered?: (how: "allow" | "deny" | "settled") => void;
 }) {
   const card = useRef<HTMLDivElement>(null);
+  const [why, setWhy] = useState("");
   const kind = approval.chrome ? "chrome" : approval.blocked ? "blocked" : "policy";
   const widen = !!similar && !!onApproveSimilar && !approval.chrome;
   // A helper's request is granted where its call waits, so the project scope is asked of that session.
@@ -68,7 +74,7 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
   const approveLabel = t(approval.chrome ? "composer.chrome.allow" : approval.blocked ? "composer.allowAnyway" : "composer.approve");
   const denyLabel = t(approval.chrome ? "composer.chrome.deny" : approval.blocked ? "composer.keepBlocked" : "composer.deny");
   const allow = () => { onApprove?.(approval); onAnswered?.("allow"); };
-  const deny = () => { onDeny?.(approval); onAnswered?.("deny"); };
+  const deny = () => { if (why.trim()) onDeny?.(approval, why.trim()); else onDeny?.(approval); onAnswered?.("deny"); };
   // The project's rule is asked of the host here; a call the project may not take (a force push, a
   // host action) is refused with a reason, and then the chat's own grant is made instead and said so.
   const widenGrant = async () => {
@@ -122,11 +128,14 @@ export function ApprovalCard({ sessionId, approval, phone, similar, server, onAp
       {approval.detail && (approval.chrome
         ? <div className="approval-why">{approval.detail}</div>
         : <div className="approval-command mono" title={approval.detail}>{approval.detail}</div>)}
+      {approval.diff && <div className="approval-diff" tabIndex={0} role="region" aria-label={t("mirror.approval.diff")}><DiffView text={approval.diff} /></div>}
       {approval.blocked && <div className="approval-why" data-blocked-reason>{t("composer.blocked.reason", { reason: approval.blocked })}</div>}
       {!approval.blocked && approval.reason && <div className="approval-why">{approval.reason.charAt(0).toLocaleUpperCase() + approval.reason.slice(1)}</div>}
       {approval.chrome && <div className="approval-why" data-chrome-consent>{t("uc.switch.consent.body")}</div>}
+      {explains && <input className="field approval-feedback" value={why} onChange={(e) => setWhy(e.target.value)} placeholder={t("mirror.deny.why")} aria-label={t("mirror.deny.why")} maxLength={8000}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && why.trim()) { e.preventDefault(); deny(); } }} />}
       <div className="approval-actions">
-        <button type="button" className="btn approval-deny" data-action="deny" onClick={deny}>{denyLabel}{!phone && <kbd className="kbd">Esc</kbd>}</button>
+        <button type="button" className="btn approval-deny" data-action="deny" onClick={deny}>{why.trim() ? t("mirror.deny.tell") : denyLabel}{!phone && !why.trim() && <kbd className="kbd">Esc</kbd>}</button>
         <span className="grow" />
         {server && onApproveServer && !approval.chrome && <ServerGrantButton phone={phone} server={server} onGrant={(hours) => { onApproveServer(approval, hours); onAnswered?.("allow"); }} />}
         {widen && (

@@ -257,7 +257,7 @@ async def test_the_history_is_uploaded_without_a_run_and_a_live_turn_is_one(rig:
     assert results[-1]["diff"].endswith("+x = 2") and all(r["content"] != "inner" for r in results)
     finished = [payload for name, payload in rig.published if name == "run.finished"]
     assert len(finished) == 1 and finished[0]["summary"] == "Done." and finished[0]["operator_facing"] and not finished[0]["telegram"]
-    assert view["remote"]["mirror"] and view["remote"]["connected"] and view["remote"]["cwd"] == "/home/you/project" and view["kind"] == "remote"
+    assert view["remote"]["mirror"] == "online" and view["remote"]["connected"] and view["remote"]["cwd"] == "/home/you/project" and view["kind"] == "remote"
 
 
 async def test_a_message_read_in_the_middle_of_a_turn_stands_between_the_steps(rig: Rig) -> None:
@@ -466,6 +466,8 @@ async def test_the_model_the_title_and_the_numbers_are_the_terminals(rig: Rig) -
     view = await rig.view(sid)
     assert (view["model"], view["context"]["tokens"], view["context"]["window"], view["usage"]["usd"]) == ("Model One", 900, 200000, 0.5)
     assert view["mirror"]["todos"] == [{"text": "Parse", "status": "active"}] and view["mirror"]["effort"] == "high" and view["workspace"] == "/home/you/project"
+    row = next(row for row in (await rig.client.get("/api/sessions", headers=OPERATOR)).json()["sessions"] if row["id"] == view["id"])
+    assert (row["model"], row["workspace"], row["env"], row["remote"]["mirror"]) == (view["model"], "project", "remote", "online")
     terminal.answers["mirror.models"] = {"models": [{"id": "m2", "label": "Model Two"}], "model": "m1", "effort": "high"}
     assert (await rig.client.get(f"/api/sessions/{sid}/mirror/models", headers=OPERATOR)).json()["models"][0]["label"] == "Model Two"
     await rig.post(f"/api/sessions/{sid}/model", {"model": "m2", "effort": "low"})

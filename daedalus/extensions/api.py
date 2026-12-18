@@ -2424,6 +2424,7 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         terminals = app.extensions.get("terminals")
         running_terminals = await terminals.running_by_session([row["id"] for row in rows]) if terminals is not None else {}  # type: ignore[attr-defined]
         remotes = await api_remote.remote_views(app, [row["id"] for row in rows])
+        mirrors = app.extensions.get("mirrors")
         for row in rows:
             # The device and folder of a remote conversation, for the subtitle on its row; the list
             # says only whether a turn waits for the device, the session itself says on what.
@@ -2452,6 +2453,8 @@ def build_app(app: Application, api_token: str) -> FastAPI:
                 row["model"] = f"{overrides['provider']}/{overrides['model_name']}"
             else:
                 row["model"] = default_label
+            if mirrors is not None:
+                row.update(mirrors.row(row["id"]))
         active = manager.active_sessions()
         counts = await manager.projects.summary(active)
         empty = {"total": 0, "active": 0, "loops": 0, "last_message_at": ""}

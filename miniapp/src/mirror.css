@@ -1,0 +1,41 @@
+/* A conversation that runs in a terminal (mirror.tsx). */
+/* In a narrow header the folder gives way first: the computer's name is what tells two of them apart. */
+.mirror-head .remote-folder { flex-shrink: 1000; }
+
+.mirror-away-box { display: flex; gap: 12px; width: min(100%, var(--chat-w)); margin-inline: auto; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); color: var(--fg-2); font-size: var(--fs-13); line-height: var(--lh-ui); }
+.mirror-away-box > .ic { flex: none; margin-top: 2px; color: var(--fg-3); }
+.mirror-away-text { display: grid; gap: 4px; min-width: 0; justify-items: start; }
+.mirror-away-text b { color: var(--fg); font-weight: 500; }
+.mirror-away-text .dt-copy { max-width: 100%; margin-top: 4px; }
+
+.mirror-tasks { display: grid; gap: 6px; width: min(100%, var(--chat-w)); margin-inline: auto; min-width: 0; }
+.mirror-tasks-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--row-h); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--card); color: var(--fg); font: inherit; font-size: var(--fs-13); text-align: left; cursor: pointer; }
+.mirror-tasks-line:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.mirror-tasks-line > .ic:first-child, .mirror-tasks-chev, .mirror-tasks-count { flex: none; color: var(--fg-3); }
+.mirror-tasks-now { flex: 1; min-width: 0; }
+.mirror-tasks-count { font-size: var(--fs-12); }
+.mirror-tasks-chev { display: inline-flex; transform: rotate(180deg); transition: transform var(--t-fast); }
+.mirror-tasks.open .mirror-tasks-chev { transform: none; }
+.mirror-tasks-list { display: grid; gap: 6px; max-height: min(40vh, 320px); overflow: auto; overscroll-behavior: contain; margin: 0; padding: 12px; list-style: none; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--card); font-size: var(--fs-13); }
+.mirror-tasks-list li { display: flex; gap: 8px; min-width: 0; color: var(--fg-2); overflow-wrap: anywhere; }
+.mirror-tasks-list li > .ic { flex: none; margin-top: 2px; color: var(--fg-3); }
+.mirror-tasks-list li[data-task-status="active"] { color: var(--fg); font-weight: 500; }
+.mirror-tasks-list li[data-task-status="active"] > .ic { color: var(--live); }
+.mirror-tasks-list li[data-task-status="done"] > .ic { color: var(--ok); }
+
+.mirror-notice { display: flex; align-items: baseline; justify-content: center; gap: 8px; max-width: min(100%, var(--chat-w)); margin: var(--space-2) auto; padding: 0 var(--space-3); color: var(--fg-2); font-size: var(--fs-13); overflow-wrap: anywhere; }
+.mirror-notice > .ic { flex: none; align-self: center; color: var(--fg-3); }
+.mirror-notice[data-level="warning"] > .ic { color: var(--warn); }
+.mirror-notice[data-level="error"] > .ic { color: var(--bad); }
+
+.msg-origin.msg-terminal { display: flex; align-items: center; gap: var(--space-1); }
+.mirror-models-note { margin: 0; padding: 8px 12px; color: var(--fg-2); font-size: var(--fs-13); }
+.mirror-models-note[role="alert"] { color: var(--bad); }
+
+/* The change a waiting edit would make, inside the card that asks about it. */
+.approval-diff { max-height: min(40vh, 320px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: var(--inset); }
+.approval-feedback { width: 100%; }
+
+@media (max-width: 1023px) {
+  .mirror-tasks-line { min-height: var(--row-h-touch); }
+}

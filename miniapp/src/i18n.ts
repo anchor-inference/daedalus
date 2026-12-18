@@ -11968,6 +11968,29 @@ Object.assign(DICT, {
   "term.side.layouts.menu": { en: "Layout menu: {name}", ru: "Меню раскладки: {name}" },
 });
 
+// A conversation that runs in a terminal and is shown here as well (mirror.tsx).
+Object.assign(DICT, {
+  "mirror.state.online": { en: "Live in the terminal", ru: "Идёт в терминале" },
+  "mirror.state.reconnecting": { en: "Reconnecting…", ru: "Переподключается…" },
+  "mirror.state.offline": { en: "Terminal closed", ru: "Терминал закрыт" },
+  "mirror.head.title": { en: "This session runs in dae on {device}, in {folder}. The agent, its tools and its model keys are there; what you send here goes to it.", ru: "Эта сессия идёт в dae на {device}, в папке {folder}. Агент, его инструменты и ключи к моделям находятся там; сообщения отсюда уходят к нему." },
+  "mirror.away.title": { en: "The terminal on {device} is closed, so this conversation is read-only", ru: "Терминал на {device} закрыт, поэтому разговор доступен только для чтения" },
+  "mirror.away.sub": { en: "To go on with it here and there, run this in {folder}:", ru: "Чтобы продолжить и там, и здесь, выполните в папке {folder}:" },
+  "mirror.away.reconnecting": { en: "The connection to {device} dropped", ru: "Связь с {device} прервалась" },
+  "mirror.away.reconnecting.sub": { en: "The terminal comes back by itself. The agent goes on working there meanwhile.", ru: "Терминал подключится сам. Агент тем временем продолжает работу там." },
+  "mirror.tasks": { en: "The agent's tasks", ru: "Задачи агента" },
+  "mirror.from.terminal": { en: "from the terminal", ru: "из терминала" },
+  "mirror.answered.terminal": { en: "Answered in the terminal", ru: "Ответ дан в терминале" },
+  "mirror.images": { en: "{n} image, kept on that computer|{n} images, kept on that computer", ru: "{n} изображение, осталось на том компьютере|{n} изображения, остались на том компьютере|{n} изображений, остались на том компьютере" },
+  "mirror.images.only": { en: "Only images can be sent to a session in a terminal", ru: "В сессию в терминале можно отправить только изображения" },
+  "mirror.models": { en: "Models in that terminal", ru: "Модели в этом терминале" },
+  "mirror.effort": { en: "Reasoning effort", ru: "Глубина рассуждений" },
+  "mirror.deny.why": { en: "What to do instead (optional)", ru: "Что сделать вместо этого (необязательно)" },
+  "mirror.deny.tell": { en: "Refuse and tell", ru: "Отклонить и объяснить" },
+  "mirror.approval.diff": { en: "The change this call makes", ru: "Изменение, которое сделает вызов" },
+  "mirror.delete.body": { en: "The copy kept here is deleted. The session itself stays on the computer it runs on.", ru: "Копия, которая хранится здесь, будет удалена. Сама сессия останется на своём компьютере." },
+});
+
 // Remote chats (remote.tsx): the kind born in daedalus-cli, its computer and folder in the header, the
 // turn paused while that computer is away, pairing a terminal, and Settings → Devices.
 Object.assign(DICT, {

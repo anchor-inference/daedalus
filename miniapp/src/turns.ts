@@ -8,7 +8,7 @@
 
 import { atlasFamily } from "./atlas/tools";
 import type { WebSource } from "./rich";
-import type { GoalEvent, MediaPresentation, MessageAttachment, MessageView, ModelFallback, RunOutcome, MessageTranslation, SubagentNotice, ToolImage, TurnAccount } from "./api";
+import type { GoalEvent, MediaPresentation, MessageAttachment, MessageView, ModelFallback, RunOutcome, MessageTranslation, MirrorNotice, SubagentNotice, ToolImage, TurnAccount } from "./api";
 
 /** A group of tools a run loaded, as `tool_group_loaded` said: which, how many, and how. */
 export type GroupLoad = { group: string; tools: number; via: string };
@@ -24,7 +24,7 @@ export type LiveTool = { id: string; name: string; args: string; result?: string
 export type LiveState = { runId?: string; text: string; thinking: string; tools: LiveTool[]; startedAt: number | null; stepAt?: number | null; lastActivityAt: number | null; ended: boolean; model: string; fallback: ModelFallback | null; groups?: GroupLoad[]; /** The model endpoint refused the connection and the run waits for it to come back. */ providerWait?: boolean; /** The run's call moved to another subscription account after the first was refused for its limit. */ account?: TurnAccount | null };
 export const EMPTY_LIVE: LiveState = { text: "", thinking: "", tools: [], startedAt: null, stepAt: null, lastActivityAt: null, ended: false, model: "", fallback: null };
 
-export type ToolItem = { kind: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean; length?: number; clipped?: boolean; /** How long the step took, when both ends of it are known. */ ms?: number; /** The groups a ToolSearch call loaded, while the run that made it streams. */ groups?: GroupLoad[]; /** The name the call had in the program it was imported from. */ orig?: string; /** The pages a web tool returned, as the host read them out of the result, which the listing carries only the start of. */ sources?: WebSource[]; /** The pictures the tool returned with its result, drawn as thumbnails under it. */ images?: ToolImage[]; /** The files the operator's reply to an AskUser question carried. */ attachments?: MessageAttachment[]; /** Run by a native chat's client itself (`origin: "cli"`), not by Daedalus. */ cli?: boolean };
+export type ToolItem = { kind: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean; length?: number; clipped?: boolean; /** How long the step took, when both ends of it are known. */ ms?: number; /** The groups a ToolSearch call loaded, while the run that made it streams. */ groups?: GroupLoad[]; /** The name the call had in the program it was imported from. */ orig?: string; /** The pages a web tool returned, as the host read them out of the result, which the listing carries only the start of. */ sources?: WebSource[]; /** The pictures the tool returned with its result, drawn as thumbnails under it. */ images?: ToolImage[]; /** The files the operator's reply to an AskUser question carried. */ attachments?: MessageAttachment[]; /** Run by a native chat's client itself (`origin: "cli"`), not by Daedalus. */ cli?: boolean; /** The change the call made, as a patch, from the terminal that ran it. */ diff?: string };
 export type NoteItem = { kind: "note"; text: string; seq?: number; /** When the message that carried it was written. */ at?: number; /** Its translation, when the operator asked for one (or the answer it once was had one). */ translation?: MessageTranslation };
 export type ThinkItem = { kind: "thinking"; text: string };
 export type SummaryItem = { kind: "summary"; text: string; reason: string };
@@ -43,6 +43,8 @@ export type Turn = {
   /** The host's lines that the chat's goal changed state after this turn (or during it: a goal paused
    *  while its run still works), drawn under the turn as centred lines. */
   goalEvents?: GoalEvent[];
+  /** Lines a terminal wrote into its own conversation after this turn, or during it. */
+  notices?: MirrorNotice[];
   activity: Activity[];
   answer: string;
   answerSeq?: number;
@@ -183,7 +185,7 @@ function mergeMedia(held: MediaPresentation[] | undefined, added: MediaPresentat
  * very same object, which is what keeps the view from reconciling the whole history.
  */
 export function buildTurns(messages: MessageView[], previous: readonly Turn[] = []): Turn[] {
-  const results = new Map<string, { content: string; is_error: boolean; length?: number | null; clipped?: boolean; sources?: WebSource[]; images?: ToolImage[]; attachments?: MessageAttachment[]; at: number }>();
+  const results = new Map<string, { content: string; is_error: boolean; length?: number | null; clipped?: boolean; sources?: WebSource[]; images?: ToolImage[]; attachments?: MessageAttachment[]; diff?: string; at: number }>();
   for (const m of messages) for (const r of m.tool_results) results.set(r.id, { ...r, at: instant(m.created_at) || 0 });
   const turns: Turn[] = [];
   const sigs: string[][] = [];
@@ -274,6 +276,12 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
       sigs[turns.indexOf(current)].push(`g${m.seq ?? i}:${m.goal_event.event}`);
       return;
     }
+    if (m.notice) {
+      if (!current) current = open(`n${m.seq ?? i}`, at);
+      current.notices = [...(current.notices ?? []), m.notice];
+      sigs[turns.indexOf(current)].push(`n${m.seq ?? i}`);
+      return;
+    }
     if (m.role === "system") return;
     if (!current || (m.run_id && current.runId && m.run_id !== current.runId)) current = open(`a${m.seq ?? i}`, at);
     current.runId = m.run_id || current.runId;
@@ -308,7 +316,7 @@ export function buildTurns(messages: MessageView[], previous: readonly Turn[] = 
       current.toolIds.push(c.id);
       const ms = r && at && r.at >= at ? r.at - at : undefined;
       const orig = m.imported?.tools?.[c.id];
-      current.activity.push({ kind: "tool", id: c.id, name: c.name, args: c.arguments, result: r?.content, error: r?.is_error, running, length: r?.length ?? undefined, clipped: r?.clipped, ms, ...(orig ? { orig } : {}), ...(c.origin === "cli" ? { cli: true } : {}), ...(r?.sources?.length ? { sources: r.sources } : {}), ...(r?.images?.length ? { images: r.images } : {}), ...(r?.attachments?.length ? { attachments: r.attachments } : {}) });
+      current.activity.push({ kind: "tool", id: c.id, name: c.name, args: c.arguments, result: r?.content, error: r?.is_error, running, length: r?.length ?? undefined, clipped: r?.clipped, ms, ...(orig ? { orig } : {}), ...(c.origin === "cli" ? { cli: true } : {}), ...(r?.diff ? { diff: r.diff } : {}), ...(r?.sources?.length ? { sources: r.sources } : {}), ...(r?.images?.length ? { images: r.images } : {}), ...(r?.attachments?.length ? { attachments: r.attachments } : {}) });
       // The files count too: a view recomputed on the host can gain them while the reply's words stay the same.
       mark(`t${c.id}:${r ? `${r.content.length}${r.is_error ? "!" : ""}${r.images?.length ?? ""}${r.attachments?.length ? `+${r.attachments.length}` : ""}` : "-"}`);
     }

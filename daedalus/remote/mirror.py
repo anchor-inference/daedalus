@@ -164,6 +164,11 @@ class Mirror:
     def online(self) -> bool:
         return self.link is not None and self.link.connected
 
+    @property
+    def presence(self) -> str:
+        """``reconnecting`` is a link that dropped a moment ago: its turn is still kept open."""
+        return "online" if self.online else "reconnecting" if self.grace is not None else "offline"
+
 
 def request_key(session_id: str, request_id: str) -> str:
     """An approval's key in the app, which is twelve hex characters, for the terminal's own id."""
@@ -233,7 +238,8 @@ class MirrorDesk:
             "branch": None,
             "repository": None,
             "mirror": {
-                "state": "online" if mirror.online else "offline",
+                "state": mirror.presence,
+                "resume": mirror.client_session,
                 "model": str(state.get("model") or ""),
                 "model_label": label,
                 "effort": str(state.get("effort") or ""),
@@ -241,6 +247,14 @@ class MirrorDesk:
                 "usage": usage,
             },
         }
+
+    def row(self, session_id: str) -> dict[str, Any]:
+        """The same for a row of the chats' list, which would otherwise name this server's own default
+        model and a folder of this server's for a session that has neither."""
+        view = self.overlay(session_id)
+        return {
+            "model": view["model"], "workspace": view["workspace_name"], "workspace_path": view["workspace"], "workspace_own": False, "env": view["env"],
+        } if view else {}
 
     def context(self, session_id: str, context: dict[str, Any]) -> dict[str, Any]:
         mirror = self._by_session.get(session_id)

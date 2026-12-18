@@ -132,7 +132,7 @@ async def remote_views(app: Application, session_ids: Iterable[str]) -> dict[str
             "guard": control.guard_of(home.device_id, session_id) if control is not None else None,
             "waiting": control.waiting_of(session_id) if control is not None else None,
             # It runs there, loop and all, and this server only shows it: the app may not work without it.
-            **({"mirror": True} if session_id in mirrored else {}),
+            **({"mirror": mirrored[session_id].presence} if session_id in mirrored else {}),
         }
     return out
 

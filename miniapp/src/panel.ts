@@ -21,7 +21,7 @@ export const PROJECT_TABS: PanelTab[] = ["board", "brief", "wakeups", "folders"]
  *  project's focus mode (a staff member, or anyone else working in the project), or the main chat. */
 export type PanelContext = "session" | "orchestrator" | "member" | "main";
 
-export type ToolOffer = { research?: boolean; approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean; artifacts?: boolean };
+export type ToolOffer = { research?: boolean; approvals?: boolean; browser?: boolean; preview?: boolean; subagents?: boolean; questions?: boolean; sources?: boolean; agents?: boolean; changes?: boolean; board?: boolean; artifacts?: boolean; /** The conversation runs in a terminal. */ mirror?: boolean };
 
 /**
  * The tools a panel offers, in the order the "+" menu and the Overview list them. The panel used to
@@ -52,6 +52,9 @@ export function tabsFor(context: PanelContext, opts: ToolOffer = {}): PanelTab[]
   // Approvals while anything waits on the operator here or in a helper under this chat: first after the
   // Overview, as what wants them is everywhere else.
   const approvals: PanelTab[] = opts.approvals ? ["approvals"] : [];
+  // A conversation that runs in a terminal: its files, jobs, memory and settings are there. What is here
+  // is the host's copy of the words, and what the operator keeps beside them.
+  if (opts.mirror) return ["overview", ...approvals, "context", "notes", "attachments"];
   if (context === "orchestrator") {
     return ["overview", ...approvals, "questions", ...(opts.changes ? (["changes"] as PanelTab[]) : []), "files", ...(opts.preview ? (["preview"] as PanelTab[]) : []), ...(opts.browser ? (["browser"] as PanelTab[]) : []), "context", ...(opts.sources ? (["sources"] as PanelTab[]) : []), "notes", ...PROJECT_TABS, ...info];
   }

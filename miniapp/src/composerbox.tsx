@@ -2,7 +2,7 @@
 // actions are supplied by the parent so the card also works inside the voice page.
 
 import { forwardRef, type ReactNode, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { api, ApiError, AsrStatus, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
+import { api, ApiError, AsrStatus, type MirrorView, ModelFallback, PendingAnswered, Question, type SessionTranslation, SkillEntry, SlashCommand } from "./api";
 import { PaneKeys } from "./splitstore";
 import { clipboardImages, nameIncoming, pastedFiles } from "./attachfiles";
 import { Banner } from "./ui/primitives";
@@ -11,6 +11,7 @@ import { useOffline } from "./store";
 import { Icon } from "./icons";
 import { fileGlyph, previewKind, canPreview } from "./preview";
 import { enterSends, errorText, fmtBytes, fmtTok, haptic } from "./ui";
+import { MirrorModelSelect } from "./mirror";
 import { AccountChoice, ModelChoice, ModelSelect } from "./modelselect";
 import { AccessSelect } from "./toggles";
 import type { AgentLangChoice } from "./agentlang";
@@ -168,7 +169,7 @@ export type ComposerProps = {
   /** The MCP server "Allow all from <server>" grants for a span of this session, when the request is one of its tools. */
   server?: string | null;
   onApproveServer?: (a: Approval, hours: number) => void;
-  onDeny?: (a: Approval) => void;
+  onDeny?: (a: Approval, why?: string) => void;
   /** Opens the list of every request that waits, when the card shows one of several. */
   onShowApprovals?: () => void;
   /** A file waiting in the pill, opened before it goes. */
@@ -189,6 +190,9 @@ export type ComposerProps = {
    *  window on an empty field. Never a message to the chat, so never a steer while a run is on. */
   onBtw?: (question: string) => void;
   save?: ComposerSave;
+  /** The conversation runs in a terminal: the model is chosen from that terminal's list, pictures are the
+   *  only files that reach it, a refusal may say why, and the host's secrets do not go there. */
+  mirror?: { view: MirrorView; onChooseModel: (model: string, effort: string) => void };
 };
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
@@ -281,12 +285,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }
 
   const addFiles = useCallback((incoming: Iterable<File>) => {
-    const named = nameIncoming(incoming);
+    let named = nameIncoming(incoming);
+    if (props.mirror && named.some((file) => !file.type.startsWith("image/"))) {
+      toast(t("mirror.images.only"));
+      named = named.filter((file) => file.type.startsWith("image/"));
+    }
     if (named.length) {
       rememberTarget();
       setFiles((p) => [...p, ...named]);
     }
-  }, [rememberTarget]);
+  }, [rememberTarget, !!props.mirror, toast]);
   // A file dragged over the composer is the message's: the composer, and nothing around it, is where
   // a drop attaches to the chat. Not while the files of another conversation are still being restored.
   useDropTarget(root, fileReadySession === sessionId ? addFiles : null);
@@ -721,7 +729,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {s.kind === "follow_up" && props.onSteer && status === "running" && (
                 <button type="button" className="btn small steer-now" onClick={() => props.onSteer!(s)} title={t("composer.steer.now.title")}>{t("composer.steer.now")}</button>
               )}
-              {props.onSteer && status === "running" && (
+              {props.onSteer && !props.mirror && status === "running" && (
                 <button type="button" className="btn small steer-interrupt" onClick={() => props.onSteer!(s, true)} title={t("composer.steer.interrupt.title")}>{t("composer.steer.interrupt")}</button>
               )}
               {props.onEdit && (
@@ -739,7 +747,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </div>
       )}
       {approval && (
-        <ApprovalCard sessionId={sessionId} approval={approval} phone={phone} similar={props.similar} server={props.server} toast={toast}
+        <ApprovalCard sessionId={sessionId} approval={approval} phone={phone} similar={props.similar} server={props.server} explains={!!props.mirror} toast={toast}
           onApprove={props.onApprove} onApproveSimilar={props.onApproveSimilar} onApproveServer={props.onApproveServer} onDeny={props.onDeny} onShowAll={props.onShowApprovals}
           // A refusal is where the operator says what to do instead: the field comes back with the keyboard.
           onAnswered={(how) => {
@@ -823,9 +831,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {phone ? t("composer.suggest.use") : <kbd>Tab</kbd>}
         </button>}
         <div className="composer-row" hidden={voiceBar}>
-          <input ref={fileInput} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ""; }} />
+          <input ref={fileInput} type="file" accept={props.mirror ? "image/*" : undefined} multiple hidden onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ""; }} />
           <input ref={photoInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ""; }} />
-          {phone && <input ref={photosInput} type="file" accept="image/*,video/*" multiple hidden onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ""; }} />}
+          {phone && <input ref={photosInput} type="file" accept={props.mirror ? "image/*" : "image/*,video/*"} multiple hidden onChange={(e) => { addFiles(e.target.files ?? []); e.target.value = ""; }} />}
           <button ref={plusButton} type="button" className={`iconbtn flat plus ${plusOpen ? "on" : ""}`} disabled={sending || fileReadySession !== sessionId} onClick={() => setPlusOpen((o) => !o)} aria-label={t("composer.plus")} title={t("composer.plus")} aria-haspopup="menu" aria-expanded={plusOpen}>
             <Icon name="plus" />
           </button>
@@ -838,7 +846,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {phone && <MenuRow role="menuitem" icon="image" label={t("ph.plus.photos")} data={{ action: "photos" }} onSelect={() => { setPlusOpen(false); photosInput.current?.click(); }} />}
               {props.asr?.configured && <MenuRow role="menuitem" icon="mic" label={t("session.mic.menu")} disabled={!note.supported || note.state.phase !== "idle"} data={{ action: "record" }} onSelect={() => { setPlusOpen(false); void note.start(); }} />}
               <MenuRow role="menuitem" icon="paste" label={t("composer.paste")} data={{ action: "paste" }} onSelect={() => void pasteFromClipboard()} />
-              <MenuRow role="menuitem" icon="lock" label={t("composer.secret")} sub={t("composer.secret.hint")} data={{ action: "secret" }} onSelect={() => { setPlusOpen(false); setSecretOpen(true); }} />
+              {!props.mirror && <MenuRow role="menuitem" icon="lock" label={t("composer.secret")} sub={t("composer.secret.hint")} data={{ action: "secret" }} onSelect={() => { setPlusOpen(false); setSecretOpen(true); }} />}
               {(commands.length > 0 || (props.skills?.length ?? 0) > 0) && <MenuRow role="menuitem" icon="bolt" label={t("ph.plus.commands")} kbd="/" data={{ action: "commands" }} onSelect={() => { setPlusOpen(false); setDraft("/"); window.setTimeout(() => textarea.current?.focus(), 0); }} />}
               {(props.onCoach || props.onBtw) && <div className="menu-group" role="presentation">{t("helpers.group")}</div>}
               {props.onCoach && <MenuRow role="menuitem" icon="wand" label={t("coach.open")} sub={t("coach.open.hint")} data={{ action: "coach" }} onSelect={() => { setPlusOpen(false); props.onCoach!(draft); }} />}
@@ -861,8 +869,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             {/* The chip stays while a turn runs, on a phone as on a desktop: the choice is for the next
                 turn (an effort reaches the run's next request), and a phone composer that dropped the chip
                 while running left no way to change the model there, and its controls slid to the left. */}
-            <ModelSelect model={props.model} fallback={props.fallback} open={modelOpen} onOpenChange={(o) => { if (o) setModelAnchor(null); setModelOpen(o); }} onChoose={props.onChooseModel}
-              effort={props.reasoningEffort} thinking={props.thinking} onChooseEffort={props.onChooseEffort} account={props.account} anchor={modelAnchor} />
+            {props.mirror ? <MirrorModelSelect sessionId={sessionId} mirror={props.mirror.view} open={modelOpen} onOpenChange={setModelOpen} onChoose={props.mirror.onChooseModel} />
+            : <ModelSelect model={props.model} fallback={props.fallback} open={modelOpen} onOpenChange={(o) => { if (o) setModelAnchor(null); setModelOpen(o); }} onChoose={props.onChooseModel}
+              effort={props.reasoningEffort} thinking={props.thinking} onChooseEffort={props.onChooseEffort} account={props.account} anchor={modelAnchor} />}
             {/* The context in use, as a number: it opens the panel at its Context section. A ring beside
                 the number read as a spinner at rest, and the number alone says the same. */}
             {pct !== null && ctx && (

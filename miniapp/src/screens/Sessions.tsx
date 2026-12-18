@@ -1179,7 +1179,7 @@ const ChatRow = memo(function ChatRow({ row, onOpen, current, fork, nested, tail
     unread ? t("agents.unread") : "",
     plate.title ?? "",
     imported ? t("imp.mark.title", { name: harnessMeta(imported).name }) : "",
-    rule ? t(`side.row.env.${env}`) : "",
+    rule && s.env !== "remote" ? t(`side.row.env.${env}`) : "",
     remoteRowWords(s),
     s.metadata?.loop ? loopLine(s) : "",
     forkOf,
