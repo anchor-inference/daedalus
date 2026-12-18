@@ -135,7 +135,11 @@ def register(api: FastAPI, app: Application, auth: Callable[..., Any]) -> None:
         found = desk(session_id)
         state = await manager.get_state(session_id)
         assert state is not None
-        await found.ask(session_id, "mirror.send", {"text": text, "id": ident, "queue": queue, "files": files})
+        told = await found.ask(session_id, "mirror.send", {"text": text, "id": ident, "queue": queue, "files": files})
+        if told.get("command"):
+            # The terminal ran it as a command of the session. No message need ever come of it, so the app
+            # is told not to wait for one.
+            return {"run_id": state.run_id or "", "receipt": {"status": "consumed"}, "command": True}
         mirror = found.of(session_id)
         status = "queued" if ident in mirror.queued or (state.running and ident not in mirror.sent) else "consumed"
         return {"run_id": state.run_id or "", "receipt": {"status": status}}

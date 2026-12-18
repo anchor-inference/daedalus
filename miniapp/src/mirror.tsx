@@ -27,15 +27,20 @@ export function mirrorOf(detail: Pick<SessionDetail, "mirror"> | null | undefine
   return detail?.mirror ?? null;
 }
 
-/** The header's line: the computer, the folder, and whether the terminal is there. */
-export function MirrorHead({ b, mirror }: { b: RemoteBinding; mirror: MirrorView }) {
+/**
+ * The header's line: the computer, the folder, and whether the terminal is there. While a turn is at
+ * work its own line stands beside this one and proves the terminal is there, so this one keeps to the
+ * computer's name: whole, the two cut each other down to single letters.
+ */
+export function MirrorHead({ b, mirror, working = false }: { b: RemoteBinding; mirror: MirrorView; working?: boolean }) {
+  const brief = working && mirror.state === "online";
+  const state = t(`mirror.state.${mirror.state}`);
   return (
     <span className="remote-head mirror-head" data-mirror-state={mirror.state} data-remote-state={mirror.state === "online" ? "connected" : mirror.state} title={t("mirror.head.title", { device: b.device_name, folder: b.cwd })}>
       <Icon name="terminal" size={13} />
       <span className="truncate remote-device">{b.device_name}</span>
-      <span className="sep">·</span>
-      <span className="truncate remote-folder">{shortFolder(b.cwd)}</span>
-      <span className="remote-state" role="status"><span className="remote-dot" aria-hidden />{t(`mirror.state.${mirror.state}`)}</span>
+      {!brief && <><span className="sep">·</span><span className="truncate remote-folder">{shortFolder(b.cwd)}</span></>}
+      <span className="remote-state" role="status" aria-label={state}><span className="remote-dot" aria-hidden />{!brief && state}</span>
     </span>
   );
 }

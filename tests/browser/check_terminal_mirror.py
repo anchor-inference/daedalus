@@ -31,9 +31,9 @@ from api_stub import expect_app, folders  # noqa: E402
 BASE = shots.BASE
 SHOTS = os.environ.get("SHOTS", "")
 WORDS = {
-    "en": {"online": "Live in the terminal", "offline": "Terminal closed", "from": "from the terminal", "deny": "Refuse", "tell": "Refuse and tell", "delete": "Delete",
+    "en": {"online": "Live in the terminal", "offline": "Terminal offline", "from": "from the terminal", "deny": "Refuse", "tell": "Refuse and tell", "delete": "Delete",
            "banned": ["Share", "Clear", "Move", "Schedules", "MCP"]},
-    "ru": {"online": "Идёт в терминале", "offline": "Терминал закрыт", "from": "из терминала", "deny": "Отклонить", "tell": "Отклонить и объяснить", "delete": "Удалить",
+    "ru": {"online": "Идёт в терминале", "offline": "Терминал не подключён", "from": "из терминала", "deny": "Отклонить", "tell": "Отклонить и объяснить", "delete": "Удалить",
            "banned": ["Поделиться", "Очистить", "Перенести", "Расписания", "MCP"]},
 }
 
@@ -146,7 +146,11 @@ def main() -> int:
 
                 if not phone:
                     head = page.locator(".chat-head .mirror-head")
-                    check(head.get_attribute("data-mirror-state") == "online" and words["online"] in head.inner_text(), f"{where}: the header says it is live in the terminal ({head.inner_text()!r})")
+                    said = head.get_by_role("status").get_attribute("aria-label")
+                    check(head.get_attribute("data-mirror-state") == "online" and said == words["online"], f"{where}: the header says it is live in the terminal ({said!r})")
+                    # The turn at work has its own words on the same line; beside them these were once cut to single letters.
+                    name = head.locator(".remote-device")
+                    check(name.inner_text() == "laptop" and name.evaluate("e => e.scrollWidth <= e.clientWidth"), f"{where}: and names the computer uncut beside the running turn")
                 marks = page.locator("[data-from-terminal]")
                 check(marks.count() == 1 and words["from"] in marks.first.inner_text(), f"{where}: only the message typed there is marked as the terminal's")
                 notice = page.locator(".mirror-notice")

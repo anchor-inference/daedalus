@@ -269,6 +269,14 @@ async def test_a_message_read_in_the_middle_of_a_turn_stands_between_the_steps(r
     assert len(await rig.app.db.fetchall("SELECT 1 FROM runs")) == 1
 
 
+async def test_two_answers_in_a_row_are_two_messages(rig: Rig) -> None:
+    terminal = await connected(rig)
+    await terminal.records(user("u0", "before"), said("p1", "Old one."), said("p2", "Old two."), mark("k0"), past=True)
+    await terminal.records(STARTED, user("u1", "go"), said("t1", "Hm.", thinking=True), said("m1", "One."), said("t2", "So.", thinking=True), said("m2", "Two."), ENDED)
+    spoken = [m["text"] for m in (await rig.view(terminal.session_id))["messages"] if m["role"] == "assistant"]
+    assert spoken == ["Old one.", "Old two.", "One.", "Two."]
+
+
 async def test_a_failed_turn_says_why_and_an_interrupted_one_is_not_news(rig: Rig) -> None:
     terminal = await connected(rig)
     await terminal.records(STARTED, user("u1", "go"), {"kind": "turn", "state": "ended", "outcome": "failed", "error": "the key was refused"}, mark("k1"))
@@ -296,7 +304,7 @@ async def test_a_dropped_link_goes_on_where_it_stopped_and_nothing_comes_twice(r
     assert answer["result"] == {"session_id": sid, "path": f"/app/agents/{sid}", "after": 3}
     back.sent = 1
     await back.records(user("u1", "go"), said("a", "First."), said("b", "Second."), ENDED, mark("k1"))
-    assert words(await rig.view(sid)) == [("user", "go"), ("assistant", "First.Second.")]
+    assert words(await rig.view(sid)) == [("user", "go"), ("assistant", "First."), ("assistant", "Second.")]
 
 
 async def test_a_terminal_gone_for_good_leaves_a_readable_conversation_that_takes_no_words(rig: Rig) -> None:
@@ -348,7 +356,7 @@ async def test_this_server_restarts_in_the_middle_of_a_turn(settings: Settings, 
         answer = await back.open("s1", segments=["k1"], expect=sid)
         assert answer["result"]["keep"] == 1
         await back.records(STARTED, user("u2", "two"), said("b", "half of it"), said("c", "and the rest"), ENDED, mark("k2"))
-        assert words(await second.view(sid)) == [("user", "one"), ("assistant", "1"), ("user", "two"), ("assistant", "half of itand the rest")]
+        assert words(await second.view(sid)) == [("user", "one"), ("assistant", "1"), ("user", "two"), ("assistant", "half of it"), ("assistant", "and the rest")]
     finally:
         await unmake(second, tasks)
 
@@ -401,6 +409,13 @@ async def test_the_apps_words_reach_the_terminal_and_settle_when_it_places_them(
     taken = await rig.client.delete(f"/api/sessions/{sid}/steer/m2", headers=OPERATOR)
     assert taken.json()["message"]["text"] == "and then"
     assert (await rig.post(f"/api/sessions/{sid}/stop")).json() == {"stopped": True} and terminal.asked[-1][0] == "mirror.interrupt"
+
+
+async def test_a_command_of_the_session_is_not_waited_for_as_a_message(rig: Rig) -> None:
+    terminal = await connected(rig)
+    terminal.answers["mirror.send"] = {"command": True}
+    sent = await rig.post(f"/api/sessions/{terminal.session_id}/messages", {"text": "/compact", "client_message_id": "m1"})
+    assert sent.json()["command"] is True and sent.json()["receipt"]["status"] == "consumed"
 
 
 async def test_a_message_taken_back_at_the_keyboard_leaves_the_app_too(rig: Rig) -> None:
@@ -536,6 +551,12 @@ async def test_a_device_reaches_only_its_mirror_and_a_mirror_carries_no_tools(ri
     thief.tell("mirror.records", stream="s1", first=1, past=True, records=[user("x", "not mine")])
     assert (await thief.request("mirror.close", {"session_id": sid}))["result"] == {}
     assert rig.desk.of(sid).online and words(await rig.view(sid)) == []
+
+
+async def test_a_mirrored_session_opens_an_installation_without_a_model(rig: Rig) -> None:
+    assert (await rig.client.get("/api/onboarding", headers=OPERATOR)).json()["mirrored"] is False
+    await connected(rig)
+    assert (await rig.client.get("/api/onboarding", headers=OPERATOR)).json()["mirrored"] is True
 
 
 async def test_hello_is_public_and_says_only_what_it_is(rig: Rig) -> None:

@@ -7488,6 +7488,9 @@ def build_app(app: Application, api_token: str) -> FastAPI:
         default = app.config.default_preset()
         return {
             "has_model": app.config.has_model,
+            # A conversation that runs in a terminal brings its own model: an installation that has one of
+            # those has something to show without any of its own.
+            "mirrored": (mirrors := app.extensions.get("mirrors")) is not None and mirrors.any(),
             "presets": len(app.config.presets),
             "default_preset": default[0] if default else "",
             "providers": providers,

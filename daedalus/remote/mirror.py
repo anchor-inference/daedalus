@@ -203,6 +203,9 @@ class MirrorDesk:
     def holds(self, session_id: str) -> bool:
         return session_id in self._by_session
 
+    def any(self) -> bool:
+        return bool(self._by_session)
+
     def of(self, session_id: str) -> Mirror:
         found = self._by_session.get(session_id)
         if found is None:
@@ -520,7 +523,9 @@ class MirrorDesk:
                 if mirror.past is None:
                     mirror.past = self._feed(uuid.uuid4().hex[:12], mirror)
                 if kind == "text":
-                    mirror.past.mapper.settle(_text(record.get("id"), 200) or uuid.uuid4().hex, "thinking" if record.get("thinking") else "text", _text(record.get("text"), TEXT_MAX))
+                    block = _text(record.get("id"), 200) or uuid.uuid4().hex
+                    mirror.past.mapper.reply(block)
+                    mirror.past.mapper.settle(block, "thinking" if record.get("thinking") else "text", _text(record.get("text"), TEXT_MAX))
                 else:
                     for delta in self._deltas(mirror.past, record):
                         mirror.past.mapper.feed(delta)
@@ -581,7 +586,8 @@ class MirrorDesk:
             words = _text(record.get("text"), TEXT_MAX)
             if not record.get("thinking") and words.strip():
                 run.words = words
-            await self._emit(mirror, state, run.feed.mapper.settle(_text(record.get("id"), 200) or uuid.uuid4().hex, "thinking" if record.get("thinking") else "text", words))
+            block = _text(record.get("id"), 200) or uuid.uuid4().hex
+            await self._emit(mirror, state, [*run.feed.mapper.reply(block), *run.feed.mapper.settle(block, "thinking" if record.get("thinking") else "text", words)])
         else:
             for delta in self._deltas(run.feed, record):
                 await self._emit(mirror, state, run.feed.mapper.feed(delta))
@@ -653,7 +659,7 @@ class MirrorDesk:
         if offset > have or offset + len(text) <= have or have + len(text) > TEXT_MAX:
             return  # a piece went missing, or it is an old one: the whole block follows as a record
         delta = ThinkingDelta(block, text[have - offset:]) if params.get("thinking") else TextDelta(block, text[have - offset:])
-        await self._emit(mirror, await self._session(mirror), run.feed.mapper.feed(delta))
+        await self._emit(mirror, await self._session(mirror), [*run.feed.mapper.reply(block), *run.feed.mapper.feed(delta)])
 
     async def _emit(self, mirror: Mirror, state: SessionState, events: list[Any]) -> None:
         run = mirror.run

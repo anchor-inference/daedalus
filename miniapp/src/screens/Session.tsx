@@ -1596,7 +1596,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
     // steer that breaks off the call under way, so the agent reads it at its very next step.
     const followUp = running && !interrupt;
     const reply = orchestrating ? currentReply(id) : null;
-    let result: { receipt?: { status: string }; translating?: TranslatingMessage };
+    let result: { receipt?: { status: string }; translating?: TranslatingMessage; command?: boolean };
     const pendingId = clientMessageId ?? crypto.randomUUID();
     const pendingText = text || [...files.map((file) => file.name), ...(secrets ?? []).map((name) => `🔒 ${name}`)].join(", ");
     // Submission can wait behind a busy run for several seconds. Show the operator's words
@@ -1630,7 +1630,10 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
       // is: the bubble stays "translating" until the host's change event says where the message went.
       const held = result.translating?.id === pendingId;
       if (!held && result.receipt?.status !== "queued" && result.receipt?.status !== "consumed") throw new Error(t("composer.delivery.unconfirmed"));
-      setSendingMessages((current) => current.map((m) => (m.id === pendingId ? { ...m, translating: held ? m.translating || result.translating!.to : "", acked: true } : m)));
+      // A line the terminal of a mirrored session ran as its own command is not a message: a bubble held
+      // for it would wait for good.
+      if (result.command) setSendingMessages((current) => current.filter((m) => m.id !== pendingId));
+      else setSendingMessages((current) => current.map((m) => (m.id === pendingId ? { ...m, translating: held ? m.translating || result.translating!.to : "", acked: true } : m)));
     } catch (error) {
       setSendingMessages((current) => current.filter((message) => message.id !== pendingId));
       throw error;
@@ -2336,7 +2339,7 @@ export function SessionScreen({ id, onBack, onOpen, toast, split, aside = false,
           {detail && (
             <span className="chat-sub">
               {detail.imported && <span className="truncate chat-sub-from">{t("imp.head.from", { name: harnessMeta(detail.imported.harness, detail.imported.harness_name).name })}</span>}
-              {remote && mirror ? <MirrorHead b={remote} mirror={mirror} /> : remote && remoteNow && <RemoteHead b={remote} state={remoteNow} />}
+              {remote && mirror ? <MirrorHead b={remote} mirror={mirror} working={busy && !remotePaused} /> : remote && remoteNow && <RemoteHead b={remote} state={remoteNow} />}
               {compacting ? <CompactionBar c={compacting} />
                 : (busy || saving) && !remotePaused ? <LiveBar status={status} saving={saving} base={tail} live={live} workspace={detail.workspace} since={detail.run_started_at} onJump={jumpToBottom} />
                 : status === "failed" ? <span className="head-status failed" role="status"><b>{statusWord(status)}</b></span>

@@ -189,6 +189,15 @@ class EventMapper:
         operator's, read in the middle of the turn, stands between the steps it was read between."""
         return self._close("tool_use")
 
+    def reply(self, block_id: str) -> list[TurnEvent]:
+        """Begin the next reply, when this block is none of those being written and the open step has finished
+        its words: two answers in a row are two messages, where one step would run them together."""
+        step = self._step
+        if step is None or (block_id in step.blocks and step.blocks[block_id].open):
+            return []
+        finished = any(block.kind == "text" and not block.open and any(block.parts) for block in step.blocks.values())
+        return self.split() if finished else []
+
     # -- steps ------------------------------------------------------------------------------------
 
     def _event(self, kind: EventType, payload: dict[str, Any]) -> TurnEvent:

@@ -52,7 +52,15 @@ describe("where the conversation runs", () => {
     expect(host.textContent).toContain("laptop");
     expect(host.textContent).toContain("Live in the terminal");
     expect(remoteRowWords({ kind: "remote", remote: BOUND })).toBe("laptop");
-    expect(remoteRowWords({ kind: "remote", remote: { ...BOUND, connected: false, mirror: "offline" } })).toBe("laptop · Terminal closed");
+    expect(remoteRowWords({ kind: "remote", remote: { ...BOUND, connected: false, mirror: "offline" } })).toBe("laptop · Terminal offline");
+  });
+
+  it("gives the running turn its room in the header, and takes it back when the terminal drops", async () => {
+    await draw(<MirrorHead b={BOUND} mirror={VIEW} working />);
+    expect(host.textContent).toBe("laptop");
+    expect(host.querySelector("[role=status]")?.getAttribute("aria-label")).toBe("Live in the terminal");
+    await draw(<MirrorHead b={BOUND} mirror={{ ...VIEW, state: "reconnecting" }} working />);
+    expect(host.textContent).not.toBe("laptop");
   });
 
   it("leaves the panel what the host has: no files, jobs or settings of a folder that is elsewhere", () => {

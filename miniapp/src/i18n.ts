@@ -11972,9 +11972,9 @@ Object.assign(DICT, {
 Object.assign(DICT, {
   "mirror.state.online": { en: "Live in the terminal", ru: "Идёт в терминале" },
   "mirror.state.reconnecting": { en: "Reconnecting…", ru: "Переподключается…" },
-  "mirror.state.offline": { en: "Terminal closed", ru: "Терминал закрыт" },
+  "mirror.state.offline": { en: "Terminal offline", ru: "Терминал не подключён" },
   "mirror.head.title": { en: "This session runs in dae on {device}, in {folder}. The agent, its tools and its model keys are there; what you send here goes to it.", ru: "Эта сессия идёт в dae на {device}, в папке {folder}. Агент, его инструменты и ключи к моделям находятся там; сообщения отсюда уходят к нему." },
-  "mirror.away.title": { en: "The terminal on {device} is closed, so this conversation is read-only", ru: "Терминал на {device} закрыт, поэтому разговор доступен только для чтения" },
+  "mirror.away.title": { en: "The terminal on {device} is offline, so this conversation is read-only", ru: "Терминал на {device} не подключён, поэтому разговор доступен только для чтения" },
   "mirror.away.sub": { en: "To go on with it here and there, run this in {folder}:", ru: "Чтобы продолжить и там, и здесь, выполните в папке {folder}:" },
   "mirror.away.reconnecting": { en: "The connection to {device} dropped", ru: "Связь с {device} прервалась" },
   "mirror.away.reconnecting.sub": { en: "The terminal comes back by itself. The agent goes on working there meanwhile.", ru: "Терминал подключится сам. Агент тем временем продолжает работу там." },
